@@ -24,6 +24,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/json"
@@ -309,17 +310,18 @@ type StoreType string
 
 const (
 	// Store type constants
-	StoreSoftware StoreType = "software"
-	StorePKCS11   StoreType = "pkcs11"
-	StoreTPM2     StoreType = "tpm2"
-	StoreAWSKMS   StoreType = "awskms"
-	StoreGCPKMS   StoreType = "gcpkms"
-	StoreAzureKV  StoreType = "azurekv"
-	StoreVault    StoreType = "vault"
-	StoreQuantum  StoreType = "quantum"
-	StoreFrost    StoreType = "frost"
-	StorePhone    StoreType = "phone"
-	StoreUnknown  StoreType = "unknown"
+	StoreSoftware    StoreType = "software"
+	StorePKCS11      StoreType = "pkcs11"
+	StoreTPM2        StoreType = "tpm2"
+	StoreAWSKMS      StoreType = "awskms"
+	StoreGCPKMS      StoreType = "gcpkms"
+	StoreAzureKV     StoreType = "azurekv"
+	StoreVault       StoreType = "vault"
+	StoreQuantum     StoreType = "quantum"
+	StoreFrost       StoreType = "frost"
+	StorePhone       StoreType = "phone"
+	StoreIMXEdgeLock StoreType = "imxedgelock" // NXP EdgeLock Enclave (i.MX 95)
+	StoreUnknown     StoreType = "unknown"
 )
 
 // String returns the string representation of the store type.
@@ -337,7 +339,22 @@ func (st StoreType) IsValid() bool {
 // defines itself.
 func isBuiltinStoreType(st StoreType) bool {
 	switch st {
-	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone:
+	case StoreSoftware, StorePKCS11, StoreTPM2, StoreAWSKMS, StoreGCPKMS, StoreAzureKV, StoreVault, StoreQuantum, StoreFrost, StorePhone, StoreIMXEdgeLock:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsKMSStore reports whether store keeps its private keys out of the process,
+// behind a TPM, a PKCS#11 token or a cloud KMS. The software store, whose keys
+// sign in process memory, and every other store are not KMS stores.
+//
+// A store type is only a name: it proves where a key is held when a backend
+// states it, not when a caller does.
+func IsKMSStore(store StoreType) bool {
+	switch store {
+	case StoreTPM2, StorePKCS11, StoreAWSKMS, StoreGCPKMS, StoreAzureKV:
 		return true
 	default:
 		return false
@@ -369,6 +386,8 @@ func ParseStoreType(s string) StoreType {
 		return StoreFrost
 	case "phone":
 		return StorePhone
+	case "imxedgelock":
+		return StoreIMXEdgeLock
 	default:
 		if IsRegisteredBackendType(BackendType(s)) {
 			return StoreType(s)
@@ -399,6 +418,7 @@ const (
 	BackendTypeSmartCardHSM BackendType = "smartcardhsm" // SmartCard-HSM (Nitrokey HSM, CardContact)
 	BackendTypeYubiKey      BackendType = "yubikey"      // YubiKey PIV
 	BackendTypeSoftHSM      BackendType = "softhsm"      // SoftHSM2 (development/testing)
+	BackendTypeIMXEdgeLock  BackendType = "imxedgelock"  // NXP EdgeLock Enclave (i.MX 95)
 )
 
 // =============================================================================
@@ -2497,44 +2517,117 @@ type KeyAgreementProvider interface {
 	SupportedCurves() []string
 }
 
-// KeyCustody is a backend's own answer to whether a key's private half can
-// leave it, read from the key object itself.
-type KeyCustody int
+// StorageClass says what kind of module holds a key's private half.
+type StorageClass string
 
+// The storage classes. A backend reports the weakest one its own reading of
+// the key and its module allows.
 const (
-	// KeyCustodyUnknown is no answer: the backend did not disclose the
-	// key's extractability. A caller that needs the key sealed refuses it.
-	KeyCustodyUnknown KeyCustody = iota
-
-	// KeyCustodyExportable is an explicit answer that the private half can
-	// leave the backend, or could be extracted or read at some point.
-	KeyCustodyExportable
-
-	// KeyCustodyNonExportable is an explicit answer that the private half
-	// cannot leave the backend and never could, and that the backend holds
-	// it in hardware it has evidence of (for PKCS#11, the module stating
-	// the device performs the key's mechanism, CKF_HW).
-	KeyCustodyNonExportable
-
-	// KeyCustodySoftwareNonExportable is an explicit answer that the
-	// backend refuses to let the private half out, and never did, but holds
-	// it in software, or has no evidence of hardware: a software PKCS#11
-	// token such as SoftHSM. A caller that needs the key in hardware
-	// refuses it.
-	KeyCustodySoftwareNonExportable
+	// StorageLocalHardware is a key held by a discrete part: an HSM, a smart
+	// card or a secure element.
+	StorageLocalHardware StorageClass = "local-hardware"
+	// StorageLocalFirmware is a key held by firmware or a trusted execution
+	// environment of the host's or the device's own processor.
+	StorageLocalFirmware StorageClass = "local-firmware"
+	// StorageConfidentialGuest is a key sealed under a confidential guest's
+	// derived key.
+	StorageConfidentialGuest StorageClass = "confidential-guest"
+	// StorageCloudKMS is a key held by a cloud key service, which does not
+	// state that an HSM holds it.
+	StorageCloudKMS StorageClass = "cloud-kms"
+	// StorageCloudHSM is a key a cloud key service states an HSM holds.
+	StorageCloudHSM StorageClass = "cloud-hsm"
+	// StorageSoftware is a key held in software, or by a module that gives
+	// no evidence of anything stronger.
+	StorageSoftware StorageClass = "software"
 )
 
-// String names c.
-func (c KeyCustody) String() string {
-	switch c {
-	case KeyCustodyExportable:
-		return "exportable"
-	case KeyCustodyNonExportable:
-		return "non-exportable"
-	case KeyCustodySoftwareNonExportable:
-		return "software-non-exportable"
+// KeyLocality says where the module that holds a key is, seen from the host
+// the backend runs on.
+type KeyLocality string
+
+// The key localities.
+const (
+	KeyLocalitySameHost       KeyLocality = "same-host"
+	KeyLocalityAttachedDevice KeyLocality = "attached-device"
+	KeyLocalityRemoteService  KeyLocality = "remote-service"
+	// KeyLocalityExternalService is a key the named remote service itself
+	// reaches in another service.
+	KeyLocalityExternalService KeyLocality = "external-service"
+	// KeyLocalityUnknown is a backend that cannot tell where its module is.
+	KeyLocalityUnknown KeyLocality = "unknown"
+)
+
+// KeyExportability says whether a key's private half can leave its backend.
+type KeyExportability string
+
+// The key exportabilities.
+const (
+	// KeyExportable is an explicit answer that the private half can leave
+	// the backend, or could be extracted or read at some point.
+	KeyExportable KeyExportability = "exportable"
+	// KeyNonExportable is an explicit answer that the private half cannot
+	// leave the backend and never could. It says nothing about what holds
+	// the key: a software token answers it too (see StorageClass).
+	KeyNonExportable KeyExportability = "non-exportable"
+	// KeyExportabilityUnknown is no answer. A caller that needs the key
+	// sealed refuses it.
+	KeyExportabilityUnknown KeyExportability = "unknown"
+)
+
+// ModuleIdentity names the module that holds a key. A field the backend
+// cannot read is left empty and is never guessed.
+type ModuleIdentity struct {
+	Vendor          string
+	Model           string
+	FirmwareVersion string
+	Serial          string
+
+	// Provider, Region and KeyStore name the service that holds a cloud key.
+	Provider string
+	Region   string
+	KeyStore string
+}
+
+// KeyCustodyReport is a backend's own statement about where one key is held.
+// It carries no evidence and no claim class: a module can state anything
+// about itself, so a caller that needs proof takes the key's claims from a
+// Verifier and not from this report.
+type KeyCustodyReport struct {
+	StorageClass  StorageClass
+	Locality      KeyLocality
+	Exportability KeyExportability
+	Module        ModuleIdentity
+}
+
+// ErrInvalidKeyCustodyReport is returned by KeyCustodyReport.Validate for a
+// report with a property missing or outside its vocabulary.
+var ErrInvalidKeyCustodyReport = errors.New("invalid key custody report")
+
+// Validate refuses a report that does not state all four properties: a
+// storage class, locality or exportability that is empty or outside its
+// vocabulary, or a module identity with no field set. The value "unknown" of
+// locality and exportability is a statement and passes.
+func (r KeyCustodyReport) Validate() error {
+	switch r.StorageClass {
+	case StorageLocalHardware, StorageLocalFirmware, StorageConfidentialGuest, StorageCloudKMS, StorageCloudHSM, StorageSoftware:
+	default:
+		return &errs.Detail{Err: ErrInvalidKeyCustodyReport, Detail: fmt.Sprintf("storage class %q", r.StorageClass)}
 	}
-	return "unknown"
+	switch r.Locality {
+	case KeyLocalitySameHost, KeyLocalityAttachedDevice, KeyLocalityRemoteService, KeyLocalityExternalService, KeyLocalityUnknown:
+	default:
+		return &errs.Detail{Err: ErrInvalidKeyCustodyReport, Detail: fmt.Sprintf("locality %q", r.Locality)}
+	}
+	switch r.Exportability {
+	case KeyExportable, KeyNonExportable, KeyExportabilityUnknown:
+	default:
+		return &errs.Detail{Err: ErrInvalidKeyCustodyReport, Detail: fmt.Sprintf("exportability %q", r.Exportability)}
+	}
+	if r.Module == (ModuleIdentity{}) {
+		return &errs.Detail{Err: ErrInvalidKeyCustodyReport, Detail: "no module identity"}
+	}
+	return nil
 }
 
 // KeyCustodyReporter is a backend that reports the custody of one key
@@ -2542,11 +2635,11 @@ func (c KeyCustody) String() string {
 // operations (DeriveKeyECDH, DeleteKey) resolve it, so the answer is about
 // the object those operations use.
 type KeyCustodyReporter interface {
-	// KeyCustody returns the custody of the private key attrs names. A
+	// KeyCustody returns the report of the private key attrs names. A
 	// backend that cannot read the key's extractability, or that finds no
-	// single key object for attrs, returns KeyCustodyUnknown with the
-	// reason; it never reads missing evidence as non-exportable.
-	KeyCustody(ctx context.Context, attrs *KeyAttributes) (KeyCustody, error)
+	// single key object for attrs, returns the zero report with the reason;
+	// it never reads missing evidence as non-exportable.
+	KeyCustody(ctx context.Context, attrs *KeyAttributes) (KeyCustodyReport, error)
 }
 
 // KeyCustodyMode says where a key's private half is held, and so what a
@@ -3722,9 +3815,18 @@ func NewVerifier(opts *VerifyOpts) Verifier {
 	return &SimpleVerifier{opts: opts}
 }
 
-// Verify verifies a signature against a digest. When opts.IntegrityCheck is
-// set, a successful signature check is followed by a check of digest against
-// the checksum opts.ChecksumProvider recorded for opts.BlobCN at sign time.
+// mldsaPublicKey is an ML-DSA public key of a backend's own type
+// (quantum.MLDSAPublicKey), as a crypto/mldsa key.
+type mldsaPublicKey interface {
+	MLDSA() (*mldsa.PublicKey, error)
+}
+
+// Verify verifies a signature against a digest; for an Ed25519 or ML-DSA key
+// digest is the message itself. An ML-DSA signature is verified under the
+// empty context, and opts.Hash must be zero for it. When opts.IntegrityCheck
+// is set, a successful signature check is followed by a check of digest
+// against the checksum opts.ChecksumProvider recorded for opts.BlobCN at sign
+// time.
 func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []byte) error {
 	if publicKey == nil {
 		return &errs.Message{Msg: "public key is nil"}
@@ -3746,6 +3848,14 @@ func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []
 		if !ed25519.Verify(pub, digest, signature) {
 			sigErr = &errs.Message{Msg: "Ed25519 signature verification failed"}
 		}
+	case *mldsa.PublicKey:
+		sigErr = v.verifyMLDSA(pub, digest, signature)
+	case mldsaPublicKey:
+		key, err := pub.MLDSA()
+		if err != nil {
+			return err
+		}
+		sigErr = v.verifyMLDSA(key, digest, signature)
 	default:
 		return &errs.Message{Msg: fmt.Sprintf("unsupported public key type: %T", publicKey)}
 	}
@@ -3757,6 +3867,19 @@ func (v *SimpleVerifier) Verify(publicKey crypto.PublicKey, digest, signature []
 		return v.verifyIntegrity(digest)
 	}
 
+	return nil
+}
+
+// verifyMLDSA verifies an ML-DSA signature over message under the empty
+// context. A hash in the options says message is a digest, which an ML-DSA key
+// does not sign.
+func (v *SimpleVerifier) verifyMLDSA(key *mldsa.PublicKey, message, signature []byte) error {
+	if v.opts.Hash != 0 {
+		return &errs.Message{Msg: fmt.Sprintf("ML-DSA verifies the message, not a %v digest", v.opts.Hash)}
+	}
+	if err := mldsa.Verify(key, message, signature, nil); err != nil {
+		return &errs.Wrapped{Msg: "ML-DSA signature verification failed", Err: err}
+	}
 	return nil
 }
 

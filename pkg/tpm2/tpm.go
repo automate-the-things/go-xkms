@@ -1,6 +1,7 @@
 package tpm2
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -22,11 +23,13 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -319,12 +322,11 @@ type Params struct {
 }
 
 type TPM2 struct {
-	// sealMu serializes Seal and Unseal: each runs a sequence of TPM
-	// commands (load parent, start session, create or unseal, flush) on the
-	// one transport, and two interleaved sequences break each other's
-	// sessions and handles.
-	sealMu sync.Mutex
-	algID  tpm2.TPMAlgID
+	// operations runs the operations that hold sessions one at a time: two
+	// of them together need more session and object slots than a TPM without
+	// a resource manager has (see operationLock).
+	operations operationLock
+	algID      tpm2.TPMAlgID
 	// storageCloser is Params.StorageCloser: Close closes it last.
 	storageCloser io.Closer
 	backend       store.KeyBackend
@@ -334,12 +336,20 @@ type TPM2 struct {
 	// answer cannot change while the device is open, and the pointer is
 	// published atomically so concurrent callers share one snapshot without a
 	// lock on the hot path.
-	deviceCaps atomic.Pointer[DeviceCapabilities]
+	//
+	// Each cache entry carries the transportGen it was read under, and is
+	// served only while that generation is current: a query that read the
+	// TPM Open replaced and published its answer after Open cleared the
+	// cache is never served for the new TPM.
+	deviceCaps atomic.Pointer[cachedCaps]
 	// rsaKeyBits caches the RSA modulus sizes this TPM accepts. They are not
 	// reported by any capability property, so they are learned by offering each
 	// defined size to TPM2_TestParms.
-	rsaKeyBits atomic.Pointer[[]int]
-	device     *os.File
+	rsaKeyBits atomic.Pointer[cachedRSAKeyBits]
+	// transportGen counts the transports Open installed; the capability
+	// caches are bound to it.
+	transportGen atomic.Uint64
+	device       *os.File
 	// conn is the network transport (TCP, Unix socket) the TPM opened,
 	// closed by Close.
 	conn        io.Closer
@@ -352,9 +362,23 @@ type TPM2 struct {
 	// certificate service request. Set from Params.HTTPClient; nil in
 	// production, where downloadEKCertFromManufacturer falls back to
 	// http.DefaultClient. See Params.HTTPClient.
-	httpClient       *http.Client
-	iakAttrs         *types.KeyAttributes
-	idevidAttrs      *types.KeyAttributes
+	httpClient  *http.Client
+	iakAttrs    *types.KeyAttributes
+	idevidAttrs *types.KeyAttributes
+	// cacheOwnedIAK, cacheOwnedIDevID and cacheOwnedLAK are the attributes
+	// IAKAttributes, IDevIDAttributes and LAKAttributes rebuilt, whose
+	// passwords the cache allocated. They outlive dropHierarchyCache, since
+	// signers may still hold them, and rebuildCacheOwned reuses or releases
+	// them.
+	cacheOwnedIAK    *types.KeyAttributes
+	cacheOwnedIDevID *types.KeyAttributes
+	cacheOwnedLAK    *types.KeyAttributes
+	// reopenEKAuth is the endorsement hierarchy authorization the EK held
+	// when installTransport dropped it: a reconnect leaves the TPM's
+	// hierarchy auth unchanged, and a persistent EK read back from the TPM
+	// carries none (see EKAttributes). Every TPM2_Clear path forgets it,
+	// since the clear resets that authorization.
+	reopenEKAuth     types.Password
 	lakAttrs         *types.KeyAttributes
 	logger           *slog.Logger
 	policyDigest     tpm2.TPM2BDigest
@@ -364,11 +388,14 @@ type TPM2 struct {
 	// key use (see SetPolicyBindingResolver). It is published atomically so
 	// the hot session path reads it without a lock.
 	policyResolver atomic.Pointer[PolicyBindingResolver]
-	random         io.Reader
-	simulator      SimulatorInterface
-	ssrkAttrs      *types.KeyAttributes
-	tracker        types.AEADSafetyTracker
-	transport      transport.TPM
+	// callerTransport records that the transport was Params.Transport,
+	// owned by the caller: Open refuses to replace it.
+	callerTransport bool
+	random          io.Reader
+	simulator       SimulatorInterface
+	ssrkAttrs       *types.KeyAttributes
+	tracker         types.AEADSafetyTracker
+	transport       transport.TPM
 	TrustedPlatformModule
 }
 
@@ -438,61 +465,13 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 	var err error
 
 	// Use custom transport if provided (for testing)
-	switch {
-	case params.Transport != nil:
+	if params.Transport != nil {
 		params.Logger.Info("Using custom TPM transport")
 		tpmTransport = params.Transport
-	case params.Config.CommandAddress != "":
-		// External TPM over TCP (e.g. swtpm socket). CommandAddress carries the
-		// "host:port" of the TPM command channel; PlatformAddress carries the
-		// control channel (command port+1 by convention). This path is used when
-		// connecting to a software TPM like swtpm in CI or integration tests.
-		platAddr := params.Config.PlatformAddress
-		if platAddr == "" {
-			// Derive platform address from command address by incrementing the port.
-			// swtpm convention: command=2321, platform(ctrl)=2322.
-			if host, port, splitErr := splitHostPort(params.Config.CommandAddress); splitErr == nil {
-				platAddr = fmt.Sprintf("%s:%d", host, port+1)
-			} else {
-				platAddr = params.Config.CommandAddress
-			}
-		}
-		params.Logger.Info(infoOpeningPlatformAddress,
-			slog.String("command", params.Config.CommandAddress),
-			slog.String("platform", platAddr))
-		tcpTransport, tcpErr := tcptpm.Open(tcptpm.Config{
-			CommandAddress:  params.Config.CommandAddress,
-			PlatformAddress: platAddr,
-		})
-		if tcpErr != nil {
-			params.Logger.Error("failed to open TCP TPM", slog.String("error", tcpErr.Error()))
-			return nil, &errs.Wrapped{Msg: fmt.Sprintf("open TCP TPM at %s", params.Config.CommandAddress), Err: tcpErr}
-		}
-		tpmTransport, conn = tcpTransport, tcpTransport
-	case params.Config.UseSimulator:
-		params.Logger.Info(infoOpeningSimulator)
-		sim, err = simulatorOpener()
-		if err != nil {
-			params.Logger.Error("failed to open simulator", slog.String("error", err.Error()))
+	} else {
+		tpmTransport, sim, conn, device, err = openConfiguredTransport(params.Config, params.Logger)
+		if err != nil && !errors.Is(err, ErrInvalidTPMTransport) {
 			return nil, err
-		}
-		tpmTransport = sim.Transport()
-	case params.Config.Device != "":
-		params.Logger.Info(infoOpeningDevice, slog.String("device", params.Config.Device))
-		if strings.HasSuffix(params.Config.Device, ".sock") {
-			udsTransport, udsErr := openUnixSocket(params.Config.Device)
-			if udsErr != nil {
-				params.Logger.Error("failed to open unix socket", slog.String("error", udsErr.Error()))
-				return nil, udsErr
-			}
-			tpmTransport, conn = udsTransport, udsTransport
-		} else {
-			device, err = tpmdev.Open(params.Config.Device)
-			if err != nil {
-				params.Logger.Error("failed to open device", slog.String("error", err.Error()))
-				return nil, openDeviceError(err)
-			}
-			tpmTransport = transport.FromReadWriter(device)
 		}
 	}
 
@@ -531,7 +510,11 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 		// hash:         hash,
 		simulator: sim,
 		tracker:   tracker,
-		transport: tpmTransport}
+		transport: liveTransportFor(tpmTransport),
+		// A transport the caller supplied is the caller's: Open never
+		// replaces it with one its Config names (a tenant vTPM's Config
+		// copies the system TPM's).
+		callerTransport: params.Transport != nil}
 
 	if params.Config.UseEntropy {
 		tpm.random = tpm
@@ -582,47 +565,235 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 	return tpm, nil
 }
 
+// errCallerSuppliedTransport is returned by Open for a TPM built on a
+// transport the caller supplied: only the caller can supply its
+// replacement, and Open never dials the endpoint its Config names instead.
+var errCallerSuppliedTransport = errors.New("tpm2: the TPM transport was supplied by the caller; build the TPM again on its replacement transport")
+
 // Opens a new logical connection with the underlying TPM
 // using an instance of this TPM2 object that's already been
 // instantiated.
+//
+// A TPM whose transport the caller supplied (Params.Transport) is not
+// reopened: its Config may name another TPM's endpoint (a tenant vTPM's
+// Config copies the system TPM's), so Open refuses with
+// errCallerSuppliedTransport rather than install that endpoint, and the
+// caller builds the TPM again on its replacement transport.
 func (tpm *TPM2) Open() error {
-
-	var t transport.TPM
-
-	switch {
-	case tpm.config.UseSimulator:
-		tpm.logger.Info(infoOpeningSimulator)
-		sim, err := simulatorOpener()
-		if err != nil {
-			tpm.logger.Error("failed to open simulator", slog.String("error", err.Error()))
-			return err
-		}
-		tpm.simulator = sim
-		t = sim.Transport()
-	case tpm.config.Device != "":
-		if strings.HasSuffix(tpm.config.Device, ".sock") {
-			udsTransport, udsErr := openUnixSocket(tpm.config.Device)
-			if udsErr != nil {
-				tpm.logger.Error("failed to open unix socket", slog.String("error", udsErr.Error()))
-				return udsErr
-			}
-			tpm.conn = udsTransport
-			t = udsTransport
-		} else {
-			f, err := tpmdev.Open(tpm.config.Device)
-			if err != nil {
-				tpm.logger.Error("failed to open device", slog.String("error", err.Error()))
-				return openDeviceError(err)
-			}
-			tpm.device = f
-			t = transport.FromReadWriter(f)
-		}
-	default:
-		return ErrInvalidTPMTransport
+	if tpm.callerTransport {
+		return errCallerSuppliedTransport
 	}
 
-	tpm.transport = t
+	// The simulator is process-wide: a second one cannot open while this
+	// TPM's is live, so a live one is kept rather than reopened.
+	if tpm.config.CommandAddress == "" && tpm.config.UseSimulator && simulatorLive(tpm.simulator) {
+		return nil
+	}
+
+	t, sim, conn, device, err := openConfiguredTransport(tpm.config, tpm.logger)
+	if err != nil {
+		return err
+	}
+	// serialise keeps the new transport's commands from overlapping.
+	return tpm.installTransport(serialise(t), sim, conn, device)
+}
+
+// installTransport makes t, held by sim, conn or device, this TPM's
+// transport in place of the one it had.
+func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn io.Closer, device *os.File) error {
+	// The transport and what states its provenance (the simulator, the
+	// socket connection or the device file) are replaced together: a TPM
+	// reopened on a socket must not keep the device or simulator of the
+	// transport it replaces, nor leave them open. What was read from the
+	// TPM on the replaced transport (its keys, its capabilities) may not
+	// hold for the one on the new transport and is dropped.
+	//
+	// Commands reach the TPM through one liveTransport whose inner
+	// transport is swapped under its write lock: the swap waits for every
+	// command in flight and every operation that pinned the old transport
+	// (pinTransport), and the old connection is closed only after they
+	// finished, so none of them loses its connection mid-command or mixes
+	// answers from two TPMs.
+	live, ok := tpm.transport.(*liveTransport)
+	if !ok {
+		// No transport yet (Close released it), or a test installed its
+		// own: the new one is wrapped and installed in its place.
+		live = &liveTransport{}
+		tpm.transport = live
+	}
+	live.mu.Lock()
+	if t == live {
+		// Reinstalling the TPM's own transport reconnects its inner one.
+		t = live.inner
+	}
+	old := replacedResources{simulator: tpm.simulator, conn: tpm.conn, device: tpm.device}
+	live.inner = t
+	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
+	// The generation moves with the transport, under the same lock: an
+	// operation that pinned a transport reads the generation of that one.
+	tpm.transportGen.Add(1)
+	tpm.deviceCaps.Store(nil)
+	tpm.rsaKeyBits.Store(nil)
+	live.mu.Unlock()
+
+	tpm.releaseReplaced(old, sim, conn, device)
+	ekAuth := tpm.reopenEKAuth
+	if tpm.ekAttrs != nil && tpm.ekAttrs.TPMAttributes != nil && tpm.ekAttrs.TPMAttributes.HierarchyAuth != nil {
+		ekAuth = tpm.ekAttrs.TPMAttributes.HierarchyAuth
+	}
+	tpm.dropHierarchyCache()
+	tpm.reopenEKAuth = ekAuth
+	// An attached platform key store describes the old TPM's SRK and holds
+	// credentials confirmed against it: rebind it to the new TPM.
+	if pks, ok := tpm.platformKeyStore.(*PlatformKeyStore); ok {
+		if err := pks.rebind(); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// liveTransport is the transport every command of a TPM2 goes through: Open
+// swaps the inner transport under mu's write lock (installTransport), and a
+// command holds the read lock while it runs, so the swap and the close of
+// the replaced connection wait for the commands in flight.
+type liveTransport struct {
+	mu    sync.RWMutex
+	inner transport.TPM
+}
+
+// Send sends cmd on the current inner transport.
+func (l *liveTransport) Send(cmd []byte) ([]byte, error) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	if l.inner == nil {
+		return nil, ErrTransportNotInitialized
+	}
+	return l.inner.Send(cmd)
+}
+
+// liveTransportFor wraps t, or returns nil when there is no transport.
+func liveTransportFor(t transport.TPM) transport.TPM {
+	if t == nil {
+		return nil
+	}
+	return &liveTransport{inner: serialise(t)}
+}
+
+// pinTransport returns the transport an operation of several commands
+// uses from start to end, and the function that ends the pin. While the pin
+// is held Open cannot replace the transport, so the operation's commands
+// all reach one TPM and none loses its connection. The operation must send
+// on the returned transport only: a command sent through tpm.transport
+// while the pin is held can deadlock against a waiting Open.
+func (tpm *TPM2) pinTransport() (transport.TPM, func()) {
+	t := tpm.transport
+	live, ok := t.(*liveTransport)
+	if !ok {
+		return t, func() {}
+	}
+	live.mu.RLock()
+	return live.inner, live.mu.RUnlock
+}
+
+// replacedResources are the simulator, connection and device of a
+// transport installTransport replaced.
+type replacedResources struct {
+	simulator SimulatorInterface
+	conn      io.Closer
+	device    *os.File
+}
+
+// simulatorClosed reports whether sim says it is closed.
+func simulatorClosed(sim SimulatorInterface) bool {
+	c, ok := sim.(interface{ IsClosed() bool })
+	return ok && c.IsClosed()
+}
+
+// simulatorLive reports whether sim is open; a simulator that cannot say
+// is taken as closed.
+func simulatorLive(sim SimulatorInterface) bool {
+	c, ok := sim.(interface{ IsClosed() bool })
+	return ok && !c.IsClosed()
+}
+
+// openConfiguredTransport opens the transport cfg names, for NewTPM2 and
+// Open alike: a TCP TPM at CommandAddress first, then the simulator, then
+// Device (a Unix socket when it ends in ".sock", else a TPM character
+// device). It returns ErrInvalidTPMTransport when cfg names none, and
+// with the transport the simulator, network connection or device file
+// that holds it.
+func openConfiguredTransport(cfg *Config, logger *slog.Logger) (t transport.TPM, sim SimulatorInterface, conn io.Closer, device *os.File, err error) {
+	switch {
+	case cfg.CommandAddress != "":
+		// External TPM over TCP (e.g. swtpm socket). CommandAddress carries the
+		// "host:port" of the TPM command channel; PlatformAddress carries the
+		// control channel (command port+1 by convention). This path is used when
+		// connecting to a software TPM like swtpm in CI or integration tests.
+		platAddr := cfg.PlatformAddress
+		if platAddr == "" {
+			// Derive platform address from command address by incrementing the port.
+			// swtpm convention: command=2321, platform(ctrl)=2322.
+			platAddr = platformAddressFor(cfg.CommandAddress)
+		}
+		logger.Info(infoOpeningPlatformAddress,
+			slog.String("command", cfg.CommandAddress),
+			slog.String("platform", platAddr))
+		tcpTransport, tcpErr := tcptpm.Open(tcptpm.Config{
+			CommandAddress:  cfg.CommandAddress,
+			PlatformAddress: platAddr,
+		})
+		if tcpErr != nil {
+			logger.Error("failed to open TCP TPM", slog.String("error", tcpErr.Error()))
+			return nil, nil, nil, nil, &errs.Wrapped{Msg: fmt.Sprintf("open TCP TPM at %s", cfg.CommandAddress), Err: tcpErr}
+		}
+		return tcpTransport, nil, tcpTransport, nil, nil
+	case cfg.UseSimulator:
+		logger.Info(infoOpeningSimulator)
+		sim, err = simulatorOpener()
+		if err != nil {
+			logger.Error("failed to open simulator", slog.String("error", err.Error()))
+			return nil, nil, nil, nil, err
+		}
+		return sim.Transport(), sim, nil, nil, nil
+	case cfg.Device != "":
+		logger.Info(infoOpeningDevice, slog.String("device", cfg.Device))
+		if strings.HasSuffix(cfg.Device, ".sock") {
+			udsTransport, udsErr := openUnixSocket(cfg.Device)
+			if udsErr != nil {
+				logger.Error("failed to open unix socket", slog.String("error", udsErr.Error()))
+				return nil, nil, nil, nil, udsErr
+			}
+			return udsTransport, nil, udsTransport, nil, nil
+		}
+		device, err = tpmdev.Open(cfg.Device)
+		if err != nil {
+			logger.Error("failed to open device", slog.String("error", err.Error()))
+			return nil, nil, nil, nil, openDeviceError(err)
+		}
+		return transport.FromReadWriter(device), nil, nil, device, nil
+	}
+	return nil, nil, nil, nil, ErrInvalidTPMTransport
+}
+
+// releaseReplaced closes old, the simulator, connection and device of the
+// transport Open replaced, other than the ones the new transport uses.
+func (tpm *TPM2) releaseReplaced(old replacedResources, sim SimulatorInterface, conn io.Closer, device *os.File) {
+	if old.device != nil && old.device != device {
+		if err := old.device.Close(); err != nil {
+			tpm.logger.Error("failed to close replaced device", slog.String("error", err.Error()))
+		}
+	}
+	if old.conn != nil && old.conn != conn {
+		if err := old.conn.Close(); err != nil {
+			tpm.logger.Error("failed to close replaced TPM connection", slog.String("error", err.Error()))
+		}
+	}
+	if old.simulator != nil && old.simulator != sim && !simulatorClosed(old.simulator) {
+		if err := old.simulator.Close(); err != nil {
+			tpm.logger.Error("failed to close replaced simulator", slog.String("error", err.Error()))
+		}
+	}
 }
 
 // OpenUnixSocketTransport opens a connection to a TPM via Unix domain socket.
@@ -686,11 +857,7 @@ func (tpm *TPM2) noResponse(err error) error {
 // when empty it defaults to commandAddress with port incremented by one.
 func OpenTCPTransport(commandAddress, platformAddress string) (transport.TPM, error) {
 	if platformAddress == "" {
-		if host, port, err := splitHostPort(commandAddress); err == nil {
-			platformAddress = fmt.Sprintf("%s:%d", host, port+1)
-		} else {
-			platformAddress = commandAddress
-		}
+		platformAddress = platformAddressFor(commandAddress)
 	}
 	return tcptpm.Open(tcptpm.Config{
 		CommandAddress:  commandAddress,
@@ -700,20 +867,43 @@ func OpenTCPTransport(commandAddress, platformAddress string) (transport.TPM, er
 
 // splitHostPort splits a "host:port" string into its components, returning
 // an error when the address is malformed or the port is not numeric.
+// A bracketed IPv6 address ("[::1]:2321") is split at its last colon, as
+// net.SplitHostPort splits it, and its host is returned without brackets.
 func splitHostPort(addr string) (host string, port int, err error) {
-	h, p, splitErr := strings.Cut(addr, ":")
-	if !splitErr {
-		return "", 0, &errs.Message{Msg: fmt.Sprintf("tpm2: malformed address %q (no colon)", addr)}
+	h, p, splitErr := net.SplitHostPort(addr)
+	if splitErr != nil {
+		return "", 0, &errs.Wrapped{Msg: fmt.Sprintf("tpm2: malformed address %q", addr), Err: splitErr}
 	}
-	var portN int
-	if _, scanErr := fmt.Sscanf(p, "%d", &portN); scanErr != nil {
-		return "", 0, &errs.Wrapped{Msg: fmt.Sprintf("tpm2: non-numeric port in %q", addr), Err: scanErr}
+	portN, convErr := strconv.ParseUint(p, 10, 16)
+	if convErr != nil {
+		return "", 0, &errs.Wrapped{Msg: fmt.Sprintf("tpm2: non-numeric port in %q", addr), Err: convErr}
 	}
-	return h, portN, nil
+	return h, int(portN), nil
+}
+
+// platformAddressFor derives the platform (control) channel address of a
+// TCP TPM from its command address: the same host, the next port (swtpm's
+// convention, command=2321 and control=2322). An IPv6 host keeps its
+// brackets (net.JoinHostPort). A command address that does not parse is
+// returned as is, and dialing it fails.
+func platformAddressFor(commandAddress string) string {
+	host, port, err := splitHostPort(commandAddress)
+	if err != nil {
+		return commandAddress
+	}
+	return net.JoinHostPort(host, strconv.Itoa(port+1))
 }
 
 // Parses a tpm2.TPM2BPublic byte array and returns the crypto.PublicKey
 func (tpm *TPM2) ParsePublicKey(tpm2BPublic []byte) (crypto.PublicKey, error) {
+	defer tpm.lockSessions()()
+	return tpm.parsePublicKeyLocked(tpm2BPublic)
+}
+
+// parsePublicKeyLocked is ParsePublicKey for a caller that holds the
+// operation lock: the TPM checks the public area by loading it, which takes
+// an object slot.
+func (tpm *TPM2) parsePublicKeyLocked(tpm2BPublic []byte) (crypto.PublicKey, error) {
 
 	loadRsp, err := tpm2.LoadExternal{
 		Hierarchy: tpm2.TPMRHNull,
@@ -1171,19 +1361,6 @@ func (tpm *TPM2) Config() *Config {
 	return tpm.config
 }
 
-// OnDevice reports whether the TPM reaches its TPM through a character
-// device it opened itself from Config.Device: not a Unix socket, a TCP
-// address, the simulator or a transport the caller supplied (a tenant vTPM's
-// connection, whose Config is a copy of the physical TPM's).
-func (tpm *TPM2) OnDevice() bool {
-	return tpm.device != nil && tpm.simulator == nil
-}
-
-// Simulated reports whether the TPM runs on the in-process TPM simulator.
-func (tpm *TPM2) Simulated() bool {
-	return tpm.simulator != nil
-}
-
 // SSRK returns the Storage Root Key configuration from the TPM config.
 func (tpm *TPM2) SSRK() *SRKConfig {
 	if tpm.config == nil {
@@ -1248,6 +1425,7 @@ func (tpm *TPM2) SetHierarchyAuth(oldPasswd, newPasswd types.Password, hierarchy
 			// tpm2.TPMRHPlatform,
 		}
 	}
+	defer tpm.lockSessions()()
 	for _, hierarchy := range hierarchies {
 		err := tpm.hierarchyChangeAuth(hierarchy, oldPassword, newPassword)
 		if err != nil {
@@ -1506,6 +1684,9 @@ func (tpm *TPM2) EKCertificateEC() (*x509.Certificate, error) {
 
 // Signs the requested data using the key attributes
 // provided by SignerOpts. Supports RSA and ECDSA.
+//
+// A key at a persistent handle whose TPMAttributes carry a Name signs only
+// while the object at the handle has that Name.
 func (tpm *TPM2) Sign(
 	rand io.Reader,
 	digest []byte,
@@ -1529,8 +1710,14 @@ func (tpm *TPM2) Sign(
 		backend = ksSignerOpts.Backend
 	}
 
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+
 	// Create parent session to load the key
-	session, closer, err = tpm.CreateSession(keyAttrs)
+	session, closer, err = tpm.createSessionLocked(keyAttrs)
 	if err != nil {
 		if closer != nil {
 			if err := closer(); err != nil {
@@ -1551,6 +1738,10 @@ func (tpm *TPM2) Sign(
 	// branch below answers it for the key shape it handles; a branch that
 	// leaves it nil gets the key session created for a stored key pair.
 	var signAuth tpm2.Session
+
+	// signedName is the Name the object at a persistent handle must have for
+	// it to sign. It is empty when the caller expects none.
+	var signedName tpm2.TPM2BName
 
 	validation := tpm2.TPMTTKHashCheck{
 		Tag: tpm2.TPMSTHashCheck,
@@ -1582,7 +1773,7 @@ func (tpm *TPM2) Sign(
 
 	case types.KeyTypeAttestation, types.KeyTypeLAK:
 
-		hashed, validationDigest, err := tpm.Hash(keyAttrs, digest)
+		hashed, validationDigest, err := tpm.hashLocked(keyAttrs, digest)
 		if err != nil {
 			tpm.logger.Error("failed to hash data for restricted signing key",
 				slog.String("error", err.Error()),
@@ -1629,7 +1820,7 @@ func (tpm *TPM2) Sign(
 			Tag: tpm2.TPMSTHashCheck,
 		}
 
-		handle = keyAttrs.TPMAttributes.Handle
+		handle, signedName = keyAttrs.TPMAttributes.Handle, keyAttrs.TPMAttributes.Name
 
 		pub, err := tpm2.ReadPublic{
 			ObjectHandle: handle,
@@ -1679,6 +1870,12 @@ func (tpm *TPM2) Sign(
 			return nil, err
 		}
 
+		signSessions, closeSignSessions, err := tpm.nameSessions(handle, pub.Name, signedName)
+		if err != nil {
+			return nil, err
+		}
+		defer tpm.closeSession(closeSignSessions, "signing key name")
+
 		signResponse, err := tpm2.Sign{
 			KeyHandle: tpm2.AuthHandle{
 				Handle: handle,
@@ -1696,7 +1893,7 @@ func (tpm *TPM2) Sign(
 					}),
 			},
 			Validation: validation,
-		}.Execute(tpm.transport)
+		}.Execute(tpm.transport, signSessions...)
 		if err != nil {
 			return nil, err
 		}
@@ -1721,14 +1918,15 @@ func (tpm *TPM2) Sign(
 
 		// An IDevID (or LDevID) is a primary key made persistent by
 		// CreateIDevID, so there is no key pair to load: it is addressed by the
-		// persistent handle its configuration names. Everything after this
+		// persistent handle its configuration names, or by the one PersistKey
+		// kept it at, which wins as for any other key. Everything after this
 		// point -- the scheme resolution, the NULL hash-check ticket already in
 		// validation, the signature unpacking -- is the ordinary unrestricted
 		// signing path, which is exactly what an unrestricted key needs.
 		if keyAttrs.TPMAttributes == nil {
 			return nil, ErrInvalidKeyAttributes
 		}
-		handle = keyAttrs.TPMAttributes.Handle
+		handle, signedName = devidHandle(keyAttrs.TPMAttributes), keyAttrs.TPMAttributes.Name
 
 		// signAuth is left nil on purpose: the USER role of an IDevID is
 		// answered by createKeySession below, which presents the authValue
@@ -1744,11 +1942,12 @@ func (tpm *TPM2) Sign(
 		// and never flushed, so it still signs after its blobs are gone.
 		if keyAttrs.TPMAttributes != nil && keyAttrs.TPMAttributes.PersistentHandle != 0 {
 			handle = keyAttrs.TPMAttributes.PersistentHandle
+			signedName = keyAttrs.TPMAttributes.Name
 			break
 		}
 
 		// Load the keyed hash from saved context file and priv, pub keys
-		key, err := tpm.LoadKeyPair(keyAttrs, &session, backend)
+		key, err := tpm.loadKeyPairLocked(keyAttrs, &session, backend)
 		if err != nil {
 			tpm.logger.Error("failed to load key pair", slog.String("error", err.Error()))
 			return nil, err
@@ -1764,6 +1963,12 @@ func (tpm *TPM2) Sign(
 		tpm.logger.Error("failed to read public key", slog.String("error", err.Error()))
 		return nil, err
 	}
+
+	signSessions, closeSignSessions, err := tpm.nameSessions(handle, pub.Name, signedName)
+	if err != nil {
+		return nil, err
+	}
+	defer tpm.closeSession(closeSignSessions, "signing key name")
 
 	outPub, err := pub.OutPublic.Contents()
 	if err != nil {
@@ -1846,7 +2051,7 @@ func (tpm *TPM2) Sign(
 					}),
 			},
 			Validation: validation,
-		}.Execute(tpm.transport)
+		}.Execute(tpm.transport, signSessions...)
 		if err != nil {
 			tpm.logger.Error("failed to sign with RSA", slog.String("error", err.Error()))
 			return nil, err
@@ -1860,7 +2065,7 @@ func (tpm *TPM2) Sign(
 				return nil, err
 			}
 
-			pubKey, err := tpm.ParsePublicKey(pub.OutPublic.Bytes())
+			pubKey, err := tpm.parsePublicKeyLocked(pub.OutPublic.Bytes())
 			if err != nil {
 				return nil, err
 			}
@@ -1941,7 +2146,7 @@ func (tpm *TPM2) Sign(
 				),
 			},
 			Validation: validation,
-		}.Execute(tpm.Transport())
+		}.Execute(tpm.Transport(), signSessions...)
 		if err != nil {
 			return nil, err
 		}
@@ -1960,9 +2165,42 @@ func (tpm *TPM2) Sign(
 	return nil, store.ErrUnsupportedKeyAlgorithm
 }
 
+// nameSessions returns the extra sessions with which TPM2_Sign signs only with
+// the key named want, and their closer. held is the Name just read at handle;
+// another Name is ErrInvalidHandle. An empty want expects no Name and gets no
+// session.
+//
+// A persistent handle names a place, and another process can put another key
+// there at any time, also after held was read. The HMAC of the session covers
+// the Name of the key (TCG TPM 2.0 Part 1, cpHash), so the TPM refuses the
+// command when the object at the handle has another. The key's own
+// authorization does not do that when it is an empty password.
+func (tpm *TPM2) nameSessions(handle tpm2.TPMHandle, held, want tpm2.TPM2BName) ([]tpm2.Session, func() error, error) {
+	if len(want.Buffer) == 0 {
+		return nil, noopCloser, nil
+	}
+	if !bytes.Equal(held.Buffer, want.Buffer) {
+		return nil, noopCloser, &errs.Detail{Err: ErrInvalidHandle, Detail: fmt.Sprintf("0x%08x holds another object than the key asked for", uint32(handle))}
+	}
+	session, closer, err := tpm.encryptionSession(encryptIn)
+	if err != nil {
+		return nil, noopCloser, err
+	}
+	return []tpm2.Session{session}, closer, nil
+}
+
 // Performs a TPM2_Hash on the requested data. If the length is greater
 // than 1024 bytes, the data is hashed using HashSequence commands.
 func (tpm *TPM2) Hash(
+	keyAttrs *types.KeyAttributes,
+	data []byte) ([]byte, []byte, error) {
+
+	defer tpm.lockSessions()()
+	return tpm.hashLocked(keyAttrs, data)
+}
+
+// hashLocked is Hash for a caller that holds the operation lock.
+func (tpm *TPM2) hashLocked(
 	keyAttrs *types.KeyAttributes,
 	data []byte) ([]byte, []byte, error) {
 
@@ -1971,7 +2209,7 @@ func (tpm *TPM2) Hash(
 	}
 
 	if len(data) > 1024 {
-		return tpm.HashSequence(keyAttrs, data)
+		return tpm.hashSequenceLocked(keyAttrs, data)
 	}
 	h, err := tpm2.Hash{
 		Hierarchy: tpm2.TPMRHEndorsement,
@@ -1999,6 +2237,16 @@ func (tpm *TPM2) Hash(
 // response with an authorization area is misparsed), so encrypting a secret
 // auth value was not an option either.
 func (tpm *TPM2) HashSequence(
+	keyAttrs *types.KeyAttributes,
+	data []byte) ([]byte, []byte, error) {
+
+	defer tpm.lockSessions()()
+	return tpm.hashSequenceLocked(keyAttrs, data)
+}
+
+// hashSequenceLocked is HashSequence for a caller that holds the operation
+// lock: the sequence takes an object slot until it completes.
+func (tpm *TPM2) hashSequenceLocked(
 	keyAttrs *types.KeyAttributes,
 	data []byte) ([]byte, []byte, error) {
 
@@ -2083,6 +2331,7 @@ func (tpm *TPM2) SignValidate(
 	if keyAttrs.Password != nil {
 		akAuth = keyAttrs.Password.Bytes()
 	}
+	defer tpm.lockSessions()()
 	akSession, closeAKSession, err := tpm.objectAuthSession(akAuth, encryptNone)
 	if err != nil {
 		return nil, err

@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -113,11 +114,12 @@ func intermediateIdentity(cn, parentCN string) Identity {
 
 func TestNewCA_RootOnly(t *testing.T) {
 	params := &Params{
-		Identity:        []Identity{rootIdentity("Root Only CA")},
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		Identity:         []Identity{rootIdentity("Root Only CA")},
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	}
 
 	root, intermediate, err := NewCA(context.Background(), params)
@@ -141,10 +143,11 @@ func TestNewCA_RootAndIntermediate(t *testing.T) {
 			rootIdentity("Root+Int Root"),
 			intermediateIdentity("Root+Int Intermediate", "Root+Int Root"),
 		},
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	}
 
 	root, intermediate, err := NewCA(context.Background(), params)
@@ -165,6 +168,49 @@ func TestNewCA_RootAndIntermediate(t *testing.T) {
 	assert.True(t, intCert.IsCA)
 }
 
+func TestNewCA_KeepsTransparencyLog(t *testing.T) {
+	ctx := context.Background()
+	rec := &tlogRecorder{}
+	params := &Params{
+		Identity: []Identity{
+			rootIdentity("Tlog Ctor Root"),
+			intermediateIdentity("Tlog Ctor Intermediate", "Tlog Ctor Root"),
+		},
+		KeyStore:        newInMemoryBackend(t),
+		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore: storage.NewMemory(),
+		CertStore:       newInMemoryCertStore(t),
+		TransparencyLog: rec,
+		// The node log only: main's fail-closed IssuanceLog is opted out,
+		// as the server does until the node log is connected as it.
+		UnloggedIssuance: true,
+	}
+
+	root, intermediate, err := NewCA(ctx, params)
+	require.NoError(t, err)
+	require.NotNil(t, intermediate)
+	assert.Equal(t, []string{tlog.LogIssuance, tlog.LogIssuance}, rec.logs,
+		"root and intermediate issuance are appended")
+
+	rec.logs, rec.entries = nil, nil
+	leaf, err := intermediate.SignCSR(ctx, tlogCSR(t, "ctor.example.com"), &SignOptions{TenantID: "acme"})
+	require.NoError(t, err)
+	require.NoError(t, intermediate.Revoke(ctx, leaf.SerialNumber, 1))
+	assert.Equal(t, []string{tlog.LogIssuance, tlog.LogRevocation}, rec.logs,
+		"leaf issuance and revocation are appended")
+
+	rec.logs, rec.entries = nil, nil
+	parent, err := NewParentCA(params)
+	require.NoError(t, err)
+	require.NotNil(t, root)
+	sub, err := NewIntermediateCA(ctx, params, root)
+	require.NoError(t, err)
+	_, err = sub.SignCSR(ctx, tlogCSR(t, "sub.example.com"), &SignOptions{TenantID: "acme"})
+	require.NoError(t, err)
+	assert.NotNil(t, parent.(*CA).transparencyLog, "NewParentCA keeps the transparency log")
+	assert.Contains(t, rec.logs, tlog.LogIssuance, "NewIntermediateCA keeps the transparency log")
+}
+
 func TestNewCA_NilParams(t *testing.T) {
 	_, _, err := NewCA(context.Background(), nil)
 	assert.ErrorIs(t, err, ErrInvalidConfig)
@@ -172,10 +218,11 @@ func TestNewCA_NilParams(t *testing.T) {
 
 func TestNewCA_EmptyIdentity(t *testing.T) {
 	_, _, err := NewCA(context.Background(), &Params{
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	})
 	assert.ErrorIs(t, err, ErrNoIdentity)
 }
@@ -186,10 +233,11 @@ func TestNewCA_EmptyIdentity(t *testing.T) {
 
 func TestNewParentCA_ValidatesIdentity(t *testing.T) {
 	_, err := NewParentCA(&Params{
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	})
 	assert.ErrorIs(t, err, ErrNoIdentity)
 }
@@ -201,11 +249,12 @@ func TestNewParentCA_NilParams(t *testing.T) {
 
 func TestNewParentCA_ReturnsUninitialized(t *testing.T) {
 	params := &Params{
-		Identity:        []Identity{rootIdentity("Uninit Root")},
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		Identity:         []Identity{rootIdentity("Uninit Root")},
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	}
 	root, err := NewParentCA(params)
 	require.NoError(t, err)
@@ -227,10 +276,11 @@ func TestNewIntermediateCA_RequiresParentInitialized(t *testing.T) {
 			rootIdentity("Uninit Parent"),
 			intermediateIdentity("Intermediate", "Uninit Parent"),
 		},
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	}
 	root, err := NewParentCA(params)
 	require.NoError(t, err)
@@ -246,10 +296,11 @@ func TestNewIntermediateCA_RequiresParent(t *testing.T) {
 			rootIdentity("R"),
 			intermediateIdentity("I", "R"),
 		},
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	}
 	_, err := NewIntermediateCA(context.Background(), params, nil)
 	assert.ErrorIs(t, err, ErrParentCARequired)
@@ -257,11 +308,12 @@ func TestNewIntermediateCA_RequiresParent(t *testing.T) {
 
 func TestNewIntermediateCA_RequiresIntermediateIdentity(t *testing.T) {
 	params := &Params{
-		Identity:        []Identity{rootIdentity("Solo Root")},
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		Identity:         []Identity{rootIdentity("Solo Root")},
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	}
 	root, err := NewParentCA(params)
 	require.NoError(t, err)
@@ -317,7 +369,8 @@ func TestNewCA_FactoryResolution(t *testing.T) {
 		BackendForStore: func(cn string, _ types.StoreType) (xkms.Backend, error) {
 			return keyFactory(cn)
 		},
-		RevocationStore: storage.NewMemory(),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
 	}
 
 	root, intermediate, err := NewCA(context.Background(), params)
@@ -383,10 +436,11 @@ func TestNewCA_SharedStores(t *testing.T) {
 			rootIdentity("Shared Root"),
 			intermediateIdentity("Shared Intermediate", "Shared Root"),
 		},
-		KeyStore:        sharedKS,
-		BackendForStore: singleBackendFactory(sharedKS),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       sharedCS,
+		KeyStore:         sharedKS,
+		BackendForStore:  singleBackendFactory(sharedKS),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        sharedCS,
 	}
 
 	root, intermediate, err := NewCA(context.Background(), params)
@@ -486,11 +540,12 @@ func multiKeyIdentity(cn string) Identity {
 func TestIssuingIdentity_PreservesMultiKeySlice(t *testing.T) {
 	root := multiKeyIdentity("Multi-Key Root")
 	params := &Params{
-		Identity:        []Identity{root},
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		Identity:         []Identity{root},
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	}
 
 	instance, err := NewParentCA(params)
@@ -524,11 +579,12 @@ func TestIssuingIdentity_PreservesMultiKeySlice_Intermediate(t *testing.T) {
 	intermediate.Valid = DefaultIntermediateValidityYears
 
 	params := &Params{
-		Identity:        []Identity{root, intermediate},
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		Identity:         []Identity{root, intermediate},
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	}
 
 	_, intInstance, err := NewCA(context.Background(), params)
@@ -576,11 +632,12 @@ func TestIssuingIdentity_SingleKeyFallback(t *testing.T) {
 			IsRootCA:  true,
 			StoreType: types.StoreSoftware,
 		},
-		KeyAttributes:   keyAttrs,
-		KeyStore:        newInMemoryBackend(t),
-		BackendForStore: singleBackendFactory(newInMemoryBackend(t)),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       newInMemoryCertStore(t),
+		KeyAttributes:    keyAttrs,
+		KeyStore:         newInMemoryBackend(t),
+		BackendForStore:  singleBackendFactory(newInMemoryBackend(t)),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        newInMemoryCertStore(t),
 	})
 	require.NoError(t, err)
 

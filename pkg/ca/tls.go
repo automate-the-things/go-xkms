@@ -17,10 +17,13 @@
 // # TLS Configuration
 //
 // The TLS helpers provide secure defaults following current best practices:
-//   - Minimum TLS version: 1.2
+//   - Minimum TLS version: 1.3 (TLSConfigOptions.MinVersion can lower it to 1.2)
 //   - Maximum TLS version: 1.3
-//   - Secure cipher suites preferring AES-GCM and ChaCha20-Poly1305
-//   - ECDHE key exchange for forward secrecy
+//   - Cipher suites: with TLS 1.3, the ones crypto/tls selects, which are not
+//     configurable; with TLS 1.2, SecureCipherSuites (ChaCha20-Poly1305 and
+//     AES-GCM) unless TLSConfigOptions.CipherSuites names others
+//   - Key exchange: the crypto/tls default groups; ephemeral, for forward
+//     secrecy, with TLS 1.3 and with the suites of SecureCipherSuites (ECDHE)
 //
 // # Usage Examples
 //
@@ -58,6 +61,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -99,24 +103,25 @@ type TLSConfigOptions struct {
 
 	// MinVersion is the minimum TLS version to accept.
 	// Defaults to tls.VersionTLS13 if not specified.
-	// Valid values: tls.VersionTLS12, tls.VersionTLS13. TLS 1.0/1.1 are not supported.
+	// Use tls.VersionTLS12 or tls.VersionTLS13; Validate does not refuse an
+	// older version.
 	MinVersion uint16
 
 	// MaxVersion is the maximum TLS version to accept.
-	// Defaults to tls.VersionTLS13 if not specified.
-	// Set to 0 to accept the highest version supported.
+	// Defaults to tls.VersionTLS13 if not specified (0).
 	MaxVersion uint16
+
 	// ServerName specifies the server name for SNI and certificate verification.
 	// Required for client connections to verify the server's certificate.
 	ServerName string
 
 	// RootCAs is an optional custom root CA pool for verifying server certificates.
-	// If nil when acting as a client, the system root CAs are used.
-	// If nil when acting as a server with client auth, the CA's own pool is used.
+	// Only used when IsServer is false.
+	// If nil, the CA's own certificate pool is used.
 	RootCAs *x509.CertPool
 
 	// ClientCAs is an optional custom CA pool for verifying client certificates.
-	// Only used when IsServer is true and RequireClientCert is true.
+	// Only takes effect when IsServer is true and RequireClientCert is true.
 	// If nil, the CA's own certificate pool is used.
 	ClientCAs *x509.CertPool
 
@@ -138,7 +143,9 @@ type TLSConfigOptions struct {
 
 // Validate checks that the TLSConfigOptions are valid.
 //
-// Returns ErrInvalidTLSOptions if any options are invalid or conflicting.
+// Returns ErrInvalidTLSOptions if MinVersion and MaxVersion are both set and
+// MinVersion is the greater. A client configuration without a ServerName is
+// logged as a warning and is not an error.
 func (o *TLSConfigOptions) Validate() error {
 	if o == nil {
 		return nil
@@ -183,8 +190,9 @@ func (o *TLSConfigOptions) applyDefaults() {
 //
 // Returns:
 //   - ErrNotInitialized if the CA has not been initialized
-//   - ErrCertificateNotFound if no certificate exists for the key
-//   - ErrKeyNotFound if the private key cannot be retrieved
+//   - ErrInvalidTLSOptions if attrs is nil
+//   - ErrTLSConfigFailed if the certificate or the private key cannot be
+//     retrieved
 //
 // Thread-safe: Yes
 //
@@ -214,16 +222,21 @@ func (ca *CA) TLSCertificate(ctx context.Context, attrs *types.KeyAttributes) (t
 		return tls.Certificate{}, &errs.Detail{Err: ErrTLSConfigFailed, Detail: fmt.Sprintf("%v", err)}
 	}
 
-	return tlsCert, nil
+	// The stored certificate may hold the leaf and only part of its issuer
+	// chain (the leaf and its immediate issuer under a deeper offline
+	// hierarchy): it is completed here, the path the daemon serves from
+	// (#3403, #3405).
+	return ca.withIssuerChain(tlsCert), nil
 }
 
 // TLSConfig returns a TLS configuration for the given key attributes.
 //
-// This creates a complete tls.Config with secure defaults:
+// This is TLSConfigWithOptions without options. The tls.Config has:
 //   - The certificate and private key loaded from xkms
-//   - The CA certificate pool configured for verification
-//   - Minimum TLS version 1.2
-//   - Secure cipher suites
+//   - The CA certificate pool as RootCAs; no client certificate is requested
+//   - Minimum and maximum TLS version 1.3
+//   - CipherSuites set to SecureCipherSuites, which has no effect with
+//     TLS 1.3: crypto/tls selects those suites itself
 //
 // For more control over the configuration, use TLSConfigWithOptions.
 //
@@ -232,8 +245,9 @@ func (ca *CA) TLSCertificate(ctx context.Context, attrs *types.KeyAttributes) (t
 //
 // Returns:
 //   - ErrNotInitialized if the CA has not been initialized
-//   - ErrTLSConfigFailed if the configuration cannot be created
-//   - ErrCertificateNotFound if the certificate does not exist
+//   - ErrInvalidTLSOptions if attrs is nil
+//   - ErrTLSConfigFailed if the certificate or the private key cannot be
+//     retrieved
 //
 // Thread-safe: Yes
 //
@@ -254,7 +268,8 @@ func (ca *CA) TLSConfig(ctx context.Context, attrs *types.KeyAttributes) (*tls.C
 // allowing customization of version constraints, client authentication,
 // cipher suites, and other TLS parameters.
 //
-// If opts is nil, secure defaults are applied.
+// If opts is nil, the defaults of TLSConfigOptions apply: a client
+// configuration with TLS 1.3 as minimum and maximum version.
 //
 // Parameters:
 //   - attrs: Key attributes identifying the certificate and key to use
@@ -262,7 +277,7 @@ func (ca *CA) TLSConfig(ctx context.Context, attrs *types.KeyAttributes) (*tls.C
 //
 // Returns:
 //   - ErrNotInitialized if the CA has not been initialized
-//   - ErrInvalidTLSOptions if options are invalid
+//   - ErrInvalidTLSOptions if options are invalid or attrs is nil
 //   - ErrTLSConfigFailed if the configuration cannot be created
 //
 // Thread-safe: Yes
@@ -296,6 +311,7 @@ func (ca *CA) TLSConfigWithOptions(ctx context.Context, attrs *types.KeyAttribut
 	if err != nil {
 		return nil, err
 	}
+	tlsCert = ca.withIssuerChain(tlsCert)
 
 	// Build CA pools for verification
 	caPool := ca.buildCAPool()
@@ -411,9 +427,11 @@ func (ca *CA) ClientTLSConfig(ctx context.Context, attrs *types.KeyAttributes, s
 // suitable for mutual TLS (mTLS) where both client and server
 // authenticate each other with certificates.
 //
-// The configuration works for both server and client contexts:
+// The configuration is a server configuration:
 //   - For servers: Requires and verifies client certificates
-//   - For clients: Uses the certificate for authentication
+//   - For clients: Presents the certificate for authentication; RootCAs and
+//     ServerName are not set, so without RootCAs the server is verified
+//     against the system roots
 //
 // Parameters:
 //   - attrs: Key attributes identifying the certificate and key
@@ -438,6 +456,10 @@ func (ca *CA) ClientTLSConfig(ctx context.Context, attrs *types.KeyAttributes, s
 // Example (Client):
 //
 //	tlsConfig, err := ca.MutualTLSConfig(ctx, clientKeyAttrs)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	tlsConfig.RootCAs = rootCAs
 //	tlsConfig.ServerName = "server.example.com"
 func (ca *CA) MutualTLSConfig(ctx context.Context, attrs *types.KeyAttributes) (*tls.Config, error) {
 	opts := &TLSConfigOptions{
@@ -447,12 +469,12 @@ func (ca *CA) MutualTLSConfig(ctx context.Context, attrs *types.KeyAttributes) (
 	return ca.TLSConfigWithOptions(ctx, attrs, opts)
 }
 
-// VerifyPeerCertificate creates a verification callback for TLS connections.
+// VerifyPeerCertificate is a verification callback for TLS connections.
 //
-// This method returns a callback function suitable for use with
-// tls.Config.VerifyPeerCertificate. The callback performs additional
-// verification including:
+// This method is suitable for use as tls.Config.VerifyPeerCertificate. It
+// performs additional verification including:
 //   - Certificate revocation checking via the CA's revocation list
+//   - The validity period of the peer certificate
 //   - Logging of certificate details for debugging and auditing
 //
 // The callback should be used in conjunction with normal certificate
@@ -460,7 +482,8 @@ func (ca *CA) MutualTLSConfig(ctx context.Context, attrs *types.KeyAttributes) (
 //
 // Parameters:
 //   - rawCerts: The raw certificate chain presented by the peer
-//   - verifiedChains: The chains that were verified by the standard verification
+//   - verifiedChains: The chains that were verified by the standard
+//     verification; not used
 //
 // Returns:
 //   - ErrCertificateRevoked if any certificate in the chain is revoked
@@ -469,7 +492,9 @@ func (ca *CA) MutualTLSConfig(ctx context.Context, attrs *types.KeyAttributes) (
 //   - ErrPeerVerificationFailed, joined with the IsRevoked error, when the
 //     revocation status of any certificate in the chain cannot be
 //     determined (fail closed)
-//   - ErrPeerVerificationFailed for other verification errors
+//   - ErrPeerVerificationFailed if no certificate is presented or the peer
+//     certificate cannot be parsed; an intermediate that cannot be parsed is
+//     logged and skipped
 //
 // Thread-safe: Yes
 //
@@ -564,14 +589,70 @@ func (ca *CA) buildCAPool() *x509.CertPool {
 	ca.mu.RLock()
 	defer ca.mu.RUnlock()
 
+	// Only the root is a trust anchor (#3400): an intermediate in the pool
+	// would let verification end at it and skip the constraints the root
+	// imposes on it. The intermediates travel in the peer's chain instead.
+	//
+	// The change is scoped to an offline hierarchy (#3403): an online-root
+	// deployment keeps its intermediates as anchors, so peers already
+	// deployed that send only their leaf still verify after an upgrade.
 	pool := x509.NewCertPool()
 	if ca.rootCert != nil {
 		pool.AddCert(ca.rootCert)
 	}
-	if ca.intermediateCert != nil {
-		pool.AddCert(ca.intermediateCert)
+	if ca.config == nil || ca.config.RootIdentity() == nil || !ca.config.RootIdentity().IsOfflineRoot() {
+		for _, cert := range ca.issuerChain() {
+			pool.AddCert(cert)
+		}
 	}
 	return pool
+}
+
+// withIssuerChain completes a TLS certificate that holds its leaf and none
+// or only the first ones of the CA's intermediates with the rest of them,
+// issuer first, when the leaf is issued by the CA's issuing certificate,
+// so a peer holding only the root verifies it.
+func (ca *CA) withIssuerChain(cert tls.Certificate) tls.Certificate {
+	if len(cert.Certificate) == 0 {
+		return cert
+	}
+	ca.mu.RLock()
+	chain := ca.issuerChain()
+	ca.mu.RUnlock()
+	// Longer than the leaf and the CA's own chain: kept as is.
+	if len(chain) == 0 || len(cert.Certificate) > len(chain)+1 {
+		return cert
+	}
+	leaf := cert.Leaf
+	if leaf == nil {
+		parsed, err := x509.ParseCertificate(cert.Certificate[0])
+		if err != nil {
+			return cert
+		}
+		leaf = parsed
+	}
+	if !bytes.Equal(leaf.RawIssuer, chain[0].RawSubject) || leaf.CheckSignatureFrom(chain[0]) != nil {
+		return cert
+	}
+	// The certificates after the leaf must be the CA's chain in order; a
+	// verified prefix of it is completed with the rest (#3403, #3405). A
+	// CA certificate a same-key renewal replaced (same name, same key) is
+	// served as the active one (#3339).
+	for i := 1; i < len(cert.Certificate); i++ {
+		if bytes.Equal(cert.Certificate[i], chain[i-1].Raw) {
+			continue
+		}
+		prior, err := x509.ParseCertificate(cert.Certificate[i])
+		if err != nil || !bytes.Equal(prior.RawSubject, chain[i-1].RawSubject) || !publicKeyEqual(prior.PublicKey, chain[i-1].PublicKey) {
+			return cert
+		}
+	}
+	full := [][]byte{cert.Certificate[0]}
+	for _, c := range chain {
+		full = append(full, c.Raw)
+	}
+	cert.Certificate = full
+	return cert
 }
 
 // =============================================================================
@@ -580,11 +661,12 @@ func (ca *CA) buildCAPool() *x509.CertPool {
 
 // SecureCipherSuites returns a list of recommended cipher suites for TLS 1.2.
 //
-// The returned cipher suites are ordered by preference and include only
-// secure algorithms with forward secrecy (ECDHE key exchange). The list
-// prefers:
-//  1. ChaCha20-Poly1305 (efficient on systems without AES hardware)
-//  2. AES-GCM (efficient on systems with AES-NI)
+// The returned cipher suites include only secure algorithms with forward
+// secrecy (ECDHE key exchange):
+//   - ChaCha20-Poly1305 (efficient on systems without AES hardware)
+//   - AES-GCM (efficient on systems with AES-NI)
+//
+// The order of the list has no effect: crypto/tls orders the suites itself.
 //
 // Note: TLS 1.3 cipher suites are not configurable in Go and are handled
 // automatically by the runtime.
@@ -616,10 +698,13 @@ func SecureCipherSuites() []uint16 {
 // This is useful as a base configuration to be customized further.
 //
 // Default settings:
-//   - Minimum TLS version: 1.2
+//   - Minimum TLS version: 1.3
 //   - Maximum TLS version: 1.3
-//   - Secure cipher suites for TLS 1.2
-//   - Server cipher suite preference enabled
+//   - Session tickets enabled
+//
+// CipherSuites is not set: the TLS 1.3 suites are not configurable. A caller
+// that lowers MinVersion to TLS 1.2 gets the crypto/tls default suites unless
+// it sets CipherSuites, for example to SecureCipherSuites.
 //
 // Returns:
 //   - A tls.Config with secure defaults
@@ -702,15 +787,14 @@ func LoadTLSCertificate(certPEM, keyPEM []byte) (tls.Certificate, error) {
 //   - keyPath: Path to PEM-encoded private key file
 //
 // Returns:
-//   - ErrInvalidPEM if the files are malformed
-//   - ErrKeyCertMismatch if the key doesn't match the certificate
-//   - os.PathError if files cannot be read
+//   - ErrTLSConfigFailed if a file cannot be read or is malformed, or if the
+//     key doesn't match the certificate
 //
 // Example:
 //
 //	tlsCert, err := ca.LoadTLSCertificateFiles("/path/to/cert.pem", "/path/to/key.pem")
 func LoadTLSCertificateFiles(certPath, keyPath string) (tls.Certificate, error) {
-	// Use the standard library's X509KeyPair which handles file reading
+	// Use the standard library's LoadX509KeyPair which handles file reading
 	tlsCert, err := tls.LoadX509KeyPair(certPath, keyPath)
 	if err != nil {
 		return tls.Certificate{}, &errs.Detail{Err: ErrTLSConfigFailed, Detail: fmt.Sprintf("%v", err)}
@@ -737,7 +821,7 @@ func LoadTLSCertificateFiles(certPath, keyPath string) (tls.Certificate, error) 
 //   - pemData: PEM-encoded certificate data (may contain multiple certs)
 //
 // Returns:
-//   - ErrInvalidPEM if no valid certificates are found
+//   - ErrInvalidPEM if no certificate is found or one cannot be parsed
 //
 // Example:
 //
@@ -896,7 +980,7 @@ type TLSCertificateInfo struct {
 //   - tlsCert: The TLS certificate to examine
 //
 // Returns:
-//   - nil if the certificate has no leaf certificate set
+//   - nil if tlsCert is nil or has no leaf certificate set
 //
 // Example:
 //

@@ -18,6 +18,9 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"go/parser"
+	"go/token"
+	"strings"
 	"testing"
 
 	jose "github.com/go-jose/go-jose/v4"
@@ -40,7 +43,7 @@ func TestRSAOAEP_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -68,7 +71,7 @@ func TestRSAOAEP_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP-256", "A192GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -91,7 +94,7 @@ func TestRSAOAEP_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP-256", "A128GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -124,7 +127,7 @@ func TestECDHES_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "ECDH-ES+A256KW", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -146,7 +149,7 @@ func TestECDHES_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "ECDH-ES+A192KW", "A192GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -168,7 +171,7 @@ func TestECDHES_Encryption(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "ECDH-ES+A128KW", "A128GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -205,7 +208,7 @@ func TestEncryptWithHeader(t *testing.T) {
 		"typ": "JWT",
 	}
 
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithHeader(plaintext, header) })
+	jweString, ok := requireJWE(t, "RSA-OAEP-256", "A256GCM", func() (string, error) { return encrypter.EncryptWithHeader(plaintext, header) })
 	if !ok {
 		return
 	}
@@ -249,7 +252,7 @@ func TestExtractKID(t *testing.T) {
 	// Test with kid
 	t.Run("WithKID", func(t *testing.T) {
 		header := map[string]interface{}{"kid": "my-key-id"}
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithHeader(plaintext, header) })
+		jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.EncryptWithHeader(plaintext, header) })
 		if !ok {
 			return
 		}
@@ -266,7 +269,7 @@ func TestExtractKID(t *testing.T) {
 
 	// Test without kid
 	t.Run("WithoutKID", func(t *testing.T) {
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -352,9 +355,11 @@ func TestDecryptionErrors(t *testing.T) {
 	})
 
 	t.Run("JSONSerializationRefused", func(t *testing.T) {
-		// Decrypt takes only the compact serialization it documents.
-		encrypter, err := jose.NewEncrypter(jose.A256GCM,
-			jose.Recipient{Algorithm: jose.RSA_OAEP, Key: &privateKey.PublicKey}, nil)
+		// Decrypt takes only the compact serialization it documents. The
+		// token uses a combination GODEBUG=fips140=only allows, so the
+		// refusal is tested in both modes.
+		encrypter, err := jose.NewEncrypter(jose.A256CBC_HS512,
+			jose.Recipient{Algorithm: jose.RSA_OAEP_256, Key: &privateKey.PublicKey}, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -430,7 +435,7 @@ func TestDirectKeyAgreement(t *testing.T) {
 		t.Fatalf("Failed to create encrypter: %v", err)
 	}
 
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+	jweString, ok := requireJWE(t, "dir", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 	if !ok {
 		return
 	}
@@ -463,7 +468,7 @@ func TestAESKeyWrap(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "A256KW", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -488,7 +493,7 @@ func TestAESKeyWrap(t *testing.T) {
 			t.Fatalf("Failed to create encrypter: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "A128KW", "A128GCM", func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -523,7 +528,7 @@ func TestAESCBCHMAC(t *testing.T) {
 				t.Fatalf("Failed to create encrypter: %v", err)
 			}
 
-			jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+			jweString, ok := requireJWE(t, "RSA-OAEP", encAlg, func() (string, error) { return encrypter.Encrypt(plaintext) })
 			if !ok {
 				return
 			}
@@ -627,7 +632,7 @@ func TestAllAlgorithms(t *testing.T) {
 				t.Fatalf("Failed to create encrypter: %v", err)
 			}
 
-			jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+			jweString, ok := requireJWE(t, tc.keyAlg, tc.encAlg, func() (string, error) { return encrypter.Encrypt(plaintext) })
 			if !ok {
 				return
 			}
@@ -695,7 +700,7 @@ func TestEncryptWithHeader_AllOptions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			encrypter, _ := NewEncrypter("RSA-OAEP", "A256GCM", &privateKey.PublicKey)
 
-			jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithHeader(plaintext, tt.header) })
+			jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.EncryptWithHeader(plaintext, tt.header) })
 			if !ok {
 				return
 			}
@@ -735,7 +740,7 @@ func TestAutoDetection_AEADAlgorithm(t *testing.T) {
 			t.Fatalf("Failed to create encrypter with auto-detection: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "RSA-OAEP-256", string(encrypter.contentAlg), func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -761,7 +766,7 @@ func TestAutoDetection_AEADAlgorithm(t *testing.T) {
 			t.Fatalf("Failed to create ECDH-ES encrypter with auto-detection: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "ECDH-ES+A256KW", string(encrypter.contentAlg), func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -787,7 +792,7 @@ func TestAutoDetection_AEADAlgorithm(t *testing.T) {
 			t.Fatalf("Failed to create direct encrypter with auto-detection: %v", err)
 		}
 
-		jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext) })
+		jweString, ok := requireJWE(t, "dir", string(encrypter.contentAlg), func() (string, error) { return encrypter.Encrypt(plaintext) })
 		if !ok {
 			return
 		}
@@ -802,6 +807,104 @@ func TestAutoDetection_AEADAlgorithm(t *testing.T) {
 			t.Errorf("Direct encrypted text doesn't match")
 		}
 	})
+}
+
+// documentedAlgorithms returns the algorithm names a package comment lists
+// under heading, read from the Go file itself.
+func documentedAlgorithms(t *testing.T, file, heading string) []string {
+	t.Helper()
+	parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.PackageClauseOnly|parser.ParseComments)
+	if err != nil {
+		t.Fatalf("parse %s: %v", file, err)
+	}
+	_, list, found := strings.Cut(parsed.Doc.Text(), heading)
+	if !found {
+		t.Fatalf("%s has no %q list", file, heading)
+	}
+	var names []string
+	for _, line := range strings.Split(list, "\n")[1:] {
+		item, ok := strings.CutPrefix(strings.TrimSpace(line), "- ")
+		if !ok {
+			break
+		}
+		item, _, _ = strings.Cut(item, " (") // the description
+		for _, name := range strings.Split(item, ", ") {
+			names = append(names, strings.Trim(name, `"`))
+		}
+	}
+	if len(names) == 0 {
+		t.Fatalf("%s lists no algorithm under %q", file, heading)
+	}
+	return names
+}
+
+// TestNewEncrypter_DocumentedAlgorithms pins that every algorithm the package
+// comments list gives an encrypter, and that the RSA-OAEP variants go-jose
+// does not have are refused.
+func TestNewEncrypter_DocumentedAlgorithms(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate EC key: %v", err)
+	}
+	fittingKey := func(alg string) any {
+		switch {
+		case strings.HasPrefix(alg, "RSA-"):
+			return &rsaKey.PublicKey
+		case strings.HasPrefix(alg, "ECDH-"):
+			return &ecKey.PublicKey
+		case strings.HasPrefix(alg, "A128"):
+			return make([]byte, 16)
+		case strings.HasPrefix(alg, "A192"):
+			return make([]byte, 24)
+		default: // A256* and dir with A256GCM
+			return make([]byte, 32)
+		}
+	}
+
+	for _, file := range []string{"doc.go", "jwe.go"} {
+		for _, alg := range documentedAlgorithms(t, file, "Key Management Algorithms") {
+			t.Run(file+"/alg="+alg, func(t *testing.T) {
+				if _, err := NewEncrypter(alg, "A256GCM", fittingKey(alg)); err != nil {
+					t.Errorf("documented key management algorithm refused: %v", err)
+				}
+			})
+		}
+		for _, enc := range documentedAlgorithms(t, file, "Content Encryption Algorithms") {
+			t.Run(file+"/enc="+enc, func(t *testing.T) {
+				if _, err := NewEncrypter("RSA-OAEP-256", enc, &rsaKey.PublicKey); err != nil {
+					t.Errorf("documented content encryption algorithm refused: %v", err)
+				}
+			})
+		}
+	}
+
+	for _, alg := range []string{"RSA-OAEP-384", "RSA-OAEP-512"} {
+		t.Run("refused/"+alg, func(t *testing.T) {
+			if _, err := NewEncrypter(alg, "A256GCM", &rsaKey.PublicKey); err == nil {
+				t.Errorf("NewEncrypter accepted %s", alg)
+			}
+		})
+	}
+}
+
+// TestParseContentEncryption_AutomaticChoice pins that the automatic choice is
+// A256GCM on every host: the ChaCha20 names the AEAD selection returns without
+// AES instructions map to it, as RFC 7518 has no ChaCha20 algorithm.
+func TestParseContentEncryption_AutomaticChoice(t *testing.T) {
+	for _, enc := range []string{"", "ChaCha20-Poly1305", "XChaCha20-Poly1305"} {
+		got, err := parseContentEncryption(enc)
+		if err != nil {
+			t.Errorf("parseContentEncryption(%q): %v", enc, err)
+			continue
+		}
+		if got != jose.A256GCM {
+			t.Errorf("parseContentEncryption(%q) = %s, want A256GCM", enc, got)
+		}
+	}
 }
 
 // TestDecrypt_CompactSerialization pins that Decrypt takes the compact

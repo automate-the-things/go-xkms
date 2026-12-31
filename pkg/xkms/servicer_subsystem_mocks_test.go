@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -56,6 +57,7 @@ func setupServiceWithProviders(t *testing.T) (*XKMSService, *mockKeyStore, *mock
 	pkcs11Mock.backend = &mockKeyProvider{providerType: types.BackendTypePKCS11}
 
 	config := &ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]Backend{
 			"software": software,
 			"pkcs11":   pkcs11Mock,

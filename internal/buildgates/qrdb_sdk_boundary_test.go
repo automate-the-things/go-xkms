@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,6 +42,12 @@ var allowedQRDBPkgSourceImports = map[string][]string{
 	"pkg/xkms/keywrap.go": {qrdbPkgImportPrefix + "keywrap"},
 	// The node option that installs the KEK: server.WithKeyWrapProvider.
 	"pkg/server/keywrap.go": {qrdbPkgImportPrefix + "server"},
+	// The CA transparency log's node appender matches the log service's
+	// *vlog.LogNotFoundError and *vlog.LogExistsError refusals and exposes
+	// vlog.VerifyHead: sdk/go v0.59.1 aliases the head-signer types
+	// (types_vlog.go) but not these three. Drop this entry once sdk/go
+	// re-exports them.
+	"pkg/ca/tlog/node_appender.go": {qrdbPkgImportPrefix + "vlog"},
 }
 
 // goXKMSNestedModules are the directories holding their own go.mod that are
@@ -146,7 +153,7 @@ func qrdbPkgImports(t *testing.T, tests bool, allowed map[string][]string) ([]st
 			if unquoteErr != nil {
 				return unquoteErr
 			}
-			if !strings.HasPrefix(importPath, qrdbPkgImportPrefix) || containsString(allowed[rel], importPath) {
+			if !strings.HasPrefix(importPath, qrdbPkgImportPrefix) || slices.Contains(allowed[rel], importPath) {
 				continue
 			}
 			problems = append(problems, rel+": "+importPath)
@@ -158,13 +165,4 @@ func qrdbPkgImports(t *testing.T, tests bool, allowed map[string][]string) ([]st
 	}
 	sort.Strings(problems)
 	return problems, parsed
-}
-
-func containsString(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }

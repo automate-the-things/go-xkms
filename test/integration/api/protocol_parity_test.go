@@ -25,44 +25,34 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/test/integration/api/commands"
 )
 
-// enabledBuildTags returns the build tags enabled for the current test run
-func enabledBuildTags() []string {
-	// These are set at compile time based on build tags
-	tags := []string{"integration"}
-
-	// Check for frost support
-	if isFrostEnabled() {
-		tags = append(tags, "frost")
-	}
-
-	// Add other tags as needed
-	return tags
+// enabledBuildTags returns the matrix tag set: the optional families (frost,
+// fido2) the CLI binary under test was built with.
+func enabledBuildTags(t testing.TB) []string {
+	t.Helper()
+	return commands.CompiledTags(func(subcommand string) bool { return subcommandCompiled(t, subcommand) })
 }
 
-// isFrostEnabled checks if FROST support is compiled in
-func isFrostEnabled() bool {
-	// This will be true when built with -tags frost
-	// We detect by checking if the frost command exists
+// subcommandCompiled reports whether the CLI binary was built with the
+// optional subcommand (frost, fido2), as commands.SubcommandCompiled decides
+// from its --help. A probe that gave no answer fails the test: it says nothing
+// about the binary, and the family would be left out unseen.
+func subcommandCompiled(t testing.TB, subcommand string) bool {
+	t.Helper()
 	runner := commands.NewTestRunner()
-
-	// Check if CLI binary exists without using testing.T
-	if _, err := os.Stat(runner.CLIBinPath); os.IsNotExist(err) {
-		return false
+	stdout, stderr, err := runner.RunCommand(t, subcommand, "--help")
+	compiled, err := commands.SubcommandCompiled(stdout+stderr, err)
+	if err != nil {
+		t.Fatalf("probe of the %s commands: %v", subcommand, err)
 	}
-
-	// Check if frost command is available
-	cmd := exec.Command(runner.CLIBinPath, "frost", "--help")
-	output, err := cmd.CombinedOutput()
-	// If frost command works, it's enabled
-	return err == nil && !strings.Contains(string(output), "not compiled")
+	return compiled
 }
 
 // TestProtocolParity_Version tests the version command across all protocols
@@ -193,6 +183,16 @@ func TestProtocolParity_KeyLifecycle(t *testing.T) {
 					"--key-type", "ecdsa",
 				}
 				stdout, stderr, err := runner.RunCommandWithProtocol(t, protocol, args...)
+				if protocol == commands.ProtocolEmbedded {
+					// commands.ReasonEmbeddedNoKeyPolicies: the embedded
+					// service refuses the delete it cannot schedule.
+					requireRefused(t, err, fmt.Sprintf("[%s] key delete must be refused (%s)", protocol, commands.ReasonEmbeddedNoKeyPolicies))
+					if !strings.Contains(stdout+stderr, commands.EmbeddedNoKeyPoliciesError) {
+						t.Fatalf("[%s] key delete: want the refusal %q (%s), got err=%v\nstdout: %s\nstderr: %s",
+							protocol, commands.EmbeddedNoKeyPoliciesError, commands.ReasonEmbeddedNoKeyPolicies, err, stdout, stderr)
+					}
+					return
+				}
 				if err != nil {
 					t.Logf("stdout: %s", stdout)
 					t.Logf("stderr: %s", stderr)
@@ -209,7 +209,7 @@ func TestAllCommandsAllProtocols(t *testing.T) {
 	runner := commands.NewTestRunner()
 	runner.RequireCLI(t)
 
-	enabledTags := enabledBuildTags()
+	enabledTags := enabledBuildTags(t)
 	protocols := commands.CLIProtocols()
 
 	// Create results summary
@@ -233,6 +233,15 @@ func TestAllCommandsAllProtocols(t *testing.T) {
 
 			keyDir := commands.CreateTempKeyDir(t)
 			localRunner := runner.WithKeyDir(keyDir).WithBackend("software")
+
+			// Name every (family, transport) cell that runs no command.
+			for _, family := range commands.CommandFamilies() {
+				cell := commands.MatrixCellFor(family, protocol, enabledTags)
+				if cell.Runs == 0 {
+					allResults[protocol].skipped++
+					t.Logf("Skipped cell (%s, %s): %s", family, protocol, cell.Reason)
+				}
+			}
 
 			results := localRunner.RunAllCommandsForProtocol(t, protocol, enabledTags)
 
@@ -265,7 +274,7 @@ func TestAllCommandsAllProtocols(t *testing.T) {
 	t.Log("\n=== Protocol Parity Summary ===")
 	for _, protocol := range protocols {
 		r := allResults[protocol]
-		t.Logf("[%s] Passed: %d, Failed: %d, Skipped: %d",
+		t.Logf("[%s] Passed: %d, Failed: %d, Skipped cells: %d",
 			protocol, r.passed, r.failed, r.skipped)
 	}
 }
@@ -275,32 +284,44 @@ func TestAllCommandsAllProtocols(t *testing.T) {
 func isProtocolAvailable(t *testing.T, runner *commands.TestRunner, protocol commands.ProtocolType) bool {
 	t.Helper()
 
+	// Each probe retries within serverProbeWindow, so one slow answer from a
+	// busy server does not fail the test (#3220).
 	switch protocol {
 	case commands.ProtocolEmbedded:
 		return true // Embedded mode is always available
 	case commands.ProtocolUnix:
-		return checkUnixSocketExists(runner.UnixSocketPath)
+		return probeServer(t, "unix socket "+runner.UnixSocketPath, func() error {
+			return checkUnixSocketExists(runner.UnixSocketPath)
+		})
 	case commands.ProtocolREST:
-		return checkHTTPEndpoint(runner.RESTBaseURL + "/health")
+		return probeServer(t, "REST "+runner.RESTBaseURL, func() error {
+			return checkHTTPEndpoint(runner.RESTBaseURL + "/health")
+		})
 	case commands.ProtocolGRPC:
-		return checkTCPEndpoint(runner.GRPCAddr)
+		return probeServer(t, "gRPC "+runner.GRPCAddr, func() error {
+			return checkTCPEndpoint(runner.GRPCAddr)
+		})
 	case commands.ProtocolQUIC:
-		return checkQUICEndpoint(runner.QUICBaseURL)
+		return probeServer(t, "QUIC "+runner.QUICBaseURL, func() error {
+			return checkQUICEndpoint(t, runner.QUICBaseURL)
+		})
 	case commands.ProtocolMCP:
-		return checkTCPEndpoint(runner.MCPAddr)
+		return probeServer(t, "MCP "+runner.MCPAddr, func() error {
+			return checkTCPEndpoint(runner.MCPAddr)
+		})
 	default:
 		return false
 	}
 }
 
-func checkUnixSocketExists(socketPath string) bool {
-	if _, err := os.Stat(socketPath); os.IsNotExist(err) {
-		return false
+func checkUnixSocketExists(socketPath string) error {
+	if _, err := os.Stat(socketPath); err != nil {
+		return &errs.Wrapped{Msg: "stat unix socket " + socketPath, Err: err}
 	}
-	return true
+	return nil
 }
 
-func checkHTTPEndpoint(url string) bool {
+func checkHTTPEndpoint(url string) error {
 	caFile := os.Getenv("KEYSTORE_TLS_CA")
 	if caFile == "" {
 		caFile = "/etc/xkms/certs/ca.crt"
@@ -317,22 +338,27 @@ func checkHTTPEndpoint(url string) bool {
 			},
 		},
 	}
+	defer client.CloseIdleConnections()
 	resp, err := client.Get(url) //nolint:noctx // simple health check
 	if err != nil {
-		return false
+		return &errs.Wrapped{Msg: "health probe", Err: err}
 	}
 	resp.Body.Close()
-	return resp.StatusCode < 500
+	if resp.StatusCode >= 500 {
+		return &errs.Message{Msg: fmt.Sprintf("GET %s: status %d", url, resp.StatusCode)}
+	}
+	return nil
 }
 
-func checkQUICEndpoint(baseURL string) bool {
+func checkQUICEndpoint(t testing.TB, baseURL string) error {
+	t.Helper()
 	// QUIC uses HTTP/3 over UDP — standard HTTP/TCP clients can't reach it.
 	// Probe the server via the CLI with a lightweight backends list command that
 	// requires an actual server round-trip.
 	runner := commands.NewTestRunner()
 	binPath := runner.CLIBinPath
-	if _, err := os.Stat(binPath); os.IsNotExist(err) {
-		return false
+	if _, err := os.Stat(binPath); err != nil {
+		return &errs.Wrapped{Msg: "stat CLI " + binPath, Err: err}
 	}
 	caFile := os.Getenv("KEYSTORE_TLS_CA")
 	if caFile == "" {
@@ -340,15 +366,17 @@ func checkQUICEndpoint(baseURL string) bool {
 	}
 	host := strings.TrimPrefix(strings.TrimPrefix(baseURL, "https://"), "http://")
 	args := append([]string{"--server", "quic://" + host, "--tls-ca", caFile}, clientCertArgs()...)
-	cmd := exec.Command(binPath, append(args, "backends", "list")...)
-	return cmd.Run() == nil
+	if stdout, stderr, err := runner.RunCommand(t, append(args, "backends", "list")...); err != nil {
+		return &errs.Wrapped{Msg: "backends list over quic://" + host + ": " + strings.TrimSpace(stdout+stderr), Err: err}
+	}
+	return nil
 }
 
-func checkTCPEndpoint(addr string) bool {
+func checkTCPEndpoint(addr string) error {
 	conn, err := net.DialTimeout("tcp", addr, 3*time.Second)
 	if err != nil {
-		return false
+		return &errs.Wrapped{Msg: "tcp probe", Err: err}
 	}
 	conn.Close()
-	return true
+	return nil
 }

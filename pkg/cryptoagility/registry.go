@@ -21,7 +21,7 @@ import (
 )
 
 // ErrNoRegistryMapping is returned when a name has no value in a registry,
-// or a registry value has no name.
+// or a registry value has no name or more than one.
 var ErrNoRegistryMapping = errors.New("cryptoagility: no registry mapping")
 
 // Registry is an outside registry whose wire formats carry their own
@@ -68,10 +68,12 @@ func registryRows(r Registry, k Kind, pairs ...pair) []RegistryEntry {
 	return out
 }
 
-// registryTable is the one mapping table of contract §1. A registry value
-// that names several of our names (the X.509 RSASSA-PSS identifier, whose
-// hash is a parameter; the JOSE "AKP" key type) is left out, so every row
-// maps both ways.
+// registryTable is the one mapping table of contract §1. The X.509
+// RSASSA-PSS identifier, which names several of our names because its hash
+// is a parameter, is left out. The AKP key type of JOSE and COSE is shared
+// by the three ML-DSA names, so its rows map one way: the name of an AKP
+// key is that of its "alg", a KindSignature value. Every other row maps
+// both ways.
 var registryTable = func() []RegistryEntry {
 	var t []RegistryEntry
 	add := func(r Registry, k Kind, pairs ...pair) { t = append(t, registryRows(r, k, pairs...)...) }
@@ -103,7 +105,10 @@ var registryTable = func() []RegistryEntry {
 		pair{string(types.AlgorithmRSA), "RSA"},
 		pair{string(types.AlgorithmECDSA), "EC"},
 		pair{string(types.AlgorithmEd25519), "OKP"},
-		pair{string(types.AlgorithmAES), "oct"})
+		pair{string(types.AlgorithmAES), "oct"},
+		pair{string(types.QuantumAlgorithmMLDSA44), "AKP"},
+		pair{string(types.QuantumAlgorithmMLDSA65), "AKP"},
+		pair{string(types.QuantumAlgorithmMLDSA87), "AKP"})
 	add(RegistryJOSE, KindCurve,
 		pair{string(types.CurveP256), "P-256"},
 		pair{string(types.CurveP384), "P-384"},
@@ -143,7 +148,10 @@ var registryTable = func() []RegistryEntry {
 		pair{string(types.AlgorithmEd25519), "1"},
 		pair{string(types.AlgorithmECDSA), "2"},
 		pair{string(types.AlgorithmRSA), "3"},
-		pair{string(types.AlgorithmAES), "4"})
+		pair{string(types.AlgorithmAES), "4"},
+		pair{string(types.QuantumAlgorithmMLDSA44), "7"},
+		pair{string(types.QuantumAlgorithmMLDSA65), "7"},
+		pair{string(types.QuantumAlgorithmMLDSA87), "7"})
 	add(RegistryCOSE, KindCurve,
 		pair{string(types.CurveP256), "1"},
 		pair{string(types.CurveP384), "2"},
@@ -194,7 +202,7 @@ var registryTable = func() []RegistryEntry {
 	add(RegistryX509, KindKeyWrap,
 		pair{string(types.WrapAES256KWP), "2.16.840.1.101.3.4.1.48"})
 
-	// TLS: RFC 8446 SignatureScheme and NamedGroup; ML-DSA and ML-KEM code
+	// TLS: RFC 9846 SignatureScheme and NamedGroup; ML-DSA and ML-KEM code
 	// points of the IANA TLS registries.
 	add(RegistryTLS, KindSignature,
 		pair{string(types.SigECDSAWithSHA256), "0x0403"},
@@ -219,6 +227,15 @@ var registryTable = func() []RegistryEntry {
 		pair{string(types.QuantumAlgorithmMLKEM512), "0x0200"},
 		pair{string(types.QuantumAlgorithmMLKEM768), "0x0201"},
 		pair{string(types.QuantumAlgorithmMLKEM1024), "0x0202"})
+	add(RegistryTLS, KindKeyExchangeGroup,
+		pair{groupX25519MLKEM768, "0x11EC"},
+		pair{groupSecP256r1MLKEM768, "0x11EB"},
+		pair{groupSecP384r1MLKEM1024, "0x11ED"},
+		pair{groupMLKEM1024, "0x0202"},
+		pair{string(types.CurveX25519), "0x001D"},
+		pair{string(types.CurveP256), "0x0017"},
+		pair{string(types.CurveP384), "0x0018"},
+		pair{string(types.CurveP521), "0x0019"})
 
 	// TPM: TCG Algorithm Registry, TPM_ALG_ID and TPM_ECC_CURVE.
 	add(RegistryTPM, KindKeyAlgorithm,
@@ -252,12 +269,21 @@ type registryKey struct {
 	key      string
 }
 
+// registryToName leaves out a value several names share, so a reverse
+// lookup never picks one of them.
 var registryToValue, registryToName = func() (map[registryKey]string, map[registryKey]Name) {
 	toValue := make(map[registryKey]string, len(registryTable))
 	toName := make(map[registryKey]Name, len(registryTable))
+	uses := make(map[registryKey]int, len(registryTable))
 	for _, e := range registryTable {
 		toValue[registryKey{e.Registry, e.Kind, string(e.Name)}] = e.Value
-		toName[registryKey{e.Registry, e.Kind, e.Value}] = e.Name
+		value := registryKey{e.Registry, e.Kind, e.Value}
+		uses[value]++
+		if uses[value] > 1 {
+			delete(toName, value)
+			continue
+		}
+		toName[value] = e.Name
 	}
 	return toValue, toName
 }()
@@ -276,7 +302,9 @@ func ToRegistry(r Registry, kind Kind, name Name) (string, error) {
 }
 
 // FromRegistry returns the name of a registry value of a kind, matched
-// exactly.
+// exactly. A value several names share, the AKP key type of JOSE and COSE,
+// gives ErrNoRegistryMapping: look up the key's "alg" as a KindSignature
+// value instead.
 func FromRegistry(r Registry, kind Kind, value string) (Name, error) {
 	if n, ok := registryToName[registryKey{r, kind, value}]; ok {
 		return n, nil

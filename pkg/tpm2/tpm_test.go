@@ -1321,16 +1321,6 @@ func TestSetHierarchyAuth_CovTPM(t *testing.T) {
 	_ = err
 }
 
-// TestDevice_CovTPM tests the Device method
-func TestDevice_CovTPM(t *testing.T) {
-	_, tpm := createSim(t, false)
-	defer func() { _ = tpm.Close() }()
-
-	device := tpm.Device()
-	// Simulator will have a specific device name
-	assert.NotEmpty(t, device)
-}
-
 // TestTransport_CovTPM tests the Transport method
 func TestTransport_CovTPM(t *testing.T) {
 	_, tpm := createSim(t, false)

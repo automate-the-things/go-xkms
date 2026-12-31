@@ -10878,27 +10878,26 @@ func TestStartEnrollServer_Direct(t *testing.T) {
 
 	config := &EnrollmentConfig{
 		TPMModule: mockTPM,
-		Port:      "19997", // Use unique port
+		Port:      freePort(t),
 	}
 
 	token := "test-token-unique"
 
-	// Start server in background
-	go client.startEnrollServer(config, idevidCSR, token)
-
-	// Give server time to start
-	time.Sleep(300 * time.Millisecond)
+	srv, err := client.startEnrollServer(config, idevidCSR, token)
+	require.NoError(t, err)
+	defer srv.shutdown()
 
 	// Test challenge endpoint
-	resp, err := http.Get(fmt.Sprintf("http://localhost:19997/.well-known/acme-challenge/%s", token))
-	if err == nil {
-		defer func() { _ = resp.Body.Close() }()
-		assert.Equal(t, http.StatusOK, resp.StatusCode)
+	resp, err := http.Get(fmt.Sprintf("http://localhost:%s/.well-known/acme-challenge/%s", config.Port, token))
+	require.NoError(t, err)
+	defer func() { _ = resp.Body.Close() }()
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
 
-		body, _ := io.ReadAll(resp.Body)
-		decoded, _ := base64.RawURLEncoding.DecodeString(string(body))
-		assert.Equal(t, idevidCSR.CSR, decoded)
-	}
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	decoded, err := base64.RawURLEncoding.DecodeString(string(body))
+	require.NoError(t, err)
+	assert.Equal(t, idevidCSR.CSR, decoded)
 }
 
 // TestEnrollDevice_DirectCall tests EnrollDevice with minimal setup
@@ -11000,19 +10999,6 @@ func TestCrossSignWithChallenge_DirectCall(t *testing.T) {
 	assert.Error(t, err)
 	assert.Nil(t, cert)
 	assert.ErrorIs(t, err, ErrInvalidChallengeSetup)
-}
-
-// TestCrossSignerFromClient_DirectCall tests CrossSignerFromClient
-func TestCrossSignerFromClient_DirectCall(t *testing.T) {
-	// Test with nil client
-	crossSigner, err := CrossSignerFromClient(nil, &CrossSignConfig{
-		DirectoryURL:  "https://example.com",
-		ChallengeType: "http-01",
-	})
-
-	assert.Error(t, err)
-	assert.Nil(t, crossSigner)
-	assert.ErrorIs(t, err, ErrInvalidConfiguration)
 }
 
 // Additional test to exercise startEndorseServer

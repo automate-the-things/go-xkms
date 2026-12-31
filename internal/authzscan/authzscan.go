@@ -265,6 +265,7 @@ func Constants() map[string]string {
 		"ResourcePeerAttestation":  auth.ResourcePeerAttestation,
 		"ResourceOIDCCredentials":  auth.ResourceOIDCCredentials,
 		"ResourceTrustRoots":       auth.ResourceTrustRoots,
+		"ResourceCryptoPolicy":     auth.ResourceCryptoPolicy,
 		"ResourceDevice":           auth.ResourceDevice,
 		"ResourceACMEEndorsements": auth.ResourceACMEEndorsements,
 
@@ -314,6 +315,7 @@ func Constants() map[string]string {
 		"ActionChallenge":          auth.ActionChallenge,
 		"ActionToken":              auth.ActionToken,
 		"ActionApprove":            auth.ActionApprove,
+		"ActionWaiveEvidence":      auth.ActionWaiveEvidence,
 		"ActionConfigure":          auth.ActionConfigure,
 
 		"ResourceACMEDeviceConfigurations": auth.ResourceACMEDeviceConfigurations,

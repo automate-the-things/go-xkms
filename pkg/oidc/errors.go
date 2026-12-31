@@ -155,6 +155,10 @@ var (
 	// ErrDPoPNonceRequired is returned when a DPoP nonce is required but not provided.
 	ErrDPoPNonceRequired = errors.New("oidc: DPoP nonce required")
 
+	// ErrDPoPKeyNotExportable is returned when serializing a DPoP key that is
+	// held by a DPoPSigner: its private half is not available to write out.
+	ErrDPoPKeyNotExportable = errors.New("oidc: DPoP key is held by a signer and cannot be serialized")
+
 	// ErrTemplateNotFound is returned when a provider template is not found.
 	ErrTemplateNotFound = errors.New("oidc: provider template not found")
 

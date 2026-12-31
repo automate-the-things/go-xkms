@@ -86,6 +86,11 @@ var WithAttestationResultIssuer = appraisal.WithResultIssuer
 // each, and without them a submitted log proves no launch.
 var WithAttestationLaunchRegisters = appraisal.WithLaunchRegisters
 
+// WithAttestationFormats sets the format registry whose entries' root
+// purposes are, beside reference-signer, the endorsement kinds the
+// appraiser stores; without it the shipped formats' root purposes are.
+var WithAttestationFormats = appraisal.WithFormats
+
 // AttestationAppraisalStore persists endorsements and reference values per
 // tenant through a qrdb DAO.
 type AttestationAppraisalStore = appraisal.Store
@@ -206,6 +211,10 @@ type (
 	AttestationAppraisalResult = appraisal.AttestationResult
 	// AttestationAppraisalCheck is one check's outcome in a result.
 	AttestationAppraisalCheck = appraisal.AppraisalCheck
+	// AttestationStageList is a layer's boot stages in a result.
+	AttestationStageList = appraisal.StageList
+	// AttestationStageClaim is one boot stage in a result.
+	AttestationStageClaim = appraisal.StageClaim
 	// AttestationAppraisalOutcome is a check's outcome.
 	AttestationAppraisalOutcome = appraisal.AppraisalOutcome
 	// AttestationHostEvidence is a host's quote, PCRs and AK certificate.
@@ -229,6 +238,41 @@ const (
 	AttestationAppraisalAbsent = appraisal.AppraisalAbsent
 	// AttestationAppraisalSkipped reports optional evidence not sent.
 	AttestationAppraisalSkipped = appraisal.AppraisalSkipped
+)
+
+// Classes an AttestationStageClaim carries.
+const (
+	// AttestationStageMeasured reports a stage found in the event log.
+	AttestationStageMeasured = appraisal.StageMeasured
+	// AttestationStageEndorsed reports a stage covered by the hardware root.
+	AttestationStageEndorsed = appraisal.StageEndorsed
+	// AttestationStageAbsent reports a listed stage not found.
+	AttestationStageAbsent = appraisal.StageAbsent
+	// AttestationStageUnlisted reports an event no stage names.
+	AttestationStageUnlisted = appraisal.StageUnlisted
+	// AttestationStageUnclassified reports an event of a PC or UEFI log that
+	// nothing authenticated places in a stage.
+	AttestationStageUnclassified = appraisal.StageUnclassified
+)
+
+// Stage names of the claims a PC or UEFI platform's log makes.
+const (
+	AttestationUEFIStageFirstMeasurement    = appraisal.UEFIStageFirstMeasurement
+	AttestationUEFIStageFirmware            = appraisal.UEFIStageFirmware
+	AttestationUEFIStageOptionROM           = appraisal.UEFIStageOptionROM
+	AttestationUEFIStageSecureBoot          = appraisal.UEFIStageSecureBoot
+	AttestationUEFIStagePlatformKey         = appraisal.UEFIStagePlatformKey
+	AttestationUEFIStageKeyExchangeKey      = appraisal.UEFIStageKeyExchangeKey
+	AttestationUEFIStageSignatureDB         = appraisal.UEFIStageSignatureDB
+	AttestationUEFIStageForbiddenDB         = appraisal.UEFIStageForbiddenDB
+	AttestationUEFIStageSecureBootConfig    = appraisal.UEFIStageSecureBootConfig
+	AttestationUEFIStageSecureBootAuthority = appraisal.UEFIStageSecureBootAuthority
+	AttestationUEFIStageUnifiedKernelImage  = appraisal.UEFIStageUnifiedKernelImage
+	AttestationUEFIStageSectionPrefix       = appraisal.UEFIStageSectionPrefix
+	AttestationUEFIStagePCRPolicySigner     = appraisal.UEFIStagePCRPolicySigner
+	AttestationUEFIStageKernel              = appraisal.UEFIStageKernel
+	AttestationUEFIStageCommandLine         = appraisal.UEFIStageCommandLine
+	AttestationUEFIStageInitrd              = appraisal.UEFIStageInitrd
 )
 
 // Check names an AttestationAppraisalCheck carries.
@@ -304,6 +348,29 @@ const AttestationEvidenceRefusedCode = appraisal.EvidenceRefusedCode
 // AttestationAppraisalCheckLaunchLog names the launch-log appraisal check.
 const AttestationAppraisalCheckLaunchLog = appraisal.AppraisalCheckLaunchLog
 
+// AttestationAppraisalCheckIMALog names the IMA list appraisal check.
+const AttestationAppraisalCheckIMALog = appraisal.AppraisalCheckIMALog
+
+// ErrAttestationIMALogIgnored is returned to a client that sent an IMA list
+// when the server's response carries no ima-log check: the server did not
+// appraise the list, so its verdict is not accepted.
+var ErrAttestationIMALogIgnored = appraisal.ErrIMALogIgnored
+
+// ErrAttestationIMALogVerdictContradicted is returned to a client that sent
+// an IMA list when the server's response is verified but its ima-log check
+// did not pass: the verdict affirms an os layer the server could not judge,
+// or judged forged, so it is not accepted.
+var ErrAttestationIMALogVerdictContradicted = appraisal.ErrIMALogVerdictContradicted
+
+// CheckAttestationIMALogAcknowledged returns ErrAttestationIMALogIgnored
+// when a request carried an IMA list and the response has no ima-log check.
+var CheckAttestationIMALogAcknowledged = appraisal.CheckIMALogAcknowledged
+
+// AttestationIMAMeasurements is what the appraisal learned from the
+// kernel's IMA list: its class, the boot_aggregate status and the files
+// it judged.
+type AttestationIMAMeasurements = appraisal.IMAMeasurements
+
 // Container launch: the trust level a launch runs under, its launch policy
 // and the launch-approval refusal. AttestationContainerTrustLevel is the
 // container launch tier, distinct from AttestationTrustLevel (key trust).
@@ -343,6 +410,13 @@ var (
 	AttestationLaunchMeasurementRecord = appraisal.LaunchMeasurementRecord
 )
 
+// The launch log's evidence format: its name and the format registry entry
+// a host registers so an appraiser given its own registry
+// (WithAttestationFormats) still appraises the launch log.
+const AttestationLaunchLogFormat = appraisal.LaunchLogFormat
+
+var AttestationLaunchLogEntry = appraisal.LaunchLogEntry
+
 // Attestation results recording.
 type (
 	AttestationResults           = appraisal.Results
@@ -356,11 +430,15 @@ type (
 )
 
 // The result format this code writes, the platform class of a TPM quote
-// appraisal and the policy exception of an allow-unsigned launch.
+// appraisal, the policy exception of an allow-unsigned launch and the
+// launch coverage of a result.
 const (
 	AttestationResultFormatVersion          = appraisal.ResultFormatVersion
 	AttestationPlatformClassTPM             = appraisal.PlatformClassTPM
 	AttestationPolicyExceptionAllowUnsigned = appraisal.PolicyExceptionAllowUnsigned
+	AttestationLaunchCoverageUnproven       = appraisal.LaunchCoverageUnproven
+	AttestationLaunchCoverageSinceReset     = appraisal.LaunchCoverageSinceReset
+	AttestationLaunchCoverageSinceBoot      = appraisal.LaunchCoverageSinceBoot
 )
 
 // Attestation results constructors and the appraiser option recording them.
@@ -383,4 +461,5 @@ var (
 	ErrAttestationMeasurementRegisterNotReset = appraisal.ErrMeasurementRegisterNotReset
 	ErrAttestationResultExists                = appraisal.ErrResultExists
 	ErrAttestationResultKeepNotAtomic         = appraisal.ErrResultKeepNotAtomic
+	ErrAttestationUnsupportedResultFormat     = appraisal.ErrUnsupportedResultFormat
 )

@@ -627,6 +627,7 @@ func TestBackend_Verify_RealToken(t *testing.T) {
 		var msg *errs.Message
 		require.ErrorAs(t, err, &msg)
 		assert.Equal(t, "signature verification failed", msg.Msg)
+		require.ErrorIs(t, err, backend.ErrSignatureInvalid, "a rejected signature is marked as one")
 	})
 
 	t.Run("rsa-requires-a-stated-signature-algorithm", func(t *testing.T) {
@@ -1828,10 +1829,18 @@ func TestCreateKeyID_InvertedByListKeys(t *testing.T) {
 func TestPkcs11MLDSASigner_SignRejectedByToken(t *testing.T) {
 	b := newProvisionedBackend(t, "mldsa-unsupported")
 
+	// A real key pair, so the refusal is about the mechanism.
+	attrs := ecdsaKeyAttrs("mldsa-unsupported", elliptic.P256())
+	_, err := b.GenerateKey(context.Background(), attrs)
+	require.NoError(t, err)
+	valueIsPoint(t)
+	value, _ := pointOf(t, b, []byte(createKeyID(attrs)))
 	signer := &pkcs11MLDSASigner{
-		pool:      b.Pool(),
-		algorithm: "ML-DSA-65",
-		family:    quantumFamilyMLDSA,
+		pool:        b.Pool(),
+		label:       createKeyID(attrs),
+		algorithm:   "ML-DSA-65",
+		family:      quantumFamilyMLDSA,
+		publicValue: value,
 	}
 
 	signature, err := signer.Sign(rand.Reader, []byte("message"), crypto.Hash(0))
@@ -2009,7 +2018,9 @@ func TestBackend_DeleteKeyInSession_DestroyFailureIsReported(t *testing.T) {
 	_, err := b.GenerateKey(context.Background(), attrs)
 	require.NoError(t, err)
 
-	err = b.deleteKeyInSession(readOnly, []byte(createKeyID(attrs)), attrs.CN)
+	searches, err := b.keyObjectSearches(attrs)
+	require.NoError(t, err)
+	err = b.deleteKeyInSession(readOnly, searches, attrs.CN)
 	require.Error(t, err)
 
 	var wrapped *errs.Wrapped

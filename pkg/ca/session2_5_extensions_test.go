@@ -276,7 +276,7 @@ func TestIssuingIdentity_ReturnsConfiguredIdentity(t *testing.T) {
 func TestIssuingIdentity_ZeroValueWhenUnset(t *testing.T) {
 	// A bare CA with no config exercises the nil guard. Using a freshly
 	// constructed CA struct (not via New) lets us set config directly.
-	ca := &CA{config: &MultiIdentityCAConfig{}}
+	ca := &CA{unloggedIssuance: true, config: &MultiIdentityCAConfig{}}
 	identity := ca.IssuingIdentity()
 	assert.Empty(t, identity.Subject.CommonName,
 		"unset issuing identity must return a zero-value Identity")

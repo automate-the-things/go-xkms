@@ -37,6 +37,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
@@ -86,6 +87,7 @@ func setupTestService(t *testing.T, backendName string) *xkmsmocks.MockKeyStore 
 
 	// Initialize with the mock backend
 	err := xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit: audittest.Discard{},
 		Backends: map[string]xkms.Backend{
 			backendName: ks,
 		},
@@ -2183,127 +2185,6 @@ func TestCopyKeyHandler(t *testing.T) {
 	})
 }
 
-// TestBuildKeyAttributes tests building key attributes from request parameters
-func TestBuildKeyAttributes(t *testing.T) {
-	t.Run("builds RSA attributes", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "rsa", 4096, "", "", 0)
-		require.NoError(t, err)
-		assert.Equal(t, "test-key", attrs.CN)
-		assert.Equal(t, x509.RSA, attrs.KeyAlgorithm)
-		assert.NotNil(t, attrs.RSAAttributes)
-		assert.Equal(t, 4096, attrs.RSAAttributes.KeySize)
-	})
-
-	t.Run("builds RSA attributes with default key size", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "rsa", 0, "", "", 0)
-		require.NoError(t, err)
-		assert.NotNil(t, attrs.RSAAttributes)
-		assert.Equal(t, types.RSAKeySize2048, attrs.RSAAttributes.KeySize)
-	})
-
-	t.Run("builds ECDSA attributes", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "ecdsa", 0, "P384", "", 0)
-		require.NoError(t, err)
-		assert.Equal(t, "test-key", attrs.CN)
-		assert.Equal(t, x509.ECDSA, attrs.KeyAlgorithm)
-		assert.NotNil(t, attrs.ECCAttributes)
-	})
-
-	t.Run("builds ECDSA attributes with default curve", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "ecdsa", 0, "", "", 0)
-		require.NoError(t, err)
-		assert.NotNil(t, attrs.ECCAttributes)
-	})
-
-	t.Run("builds Ed25519 attributes", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "ed25519", 0, "", "", 0)
-		require.NoError(t, err)
-		assert.Equal(t, x509.Ed25519, attrs.KeyAlgorithm)
-	})
-
-	t.Run("builds symmetric attributes", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "symmetric", 0, "", "", 256)
-		require.NoError(t, err)
-		assert.Equal(t, types.KeyTypeSecret, attrs.KeyType)
-		assert.Equal(t, types.SymmetricAES256GCM, attrs.SymmetricAlgorithm)
-	})
-
-	t.Run("builds symmetric attributes with different sizes", func(t *testing.T) {
-		tests := []struct {
-			size     int
-			expected types.SymmetricAlgorithm
-		}{
-			{128, types.SymmetricAES128GCM},
-			{192, types.SymmetricAES192GCM},
-			{256, types.SymmetricAES256GCM},
-			{0, types.SymmetricAES256GCM},   // default
-			{512, types.SymmetricAES256GCM}, // invalid, defaults to 256
-		}
-
-		for _, tc := range tests {
-			attrs, err := buildKeyAttributes("test-key", "symmetric", 0, "", "", tc.size)
-			require.NoError(t, err)
-			assert.Equal(t, tc.expected, attrs.SymmetricAlgorithm, "size=%d", tc.size)
-		}
-	})
-
-	t.Run("sets hash algorithm", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "rsa", 0, "", "sha384", 0)
-		require.NoError(t, err)
-		assert.Equal(t, crypto.SHA384, attrs.Hash)
-	})
-
-	t.Run("uses default hash for empty string", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "rsa", 0, "", "", 0)
-		require.NoError(t, err)
-		assert.Equal(t, crypto.SHA256, attrs.Hash)
-	})
-
-	// A hash name the caller did supply that does not resolve must be an
-	// error, not a SHA-256 substitution. A key whose attributes name a digest
-	// the caller never chose signs with that digest for the rest of its life.
-	t.Run("unresolvable hash is an error, not a default", func(t *testing.T) {
-		for _, hash := range []string{"not-a-hash", "MD5", "SHA-1", "SHA-999"} {
-			attrs, err := buildKeyAttributes("test-key", "rsa", 0, "", hash, 0)
-			require.Error(t, err, hash)
-			require.ErrorIs(t, err, xkms.ErrInvalidHashFunction, hash)
-			assert.Nil(t, attrs, hash)
-		}
-	})
-}
-
-// TestGetPublicKey tests extracting public keys from private keys
-func TestGetPublicKey(t *testing.T) {
-	t.Run("extracts RSA public key", func(t *testing.T) {
-		key, _ := rsa.GenerateKey(rand.Reader, 2048)
-		pubKey := getPublicKey(key)
-		assert.NotNil(t, pubKey)
-		_, ok := pubKey.(*rsa.PublicKey)
-		assert.True(t, ok)
-	})
-
-	t.Run("extracts ECDSA public key", func(t *testing.T) {
-		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		pubKey := getPublicKey(key)
-		assert.NotNil(t, pubKey)
-		_, ok := pubKey.(*ecdsa.PublicKey)
-		assert.True(t, ok)
-	})
-
-	t.Run("extracts Ed25519 public key", func(t *testing.T) {
-		_, key, _ := ed25519.GenerateKey(rand.Reader)
-		pubKey := getPublicKey(key)
-		assert.NotNil(t, pubKey)
-		_, ok := pubKey.(ed25519.PublicKey)
-		assert.True(t, ok)
-	})
-
-	t.Run("returns nil for unsupported key type", func(t *testing.T) {
-		pubKey := getPublicKey("not a key")
-		assert.Nil(t, pubKey)
-	})
-}
-
 // TestAlgorithmString tests algorithm display-string generation via the
 // canonical types.KeyAttributes.AlgorithmString method.
 func TestAlgorithmString(t *testing.T) {
@@ -2327,34 +2208,5 @@ func TestAlgorithmString(t *testing.T) {
 		attrs := &types.KeyAttributes{}
 		result := attrs.AlgorithmString()
 		assert.Equal(t, "", result)
-	})
-}
-
-// TestBuildKeyAttributes_UnknownCurve pins that an unrecognised curve name is
-// reported as such rather than being dropped.
-//
-// buildKeyAttributes already returned an error, but ParseCurve's was discarded
-// with `_`, leaving ECCAttributes.Curve nil. The nil then travelled to the
-// backend, whose own guard reported "curve is required" -- telling the caller
-// they had omitted a field they had in fact supplied, with the offending value
-// no longer anywhere in the message (go-xkms#153).
-func TestBuildKeyAttributes_UnknownCurve(t *testing.T) {
-	t.Run("an unrecognised curve is refused and names the value", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "ecdsa", 0, "P-999", "", 0)
-		require.Error(t, err)
-		require.Nil(t, attrs)
-		assert.ErrorIs(t, err, types.ErrUnknownCurve)
-		assert.Contains(t, err.Error(), "P-999",
-			"the error must name the curve the caller sent, which is the detail the discard lost")
-	})
-
-	// The counterpart: a curve the parser accepts must still build cleanly, so
-	// the guard cannot pass by refusing everything.
-	t.Run("a recognised curve still builds", func(t *testing.T) {
-		attrs, err := buildKeyAttributes("test-key", "ecdsa", 0, "P-384", "", 0)
-		require.NoError(t, err)
-		require.NotNil(t, attrs.ECCAttributes)
-		require.NotNil(t, attrs.ECCAttributes.Curve)
-		assert.Equal(t, 384, attrs.ECCAttributes.Curve.Params().BitSize)
 	})
 }

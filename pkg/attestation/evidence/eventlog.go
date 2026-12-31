@@ -380,6 +380,12 @@ func (l *EventLog) ReplayWith(bank tpm2.TPMAlgID, subs []Substitution) (map[int]
 	for _, ev := range l.Events {
 		if ev.Type == EventNoAction {
 			if ev.PCR == 0 && len(ev.Data) == len(startupLocalitySignature)+1 && bytes.HasPrefix(ev.Data, startupLocalitySignature) {
+				// The locality sets PCR 0's starting value once, before any
+				// extend: a later one would discard every event before it from
+				// the replayed value, so the quote would vouch for a suffix.
+				if _, set := pcrs[0]; set {
+					return nil, forged(CheckEventLog, "event "+strconv.Itoa(ev.Index)+" sets the startup locality after PCR 0 was initialised or extended")
+				}
 				initial := make([]byte, size)
 				initial[size-1] = ev.Data[len(startupLocalitySignature)]
 				pcrs[0] = initial

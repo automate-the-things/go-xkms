@@ -42,13 +42,25 @@
 //
 // # Usage Example
 //
+//	// Seal the PINs; each field needs a value of its own
+//	pin, err := types.NewLiteralSecretValue(ctx, []byte("user1234"))
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//	soPIN, err := types.NewLiteralSecretValue(ctx, []byte("admin5678"))
+//	if err != nil {
+//		log.Fatal(err)
+//	}
+//
 //	// Create configuration
 //	config := &pkcs11.Config{
-//		CN:         "my-app",
-//		Library:    "/usr/lib/softhsm/libsofthsm2.so",
-//		TokenLabel: "my-token",
-//		PIN:        "user1234",
-//		SOPIN:      "admin5678",
+//		CN:          "my-app",
+//		Library:     "/usr/lib/softhsm/libsofthsm2.so",
+//		TokenLabel:  "my-token",
+//		PIN:         pin,
+//		SOPIN:       soPIN,
+//		KeyStorage:  storage.NewMemory(),
+//		CertStorage: storage.NewMemory(),
 //	}
 //
 //	// Create backend

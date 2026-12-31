@@ -14,11 +14,13 @@
 package main
 
 import (
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/localseal"
 	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	filestorage "github.com/jeremyhahn/go-xkms/pkg/storage/file"
@@ -116,6 +118,10 @@ var (
 	ownedOffline *module.Module
 )
 
+// keyUseAuditRingCapacity is the event capacity of the in-process go-qrdb
+// ring buffer the offline module keeps its key-use trail in.
+const keyUseAuditRingCapacity = 1024
+
 // initializeOffline is C_Initialize for offline mode.
 //
 // PKCS#11 v3.2 §5.4 lets an application call C_Initialize again after
@@ -128,8 +134,8 @@ var (
 //
 // A global module the library did not build is initialized as it is, whatever
 // its state, exactly as before. A module that cannot be built is reported as
-// CKR_DEVICE_ERROR: CK_RV is the whole return surface of a Cryptoki entry
-// point, so the cause cannot travel further.
+// CKR_DEVICE_ERROR. A CK_RV cannot carry the cause, so it is logged here, as
+// Module.Initialize logs the cause of its own refusal.
 func initializeOffline() module.CK_RV {
 	offlineMu.Lock()
 	defer offlineMu.Unlock()
@@ -137,6 +143,7 @@ func initializeOffline() module.CK_RV {
 	if needsOfflineModule() {
 		m, err := buildOfflineModule()
 		if err != nil {
+			slog.Error("pkcs11: cannot initialize the module", "operation", "build the offline module", "error", err)
 			return module.CKR_DEVICE_ERROR
 		}
 		module.SetGlobalModule(m)
@@ -181,7 +188,9 @@ func buildOfflineModule() (*module.Module, error) {
 	// the `none` strategy the key store is plain (cleartext), matching SoftHSM's
 	// unencrypted default.
 	moduleOpts := []module.ModuleOption{module.WithConfig(cfg)}
-	embeddedCfg := xkmssdk.EmbeddedServiceConfig{KeyDir: keyDir}
+	// The offline module is its own host: it keeps the key-use audit trail
+	// in process, as no audit store is reachable offline.
+	embeddedCfg := xkmssdk.EmbeddedServiceConfig{KeyDir: keyDir, KeyUseAudit: qrdbsdk.NewAuditRingBuffer(keyUseAuditRingCapacity)}
 
 	if offlineSealStrategy() == sealStrategyPass {
 		base, err := filestorage.New(keyDir)

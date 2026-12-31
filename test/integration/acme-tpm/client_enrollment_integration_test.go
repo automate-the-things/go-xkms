@@ -290,7 +290,8 @@ func TestRequestEndorsementKeyCertificate_CompleteWorkflow(t *testing.T) {
 	accountKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err, "Failed to generate account key")
 
-	acmeClient, err := createTestACMEClient(serverURL, accountKey, tpmAdapter)
+	tenant := newWaivedTenant(t)
+	acmeClient, err := createTestACMEClientInTenant(serverURL, accountKey, tpmAdapter, tenant)
 	require.NoError(t, err, "Failed to create ACME client")
 
 	// Register account with ACME server
@@ -307,7 +308,7 @@ func TestRequestEndorsementKeyCertificate_CompleteWorkflow(t *testing.T) {
 		Timeout:    60 * time.Second,
 		// The admin approves the request the device shows; the client
 		// presents it at finalize (go-xkms#2616).
-		EndorsementRequest: approvedEndorsementRequest(t, tpmAdapter.EK()),
+		EndorsementRequest: approvedEndorsementRequest(t, tenant.id, tpmAdapter.EK()),
 	}
 
 	// Execute EK certificate request
@@ -447,59 +448,6 @@ func TestDeviceAttest_InvalidConfig(t *testing.T) {
 	assert.ErrorIs(t, err, client.ErrMissingTPMModule, "Should return missing TPM module error")
 }
 
-// TestStartEnrollServer_HTTPEndpoints tests the HTTP server endpoints for enroll-01.
-//
-// Coverage target: startEnrollServer (enrollment.go:296)
-//
-// This test validates:
-// - Challenge endpoint serves base64url-encoded TCG-CSR-IDEVID
-// - Activation endpoint accepts and processes credential activation
-// - Proper HTTP status codes and content types
-// - Error handling for invalid requests
-func TestStartEnrollServer_HTTPEndpoints(t *testing.T) {
-	RequireSwtpm(t)
-
-	// This test is implicitly covered by the complete workflow tests above,
-	// as the startEnrollServer function is called during device enrollment.
-	// The HTTP endpoints are tested through the ACME protocol flow.
-	t.Log("HTTP endpoints tested through complete workflow tests")
-}
-
-// TestStartEndorseServer_HTTPEndpoints tests the HTTP server endpoints for endorse-01.
-//
-// Coverage target: startEndorseServer (enrollment.go:553)
-//
-// This test validates:
-// - Challenge endpoint serves EK public key and attributes as JSON
-// - Activation endpoint accepts and processes credential activation
-// - Proper HTTP status codes and content types
-// - Error handling for invalid requests
-func TestStartEndorseServer_HTTPEndpoints(t *testing.T) {
-	RequireSwtpm(t)
-
-	// This test is implicitly covered by the complete workflow tests above,
-	// as the startEndorseServer function is called during EK certificate request.
-	// The HTTP endpoints are tested through the ACME protocol flow.
-	t.Log("HTTP endpoints tested through complete workflow tests")
-}
-
-// TestStartAttestServer_HTTPEndpoints tests the HTTP server endpoint for device-attest-01.
-//
-// Coverage target: startAttestServer (enrollment.go:837)
-//
-// This test validates:
-// - Challenge endpoint serves attestation statement as JSON
-// - Proper HTTP status codes and content types
-// - Error handling for invalid requests
-func TestStartAttestServer_HTTPEndpoints(t *testing.T) {
-	RequireSwtpm(t)
-
-	// This test is implicitly covered by the complete workflow tests above,
-	// as the startAttestServer function is called during device attestation.
-	// The HTTP endpoint is tested through the ACME protocol flow.
-	t.Log("HTTP endpoints tested through complete workflow tests")
-}
-
 // TestEnrollment_ConcurrentRequests tests handling of multiple enrollment
 // requests in sequence, each with its own device identity and account.
 //
@@ -620,6 +568,12 @@ func TestEnrollment_Timeout(t *testing.T) {
 // Storage is backed by an in-memory KV store via kvadapter, matching the
 // pattern used by the server-side test helpers in the same package.
 func createTestACMEClient(serverURL string, accountKey *ecdsa.PrivateKey, tpmAdapter *client.XKMSTPMAdapter) (*client.Client, error) {
+	return createTestACMEClientInTenant(serverURL, accountKey, tpmAdapter, nil)
+}
+
+// createTestACMEClientInTenant is createTestACMEClient with the account bound
+// to tenant; nil binds it to none.
+func createTestACMEClientInTenant(serverURL string, accountKey *ecdsa.PrivateKey, tpmAdapter *client.XKMSTPMAdapter, tenant *waivedTenant) (*client.Client, error) {
 	config := client.DefaultConfig()
 	config.DirectoryURL = serverURL + "/acme/directory"
 	// The acme-server compose service presents a throwaway self-signed
@@ -665,6 +619,10 @@ func createTestACMEClient(serverURL string, accountKey *ecdsa.PrivateKey, tpmAda
 		Storage:            accountDAO,
 		CertificateStorage: certDAO,
 		OrderStorage:       nil,
+	}
+	if tenant != nil {
+		params.EABKeyID = tenant.kid
+		params.EABHMACKey = tenant.macKey
 	}
 
 	return client.NewClient(params)

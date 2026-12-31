@@ -101,8 +101,10 @@ func TestBuildAlgorithmsResponse_AgreesWithGetSupportedAlgorithms(t *testing.T) 
 		return b.KeyProvider().Capabilities(), nil
 	})
 
-	// Every signing key the Algorithms RPC reports is one GetSupportedAlgorithms
-	// reports, and the reverse.
+	// Every classical signing key the Algorithms RPC reports is one
+	// GetSupportedAlgorithms reports, and the reverse. The transport key
+	// vocabulary has no name for a post-quantum set, so GetSupportedAlgorithms
+	// omits those.
 	signing := map[transport.KeyAlgorithm]bool{
 		transport.KeyAlgorithmEd25519: true,
 	}
@@ -133,7 +135,12 @@ func TestBuildAlgorithmsResponse_AgreesWithGetSupportedAlgorithms(t *testing.T) 
 	}
 	require.NotEmpty(t, want)
 	assert.ElementsMatch(t, want, got)
-	assert.Empty(t, resp.KeyEncapsulation, "the software backend declares no ML-KEM keys")
+
+	var kems []string
+	for _, info := range resp.KeyEncapsulation {
+		kems = append(kems, info.Algorithm)
+	}
+	assert.ElementsMatch(t, []string{"ML-KEM-768", "ML-KEM-1024"}, kems)
 }
 
 func TestBuildAlgorithmsResponse_UnknownBackendContributesNothing(t *testing.T) {

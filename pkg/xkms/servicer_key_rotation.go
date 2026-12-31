@@ -14,10 +14,12 @@
 package xkms
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,8 +32,13 @@ import (
 
 // maxRotationsPerTick bounds the keys one tenant has rotated in one tick. A
 // clock that jumps forward makes many keys due at once; the rest are rotated
-// on the next ticks.
+// on the next ticks, oldest due date first.
 const maxRotationsPerTick = 100
+
+// maxRotationTickLead is how far a tick may run ahead of the process clock.
+// A rotation is recorded as created no earlier than its tick, so a tick far
+// ahead would keep every key it rotated from its next rotation until then.
+const maxRotationTickLead = time.Minute
 
 const (
 	// auditActorScheduler is the subject of the audit events the rotation
@@ -51,6 +58,42 @@ const (
 	auditActionRetainVersions = "keys:versions:retain"
 )
 
+// RotationTickAheadError reports a tick of the rotation scheduler that runs
+// more than one minute ahead of the process clock. The tick judged no key.
+type RotationTickAheadError struct {
+	// Tick is the time the host asked the scheduler to rotate at.
+	Tick time.Time
+
+	// Clock is the process clock's time when the tick was refused.
+	Clock time.Time
+}
+
+func (e *RotationTickAheadError) Error() string {
+	return fmt.Sprintf("rotation tick %s is more than %s ahead of the process clock %s",
+		e.Tick.UTC().Format(time.RFC3339Nano), maxRotationTickLead, e.Clock.UTC().Format(time.RFC3339Nano))
+}
+
+// processNow returns the process clock's time.
+func (s *XKMSService) processNow() time.Time {
+	if s.processClock != nil {
+		return s.processClock()
+	}
+	return time.Now()
+}
+
+// rotationTick returns the tick now to judge keys at, or a
+// *RotationTickAheadError when it runs more than maxRotationTickLead ahead of
+// the process clock. The returned time has no monotonic reading: due dates
+// are wall-clock times, so the tick is compared by its wall clock too, and a
+// tick taken before the clock was set back is refused.
+func (s *XKMSService) rotationTick(now time.Time) (time.Time, error) {
+	tick, clock := now.Round(0), s.processNow().Round(0)
+	if tick.After(clock.Add(maxRotationTickLead)) {
+		return time.Time{}, &RotationTickAheadError{Tick: tick, Clock: clock}
+	}
+	return tick, nil
+}
+
 // RotateDueKeys rotates the keys of tenant whose rotation policy sets
 // auto_rotate and whose next rotation time is at or before now, and returns
 // the IDs of the keys it rotated. Each due key is judged again under its
@@ -58,12 +101,18 @@ const (
 // once. A key that fails is reported in the joined error and does not stop
 // the others. A rotation creates a version and never deletes key material;
 // after it, the versions beyond the policy's retain_versions are disabled.
+// A now more than one minute ahead of the process clock is refused with a
+// *RotationTickAheadError before a key is judged.
 //
 // The rotation runs for no caller: it uses a context that keeps ctx's
 // cancellation and none of its values, so no caller identity reaches the
 // versions it records.
 func (s *XKMSService) RotateDueKeys(ctx context.Context, tenant string, now time.Time) ([]string, error) {
-	rotated, _, err := s.rotateDueKeys(ctx, tenant, now)
+	tick, err := s.rotationTick(now)
+	if err != nil {
+		return nil, err
+	}
+	rotated, _, err := s.rotateDueKeys(ctx, tenant, tick)
 	return rotated, err
 }
 
@@ -83,13 +132,18 @@ func (s *XKMSService) rotateDueKeys(ctx context.Context, tenant string, now time
 	if err != nil {
 		return nil, 0, &tenantScanError{Tenant: tenant, Err: err}
 	}
+	// The oldest due dates go first: List orders by backend and key ID, so
+	// a limited tick taken in that order would rotate the same leading keys
+	// on every tick when their interval is shorter than the tick and never
+	// reach the last ones.
+	due := slices.DeleteFunc(records, func(rec *keypolicy.Record) bool { return !rotationDue(rec, now) })
+	slices.SortStableFunc(due, func(a, b *keypolicy.Record) int {
+		return cmp.Compare(a.Rotation.NextRotation, b.Rotation.NextRotation)
+	})
 	var rotated []string
 	var errs []error
 	overdue := 0
-	for _, listed := range records {
-		if !rotationDue(listed, now) {
-			continue
-		}
+	for _, listed := range due {
 		if len(rotated) == maxRotationsPerTick {
 			overdue++
 			continue
@@ -99,7 +153,7 @@ func (s *XKMSService) rotateDueKeys(ctx context.Context, tenant string, now time
 			rotated = append(rotated, listed.KeyID)
 		}
 		if err != nil {
-			errs = append(errs, fmt.Errorf("rotate %s/%s: %w", listed.Backend, listed.KeyID, err))
+			errs = append(errs, fmt.Errorf("rotate %s/%s of tenant %q: %w", listed.Backend, listed.KeyID, recordTenant(tenant), err))
 		}
 		// The gauge counts the rotation backlog: a key left due. A key
 		// rotated or skipped whose audit failed is no longer due (#3383).
@@ -133,7 +187,7 @@ type scheduledOutcome struct {
 func (s *XKMSService) rotateScheduled(ctx context.Context, tenant, backendName, keyID string, now time.Time) (scheduledOutcome, error) {
 	done, err := s.rotateVersionIfDue(ctx, tenant, backendName, keyID, now)
 	if err != nil {
-		return scheduledOutcome{}, errors.Join(err, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil))
+		return scheduledOutcome{settled: done.settled}, errors.Join(err, s.auditScheduler(ctx, auditActionScheduledRotation, tenant, backendName, keyID, err, nil))
 	}
 	if done.skipped != "" {
 		return scheduledOutcome{settled: true}, s.auditScheduler(ctx, auditActionScheduledSkip, tenant, backendName, keyID, nil,
@@ -250,8 +304,15 @@ func (e *tenantScanError) Error() string {
 
 func (e *tenantScanError) Unwrap() error { return e.Err }
 
+// RotateAllDueKeys refuses a now more than one minute ahead of the process
+// clock with a *RotationTickAheadError: it then judges no key of any tenant
+// and leaves the overdue-keys metric at the last complete tick's count.
 func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int, error) {
 	store, err := s.requirePolicyStore()
+	if err != nil {
+		return 0, err
+	}
+	tick, err := s.rotationTick(now)
 	if err != nil {
 		return 0, err
 	}
@@ -262,7 +323,7 @@ func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int,
 	total, overdue, complete := 0, 0, true
 	var errs []error
 	for _, tenant := range tenants {
-		rotated, left, err := s.rotateDueKeys(ctx, tenant, now)
+		rotated, left, err := s.rotateDueKeys(ctx, tenant, tick)
 		total += len(rotated)
 		overdue += left
 		if err != nil {
@@ -280,14 +341,19 @@ func (s *XKMSService) RotateAllDueKeys(ctx context.Context, now time.Time) (int,
 }
 
 // RunKeyRotation rotates the due keys of every tenant on each tick until ctx
-// is done. A service without a key-policy store has no rotation policies, so
-// its ticks do nothing.
+// is done or the host closes ticks. A service without a key-policy store has
+// no rotation policies, so its ticks do nothing.
 func (s *XKMSService) RunKeyRotation(ctx context.Context, ticks <-chan time.Time) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case now := <-ticks:
+		case now, ok := <-ticks:
+			// A closed channel yields at once on every receive: without
+			// this the loop would scan the stores continuously.
+			if !ok {
+				return
+			}
 			rotated, err := s.RotateAllDueKeys(ctx, now)
 			if errors.Is(err, ErrKeyPoliciesNotConfigured) {
 				continue

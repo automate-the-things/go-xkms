@@ -15,7 +15,9 @@ package wire
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -24,6 +26,28 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 )
+
+// TestAttestationAppraisalClient_RefusesEvidenceOverTheBodyLimit: a request
+// whose JSON body fills the limit is sent, and one byte more is refused
+// before any request, with the limit named.
+func TestAttestationAppraisalClient_RefusesEvidenceOverTheBodyLimit(t *testing.T) {
+	req := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "r", IMALog: make([]byte, 3<<20-3<<10)}
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	req.ReferenceValues = strings.Repeat("r", 1+maxAppraiseBodyBytes-len(body))
+
+	rec := &recordingRequester{response: `{"checks":[{"name":"ima-log","outcome":"pass"}]}`}
+	c := AttestationAppraisalClient{Do: rec.do}
+	_, err = c.AppraiseAttestationQuote(t.Context(), req)
+	require.NoError(t, err, "a body of exactly the limit is sent")
+	require.Len(t, rec.requests, 1)
+
+	req.ReferenceValues += "r"
+	_, err = c.AppraiseAttestationQuote(t.Context(), req)
+	require.ErrorIs(t, err, errAppraiseRequestTooLarge)
+	assert.ErrorContains(t, err, "the limit is 4194304 bytes")
+	assert.Len(t, rec.requests, 1, "a body over the limit is not sent")
+}
 
 // TestAttestationAppraisalClient_Routes pins every Verifier call to the
 // method, path and JSON body the REST server routes.
@@ -106,6 +130,29 @@ func TestAttestationAppraisalClient_Routes(t *testing.T) {
 			assert.Equal(t, tt.body, got.body)
 		})
 	}
+}
+
+// TestAttestationAppraisalClient_RequiresIMALogAcknowledged: a client that
+// sent an IMA list refuses a response with no ima-log check, as an older
+// server that ignored the member returns, even a verified one; a response
+// that carries the check, or one to a request with no list, is accepted.
+// The QUIC transport uses this client too.
+func TestAttestationAppraisalClient_RequiresIMALogAcknowledged(t *testing.T) {
+	ctx := context.Background()
+	withList := &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "fw", IMALog: []byte{}}
+
+	ignored := AttestationAppraisalClient{Do: (&recordingRequester{response: `{"verified":true,"checks":[{"name":"quote","outcome":"pass"}]}`}).do}
+	_, err := ignored.AppraiseAttestationQuote(ctx, withList)
+	require.ErrorIs(t, err, appraisal.ErrIMALogIgnored)
+
+	res, err := ignored.AppraiseAttestationQuote(ctx, &transport.AppraiseAttestationQuoteRequest{ReferenceValues: "fw"})
+	require.NoError(t, err)
+	assert.True(t, res.Verified)
+
+	acknowledged := AttestationAppraisalClient{Do: (&recordingRequester{response: `{"verified":false,"checks":[{"name":"ima-log","outcome":"forged"}]}`}).do}
+	res, err = acknowledged.AppraiseAttestationQuote(ctx, withList)
+	require.NoError(t, err)
+	assert.False(t, res.Verified)
 }
 
 // TestAttestationAppraisalClient_DecodesResponses checks each call returns

@@ -1,6 +1,6 @@
 # Attestation Verifier — CLI
 
-> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-11-12
+> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-12-27
 
 ## `xkmsctl attestation endorsement`
 
@@ -23,7 +23,7 @@ response as JSON. The CLI does not parse the PEM: xkmsd validates it.
   certificates. Any other kind is refused before a call.
 - `ak-root`, `android-root` and `ek-root` take only a CA certificate
   (`--cert`); xkmsd refuses `--public-key` for them
-  (`certificateOnlyKinds`, `pkg/attestation/appraisal/verifier.go`).
+  (`Appraiser.PutEndorsement`, `pkg/attestation/appraisal/verifier.go`).
   `reference-signer` takes either a CA certificate or a pinned public key.
 - `put` takes exactly one of `--cert` and `--public-key`; both, neither or
   an unreadable file is refused before a call.
@@ -73,7 +73,7 @@ parse the quote or the certificate: xkmsd does.
 xkmsctl attestation appraise --reference-values <name> \
   --ak-cert <pem file> --quote <file> --signature <file> \
   --nonce <hex> --pcr <index>=<hex> [--pcr <index>=<hex> ...] \
-  [--event-log <file>]
+  [--event-log <file>] [--ima-log <file>]
 ```
 
 | Flag | Value |
@@ -85,17 +85,41 @@ xkmsctl attestation appraise --reference-values <name> \
 | `--nonce` | The qualifying data the quote carries, hex (required). |
 | `--pcr` | A quoted PCR value, `<index>=<hex>` (at least one required). |
 | `--event-log` | TCG crypto-agile event log file (optional). |
+| `--ima-log` | The Linux kernel's IMA measurement list file, binary form (optional). |
 
+- The CLI has no flag for the optional EK certificate or launch log of the
+  request; send those through the API or `sdk/go`.
 - `--pcr` is repeatable and also takes a comma-separated list
   (`--pcr 0=<hex>,7=<hex>`). The index is 0-23 and each index is given
   once; the value is non-empty hex.
 - Every input is checked before any call: a missing flag, an unreadable or
   empty file, a nonce that is not hex or a malformed `--pcr` is refused with
-  `ErrInvalidAppraiseFlags` or `ErrReadDataFileFailed`.
+  `ErrInvalidAppraiseFlags` or `ErrReadDataFileFailed`. An empty `--ima-log`
+  file is the exception: it is sent as an empty list, which xkmsd judges as
+  malformed evidence. An empty value (`--ima-log ""`, as an unset script
+  variable gives) names no file and is refused with `ErrInvalidAppraiseFlags`.
+  Leave the flag out to send no list.
+- `--ima-log` takes a copy of
+  `/sys/kernel/security/ima/binary_runtime_measurements`. The
+  `binary_runtime_measurements_sha256` file of a newer kernel is not read. The
+  flag works with every protocol `xkmsctl` speaks; the largest list depends on
+  the protocol, see [`api.md`](api.md) §"The IMA list". What the list proves,
+  and what the kernel's policy must cover, is in [`user.md`](user.md)
+  §"Appraising a running Linux system".
 - Text output prints the verdict, the baseline (reference values, manifest
   ID, signer, baseline source, appraisal time) and one line per check with
   its outcome (`pass`, `forged`, `absent`, `skipped`) and reason; `-o json`
   prints the result as JSON.
+- When the reference values are a stage table, text output also prints one
+  line per firmware and boot stage (`measured`, `endorsed`, `absent` or
+  `unlisted`); see [`stage-table.md`](stage-table.md).
+- When a list was sent, text output also prints lines that start with `IMA`:
+  the list's class (`measured`, or `declared` with "unanchored (no verified
+  quote proves it)"), the entry counts, the files matched and excused, the
+  boot aggregate, and one line for each file that is forged, unknown or not
+  compared. A measured buffer is counted and named in the same lines as a
+  file, by its recorded name. Paths are quoted, and `%` and each byte that is not valid UTF-8
+  are written `%XX`.
 - Exit rule: the command exits 0 only when the result is verified. Otherwise
   it prints the result, then exits non-zero with `ErrAttestationNotVerified`,
   adding "cryptographic failure: evidence present and wrong" when
@@ -104,7 +128,7 @@ xkmsctl attestation appraise --reference-values <name> \
 - A failed call carries `ErrAppraiseAttestationQuoteFailed`
   (`cmd/xkmsctl/errors.go`).
 
-`pkg/attestation`'s `Verifier`/`VerifyInvariants` still run server-side,
+For certificate requests, `pkg/attestation`'s `Verifier`/`VerifyInvariants` run server-side,
 automatically, whenever a CSR carries attestation fields
 (`AttestationFormat`/`AttestationChain`/`AttestationNonce`); no `xkmsctl`
 verb invokes that verification directly.
@@ -131,7 +155,7 @@ feature:
   server-config change (`attestation.formats.<format>` in the xkmsd YAML),
   not a CLI verb — see [`engineering.md`](engineering.md) §"Configuration".
   There is no `xkmsctl` command that edits it; it takes effect on server
-  restart, wired in `pkg/server/server.go:916-926`.
+  restart, wired in `pkg/server/server.go:1326-1354`.
 
 ## Repository signing keys
 

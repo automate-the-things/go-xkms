@@ -15,9 +15,10 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// TestServer_StartsKeyRotation proves the daemon's key-rotation loop rotates
-// a key whose policy asks for automatic rotation once it is due, with no
-// caller, and stops at Shutdown.
+// TestServer_StartsKeyRotation proves Start runs the daemon's key-rotation
+// loop, which rotates a key whose policy asks for automatic rotation once it
+// is due, with no caller, and stops at Shutdown (#3266: through Start, not
+// startKeyRotation).
 func TestServer_StartsKeyRotation(t *testing.T) {
 	t.Cleanup(xkms.Reset)
 	xkms.Reset()
@@ -42,6 +43,11 @@ func TestServer_StartsKeyRotation(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetKeyPolicyStore(policies)
 
+	// The loop is started by Start, as every xkmsd starts it: a Start that
+	// lost the call would leave the key unrotated.
+	srv.keyRotationEvery = 10 * time.Millisecond
+	require.NoError(t, srv.Start())
+
 	ctx := context.Background()
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "scheduled", KeyType: "signing", Algorithm: "ed25519"})
 	require.NoError(t, err)
@@ -51,8 +57,6 @@ func TestServer_StartsKeyRotation(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	srv.keyRotationEvery = 10 * time.Millisecond
-	srv.startKeyRotation()
 	require.Eventually(t, func() bool {
 		md, err := svc.GetKeyMetadata(ctx, &transport.KeyManagementRequest{Backend: "software", KeyID: "scheduled"})
 		return err == nil && md.Metadata.Version == 2

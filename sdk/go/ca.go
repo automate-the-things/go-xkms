@@ -130,6 +130,16 @@ type TrustedCAParams = pkgca.Params
 // a MultiIdentityCAConfig.
 type TrustedCAMultiIdentityParams = pkgca.MultiIdentityParams
 
+// TrustedCAIssuanceLog receives the cert-issued transparency log entry of
+// every certificate a TrustedCA issues (TrustedCAParams.IssuanceLog). An
+// error refuses the issuance.
+type TrustedCAIssuanceLog = pkgca.IssuanceLog
+
+// TrustedCAIssuedEntry is the cert-issued transparency log entry a
+// TrustedCA hands its TrustedCAIssuanceLog: the certificate's SHA-256,
+// serial, profile and tenant.
+type TrustedCAIssuedEntry = pkgca.IssuedEntry
+
 // TrustedCAConfig configures a single CA identity with flat configuration.
 type TrustedCAConfig = pkgca.CAConfig
 
@@ -428,6 +438,18 @@ var (
 	// ErrCertificateAlreadyExists indicates a certificate with the same
 	// subject already exists in the certificate store.
 	ErrCertificateAlreadyExists = pkgca.ErrCertificateAlreadyExists
+
+	// ErrCAIssuanceLogRequired refuses an issuance on a TrustedCA with
+	// neither an IssuanceLog nor UnloggedIssuance.
+	ErrCAIssuanceLogRequired = pkgca.ErrIssuanceLogRequired
+
+	// ErrCAIssuanceLogFailed refuses an issuance whose transparency log
+	// entry could not be written.
+	ErrCAIssuanceLogFailed = pkgca.ErrIssuanceLogFailed
+
+	// ErrCAIssuanceLogConflict refuses a TrustedCA given both an
+	// IssuanceLog and UnloggedIssuance.
+	ErrCAIssuanceLogConflict = pkgca.ErrIssuanceLogConflict
 )
 
 // ---------------------------------------------------------------------------
@@ -544,6 +566,7 @@ var (
 	NewTLSPeerProfile                = pkgca.NewTLSPeerProfile
 	NewEmailProfile                  = pkgca.NewEmailProfile
 	NewCodeSigningProfile            = pkgca.NewCodeSigningProfile
+	NewDocumentSigningProfile        = pkgca.NewDocumentSigningProfile
 	NewOCSPResponderProfile          = pkgca.NewOCSPResponderProfile
 	NewTimestampingProfile           = pkgca.NewTimestampingProfile
 	NewConfigBuilder                 = pkgca.NewConfigBuilder
@@ -566,6 +589,7 @@ var (
 	VerifyTBSDeterminism              = pkgca.VerifyTBSDeterminism
 	VerifyWithOptions                 = pkgca.VerifyWithOptions
 	VerifyChain                       = pkgca.VerifyChain
+	VerifyDocumentSigningChain        = pkgca.VerifyDocumentSigningChain
 	VerifyAgainstCRL                  = pkgca.VerifyAgainstCRL
 	VerifyCertificateSignature        = pkgca.VerifyCertificateSignature
 	VerifyCertificateAgainstPublicKey = pkgca.VerifyCertificateAgainstPublicKey
@@ -695,6 +719,12 @@ const (
 	// codeSigning only, 365-day default and 460-day maximum lifetime.
 	ProfileNameCodeSigning = pkgca.ProfileNameCodeSigning
 
+	// ProfileNameDocumentSigning issues certificates for keys that sign
+	// documents (RFC 9336): code-signing's request rules and lifetimes, with
+	// id-kp-documentSigning as the only extended key usage.
+	// VerifyDocumentSigningChain requires that usage of a chain.
+	ProfileNameDocumentSigning = pkgca.ProfileNameDocumentSigning
+
 	// ProfileNameTLSPeer issues one certificate for a peer that both serves
 	// and dials mutual TLS: serverAuth+clientAuth, names from the request,
 	// never a CA, the client profile's tenant checks and default lifetime.
@@ -780,6 +810,7 @@ var (
 	ErrCACARequestNotPermitted      = pkgca.ErrCARequestNotPermitted
 	ErrCAKeyUsageNotPermitted       = pkgca.ErrKeyUsageNotPermitted
 	ErrCAExtKeyUsageNotPermitted    = pkgca.ErrExtKeyUsageNotPermitted
+	ErrCANotDocumentSigning         = pkgca.ErrNotDocumentSigning
 	ErrCABoundKeyNotFound           = pkgca.ErrBoundKeyNotFound
 	ErrCABoundKeyMismatch           = pkgca.ErrBoundKeyMismatch
 	ErrCATenantRequired             = pkgca.ErrTenantRequired

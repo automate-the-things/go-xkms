@@ -50,6 +50,17 @@ type WrapKeyResponse struct {
 	Metadata map[string]string `json:"metadata,omitempty"`
 }
 
+// ExportKeyResponse is the REST body of POST /api/v1/keys/{id}/export.
+type ExportKeyResponse struct {
+	KeyID       string `json:"key_id"`
+	WrappedKey  []byte `json:"wrapped_key"`
+	Algorithm   string `json:"algorithm"`
+	ImportToken []byte `json:"import_token,omitempty"`
+	// Metadata is the exporting backend's description of the wrapped
+	// material; it travels with the blob to ImportKey.
+	Metadata map[string]string `json:"metadata,omitempty"`
+}
+
 // UnwrapKeyRequest represents a request to unwrap key material.
 // Backend names the backend that performs the unwrap and is required: it
 // must be the same backend that produced the wrapped material, because

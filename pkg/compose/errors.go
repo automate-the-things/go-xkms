@@ -77,6 +77,10 @@ const (
 	// (pkg/attestation/truststore).
 	FeatureTrustRoots Feature = "trust-roots"
 
+	// FeatureCryptoPolicies is the cryptographic agility policy store
+	// (pkg/cryptoagility/policystore) behind the crypto_policy:* verbs.
+	FeatureCryptoPolicies Feature = "crypto-policies"
+
 	// FeatureDevices is the tenant-scoped paired-device registry
 	// (pkg/devicereg) behind the device:* verbs.
 	FeatureDevices Feature = "devices"

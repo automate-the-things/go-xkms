@@ -91,6 +91,11 @@ type TenantSettingsInfo struct {
 	AllowEndorse01          bool                  `json:"allow_endorse_01,omitempty"`
 	AllowEnroll01           bool                  `json:"allow_enroll_01,omitempty"`
 	ComplianceConfig        *ComplianceConfigInfo `json:"compliance_config,omitempty"`
+	// WaiveEndorseEvidence lets endorse-01 accept an answer without hardware
+	// evidence, which is otherwise required. Changing it needs the permission
+	// acme_endorsements:waive_evidence. Nil in an update keeps the stored
+	// value.
+	WaiveEndorseEvidence *bool `json:"waive_endorse_evidence,omitempty"`
 }
 
 // ComplianceConfigInfo represents compliance configuration for certificate issuance.
@@ -116,6 +121,11 @@ type CreateTenantRequest struct {
 	ID       string              `json:"id"`
 	Name     string              `json:"name"`
 	Settings *TenantSettingsInfo `json:"settings,omitempty"`
+	// AdminUsername and AdminKeyFingerprint name the tenant's first admin
+	// (required): the key fingerprint is the lowercase hex SHA-256 of the
+	// admin key's DER SubjectPublicKeyInfo.
+	AdminUsername       string `json:"admin_username"`
+	AdminKeyFingerprint string `json:"admin_key_fingerprint"`
 }
 
 // UpdateTenantRequest contains parameters for updating a tenant.
@@ -209,6 +219,7 @@ type EABDeviceInfo struct {
 	Manufacturer       string            `json:"manufacturer,omitempty"`
 	Model              string            `json:"model,omitempty"`
 	EKPublicKeyHash    string            `json:"ek_public_key_hash,omitempty"`
+	HardwareID         string            `json:"hardware_id,omitempty"`
 	TPMManufacturer    string            `json:"tpm_manufacturer,omitempty"`
 	TPMFirmwareVersion string            `json:"tpm_firmware_version,omitempty"`
 	Metadata           map[string]string `json:"metadata,omitempty"`

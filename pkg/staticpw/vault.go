@@ -26,8 +26,6 @@ import (
 	"strings"
 	"time"
 
-	"golang.org/x/crypto/argon2"
-
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aesgcm"
@@ -43,8 +41,9 @@ import (
 // (DEK) that never changes. The DEK is stored only wrapped, once per factor
 // the user enrolled:
 //
-//   - passphrase: KEK = Argon2id(passphrase, salt), the repository's default
-//     Argon2id cost (kdf.DefaultParams: 64 MiB, t=3, p=4);
+//   - passphrase: KEK = the password hasher's key (pkg/crypto/kdf): Argon2id,
+//     or PBKDF2 in FIPS mode. The factor stores the derivation record, which
+//     is also additional data of the wrapped DEK;
 //   - passkey: KEK = HKDF-SHA256(hmac-secret output, salt), where the output
 //     is the FIDO2 hmac-secret (WebAuthn PRF) the user's authenticator
 //     evaluates over the factor's PRFSalt;
@@ -166,14 +165,9 @@ var (
 	ErrVaultRelyingPartyMismatch = errors.New("staticpw: the passkey was created for another relying party")
 )
 
-// defaultPassphraseKDFParams returns the Argon2id cost a new passphrase
-// factor is wrapped with unless the owning TenantPasswordStoreManager was
-// built with WithPassphraseKDFParams: the repository default
-// (kdf.DefaultParams). The cost is stored on the factor, so changing it
-// affects new wraps only.
-func defaultPassphraseKDFParams() *kdf.KDFParams {
-	return kdf.DefaultParams(kdf.AlgorithmArgon2id)
-}
+// errVaultNoKeyDerivation is returned for a stored passphrase factor that
+// names no key derivation: a layout this package does not read.
+var errVaultNoKeyDerivation = errors.New("staticpw: the passphrase factor names no key derivation: its layout is not supported, enroll the passphrase again")
 
 // VaultCredential is a factor a user presents to unlock, enroll or recover.
 type VaultCredential struct {
@@ -249,14 +243,13 @@ type VaultFactorInfo struct {
 }
 
 // vaultFactor is a factor as stored: its public description, the KDF input
-// and the DEK wrapped under the factor's key.
+// and the DEK wrapped under the factor's key. A passphrase factor's KDF input
+// is Derivation, which holds its salt; every other factor's is Salt.
 type vaultFactor struct {
 	VaultFactorInfo
-	Salt         []byte `json:"salt"`
-	ArgonTime    uint32 `json:"argon_time,omitempty"`
-	ArgonMemory  uint32 `json:"argon_memory_kib,omitempty"`
-	ArgonThreads uint8  `json:"argon_threads,omitempty"`
-	WrappedDEK   []byte `json:"wrapped_dek"`
+	Salt       []byte                 `json:"salt,omitempty"`
+	Derivation *kdf.PasswordKeyParams `json:"derivation,omitempty"`
+	WrappedDEK []byte                 `json:"wrapped_dek"`
 }
 
 // validate checks a credential's shape for its type. Enrollment also needs
@@ -348,17 +341,16 @@ func secretSize(ctx context.Context, secret *secure.Secret) (int, error) {
 // vaultKeyring persists one user's factors in the tenant's password record
 // table.
 type vaultKeyring struct {
-	records   *records
-	dir       string
-	tenantID  string
-	subject   string
-	kdfParams func() *kdf.KDFParams
+	records  *records
+	dir      string
+	tenantID string
+	subject  string
+	hasher   *kdf.PasswordHasher
 }
 
 // newVaultKeyring returns subject's keyring in tenantID over the record
-// table of daos. New passphrase factors wrap the DEK at the Argon2id cost
-// kdfParams returns.
-func newVaultKeyring(daos *qrdbsdk.DAOFactory, tenantID, subject string, kdfParams func() *kdf.KDFParams) (*vaultKeyring, error) {
+// table of daos.
+func newVaultKeyring(daos *qrdbsdk.DAOFactory, tenantID, subject string) (*vaultKeyring, error) {
 	prefix, err := scope.PersonalPrefix(tenantID, VaultFeature, subject)
 	if err != nil {
 		return nil, err
@@ -368,11 +360,11 @@ func newVaultKeyring(daos *qrdbsdk.DAOFactory, tenantID, subject string, kdfPara
 		return nil, err
 	}
 	return &vaultKeyring{
-		records:   t,
-		dir:       prefix + factorsSegment,
-		tenantID:  tenantID,
-		subject:   subject,
-		kdfParams: kdfParams,
+		records:  t,
+		dir:      prefix + factorsSegment,
+		tenantID: tenantID,
+		subject:  subject,
+		hasher:   kdf.NewFIPSAwareHasher(),
 	}, nil
 }
 
@@ -424,10 +416,19 @@ func (k *vaultKeyring) remove(ctx context.Context, id string) error {
 	return nil
 }
 
-// aad binds a wrapped DEK to its tenant, user and factor, so a wrap copied
-// to another user or factor does not open.
-func (k *vaultKeyring) aad(factorID string) []byte {
-	return []byte(wrapAADPrefix + "|" + k.tenantID + "|" + k.subject + "|" + factorID)
+// aad binds f's wrapped DEK to its tenant, user and factor, so a wrap copied
+// to another user or factor does not open, and to a passphrase factor's
+// derivation record.
+func (k *vaultKeyring) aad(f *vaultFactor) ([]byte, error) {
+	aad := []byte(wrapAADPrefix + "|" + k.tenantID + "|" + k.subject + "|" + f.ID)
+	if f.Derivation == nil {
+		return aad, nil
+	}
+	derivation, err := json.Marshal(f.Derivation)
+	if err != nil {
+		return nil, &VaultCryptoError{Op: "kdf", Err: err}
+	}
+	return append(append(aad, '|'), derivation...), nil
 }
 
 // wrap builds a factor of cred's type wrapping dek.
@@ -436,13 +437,15 @@ func (k *vaultKeyring) wrap(ctx context.Context, cred VaultCredential, dek []byt
 	if err != nil {
 		return nil, err
 	}
-	salt, err := randomBytes(kdfSaltLength)
-	if err != nil {
-		return nil, err
-	}
 	f := &vaultFactor{
 		VaultFactorInfo: VaultFactorInfo{ID: id, Type: cred.Type, Label: cred.Label, CreatedAt: time.Now().UTC()},
-		Salt:            salt,
+	}
+	if cred.Type == FactorPassphrase {
+		if f.Derivation, err = k.hasher.NewKeyParams(); err != nil {
+			return nil, &VaultCryptoError{Op: "random", Err: err}
+		}
+	} else if f.Salt, err = randomBytes(kdfSaltLength); err != nil {
+		return nil, err
 	}
 	secret := cred.Secret
 	switch {
@@ -450,9 +453,6 @@ func (k *vaultKeyring) wrap(ctx context.Context, cred VaultCredential, dek []byt
 		f.CredentialID = append([]byte(nil), cred.CredentialID...)
 		f.PRFSalt = append([]byte(nil), cred.PRFSalt...)
 		f.RelyingParty = cred.RelyingParty
-	case cred.Type == FactorPassphrase:
-		params := k.kdfParams()
-		f.ArgonTime, f.ArgonMemory, f.ArgonThreads = params.Time, params.Memory, params.Threads
 	case cred.Type.IsKeyFactor():
 		sealed, err := sealKeyFactor(f, cred)
 		if err != nil {
@@ -466,12 +466,16 @@ func (k *vaultKeyring) wrap(ctx context.Context, cred VaultCredential, dek []byt
 		defer keySecret.Destroy()
 		secret = keySecret
 	}
-	kek, err := f.kek(ctx, secret)
+	aad, err := k.aad(f)
+	if err != nil {
+		return nil, err
+	}
+	kek, err := f.kek(ctx, k.hasher, secret)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(kek)
-	f.WrappedDEK, err = aesgcm.EncryptWithAAD(kek, dek, k.aad(f.ID))
+	f.WrappedDEK, err = aesgcm.EncryptWithAAD(kek, dek, aad)
 	if err != nil {
 		return nil, &VaultCryptoError{Op: "wrap", Err: err}
 	}
@@ -481,12 +485,16 @@ func (k *vaultKeyring) wrap(ctx context.Context, cred VaultCredential, dek []byt
 // unwrap returns the DEK f wraps, or ErrVaultCredentialRejected when secret
 // is not f's.
 func (k *vaultKeyring) unwrap(ctx context.Context, f *vaultFactor, secret *secure.Secret) ([]byte, error) {
-	kek, err := f.kek(ctx, secret)
+	aad, err := k.aad(f)
+	if err != nil {
+		return nil, err
+	}
+	kek, err := f.kek(ctx, k.hasher, secret)
 	if err != nil {
 		return nil, err
 	}
 	defer clear(kek)
-	dek, err := aesgcm.DecryptWithAAD(kek, f.WrappedDEK, k.aad(f.ID))
+	dek, err := aesgcm.DecryptWithAAD(kek, f.WrappedDEK, aad)
 	if err != nil {
 		return nil, ErrVaultCredentialRejected
 	}
@@ -526,7 +534,7 @@ func sealKeyFactor(f *vaultFactor, cred VaultCredential) ([]byte, error) {
 
 // kek derives the factor's key-encryption key from secret, opening it only
 // for the duration of the derivation.
-func (f *vaultFactor) kek(ctx context.Context, secret *secure.Secret) ([]byte, error) {
+func (f *vaultFactor) kek(ctx context.Context, hasher *kdf.PasswordHasher, secret *secure.Secret) ([]byte, error) {
 	if secret == nil {
 		return nil, &VaultCryptoError{Op: "kdf", Err: ErrVaultInvalidCredential}
 	}
@@ -541,7 +549,7 @@ func (f *vaultFactor) kek(ctx context.Context, secret *secure.Secret) ([]byte, e
 		kekErr error
 	)
 	if err := buf.WithBytes(func(plaintext []byte) error {
-		kek, kekErr = f.deriveKEK(plaintext)
+		kek, kekErr = f.deriveKEK(hasher, plaintext)
 		return nil
 	}); err != nil {
 		return nil, &VaultCryptoError{Op: "open", Err: err}
@@ -551,13 +559,17 @@ func (f *vaultFactor) kek(ctx context.Context, secret *secure.Secret) ([]byte, e
 
 // deriveKEK derives the factor's key-encryption key from its plaintext secret.
 // It runs inside the secret's borrow and allocates no protected memory.
-func (f *vaultFactor) deriveKEK(plaintext []byte) ([]byte, error) {
+func (f *vaultFactor) deriveKEK(hasher *kdf.PasswordHasher, plaintext []byte) ([]byte, error) {
 	switch f.Type {
 	case FactorPassphrase:
-		if f.ArgonTime == 0 || f.ArgonMemory == 0 || f.ArgonThreads == 0 {
-			return nil, &VaultCryptoError{Op: "kdf", Err: ErrVaultInvalidCredential}
+		if f.Derivation == nil {
+			return nil, &VaultCryptoError{Op: "kdf", Err: errVaultNoKeyDerivation}
 		}
-		return argon2.IDKey(plaintext, f.Salt, f.ArgonTime, f.ArgonMemory, f.ArgonThreads, aesgcm.KeySize), nil
+		kek, err := hasher.DeriveKeyFromParams(plaintext, f.Derivation)
+		if err != nil {
+			return nil, &VaultCryptoError{Op: "kdf", Err: err}
+		}
+		return kek, nil
 	case FactorPasskey:
 		return hkdfKey(plaintext, f.Salt, passkeyHKDFInfo)
 	case FactorRecovery:

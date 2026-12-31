@@ -163,3 +163,31 @@ func anchorIntermediates(anchorPEM []byte) []*x509.Certificate {
 	}
 	return intermediates
 }
+
+// anchorRootsPEM returns the self-signed certificates of an anchor bundle, in
+// PEM: the only certificates a node trusts as anchors. The bundle's
+// intermediates are chain material for building a presented chain, never
+// anchors, so an offline root's name constraints bind every node certificate
+// (#3426).
+func anchorRootsPEM(anchorPEM []byte) []byte {
+	var roots []*x509.Certificate
+	rest := anchorPEM
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		if cert.CheckSignatureFrom(cert) == nil {
+			roots = append(roots, cert)
+		}
+	}
+	return certsToPEM(roots...)
+}

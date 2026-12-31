@@ -6,7 +6,8 @@ This directory contains example configuration files for different go-xkms server
 
 | File | Description | Protocols |
 |------|-------------|-----------|
-| config-server.yaml | Unified server | REST, gRPC, QUIC, MCP |
+| config-default.yaml | Local use through the Unix socket | Unix socket |
+| config-server.yaml | Unified server | Unix socket, REST, gRPC, QUIC, MCP |
 | config-rest.yaml | REST-only server | REST |
 | config-grpc.yaml | gRPC-only server | gRPC |
 | config-quic.yaml | QUIC-only server | QUIC |
@@ -23,26 +24,26 @@ This directory contains example configuration files for different go-xkms server
 
 2. Update paths and credentials in the config file
 
-3. Run the container:
+3. Build the image and run the container:
    ```bash
+   make docker-build-server
    docker run -d \
-     -v $(PWD)/configs:/etc/xkms:ro \
+     -v "$PWD/configs:/etc/xkms:ro" \
      -p 8443:8443 \
-     go-xkms/server:latest
+     go-xkms-server:latest
    ```
 
 ### With Docker Compose
 
-1. Copy configs to the appropriate names:
+1. Copy the config to the name the image reads, `/etc/xkms/config.yaml`:
    ```bash
    cp examples/config/config-server.yaml configs/config.yaml
-   cp examples/config/config-rest.yaml configs/config-rest.yaml
-   cp examples/config/config-grpc.yaml configs/config-grpc.yaml
    ```
 
-2. Start services:
+2. Start services from the repository root (the Makefile has no target for
+   the production compose file):
    ```bash
-   make compose-prod-up
+   docker compose -f docker-compose.production.yml up -d
    ```
 
 ## Configuration Sections
@@ -92,17 +93,15 @@ Configure authentication method:
 ```yaml
 auth:
   enabled: true
-  type: mtls  # Options: noop, mtls, jwt, adaptive, composite
+  type: mtls  # Options: mtls, jwt, composite
   mtls: true
 
   # Role-based authorization for every transport. Roles and permissions live in
-  # the qrdb identity plane, so this requires storage.backend "qrdb"; with any
-  # other backend the authorizer cannot be built and every transport would
-  # authorize every request, which the daemon refuses to start with.
+  # the qrdb identity plane, which every deployment has.
   enable_rbac: true
 
-  # JWT example. public_key_file is required for type jwt and for type
-  # adaptive; the daemon refuses to start without it.
+  # JWT example. public_key_file is required for type jwt; the
+  # daemon refuses to start without it.
   # type: jwt
   # jwt:
   #   public_key_file: /etc/xkms/jwt-public.pem
@@ -129,8 +128,8 @@ backends:
   pkcs11:
     enabled: true
     library: /usr/lib/softhsm/libsofthsm2.so
-    token_label: xkms-token
-    pin: "1234"
+    token: xkms-token
+    pin: credential://pkcs11-user-pin
 
   awskms:
     enabled: true
@@ -149,26 +148,35 @@ backends:
     address: https://vault.example.com:8200
 ```
 
-## Environment Variables
+## Secrets
 
-Use environment variables for sensitive data:
+The fields `pin`, `secret_key`, `client_secret` and `token` (Vault) of the
+backends do not take the secret itself. They take a reference to a credential
+that the server holds, `credential://<name>`:
 
 ```yaml
 backends:
   awskms:
     enabled: true
     region: us-east-1
-    access_key_id: ${AWS_ACCESS_KEY_ID}
-    secret_access_key: ${AWS_SECRET_ACCESS_KEY}
+    access_key: AKIAEXAMPLE
+    secret_key: credential://aws-secret-key
 ```
 
-Then set in Docker:
+`xkmsctl credential submit` gives the server a credential, and
+`xkmsctl credential list` shows the names it holds.
+
+## Environment Variables
+
+An environment variable overrides a key of the file. Its name is `XKMS_` and
+the path of the key in capitals, with `_` between the parts. The file itself
+does not expand `${VAR}`.
 
 ```bash
 docker run -d \
-  -e AWS_ACCESS_KEY_ID=xxx \
-  -e AWS_SECRET_ACCESS_KEY=yyy \
-  go-xkms/server:latest
+  -v "$PWD/configs:/etc/xkms:ro" \
+  -e XKMS_LOGGING_LEVEL=debug \
+  go-xkms-server:latest
 ```
 
 ## Security Recommendations
@@ -188,9 +196,9 @@ docker run -d \
      type: mtls
    ```
 
-3. **Use environment variables for secrets**:
+3. **Keep secrets out of config files**:
    - Don't commit credentials to config files
-   - Use Docker secrets, Kubernetes secrets, or env vars
+   - Use `credential://<name>` references (see [Secrets](#secrets))
 
 4. **Enable rate limiting**:
    ```yaml
@@ -201,19 +209,20 @@ docker run -d \
 
 5. **Mount configs as read-only**:
    ```bash
-   -v $(PWD)/configs:/etc/xkms:ro
+   -v "$PWD/configs:/etc/xkms:ro"
    ```
 
 ## Troubleshooting
 
 ### Invalid config
 
-Check config syntax:
+The server checks the file when it starts, and stops with an error that names
+the problem. There is no separate validate flag. Run it in the foreground to
+see the error:
 ```bash
 docker run --rm \
-  -v $(PWD)/configs:/etc/xkms:ro \
-  go-xkms/server:latest \
-  --config /etc/xkms/config.yaml --validate
+  -v "$PWD/configs:/etc/xkms:ro" \
+  go-xkms-server:latest
 ```
 
 ### Permission errors
@@ -234,5 +243,5 @@ ls -la configs/*.crt configs/*.key
 
 - [Main Documentation](../../README.md)
 - [Docker Guide](../../docs/deployment/docker.md)
-- [TLS Configuration](../../docs/tls.md)
-- [Backend Configuration](../../docs/backends.md)
+- [Server Configuration (TLS)](../../docs/xkmsd-configuration/user.md)
+- [Backend Configuration](../../docs/crypto-backends/user.md)

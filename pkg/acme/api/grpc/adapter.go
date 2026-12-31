@@ -13,8 +13,6 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package grpc provides gRPC protocol adapter for go-xkms services.
-// Build with -tags=grpc after running 'make proto' to generate protobuf code.
 package grpc
 
 import (
@@ -180,8 +178,10 @@ func (a *Adapter) withAuth(ctx context.Context) context.Context {
 // CreateTenant creates a new tenant.
 func (a *Adapter) CreateTenant(ctx context.Context, req *admin.CreateTenantRequest) (*admin.TenantInfo, error) {
 	pbReq := &pb.CreateTenantRequest{
-		Id:   req.ID,
-		Name: req.Name,
+		Id:                  req.ID,
+		Name:                req.Name,
+		AdminUsername:       req.AdminUsername,
+		AdminKeyFingerprint: req.AdminKeyFingerprint,
 	}
 	if req.Settings != nil {
 		pbReq.Settings = tenantSettingsToPb(req.Settings)

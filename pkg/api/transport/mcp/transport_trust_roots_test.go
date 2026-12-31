@@ -25,12 +25,12 @@ import (
 func trustRootVerbs() map[string]verbCase {
 	removeReq := filled[transport.TrustRootRequest]()
 	return map[string]verbCase{
-		"TrustRootList":       verb("trust.root.list", (*Transport).TrustRootList),
-		"TrustRootGet":        verb("trust.root.get", (*Transport).TrustRootGet),
-		"TrustRootImport":     verb("trust.root.import", (*Transport).TrustRootImport),
-		"TrustRootQuarantine": verb("trust.root.quarantine", (*Transport).TrustRootQuarantine),
+		"TrustRootList":       verb("TrustRootList", (*Transport).TrustRootList),
+		"TrustRootGet":        verb("TrustRootGet", (*Transport).TrustRootGet),
+		"TrustRootImport":     verb("TrustRootImport", (*Transport).TrustRootImport),
+		"TrustRootQuarantine": verb("TrustRootQuarantine", (*Transport).TrustRootQuarantine),
 		"TrustRootRemove": {
-			method: "trust.root.remove",
+			method: "TrustRootRemove",
 			req:    removeReq,
 			call: func(ctx context.Context, tr *Transport) (any, error) {
 				return nil, tr.TrustRootRemove(ctx, removeReq)

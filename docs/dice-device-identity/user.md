@@ -1,6 +1,6 @@
 # DICE Device Identity — User
 
-> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Feature: `dice-device-identity` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Verifying a device's evidence
 
@@ -83,7 +83,7 @@ device-attest-01, and as `xkms.DICERootType` through `sdk/go`. A software root
 is refused unless you permit `NotSecure` (above), whichever certificate in the
 chain declared it. Only authenticated certificates are read: with
 `TrustedRoots` set, every certificate you pass must be on the verified path;
-without, only the leaf counts.
+without it, the root type is `RootTypeUnreported`.
 
 A device declares its root by putting one of these in its DiceTcbInfo
 `vendorInfo`, with `notSecure` to match:
@@ -177,7 +177,7 @@ re-checks a claims set against a reference without verifying the chain again.
 | `ErrNonceClaimLength` | The echoed nonce is shorter than 8 bytes, so it establishes no freshness. |
 | `ErrMalformedClaimsSet` / `ErrDuplicateClaim` | The claims set is not one this verifier can read in full — a duplicate claim key, an indefinite-length or tagged encoding, trailing bytes. |
 | `ErrUnsupportedKeyType` | A device certificate carries something other than ECDSA P-256. The hardware holds P-256 only. |
-| `ErrOperationalStateNotPermitted` | The device declared a state you did not permit. The message names which. A software root on any certificate of the verified path counts as `notSecure` (CA m452). |
+| `ErrOperationalStateNotPermitted` | The device declared a state you did not permit. The message names which. A software root on any certificate of the verified path counts as `notSecure`. |
 | `ErrUnknownTcbInfoField` / `ErrUnknownOperationalFlag` | The device sent something this verifier cannot read. Refused rather than ignored — an unread claim is not a claim you can rely on. |
 | `ErrUeidMismatch` | The device is not the one `ExpectedUeid` names. |
 | `ErrUeidNotFound` | `RequireUeid` or `ExpectedUeid` was set and the leaf states no identifier in either place. |
@@ -200,8 +200,8 @@ joined under `deviceattest01.ErrDeviceNotAuthorized` and answered as
 | `ErrDeviceNotProvisioned` | The registry holds no record for the device's UEID. |
 | `ErrProvisioningRecordInvalid` | The record sets neither or both fields, or holds a key that is not P-256 or a certificate that does not parse, or a reference that is not 32 bytes. |
 | `ErrApplicationEvidenceMismatch` | The alias certificate's measurements claim does not carry the record's `ApplicationReference`, at the challenge or at finalization. |
-| `ErrAttestedKeyMismatch` | The alias certificate's key is not the provisioned DeviceID key, or the record was re-keyed before finalization. |
-| `ErrAliasSignatureInvalid` | The alias certificate does not verify under the provisioned DeviceID key. |
+| `ErrAttestedKeyMismatch` | The alias certificate's key is neither the provisioned DeviceID key nor an ECDSA P-256 key that DeviceID key signed the alias for, or the record was re-keyed before finalization. |
+| `ErrAliasSignatureInvalid` | The alias certificate does not verify under the provisioned DeviceID key (alone for an alias carrying that key; joined with `ErrAttestedKeyMismatch` for an alias carrying another). |
 | `ErrDeviceEndorsementInvalid` | The provisioned DeviceID certificate names another UEID, or does not chain the alias to `DICERoots`. |
 
 `sdk/go/acme` re-exports the four a registry implementer or caller branches
@@ -223,24 +223,33 @@ use `errors.Is`.
 // nothing is fetched from the device. verifier is the server's trust policy:
 // a deviceattest01.TrustAnchorVerifier whose TrustAnchors.Devices is your
 // device registry.
-verified, err := deviceattest01.VerifyAttestation(verifier, payload, keyAuthorization)
+verified, err := deviceattest01.VerifyAttestation(ctx, verifier, payload, keyAuthorization)
 
-// At finalization: the device's possession request, the key the CA is about
-// to certify, and the registry again.
-if err := verified.VerifyPossessionCSR(csr, order.Identifiers); err != nil {
-    return err            // not the device's request for this order
-}
+// At finalization: the key the CA is about to certify, one read of the
+// registry, the device's possession request, and the registration again.
 if err := verified.BindCSRKey(csr); err != nil {
-    return err            // badCSR: the CSR is not for the attested key
+    return err            // badCSR: the CSR is not for the alias certificate's key
 }
-if err := verified.ConfirmRegistration(ctx, verifier); err != nil {
+record, err := verified.RegistrySnapshot(ctx, verifier)
+if err != nil {
+    return err            // unauthorized: the device is no longer registered
+}
+reference, err := verified.ApplicationReferenceIn(ctx, verifier, record)
+if err != nil {
+    return err            // badCSR: no application reference is registered
+}
+if err := verified.VerifyPossessionCSR(csr, order.Identifiers, reference); err != nil {
+    return err            // badCSR: not the device's request for this order
+}
+if err := verified.ConfirmRegistration(ctx, verifier, record); err != nil {
     return err            // unauthorized: the device was withdrawn or re-keyed
 }
 ```
 
 The `dice` CSR is the device's **possession request**: a fixed template the
 device signs with its alias key. It carries its alias certificate's claims set
-(ueid and measurements, nothing else) with the nonce set to
+(ueid and measurements, and in a version-2 set eat_profile and submods; nothing
+else) with the nonce set to
 `b = deviceattest01.DICENonce(keyAuthorization)`, and names the device by
 `hex(ueid)` as a `permanent-identifier`. A device whose key sits behind a Go
 `crypto.Signer` produces it in one call:
@@ -259,16 +268,19 @@ an `AttestedKey` whose `Format` is `deviceattest01.FormatDICE`.
 | Finalize refusal (`badCSR`) | What happened |
 |-----------------------------|---------------|
 | `ErrPossessionCSRMalformed` | The request is not exactly what the template writes: an ordinary CSR, a subject, an extra extension, attribute or claim, a non-critical extension, a claims set without its ueid or measurements, an identifier that is not the claims set's ueid, another curve. |
-| `ErrPossessionMeasurementsShape` | The measurements claim (273) is not the ruled shape: not one `[258, CoSWID]` entry, not one file `"app"` with a sha-256 32-byte hash, a required CoSWID field (tag-id, tag-version, software-name, tag-creator entity) missing or of the wrong CBOR type, another field, or not core deterministic CBOR. Their values are the producer's and are not compared. Also `ErrPossessionCSRMalformed`. |
+| `ErrPossessionMeasurementsShape` | The measurements claim (273) is not the required shape: not one `[258, CoSWID]` entry, not one file `"app"` with a sha-256 32-byte hash, a required CoSWID field (tag-id, tag-version, software-name, tag-creator entity) missing or of the wrong CBOR type, another field, or not core deterministic CBOR. Their values are the producer's and are not compared. Also `ErrPossessionCSRMalformed`. |
 | `ErrPossessionSignatureInvalid` | The signature does not verify under the request's key. |
 | `ErrPossessionKeyMismatch` | The request is for a key other than the one the device attested. |
 | `ErrPossessionNonceMismatch` | The request was signed for another order's challenge. |
 | `ErrPossessionIdentifierMismatch` | The order names something besides this one device: a DNS name, or a second device. |
+| `ErrPossessionClaimsMismatch` | The request's eat_profile or submods are not the alias certificate's, or only one of the two carries them. |
+| `ErrPossessionApplicationEvidenceMismatch` | The request's application evidence is not the device's registered `ApplicationReference`, or none is registered. |
 
 ### Provisioning the device registry
 
-A DICE alias certificate is signed by the key it carries, so the server accepts
-it only for a device you provisioned. Implement `deviceattest01.DeviceResolver`
+A DICE alias certificate is signed by the device's own DeviceID key, which is
+the key it carries or the key that certified it, so the server accepts it only
+for a device you provisioned. Implement `deviceattest01.DeviceResolver`
 over wherever you record provisioning, and pass it as `TrustAnchors.Devices`:
 
 ```go
@@ -290,10 +302,21 @@ verifier, err := deviceattest01.NewTrustAnchorVerifier(deviceattest01.TrustAncho
 
 - Key the record by the device's UEID as 34 lowercase hex digits: `01`
   followed by its 16-byte DeviceID, e.g. `01a1b2c3d4e5f60718293a4b5c6d7e8f90`.
-- Set **one** field: `DeviceIDKey`, the DER SubjectPublicKeyInfo of the
-  device's P-256 DeviceID key, when the device signs its own alias certificate;
-  or `DeviceIDCertificate`, the DER DeviceID certificate issued at provisioning,
-  when that certificate signs the alias and chains to `DICERoots`.
+- Set **one** of two anchor fields: `DeviceIDKey`, the DER
+  SubjectPublicKeyInfo of the device's P-256 DeviceID key, when the DeviceID
+  key signs the alias certificate, whether the alias carries the DeviceID key
+  itself or an alias key of its own (the two-tier chain: no DeviceID
+  certificate needs registering or sending); or `DeviceIDCertificate`, the DER
+  DeviceID certificate issued at provisioning, when that certificate signs the
+  alias and chains to `DICERoots`.
+- Set `ApplicationReference` as well, the 32-byte reference of the device's
+  registered application, on either path. The challenge passes without it,
+  but finalization refuses the order (`badCSR`): the possession request's
+  application evidence must equal the registered reference
+  ([SPEC](../SPEC.md), acme-issuance).
+- The certificate request at finalization is for the alias certificate's key:
+  the DeviceID key on a self-signed alias, the alias key on the two-tier
+  chain. A request for any other key is refused.
 - Return an error wrapping `ErrDeviceNotProvisioned` for an unknown UEID, and
   any other error when the lookup itself fails. Both refuse the device.
 

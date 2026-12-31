@@ -19,6 +19,9 @@ protocols:
   quic: false
   mcp: false
 
+rest:
+  http3: true  # false: REST port is TCP only (no UDP socket, no Alt-Svc)
+
 unix:
   socket_path: "xkms-data/xkms.sock"
 
@@ -115,16 +118,22 @@ backends:
   # awskms:
   #   enabled: true
   #   region: "us-east-1"
+  #   # Needed when this section serves a seal (barrier.strategy or
+  #   # credentials.seal_strategy): "instance" is the identity the provider
+  #   # gives this machine, "preseal" a credential sealed to its TPM.
+  #   credential_source: "instance"
 
   # gcpkms:
   #   enabled: true
   #   project_id: ""
   #   location: "us-east1"
   #   key_ring: "xkms"
+  #   credential_source: "instance"  # for a seal, as under awskms
 
   # azurekv:
   #   enabled: true
   #   vault_url: ""
+  #   credential_source: "instance"  # for a seal, as under awskms
   #   # Remaining credentials come from the standard Azure environment variables.
   #   # allow_local_vault_url: false  # dev-only: permits a localhost/127.0.0.1 vault_url
 

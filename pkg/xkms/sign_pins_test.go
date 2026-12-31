@@ -30,6 +30,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -119,6 +120,11 @@ func TestSign_PureEd25519PinRefusesTheVariants(t *testing.T) {
 	resp, err := sign(pure, false, nil)
 	require.NoError(t, err, "pure Ed25519 signs under its pin")
 	assert.NotEmpty(t, resp.Signature)
+
+	// The module refuses Ed25519ctx.
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 
 	for name, tc := range map[string]struct {
 		preHash bool

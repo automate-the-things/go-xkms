@@ -35,6 +35,9 @@ import (
 // values makes every already-paired device fail to re-attest. Changing the
 // contract means a new protocol version, not new literals.
 //
+// The USB vault verbs' vectors (#2730) are a generated file instead,
+// testdata/usb_vault_vectors.json: see usb_vault_vectors_test.go.
+//
 // Inputs (all 32 bytes each):
 //
 //	nonce             0x00,0x01,…,0x1f

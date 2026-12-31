@@ -51,42 +51,45 @@ var _ types.KeyCustodyReporter = (*Backend)(nil)
 // was read in plain form; CKA_ALWAYS_SENSITIVE records that it never was
 // off, as CKA_NEVER_EXTRACTABLE does for CKA_EXTRACTABLE). An
 // attribute the token does not disclose (unsupported, sensitive, or empty)
-// is no evidence and the answer is KeyCustodyUnknown with
-// ErrCustodyUndisclosed, never non-exportable.
+// is no evidence and the query fails with ErrCustodyUndisclosed, never
+// non-exportable.
 //
-// Those attributes are API restrictions a software token sets as well, so a
-// sealed key is KeyCustodyNonExportable only when the module states that
-// the device performs CKM_ECDH1_DERIVE, the mechanism DeriveKeyECDH uses
-// with the key (CKF_HW in its CK_MECHANISM_INFO). Without that statement
-// the key is KeyCustodySoftwareNonExportable (SoftHSM's), also on a slot
-// flagged CKF_HW_SLOT: PKCS#11 3.2 defines that flag as a physical slot,
-// not as evidence the key is protected in hardware.
-func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustody, error) {
+// Those attributes are API restrictions a software token sets as well, and
+// PKCS#11 states nothing about the selected key's hardware residency:
+// CKF_HW in a mechanism's CK_MECHANISM_INFO is a property of the slot and
+// mechanism, with no key handle (a module can generate and keep an EC key
+// in software while offloading ECDH to a device, and the same flag would
+// vouch for an RSA key), and CKF_HW_SLOT (PKCS#11 3.2) only says the slot is
+// a physical device. Without evidence tied to the key's generation and
+// hardware residency every key is reported in software (#3216). The report's
+// locality is unknown, since a module may reach a network HSM, and its module
+// identity is empty: the token's CK_TOKEN_INFO is not read.
+func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustodyReport, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
-			return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "pkcs11: key custody cancelled", Err: err}
+			return types.KeyCustodyReport{}, &errs.Wrapped{Msg: "pkcs11: key custody cancelled", Err: err}
 		}
 	}
 	if attrs == nil {
-		return types.KeyCustodyUnknown, ErrInvalidKeyAttributes
+		return types.KeyCustodyReport{}, ErrInvalidKeyAttributes
 	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if b.pool == nil {
-		return types.KeyCustodyUnknown, ErrNotInitialized
+		return types.KeyCustodyReport{}, ErrNotInitialized
 	}
 	if err := b.ensureP11Context(); err != nil {
-		return types.KeyCustodyUnknown, err
+		return types.KeyCustodyReport{}, err
 	}
 
 	id, err := b.resolveKeyID(attrs)
 	if err != nil {
-		return types.KeyCustodyUnknown, err
+		return types.KeyCustodyReport{}, err
 	}
 
-	custody := types.KeyCustodyUnknown
+	var exportability types.KeyExportability
 	err = b.pool.WithSession(func(session pkcs11.SessionHandle) error {
 		handles, err := b.findObjectsByClassAndID(session, pkcs11.CKO_PRIVATE_KEY, id)
 		if err != nil {
@@ -99,45 +102,29 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 		default:
 			return &errs.Detail{Err: ErrCustodyUndisclosed, Detail: fmt.Sprintf("%d private key objects share the key's CKA_ID", len(handles))}
 		}
-		custody, err = b.objectCustody(session, handles[0])
+		exportability, err = b.objectExportability(session, handles[0])
 		return err
 	})
 	if err != nil {
-		return types.KeyCustodyUnknown, err
+		return types.KeyCustodyReport{}, err
 	}
-	if custody != types.KeyCustodyNonExportable {
-		return custody, nil
-	}
-	info, err := b.p11ctx.GetMechanismInfo(b.pool.SlotID(), []*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ECDH1_DERIVE, nil)})
-	if err != nil {
-		if isCKR(err, pkcs11.CKR_MECHANISM_INVALID) {
-			// The token states nothing about ECDH in the device: no
-			// evidence of hardware.
-			return custodyOnSlot(custody, 0), nil
-		}
-		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "pkcs11: read ECDH mechanism info for key custody", Err: err}
-	}
-	return custodyOnSlot(custody, info.Flags), nil
+	return reportWithoutHardwareEvidence(exportability), nil
 }
 
-// custodyOnSlot judges a key object's custody on a token whose
-// CK_MECHANISM_INFO flags for CKM_ECDH1_DERIVE are mechFlags. The four
-// object attributes are token API restrictions a software token (SoftHSM)
-// sets too: a sealed key is non-exportable in hardware only when the module
-// states the device performs the key's mechanism (CKF_HW), and
-// KeyCustodySoftwareNonExportable otherwise. CKF_HW_SLOT, a CK_SLOT_INFO
-// flag that only says the slot is a physical device, is no evidence here
-// and is never read.
-func custodyOnSlot(custody types.KeyCustody, mechFlags uint) types.KeyCustody {
-	if custody == types.KeyCustodyNonExportable && mechFlags&pkcs11.CKF_HW == 0 {
-		return types.KeyCustodySoftwareNonExportable
+// reportWithoutHardwareEvidence is the report of a key object on a token that
+// gives no evidence tied to the key of its hardware residency (PKCS#11 has
+// none): the key is held, as far as anything shows, in software.
+func reportWithoutHardwareEvidence(exportability types.KeyExportability) types.KeyCustodyReport {
+	return types.KeyCustodyReport{
+		StorageClass:  types.StorageSoftware,
+		Locality:      types.KeyLocalityUnknown,
+		Exportability: exportability,
 	}
-	return custody
 }
 
-// objectCustody reads the custody attributes of one private key object.
+// objectExportability reads the custody attributes of one private key object.
 // Each attribute must be disclosed as a one-byte CK_BBOOL.
-func (b *Backend) objectCustody(session pkcs11.SessionHandle, handle pkcs11.ObjectHandle) (types.KeyCustody, error) {
+func (b *Backend) objectExportability(session pkcs11.SessionHandle, handle pkcs11.ObjectHandle) (types.KeyExportability, error) {
 	template := make([]*pkcs11.Attribute, 0, len(custodyAttributes))
 	for _, a := range custodyAttributes {
 		template = append(template, pkcs11.NewAttribute(a, nil))
@@ -145,16 +132,16 @@ func (b *Backend) objectCustody(session pkcs11.SessionHandle, handle pkcs11.Obje
 	values, err := b.p11ctx.GetAttributeValue(session, handle, template)
 	if err != nil {
 		if isCKR(err, pkcs11.CKR_ATTRIBUTE_TYPE_INVALID) || isCKR(err, pkcs11.CKR_ATTRIBUTE_SENSITIVE) {
-			return types.KeyCustodyUnknown, &errs.Detail{Err: ErrCustodyUndisclosed, Detail: err.Error()}
+			return types.KeyExportabilityUnknown, &errs.Detail{Err: ErrCustodyUndisclosed, Detail: err.Error()}
 		}
-		return types.KeyCustodyUnknown, &errs.Wrapped{Msg: "pkcs11: read key custody attributes", Err: err}
+		return types.KeyExportabilityUnknown, &errs.Wrapped{Msg: "pkcs11: read key custody attributes", Err: err}
 	}
-	return custodyFromValues(values)
+	return exportabilityFromValues(values)
 }
 
-// custodyFromValues judges the CKA_EXTRACTABLE, CKA_SENSITIVE,
+// exportabilityFromValues judges the CKA_EXTRACTABLE, CKA_SENSITIVE,
 // CKA_NEVER_EXTRACTABLE and CKA_ALWAYS_SENSITIVE values a token returned.
-func custodyFromValues(values []*pkcs11.Attribute) (types.KeyCustody, error) {
+func exportabilityFromValues(values []*pkcs11.Attribute) (types.KeyExportability, error) {
 	flags := make(map[uint]bool, len(custodyAttributes))
 	for _, v := range values {
 		if v == nil || len(v.Value) != 1 {
@@ -164,11 +151,11 @@ func custodyFromValues(values []*pkcs11.Attribute) (types.KeyCustody, error) {
 	}
 	for _, a := range custodyAttributes {
 		if _, ok := flags[a]; !ok {
-			return types.KeyCustodyUnknown, &errs.Detail{Err: ErrCustodyUndisclosed, Detail: fmt.Sprintf("attribute 0x%08x not disclosed", a)}
+			return types.KeyExportabilityUnknown, &errs.Detail{Err: ErrCustodyUndisclosed, Detail: fmt.Sprintf("attribute 0x%08x not disclosed", a)}
 		}
 	}
 	if flags[pkcs11.CKA_EXTRACTABLE] || !flags[pkcs11.CKA_SENSITIVE] || !flags[pkcs11.CKA_NEVER_EXTRACTABLE] || !flags[pkcs11.CKA_ALWAYS_SENSITIVE] {
-		return types.KeyCustodyExportable, nil
+		return types.KeyExportable, nil
 	}
-	return types.KeyCustodyNonExportable, nil
+	return types.KeyNonExportable, nil
 }

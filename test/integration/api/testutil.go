@@ -23,13 +23,15 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/test/integration/api/commands"
 )
 
 // TestConfig holds configuration for integration tests
@@ -55,12 +57,23 @@ type TestConfig struct {
 
 // getProjectRoot returns the project root directory by walking up from the test file location
 func getProjectRoot() string {
-	_, filename, _, ok := runtime.Caller(0)
-	if !ok {
+	// Walk up from the working directory (go test runs in the package
+	// directory) to the module root. runtime.Caller is not used: under
+	// -trimpath (#2309) it yields the module path, not a disk path.
+	dir, err := os.Getwd()
+	if err != nil {
 		return ""
 	}
-	// This file is in test/integration/api/, so go up 3 levels
-	return filepath.Join(filepath.Dir(filename), "..", "..", "..")
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
+			return dir
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ""
+		}
+		dir = parent
+	}
 }
 
 // LoadTestConfig loads test configuration from environment or defaults
@@ -123,22 +136,21 @@ func loadCACertPool() *x509.CertPool {
 	return pool
 }
 
+// runCLIBinary runs the CLI binary with args under the command runner's
+// default deadline and returns stdout, stderr and the error.
+func runCLIBinary(t testing.TB, cfg *TestConfig, args ...string) (string, string, error) {
+	t.Helper()
+
+	runner := &commands.TestRunner{CLIBinPath: cfg.CLIBinPath}
+	return runner.RunCommand(t, args...)
+}
+
 // isCLIAvailable checks if the CLI binary is available
 func isCLIAvailable(t *testing.T, cfg *TestConfig) bool {
 	t.Helper()
 
-	// Check if binary exists
-	if _, err := os.Stat(cfg.CLIBinPath); os.IsNotExist(err) {
-		return false
-	}
-
-	// Try to execute version command
-	cmd := exec.Command(cfg.CLIBinPath, "version")
-	if err := cmd.Run(); err != nil {
-		return false
-	}
-
-	return true
+	runner := &commands.TestRunner{CLIBinPath: cfg.CLIBinPath}
+	return runner.IsCLIAvailable(t)
 }
 
 // requireCLI checks if CLI is available and fails the test if not.
@@ -152,6 +164,51 @@ func requireCLI(t *testing.T, cfg *TestConfig) {
 }
 
 // isServerAvailable checks if the REST server is available
+// serverProbeWindow is how long probeServer keeps trying a server that does
+// not answer at once. Every suite test fails when its probe reports the
+// server down, and a single 2-second try failed Integration shard 9 on main
+// while the compose server was busy (#3220); the server is healthy before the
+// suite starts, so a probe that keeps trying for this long only fails on a
+// server that is really gone. A variable so the probe's own tests can shorten it.
+var serverProbeWindow = 30 * time.Second
+
+// serverProbeInterval is the pause between two tries of one probe.
+const serverProbeInterval = 500 * time.Millisecond
+
+// serverProbesDown records each probe name that used its whole window without
+// an answer, so later tests of a server that is really gone try once and fail
+// at once instead of waiting the window again. A later answer clears it.
+var serverProbesDown sync.Map
+
+// probeServer runs attempt until it succeeds or serverProbeWindow has passed,
+// and reports whether it succeeded. name names the server in the log line a
+// failed probe writes with its last error.
+func probeServer(t *testing.T, name string, attempt func() error) bool {
+	t.Helper()
+
+	window := serverProbeWindow
+	if _, down := serverProbesDown.Load(name); down {
+		window = 0
+	}
+	deadline := time.Now().Add(window)
+	for tries := 1; ; tries++ {
+		err := attempt()
+		if err == nil {
+			serverProbesDown.Delete(name)
+			if tries > 1 {
+				t.Logf("%s answered on try %d", name, tries)
+			}
+			return true
+		}
+		if !time.Now().Before(deadline) {
+			serverProbesDown.Store(name, true)
+			t.Logf("%s did not answer after %d tries in %s: %v", name, tries, window, err)
+			return false
+		}
+		time.Sleep(serverProbeInterval)
+	}
+}
+
 func isServerAvailable(t *testing.T, cfg *TestConfig) bool {
 	t.Helper()
 
@@ -161,39 +218,46 @@ func isServerAvailable(t *testing.T, cfg *TestConfig) bool {
 			TLSClientConfig: clientTLSConfig(),
 		},
 	}
-	resp, err := client.Get(cfg.RESTBaseURL + "/health")
-	if err != nil {
-		return false
-	}
-	defer resp.Body.Close()
-
-	return resp.StatusCode == http.StatusOK
+	defer client.CloseIdleConnections()
+	url := cfg.RESTBaseURL + "/health"
+	return probeServer(t, "REST "+cfg.RESTBaseURL, func() error {
+		resp, err := client.Get(url) //nolint:noctx // health probe with a client timeout
+		if err != nil {
+			return &errs.Wrapped{Msg: "health probe", Err: err}
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return &errs.Message{Msg: fmt.Sprintf("GET %s: status %d", url, resp.StatusCode)}
+		}
+		return nil
+	})
 }
 
 // isGRPCServerAvailable checks if the gRPC server is available
 func isGRPCServerAvailable(t *testing.T, cfg *TestConfig) bool {
 	t.Helper()
 
-	conn, err := net.DialTimeout("tcp", cfg.GRPCAddr, 2*time.Second)
-	if err != nil {
-		return false
-	}
-	defer conn.Close()
-
-	return true
+	return probeServer(t, "gRPC "+cfg.GRPCAddr, func() error {
+		return dialTCP(cfg.GRPCAddr)
+	})
 }
 
 // isMCPServerAvailable checks if the MCP server is available
 func isMCPServerAvailable(t *testing.T, cfg *TestConfig) bool {
 	t.Helper()
 
-	conn, err := net.DialTimeout("tcp", cfg.MCPAddr, 2*time.Second)
-	if err != nil {
-		return false
-	}
-	defer conn.Close()
+	return probeServer(t, "MCP "+cfg.MCPAddr, func() error {
+		return dialTCP(cfg.MCPAddr)
+	})
+}
 
-	return true
+// dialTCP reports whether a TCP listener accepts a connection at addr.
+func dialTCP(addr string) error {
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		return &errs.Wrapped{Msg: "tcp probe", Err: err}
+	}
+	return conn.Close()
 }
 
 // generateUniqueID generates a unique identifier for test resources
@@ -214,6 +278,17 @@ func assertError(t *testing.T, err error, msg string) {
 	t.Helper()
 	if err == nil {
 		t.Fatal(msg)
+	}
+}
+
+// requireRefused fails the test unless err, the error of a CLI command, is an
+// exit with a failure code (commands.Refusal). A command that succeeded, was
+// ended at its deadline or by a signal, or left its output open refused
+// nothing.
+func requireRefused(t testing.TB, err error, msg string) {
+	t.Helper()
+	if other := commands.Refusal(err); other != nil {
+		t.Fatalf("%s: %v", msg, other)
 	}
 }
 
@@ -298,19 +373,13 @@ func assertFalse(t *testing.T, condition bool, msg string) {
 func isUnixSocketAvailable(t *testing.T, cfg *TestConfig) bool {
 	t.Helper()
 
-	// Check if socket file exists
-	if _, err := os.Stat(cfg.UnixSocketPath); os.IsNotExist(err) {
-		return false
-	}
-
-	// Try to connect
-	conn, err := net.DialTimeout("unix", cfg.UnixSocketPath, 2*time.Second)
-	if err != nil {
-		return false
-	}
-	defer conn.Close()
-
-	return true
+	return probeServer(t, "unix socket "+cfg.UnixSocketPath, func() error {
+		conn, err := net.DialTimeout("unix", cfg.UnixSocketPath, 2*time.Second)
+		if err != nil {
+			return &errs.Wrapped{Msg: "unix socket probe", Err: err}
+		}
+		return conn.Close()
+	})
 }
 
 // ProtocolType represents the communication protocol for tests

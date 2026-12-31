@@ -293,13 +293,16 @@ type BackendTestResponse struct {
 
 // SetKeySafetyRequest sets a symmetric AEAD key's usage limits (NIST SP
 // 800-38D §8.3, RFC 8439 §4). A zero limit is off; at least one is set. A
-// zero WarningPercent is the default threshold.
+// zero WarningPercent is the default threshold. RotateAtPercent is the
+// usage percentage at which a key whose rotation policy sets auto_rotate is
+// marked due for the rotation scheduler; zero is the critical level (95).
 type SetKeySafetyRequest struct {
-	Backend        string `json:"backend"`
-	KeyID          string `json:"key_id"`
-	MaxOperations  uint64 `json:"max_operations,omitempty"`
-	MaxBytes       uint64 `json:"max_bytes,omitempty"`
-	WarningPercent int32  `json:"warning_percent,omitempty"`
+	Backend         string `json:"backend"`
+	KeyID           string `json:"key_id"`
+	MaxOperations   uint64 `json:"max_operations,omitempty"`
+	MaxBytes        uint64 `json:"max_bytes,omitempty"`
+	WarningPercent  int32  `json:"warning_percent,omitempty"`
+	RotateAtPercent int32  `json:"rotate_at_percent,omitempty"`
 }
 
 // SafetyWarning is the usage of one key with usage limits.

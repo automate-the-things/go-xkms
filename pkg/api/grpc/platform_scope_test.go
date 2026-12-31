@@ -66,7 +66,9 @@ func newPlatformScopeGRPC(t *testing.T) *Service {
 	svc.SetPINManager(pins)
 	svc.SetPlatformStore(store)
 	svc.SetTPMPolicyService(policies)
-	return NewService(nil, nil, svc)
+	service := NewService(nil, nil, svc)
+	service.SetCA(svc)
+	return service
 }
 
 // platformScopeRPC invokes one platform-global RPC.
@@ -76,6 +78,13 @@ func rpcErr[T any](_ T, err error) error { return err }
 
 // platformScopeRPCs is every gRPC method #1226 and #1227 name.
 var platformScopeRPCs = map[string]platformScopeRPC{
+	"OfflineSigningRequests": func(ctx context.Context, s *Service) error {
+		return rpcErr(s.OfflineSigningRequests(ctx, &pb.OfflineSigningRequestsRequest{}))
+	},
+	"ImportIssuedCA": func(ctx context.Context, s *Service) error {
+		return rpcErr(s.ImportIssuedCA(ctx, &pb.ImportIssuedCARequest{CertificatePem: []byte("x")}))
+	},
+
 	"SealStorePut": func(ctx context.Context, s *Service) error {
 		return rpcErr(s.SealStorePut(ctx, &pb.SealStorePutRequest{Name: platformScopeSecret, Secret: []byte("overwritten")}))
 	},

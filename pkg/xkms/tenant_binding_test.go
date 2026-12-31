@@ -30,6 +30,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // Tenant binding tests for go-xkms#1112 and #1113. The RBAC gate binds the
@@ -68,9 +70,8 @@ func newBindingTestService(t *testing.T) *XKMSService {
 	svc := &XKMSService{}
 	svc.SetTenantService(tenantSvc)
 	for _, id := range []string{"tenant-a", "tenant-b"} {
-		_, err := svc.CreateTenant(systemCtx(), &transport.CreateTenantRequest{
-			ID: id, Name: id, IsolationType: transport.TenantIsolationType(qrdbsdk.TenantIsolationPrefix),
-		})
+		// No user service here: the tenants get a first admin that binds nobody.
+		_, err := tenantSvc.CreateTenant(systemCtx(), id, id, qrdbsdk.TenantIsolationPrefix, testutil.NoFirstAdmin())
 		require.NoError(t, err)
 	}
 	return svc

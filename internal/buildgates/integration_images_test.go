@@ -1,10 +1,15 @@
 package buildgates
 
 import (
+	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // Issue #2266: every PKCS#11 sub-suite of `make integration-test` started the
@@ -114,6 +119,101 @@ func TestIntegrationImagesTargetBuildsTheThreeImagesOnce(t *testing.T) {
 	if builds != 1 {
 		t.Errorf("integration-images must run one $(DOCKER_COMPOSE) build of softhsm, "+
 			"swtpm and xkms-server; recipe is %q", recipe)
+	}
+}
+
+// The handoff tags the canonical server image for these services. Compare
+// their full build definitions (including secret sources) so a new build
+// argument, target, context, or secret cannot silently be omitted in CI.
+func TestIntegrationServerAliasesHaveIdenticalBuilds(t *testing.T) {
+	type service struct {
+		Image string         `yaml:"image"`
+		Build map[string]any `yaml:"build"`
+	}
+	type compose struct {
+		Services map[string]service        `yaml:"services"`
+		Secrets  map[string]map[string]any `yaml:"secrets"`
+	}
+	load := func(path string) compose {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(repoRoot, path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var config compose
+		if err := yaml.Unmarshal(data, &config); err != nil {
+			t.Fatal(err)
+		}
+		return config
+	}
+	build := func(path, name string) (string, map[string]any) {
+		t.Helper()
+		config := load(path)
+		svc := config.Services[name]
+		context, ok := svc.Build["context"].(string)
+		if !ok {
+			t.Fatalf("%s: %s has no build context", path, name)
+		}
+		dir := filepath.Dir(path)
+		svc.Build["context"] = filepath.Clean(filepath.Join(dir, context))
+		secrets, ok := svc.Build["secrets"].([]any)
+		if !ok {
+			t.Fatalf("%s: %s has no build secrets", path, name)
+		}
+		sources := make(map[string]map[string]any)
+		for _, secret := range secrets {
+			key, ok := secret.(string)
+			if !ok || config.Secrets[key] == nil {
+				t.Fatalf("%s: %s has an unknown build secret %v", path, name, secret)
+			}
+			source := config.Secrets[key]
+			if file, ok := source["file"].(string); ok {
+				source["file"] = filepath.Clean(filepath.Join(dir, file))
+			}
+			sources[key] = source
+		}
+		svc.Build["secrets"] = sources
+		image, _, _ := strings.Cut(svc.Image, ":")
+		return image, svc.Build
+	}
+
+	_, canonical := build("build/docker/devcontainer/compose.yaml", "xkms-server")
+	if overlay := load("build/docker/devcontainer/compose.ci.yaml"); overlay.Services["xkms-server"].Build != nil {
+		t.Fatal("CI overlay changes the canonical server build")
+	}
+	services := map[string][]string{
+		"test/integration/challenges/docker-compose.yml": {"acme-server", "test"},
+		"test/integration/bootstrap/docker-compose.yml":  {"xkms-server", "zone-generator"},
+		"test/integration/api/docker-compose.yml":        {"xkms-server", "integration-tests"},
+	}
+	var aliases []string
+	for path, names := range services {
+		for _, name := range names {
+			image, definition := build(path, name)
+			if !reflect.DeepEqual(canonical, definition) {
+				t.Errorf("%s: %s build differs from the canonical server image", path, name)
+			}
+			aliases = append(aliases, image)
+		}
+	}
+	makefile := readMakefile(t)
+	for _, assignment := range []string{
+		"integration-images-push: export INTEGRATION_SHARE_SERVER_IMAGE := 1",
+		"integration-images-push: export INTEGRATION_SERVER_ALIASES := $(INTEGRATION_SERVER_ALIASES)",
+	} {
+		if !strings.Contains(makefile, assignment) {
+			t.Errorf("handoff does not enable image sharing: missing %s", assignment)
+		}
+	}
+	m := regexp.MustCompile(`(?m)^INTEGRATION_SERVER_ALIASES := (.*)$`).FindStringSubmatch(makefile)
+	if m == nil {
+		t.Fatal("Makefile has no INTEGRATION_SERVER_ALIASES")
+	}
+	got := strings.Fields(m[1])
+	slices.Sort(got)
+	slices.Sort(aliases)
+	if !slices.Equal(got, aliases) {
+		t.Errorf("server aliases = %v, want %v", got, aliases)
 	}
 }
 

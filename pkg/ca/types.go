@@ -314,6 +314,19 @@ type CertificateRequest struct {
 	// Not serialized as it contains parsed certificate data.
 	IssuerCert *x509.Certificate `yaml:"-" json:"-"`
 
+	// issuingCA is the CA this request is issued through, and issuingSigner,
+	// issuingCert and issuingTenant are the key and certificate that
+	// actually sign it (both nil when the CA's own key signs) and the tenant
+	// the certificate is stamped with. issueSignedSpec sets them from the
+	// signing path, never from a caller's request, so that a profile checks
+	// the identity that signs (the kubernetes profiles' checkKubernetesIssuer)
+	// rather than the request's Signer and IssuerCert, which on the keypair
+	// path name the subject's key; none is serialized.
+	issuingCA     *CA
+	issuingSigner crypto.Signer
+	issuingCert   *x509.Certificate
+	issuingTenant string
+
 	// ProdModel is the device's product model string. IssueEKCertificate
 	// records it under tcg-at-platformModel.
 	ProdModel string `yaml:"prod-model" json:"prod_model" mapstructure:"prod-model"`
@@ -380,6 +393,16 @@ type CertificateRequest struct {
 	// bootstrap cert is issued with TenantID="system". Runtime-only; not
 	// serialized.
 	TenantID string `yaml:"-" json:"-"`
+
+	// KubernetesReservedIdentity is the issuer's own permission to name a
+	// reserved Kubernetes identity (a user or group in the system:
+	// or kubeadm: namespace, system:masters and kubeadm:cluster-admins among
+	// them) on a kubernetes-client certificate, on top of the permission to
+	// issue that profile at all.
+	// The caller sets it only after authorizing that permission; without it
+	// the profile refuses a reserved identity (ErrKubernetesReservedIdentity
+	// under the kubernetes build tag).
+	KubernetesReservedIdentity bool `yaml:"-" json:"-"`
 
 	// SPIFFEKind selects the workload kind for the SPIFFE SAN: "user" or "svc".
 	// Defaults to "user" when empty (and a SPIFFE SAN is requested).
@@ -605,6 +628,17 @@ type SignOptions struct {
 	// bootstrap cert is issued with TenantID="system".
 	TenantID string
 
+	// KubernetesReservedIdentity is the issuer's own permission to name a
+	// reserved Kubernetes identity (a user or group in the system:
+	// or kubeadm: namespace, system:masters and kubeadm:cluster-admins among
+	// them) on a kubernetes-client certificate, on top of the permission to
+	// issue that profile at all.
+	// The caller sets it only after authorizing that permission; without it
+	// the profile refuses a reserved identity (ErrKubernetesReservedIdentity
+	// under the kubernetes build tag). It is never read from a request body or
+	// a configuration file: only the issuing code sets it.
+	KubernetesReservedIdentity bool `json:"-" yaml:"-"`
+
 	// SPIFFEKind selects the workload kind for the SPIFFE SAN: "user" or
 	// "svc". Defaults to "user" when empty (and a SPIFFE SAN is requested).
 	SPIFFEKind string
@@ -645,4 +679,15 @@ type SignOptions struct {
 	// key's algorithm, passes it to Linter, and signs with the issuing key
 	// only when Linter returns nil.
 	Linter Linter
+
+	// issuedKey names the keystore key the CA generated or resolved for
+	// this issuance (IssueCertificateWithProfile). The publication step
+	// records it, with authority to delete the key on revocation, before
+	// the certificate becomes visible under its name.
+	issuedKey *types.KeyAttributes
+
+	// resolvedProfile is the provider IssueCertificateWithProfile resolved
+	// and checked for Profile before generating the key; signing applies it
+	// rather than looking Profile up a second time.
+	resolvedProfile ProfileProvider
 }

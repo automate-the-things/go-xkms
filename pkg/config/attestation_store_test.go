@@ -30,7 +30,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 )
 
 func selfSignedRoot(t *testing.T, name string) *x509.Certificate {
@@ -69,7 +69,7 @@ func TestAttestationConfigVerifiers_AppraisesOverPersistedStore(t *testing.T) {
 		t.Fatalf("write root: %v", err)
 	}
 
-	store, err := compose.BuildTrustRootStore(testutil.NewMemoryDAOFactory())
+	store, err := compose.BuildTrustRootStore(daotestutil.NewGuardedMemoryDAOFactory(t))
 	if err != nil {
 		t.Fatalf("BuildTrustRootStore: %v", err)
 	}

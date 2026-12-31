@@ -13,7 +13,12 @@
 
 package image
 
-import "errors"
+import (
+	"errors"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
+)
 
 // Reference errors.
 var (
@@ -53,6 +58,12 @@ var (
 	// ErrRegistryRequired indicates a missing registry client.
 	ErrRegistryRequired = errors.New("image: registry client is required")
 
+	// ErrLogRequired indicates a signer configured with no transparency
+	// log: every pushed signature needs its image-signed entry
+	// (docs/SPEC.md, transparency-log), so a signer without a log is
+	// refused rather than signing unlogged.
+	ErrLogRequired = errors.New("image: transparency log is required")
+
 	// ErrIssuerRequired indicates a missing certificate issuer.
 	ErrIssuerRequired = errors.New("image: certificate issuer is required")
 
@@ -72,7 +83,7 @@ var (
 	ErrCertificateNotValid = errors.New("image: certificate is not valid at this time")
 
 	// ErrUnsupportedKey indicates a key that is not RSA, ECDSA or Ed25519.
-	ErrUnsupportedKey = errors.New("image: unsupported key type")
+	ErrUnsupportedKey = dsse.ErrUnsupportedKey
 
 	// ErrCSRFailed indicates the code-signing CSR could not be created.
 	ErrCSRFailed = errors.New("image: creating the certificate request failed")
@@ -81,7 +92,7 @@ var (
 	ErrCertificateRequestFailed = errors.New("image: certificate request failed")
 
 	// ErrSigningFailed indicates the signer could not sign the envelope.
-	ErrSigningFailed = errors.New("image: signing failed")
+	ErrSigningFailed = dsse.ErrSigningFailed
 
 	// ErrTransparencyLogFailed indicates the caller's transparency log
 	// refused the signed attestation; nothing was pushed.
@@ -172,11 +183,11 @@ var (
 
 	// ErrInvalidEnvelope indicates a DSSE envelope that does not decode or
 	// carries no signature.
-	ErrInvalidEnvelope = errors.New("image: invalid DSSE envelope")
+	ErrInvalidEnvelope = dsse.ErrInvalidEnvelope
 
 	// ErrInvalidStatement indicates a payload that is not an in-toto
 	// statement.
-	ErrInvalidStatement = errors.New("image: invalid in-toto statement")
+	ErrInvalidStatement = dsse.ErrInvalidStatement
 
 	// ErrSubjectMismatch indicates a statement whose subjects do not name
 	// the image digest.
@@ -188,7 +199,7 @@ var (
 
 	// ErrSignatureInvalid indicates no envelope signature verifies under the
 	// signing certificate's key.
-	ErrSignatureInvalid = errors.New("image: envelope signature does not verify")
+	ErrSignatureInvalid = dsse.ErrSignatureInvalid
 
 	// ErrUntrustedSigner indicates a signing certificate that does not chain
 	// to a trusted image-signer root for code signing.
@@ -197,7 +208,38 @@ var (
 	// ErrSigningKeyMismatch indicates an attestation signed by a key other
 	// than the one that signs the image's repository.
 	ErrSigningKeyMismatch = errors.New("image: attestation is not signed by the repository's signing key")
+
+	// ErrRevocationsRequired indicates a verifier without a revocation
+	// source: it could not tell a revoked signer from a valid one, so it is
+	// refused rather than verifying without the check.
+	ErrRevocationsRequired = errors.New("image: revocation source is required")
+
+	// ErrSignerRevoked indicates an attestation that is not proven to have
+	// been signed before its signing certificate was revoked. The error is a
+	// *SignerRevokedError, which carries the revocation time.
+	ErrSignerRevoked = errors.New("image: signing certificate is revoked")
 )
+
+// SignerRevokedError refuses an attestation whose signing certificate was
+// revoked at or before the time the attestation is known to have been
+// signed. It matches ErrSignerRevoked.
+type SignerRevokedError struct {
+	// RevokedAt is the revocation time the RevocationSource reported.
+	RevokedAt time.Time
+
+	// Subject is the revoked signing certificate's subject.
+	Subject string
+}
+
+// Error names the revoked certificate and its revocation time.
+func (e *SignerRevokedError) Error() string {
+	return ErrSignerRevoked.Error() + ": " + e.Subject + " at " + e.RevokedAt.UTC().Format(time.RFC3339)
+}
+
+// Unwrap returns ErrSignerRevoked.
+func (e *SignerRevokedError) Unwrap() error {
+	return ErrSignerRevoked
+}
 
 // Timestamp errors.
 var (

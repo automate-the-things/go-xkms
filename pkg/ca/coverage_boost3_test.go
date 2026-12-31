@@ -216,12 +216,6 @@ func TestCreateOCSPRequest_ValidPair(t *testing.T) {
 // ImportDistributionCRLs — nil cert + no distribution points + no object store
 // =============================================================================
 
-func TestImportDistributionCRLs_NilCert_B3(t *testing.T) {
-	ca := setupTestCA(t)
-	err := ca.ImportDistributionCRLs(nil)
-	assert.ErrorIs(t, err, ErrInvalidCertificate)
-}
-
 func TestImportDistributionCRLs_NoCRLDP_B3(t *testing.T) {
 	ca := setupTestCA(t)
 	cert := &x509.Certificate{} // no CRLDistributionPoints
@@ -491,12 +485,6 @@ func TestSign_Success(t *testing.T) {
 // ImportIssuingCAs — nil cert + no AIA paths
 // =============================================================================
 
-func TestImportIssuingCAs_NilCert_B3(t *testing.T) {
-	ca := setupTestCA(t)
-	err := ca.ImportIssuingCAs(context.Background(), nil)
-	assert.ErrorIs(t, err, ErrInvalidCertificate)
-}
-
 func TestImportIssuingCAs_NoAIA_B3(t *testing.T) {
 	ca := setupTestCA(t)
 	cert := &x509.Certificate{} // no IssuingCertificateURL
@@ -685,12 +673,6 @@ func TestGetXSignedCertificates_NilObjectStore_B3(t *testing.T) {
 	ca := setupTestCA(t) // no object store
 	certs := ca.getXSignedCertificates("some-cn")
 	assert.Nil(t, certs)
-}
-
-func TestGetXSignedCertificates_EmptyStore_B3(t *testing.T) {
-	ca := setupTestCAWithObjectStore(t)
-	certs := ca.getXSignedCertificates("nonexistent-cn")
-	assert.Empty(t, certs)
 }
 
 // =============================================================================

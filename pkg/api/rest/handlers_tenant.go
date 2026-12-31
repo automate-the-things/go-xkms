@@ -21,7 +21,9 @@ import (
 	"sort"
 
 	"github.com/go-chi/chi/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -44,7 +46,19 @@ type createTenantRequest struct {
 	IsolationType     string                        `json:"isolation_type,omitempty"`
 	BarrierAutoUnseal bool                          `json:"barrier_auto_unseal,omitempty"`
 	Settings          *transport.TenantSettingsInfo `json:"settings,omitempty"`
+	// AdminUsername names the tenant's first admin (required), and exactly
+	// one of AdminKeyFingerprint and AdminCertPEM names its key: the key
+	// fingerprint is the hex SHA-256 of the admin key's DER
+	// SubjectPublicKeyInfo; AdminCertPEM is the admin's PEM certificate,
+	// whose key's fingerprint is taken (the go-qrdb transport sends this).
+	AdminUsername       string `json:"admin_username"`
+	AdminKeyFingerprint string `json:"admin_key_fingerprint,omitempty"`
+	AdminCertPEM        string `json:"admin_cert_pem,omitempty"`
 }
+
+// ErrFirstAdminKeyAmbiguous refuses a create naming the first admin's key
+// both by fingerprint and by certificate.
+var ErrFirstAdminKeyAmbiguous = errors.New("give one of admin_key_fingerprint and admin_cert_pem, not both")
 
 // tenantInfoResponse represents tenant information.
 type tenantInfoResponse struct {
@@ -55,7 +69,12 @@ type tenantInfoResponse struct {
 	CreatedAt     string `json:"created_at,omitempty"`
 	UpdatedAt     string `json:"updated_at,omitempty"`
 
-	// The CA record kept beside the tenant (status, CA hierarchy, issuance
+	// Status is go-qrdb's tenant status (active, suspended, disabled), the
+	// one the list's status query filters on. It takes the place of the CA
+	// record's own status below, which no status change moves.
+	Status string `json:"status,omitempty"`
+
+	// The CA record kept beside the tenant (CA hierarchy, issuance
 	// settings), inlined; absent when no record is kept.
 	*transport.TenantRecord
 }
@@ -123,12 +142,29 @@ func (h *TenantHandlers) CreateTenantHandler(w http.ResponseWriter, r *http.Requ
 	// TenantService so the requested isolation mode and the system-managed
 	// auto-unseal key-management mode are entitlement-gated and the per-tenant
 	// barrier is sealed by the composed hardware strategies.
-	detail, err := h.xkmsService.CreateTenantDetail(r.Context(), &transport.CreateTenantRequest{
+	if req.AdminKeyFingerprint != "" && req.AdminCertPEM != "" {
+		writeError(w, ErrFirstAdminKeyAmbiguous, http.StatusBadRequest)
+		return
+	}
+
+	create := &transport.CreateTenantRequest{
 		ID:                req.ID,
 		Name:              req.Name,
 		IsolationType:     transport.TenantIsolationType(req.IsolationType),
 		BarrierAutoUnseal: req.BarrierAutoUnseal,
-	}, req.Settings)
+		AdminUsername:     req.AdminUsername,
+		AdminCertPEM:      req.AdminCertPEM,
+	}
+	var (
+		detail *transport.TenantDetail
+		err    error
+	)
+	if req.AdminCertPEM != "" {
+		detail, err = h.xkmsService.CreateTenantDetail(r.Context(), create, req.Settings)
+	} else {
+		detail, err = h.xkmsService.CreateTenantWithAdmin(r.Context(), create,
+			xkms.TenantFirstAdmin{Username: req.AdminUsername, KeyFingerprint: req.AdminKeyFingerprint}, req.Settings)
+	}
 	if err != nil {
 		handleTenantError(w, err)
 		return
@@ -136,13 +172,14 @@ func (h *TenantHandlers) CreateTenantHandler(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, wrappedTenantResponse{Tenant: h.tenantResponse(detail)}, http.StatusCreated)
 }
 
-// tenantResponse renders a tenant and its CA record.
+// tenantResponse renders a tenant, with go-qrdb's status, and its CA record.
 func (h *TenantHandlers) tenantResponse(detail *transport.TenantDetail) tenantInfoResponse {
 	return tenantInfoResponse{
 		ID:            detail.Tenant.ID,
 		Name:          detail.Tenant.Name,
 		Sealed:        h.tenantSealed(detail.Tenant.ID),
 		IsolationType: string(detail.Tenant.IsolationType),
+		Status:        string(detail.Tenant.Status),
 		TenantRecord:  detail.Record,
 	}
 }
@@ -317,7 +354,22 @@ func (h *TenantHandlers) UpdateTenantQuotasHandler(w http.ResponseWriter, r *htt
 // handleTenantError maps seal package errors to HTTP status codes and writes
 // the appropriate error response.
 func handleTenantError(w http.ResponseWriter, err error) {
+	if redirectNotLeader(w, err) {
+		return
+	}
+	var firstAdminErr *xkms.FirstAdminRequiredError
+	var denied *qrdbsdk.PermissionDeniedError
 	switch {
+	// A create may carry a tenant setting that has a permission of its own
+	// (waive_endorse_evidence); its refusal is answered as the RBAC gate's.
+	case errors.As(err, &denied):
+		writeErrorWithMessage(w, ErrForbidden, "Access denied: insufficient permissions", http.StatusForbidden)
+	case errors.Is(err, auth.ErrUnauthenticated):
+		writeErrorWithMessage(w, ErrUnauthorized, "Authentication required", http.StatusUnauthorized)
+	case errors.As(err, &firstAdminErr),
+		errors.Is(err, xkms.ErrFirstAdminCertInvalid),
+		errors.Is(err, xkms.ErrFirstAdminCertNotValidNow):
+		writeError(w, err, http.StatusBadRequest)
 	case errors.Is(err, xkms.ErrTenantStatusInvalid),
 		errors.Is(err, xkms.ErrInvalidTenantID):
 		writeError(w, err, http.StatusBadRequest)

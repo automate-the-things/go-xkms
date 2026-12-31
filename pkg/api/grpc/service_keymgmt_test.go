@@ -85,7 +85,10 @@ func TestKeyManagementRPCs_EndToEnd(t *testing.T) {
 	_, err = s.DeleteKeyRotationPolicy(ctx, &pb.DeleteKeyRotationPolicyRequest{Backend: "software", KeyId: "signer"})
 	require.NoError(t, err)
 
-	_, err = s.SetKeySafety(ctx, &pb.SetKeySafetyRequest{Backend: "software", KeyId: "aead", MaxOperations: 100})
+	// rotate_at_percent reaches the service: one out of range is refused.
+	_, err = s.SetKeySafety(ctx, &pb.SetKeySafetyRequest{Backend: "software", KeyId: "aead", MaxOperations: 100, RotateAtPercent: 101})
+	assert.Equal(t, codes.InvalidArgument, status.Code(err), "got %v", err)
+	_, err = s.SetKeySafety(ctx, &pb.SetKeySafetyRequest{Backend: "software", KeyId: "aead", MaxOperations: 100, RotateAtPercent: 90})
 	require.NoError(t, err)
 	report, err := s.SafetyReport(ctx, &pb.SafetyReportRequest{Format: "json"})
 	require.NoError(t, err)

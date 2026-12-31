@@ -110,13 +110,28 @@ func TestNewFIPSAwareHasher_FIPS(t *testing.T) {
 	}
 }
 
+// refusedArgon2id reports whether err is the refusal FIPS mode gives every
+// Argon2id derivation, and requires no error in the other mode, so the Argon2id
+// tests hold in a suite run entirely under GODEBUG=fips140=only too.
+func refusedArgon2id(t *testing.T, err error) bool {
+	t.Helper()
+	if fips140.Enabled() {
+		require.ErrorIs(t, err, ErrUnsupportedAlgorithm)
+		return true
+	}
+	require.NoError(t, err)
+	return false
+}
+
 func TestHash_V1(t *testing.T) {
 	h, err := NewPasswordHasher(HashV1)
 	require.NoError(t, err)
 
 	password := []byte("correct-horse-battery-staple")
 	key, salt, version, err := h.Hash(password)
-	require.NoError(t, err)
+	if refusedArgon2id(t, err) {
+		return
+	}
 
 	assert.Len(t, key, KeyLength, "derived key must be %d bytes", KeyLength)
 	assert.Len(t, salt, SaltLength, "salt must be %d bytes", SaltLength)
@@ -163,7 +178,9 @@ func TestHash_UniqueSalts(t *testing.T) {
 	password := []byte("same-password-both-times")
 
 	_, salt1, _, err := h.Hash(password)
-	require.NoError(t, err)
+	if refusedArgon2id(t, err) {
+		return
+	}
 
 	_, salt2, _, err := h.Hash(password)
 	require.NoError(t, err)
@@ -183,7 +200,9 @@ func TestDeriveKey_V1_Deterministic(t *testing.T) {
 	}
 
 	key1, err := h.DeriveKey(password, salt, HashV1)
-	require.NoError(t, err)
+	if refusedArgon2id(t, err) {
+		return
+	}
 
 	key2, err := h.DeriveKey(password, salt, HashV1)
 	require.NoError(t, err)
@@ -287,6 +306,9 @@ func TestHash_DeriveKey_Roundtrip(t *testing.T) {
 			password := []byte("round-trip-password")
 
 			key, salt, version, err := h.Hash(password)
+			if tt.version == HashV1 && refusedArgon2id(t, err) {
+				return
+			}
 			require.NoError(t, err)
 
 			reproduced, err := h.DeriveKey(password, salt, version)
@@ -309,7 +331,9 @@ func TestDeriveKey_DifferentVersionsDifferentKeys(t *testing.T) {
 	}
 
 	keyV1, err := h.DeriveKey(password, salt, HashV1)
-	require.NoError(t, err)
+	if refusedArgon2id(t, err) {
+		return
+	}
 
 	keyV2, err := h.DeriveKey(password, salt, HashV2)
 	require.NoError(t, err)
@@ -370,7 +394,9 @@ func TestDeriveKeyFromParams_MatchesDeriveKey(t *testing.T) {
 	require.NoError(t, err)
 
 	fromParams, err := h.DeriveKeyFromParams(password, params)
-	require.NoError(t, err)
+	if refusedArgon2id(t, err) {
+		return
+	}
 	direct, err := h.DeriveKey(password, params.Salt, HashV1)
 	require.NoError(t, err)
 
@@ -422,10 +448,9 @@ func TestDeriveKeyFromParams_RejectsTamperedParams(t *testing.T) {
 }
 
 func TestDeriveKeyFromParams_InvalidInput(t *testing.T) {
-	h, err := NewPasswordHasher(HashV1)
-	require.NoError(t, err)
+	h := NewFIPSAwareHasher()
 
-	_, err = h.DeriveKeyFromParams([]byte("pw"), nil)
+	_, err := h.DeriveKeyFromParams([]byte("pw"), nil)
 	assert.ErrorIs(t, err, ErrHasherParamsMismatch)
 
 	_, err = h.DeriveKeyFromParams([]byte("pw"), &PasswordKeyParams{Version: 99})
@@ -441,4 +466,60 @@ func TestDeriveKeyFromParams_InvalidInput(t *testing.T) {
 	require.NoError(t, err)
 	_, err = h.DeriveKeyFromParams(nil, params)
 	assert.ErrorIs(t, err, ErrHasherInvalidPassword)
+}
+
+// TestDeriveKey_RefusesArgon2idInFIPSMode proves a process in FIPS mode
+// refuses a record that names Argon2id, with an error that names the record and
+// the mode, and that no Argon2 code runs. The re-exec is there because the mode
+// is fixed when a process starts.
+func TestDeriveKey_RefusesArgon2idInFIPSMode(t *testing.T) {
+	if !inFIPSChild(t, "fips140=only", "TestDeriveKey_RefusesArgon2idInFIPSMode") {
+		return
+	}
+	password := []byte("a password")
+	argon, err := NewPasswordHasher(HashV1)
+	require.NoError(t, err)
+	params, err := argon.NewKeyParams()
+	require.NoError(t, err)
+	before := *params
+	before.Salt = bytes.Clone(params.Salt)
+
+	refused := func(t *testing.T, key []byte, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, ErrUnsupportedAlgorithm)
+		assert.ErrorContains(t, err, "Argon2id")
+		assert.ErrorContains(t, err, "FIPS mode")
+		assert.Nil(t, key)
+	}
+	shipped := NewFIPSAwareHasher()
+	for name, h := range map[string]*PasswordHasher{"PBKDF2 hasher": shipped, "Argon2id hasher": argon} {
+		t.Run(name, func(t *testing.T) {
+			key, err := h.DeriveKeyFromParams(password, params)
+			refused(t, key, err)
+			key, err = h.DeriveKey(password, params.Salt, HashV1)
+			refused(t, key, err)
+
+			// A nil adapter panics when it is asked to derive.
+			h.argon2 = nil
+			key, err = h.DeriveKeyFromParams(password, params)
+			refused(t, key, err)
+			key, err = h.DeriveKey(password, params.Salt, HashV1)
+			refused(t, key, err)
+		})
+	}
+	assert.Equal(t, before, *params, "the refused record was changed")
+
+	// The mode is checked before the password, so a caller without one learns
+	// whether a record opens in this mode.
+	key, err := shipped.DeriveKeyFromParams(nil, params)
+	refused(t, key, err)
+
+	key, _, _, err = argon.Hash(password)
+	refused(t, key, err)
+
+	params, err = shipped.NewKeyParams()
+	require.NoError(t, err)
+	key, err = shipped.DeriveKeyFromParams(password, params)
+	require.NoError(t, err)
+	assert.Len(t, key, KeyLength)
 }

@@ -30,8 +30,8 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/stats"
 
+	"github.com/jeremyhahn/go-xkms/internal/keystoredesc"
 	grpcinternal "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
-	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/peercred"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
@@ -152,7 +152,7 @@ type GRPCConfig struct {
 
 	// CA is the CA servicer forwarded to the keystore gRPC service (via
 	// grpcinternal.Service.SetCA) so CA RPCs (GetCACertificate, SignCSR,
-	// IssueCertificate, the TCG EK/AK/enroll variants, ...) are served over
+	// IssueCertificate, the TCG sign-CSR/enroll variants, ...) are served over
 	// the unix socket. Optional; when nil those RPCs return
 	// codes.Unavailable, mirroring the REST transport's Config.CA gate
 	// (go-xkms#951).
@@ -343,13 +343,14 @@ func (s *GRPCServer) Start() error {
 	service.SetSSHClient(s.config.SSHClient)
 	service.SetCA(s.config.CA)
 	service.SetCABundler(s.config.CABundler)
-	pb.RegisterKeystoreServiceServer(s.server, service)
+	keystoredesc.Register(s.server, service)
 	s.mu.Unlock()
 
 	s.logger.Info("Starting gRPC Unix socket server", slog.String("socket", s.config.SocketPath))
 
-	// Start serving
-	if err := s.server.Serve(s.listener); err != nil {
+	// Start serving. ErrServerStopped means Stop ran after s.server was
+	// assigned and before Serve: a clean shutdown, like a later Stop.
+	if err := s.server.Serve(s.listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return &errs.Wrapped{Msg: "gRPC Unix socket server error", Err: err}
 	}
 

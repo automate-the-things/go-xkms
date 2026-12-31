@@ -14,6 +14,9 @@
 package cryptoagility
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -58,6 +61,7 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"Lookup", Lookup, pkgca.Lookup},
 		{"ParseName", ParseName, pkgca.ParseName},
 		{"ClassOf", ClassOf, pkgca.ClassOf},
+		{"ParseClass", ParseClass, pkgca.ParseClass},
 		{"ParseSuite", ParseSuite, pkgca.ParseSuite},
 		{"ParseHybrid", ParseHybrid, pkgca.ParseHybrid},
 		{"NewSet", NewSet, pkgca.NewSet},
@@ -105,6 +109,7 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"KindAEAD", KindAEAD, pkgca.KindAEAD},
 		{"KindKeyWrap", KindKeyWrap, pkgca.KindKeyWrap},
 		{"KindSuite", KindSuite, pkgca.KindSuite},
+		{"KindKeyExchangeGroup", KindKeyExchangeGroup, pkgca.KindKeyExchangeGroup},
 		{"ClassNone", ClassNone, pkgca.ClassNone},
 		{"ClassClassical", ClassClassical, pkgca.ClassClassical},
 		{"ClassPostQuantum", ClassPostQuantum, pkgca.ClassPostQuantum},
@@ -123,8 +128,22 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"UseUnitCertificateKey", UseUnitCertificateKey, pkgca.UseUnitCertificateKey},
 		{"UseUnitCertificateCurve", UseUnitCertificateCurve, pkgca.UseUnitCertificateCurve},
 		{"UseServiceAccountToken", UseServiceAccountToken, pkgca.UseServiceAccountToken},
+		{"UseStateDataKey", UseStateDataKey, pkgca.UseStateDataKey},
 		{"UseStoredSecret", UseStoredSecret, pkgca.UseStoredSecret},
 		{"UseKeyServiceWrap", UseKeyServiceWrap, pkgca.UseKeyServiceWrap},
+		{"UseChannelKeyExchange", UseChannelKeyExchange, pkgca.UseChannelKeyExchange},
+		{"UseSeedSignature", UseSeedSignature, pkgca.UseSeedSignature},
+		{"UseDevicePolicyStatement", UseDevicePolicyStatement, pkgca.UseDevicePolicyStatement},
+		{"UseReferenceValue", UseReferenceValue, pkgca.UseReferenceValue},
+		{"UseKeyServiceSignature", UseKeyServiceSignature, pkgca.UseKeyServiceSignature},
+		{"UseDPoPProof", UseDPoPProof, pkgca.UseDPoPProof},
+		{"UseAccessTokenSignature", UseAccessTokenSignature, pkgca.UseAccessTokenSignature},
+		{"UseIDTokenSignature", UseIDTokenSignature, pkgca.UseIDTokenSignature},
+		{"UseImageSignature", UseImageSignature, pkgca.UseImageSignature},
+		{"UseProvenanceSignature", UseProvenanceSignature, pkgca.UseProvenanceSignature},
+		{"UsePackageSignature", UsePackageSignature, pkgca.UsePackageSignature},
+		{"UseIPsecKeyExchange", UseIPsecKeyExchange, pkgca.UseIPsecKeyExchange},
+		{"UseIPsecAuthentication", UseIPsecAuthentication, pkgca.UseIPsecAuthentication},
 	} {
 		if tc.sdk != tc.src || reflect.TypeOf(tc.sdk) != reflect.TypeOf(tc.src) {
 			t.Errorf("%s = %v (%T), want %v (%T)", tc.name, tc.sdk, tc.sdk, tc.src, tc.src)
@@ -188,6 +207,59 @@ func TestSDK_CryptoAgilityExportsComplete(t *testing.T) {
 	for name := range src {
 		if !sdk[name] {
 			t.Errorf("pkg/cryptoagility.%s is not re-exported in sdk/go/cryptoagility", name)
+		}
+	}
+}
+
+// TestSDK_CryptoAgilityKeyAPI drives the key-filtered API through the SDK
+// names: a Key from a public key, the allowed set under it, the default
+// sources and the LUKS2 identifiers.
+func TestSDK_CryptoAgilityKeyAPI(t *testing.T) {
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := KeyFromPublic(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (&Key{Algorithm: "Ed25519"}); !reflect.DeepEqual(key, want) {
+		t.Errorf("KeyFromPublic(Ed25519) = %+v, want %+v", key, want)
+	}
+	supported := NewSet("Ed25519", "ECDSA-SHA256")
+	allowed, err := Allowed(UseTransparencyLogSignature, supported, nil, nil, key)
+	if err != nil || len(allowed) != 1 || !allowed.Contains("Ed25519") {
+		t.Errorf("allowed under an Ed25519 key = %v, %v", allowed, err)
+	}
+	if _, err := KeyFromPublic(nil); !errors.Is(err, ErrInvalidKey) {
+		t.Errorf("KeyFromPublic(nil) err = %v, want ErrInvalidKey", err)
+	}
+	for u, want := range map[Use]DefaultSource{
+		UseLUKS2Cipher:                DefaultFromFormat,
+		UseCertificateIssuerSignature: DefaultFromKey,
+		UseStoredSecret:               DefaultFromName,
+	} {
+		if got := u.DefaultSource(); got != want {
+			t.Errorf("%s: default source %v, want %v", u, got, want)
+		}
+	}
+	if _, err := Choose(UseLUKS2Cipher, NewSet("aes-xts-plain64"), nil, nil, nil); !errors.Is(err, ErrFormatDefault) {
+		t.Errorf("Choose LUKS2 cipher err = %v, want ErrFormatDefault", err)
+	}
+	if len(LUKS2Identifiers()) == 0 {
+		t.Error("no LUKS2 identifiers")
+	}
+	if len(FormatIdentifiers()) <= len(LUKS2Identifiers()) {
+		t.Error("no ocicrypt identifier among the format identifiers")
+	}
+	for _, k := range []Kind{KindLUKS2Cipher, KindLUKS2KeySize, KindLUKS2KDF, KindLUKS2Integrity, KindOCICryptCipher} {
+		if k.String() == "" {
+			t.Errorf("kind %d has no name", int(k))
+		}
+	}
+	for _, u := range []Use{UseImageLayerCipher, UseLUKS2KeySize, UseLUKS2KDF, UseLUKS2Integrity} {
+		if _, err := ParseUse(string(u)); err != nil {
+			t.Error(err)
 		}
 	}
 }

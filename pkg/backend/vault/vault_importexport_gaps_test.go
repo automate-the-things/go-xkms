@@ -17,8 +17,10 @@ package vault
 
 import (
 	"context"
+	"crypto/rsa"
 	"crypto/x509"
 	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -88,6 +90,47 @@ func TestWrapKey_ValidationErrors(t *testing.T) {
 			t.Errorf("WrapKey() error = %v, want ErrInvalidKeyType", err)
 		}
 	})
+}
+
+// TestWrapKey_RefusesOutOfRangeWrappingKey proves WrapKey measures the
+// wrapping public key's modulus before wrapping the ephemeral key: a modulus
+// below or above the project's RSA bounds, or none at all, is refused with
+// the typed size error and no blob. The values are fixed public moduli, not
+// generated keys, so the test runs under GODEBUG=fips140=only too.
+func TestWrapKey_RefusesOutOfRangeWrappingKey(t *testing.T) {
+	b, double := newVaultTestBackend(t)
+	_ = double
+
+	ofBits := func(bits int) *big.Int {
+		n := new(big.Int).Lsh(big.NewInt(1), uint(bits-1))
+		return n.Or(n, big.NewInt(1))
+	}
+	cases := map[string]struct {
+		pub  *rsa.PublicKey
+		bits int
+	}{
+		"1024-bit modulus": {&rsa.PublicKey{N: ofBits(1024), E: 65537}, 1024},
+		"8192-bit modulus": {&rsa.PublicKey{N: ofBits(8192), E: 65537}, 8192},
+		"nil modulus":      {&rsa.PublicKey{E: 65537}, 0},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			wrapped, err := b.WrapKey(context.Background(), []byte("key-material"), &backend.ImportParameters{
+				Algorithm:         backend.WrappingAlgorithmVaultTransitBYOK,
+				WrappingPublicKey: tc.pub,
+			})
+			var sizeErr *types.RSAKeySizeError
+			if !errors.As(err, &sizeErr) {
+				t.Fatalf("WrapKey() error = %v, want *types.RSAKeySizeError", err)
+			}
+			if sizeErr.Requested != tc.bits {
+				t.Errorf("refusal names %d bits, want %d", sizeErr.Requested, tc.bits)
+			}
+			if wrapped != nil {
+				t.Error("WrapKey() returned a blob under an out-of-range wrapping key")
+			}
+		})
+	}
 }
 
 // TestImportKey_ValidationErrors proves ImportKey's guards against nil

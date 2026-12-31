@@ -1,6 +1,6 @@
 # Password Vault — API
 
-> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-10-24
+> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -113,56 +113,90 @@ permission on every transport that exposes them
 (`pkg/api/authz_consistency_test`).
 
 The seventh, product-specific **USB** transport (`pkg/api/transport/usb/transport.go`)
-proxies nine of the ten `PasswordService` methods to the phone's embedded
+proxies nine of the ten entry and session methods of `PasswordService` to the phone's embedded
 xkmsd instance over the Noise-encrypted USB channel, using the same JSON-RPC
 envelope (`Request`/`Response`) as its other operations, with method names
 matching the servicer verbatim (`PasswordAdd`, `PasswordGet`, ...). The tenth,
 `PasswordStoreSetAccessMode`, still returns `ErrNotSupported` — access-mode
 changes are scoped separately (go-xkms#691).
 
-## USB transport: vault verbs (planned)
+<a id="usb-transport-vault-verbs-planned"></a>
+## USB transport: vault verbs
 
 SPEC row `password-vault-usb`. The design that answers the seven questions of
 xkey-android #15 (who calls it, what the phone's vault is, whose vault it is,
 the factors, PRF and the recovery code) is in
 [architecture.md](architecture.md#design-decisions-15-the-vault-over-usb).
 
-The USB transport has no vault methods today: its password method names stop
-at `PasswordGenerate` (`pkg/api/transport/usb/transport.go:87`-`95`). The five
-verbs are declared on `transport.Client`
-(`pkg/api/transport/client.go:490`-`506`) and every other transport serves
-them. The USB transport adds them with the same envelope as
-`PasswordStoreUnlock` (`pkg/api/transport/usb/transport.go:649`-`651`). The
-method name is the servicer verb verbatim, the params are the `transport`
-request type, and the result decodes into the `transport` response type
-(`pkg/api/transport/types.go`):
+The USB transport carries the five vault verbs that `transport.Client`
+declares (`pkg/api/transport/client.go:512`-`528`), as every other transport
+does (`pkg/api/transport/usb/transport_password_vault.go:69`-`107`). They use
+the same envelope as `PasswordStoreUnlock`
+(`pkg/api/transport/usb/transport.go:816`-`818`). The method name is the
+servicer verb verbatim, the params are the `transport` request type, and the
+result decodes into the `transport` response type
+(`pkg/api/transport/types.go`), as the table shows. This is the desktop side
+only. The phone side is separate work (xkey-android #55), and a phone that
+does not serve a verb refuses it with an error.
 
 | Verb | JSON-RPC method | Params | Result |
 |---|---|---|---|
-| Vault status | `PasswordVaultStatus` | none (`client.go:490`) | `PasswordVaultStatusResponse` (`types.go:2054`) |
-| Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2067`) | `PasswordVaultEnrollResponse` (`types.go:2073`) |
-| Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2080`) | `PasswordVaultEnrollResponse` |
-| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2086`) | none (`client.go:502`) |
-| Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2092`) | `PasswordVaultEnrollResponse` |
+| Vault status | `PasswordVaultStatus` | none (`client.go:512`) | `PasswordVaultStatusResponse` (`types.go:2073`) |
+| Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2086`) | `PasswordVaultEnrollResponse` (`types.go:2092`) |
+| Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2099`) | `PasswordVaultEnrollResponse` |
+| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2105`) | an empty object; the call returns only an error (`client.go:524`) |
+| Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2111`) | `PasswordVaultEnrollResponse` |
+
+The phone may ask its user first, for at most 60 seconds, so the desktop waits
+120 seconds for the answer to these five verbs and to `PasswordStoreUnlock`,
+whatever timeout the transport is configured with. Every other verb keeps the
+configured timeout. An earlier deadline or cancel of the caller ends any call.
+
+A reply must carry the `id` of its request. One with another `id` is refused
+with `transport.ErrInvalidResponse` before its result or error is read, and the
+transport is then disconnected: close it and connect again.
+
+A success carries a `result` that is a JSON object. For enroll, rotate and
+recover it holds the `factor` with its `id` and type, and for recover also the
+`recovery_code` that replaces the spent one. A reply without an `error` that
+lacks any of these is `transport.ErrInvalidResponse`.
 
 The params are the JSON shapes above: a `PasswordVaultCredential` embedded
 flat, with `factor_id` on rotate and remove and `recovery_code` on recover.
 The errors are the phone's answers to the conditions in the vault table
 above, each with its own JSON-RPC code (`ErrorCodeVaultNotInitialized`
 -32044 to `ErrorCodeVaultLocked` -32054, `pkg/pairingproto/protocol.go`). The
-USB transport turns a vault code into a `*usb.VaultError` that matches the
-vault's typed error (`staticpw.ErrVault*`, `staticpw.ErrStoreLocked` for a
-locked session), the `pairingproto.ErrVault*` sentinel and
-`ErrRequestFailed`; any other code reaches the caller as `ErrRequestFailed`,
-carrying the phone's code and message, as it does for every other USB
-password method. The phone side is xkey-android #55. The method names and
-params must stay wire-compatible with `go-xkey/pkg/pairing`.
+USB transport turns a vault code into a `*usb.VaultError`, which
+`errors.As` reads the phone's code and message from, and which matches, with
+`errors.Is`, the vault's typed error (`staticpw.ErrVault*`,
+`staticpw.ErrStoreLocked` for a locked session), the `pairingproto.ErrVault*`
+sentinel and `ErrRequestFailed`. A phone-only code (-32055 to -32065) or a
+`local.verifyUser` code the phone reuses (-32041 to -32043) matches its
+`pairingproto` sentinel and `ErrRequestFailed`. Any other code reaches the
+caller as `ErrRequestFailed`, carrying the phone's code and message, as it
+does for every other USB password method. The method names and params must
+stay wire-compatible with `go-xkey/pkg/pairing`.
+
+The shared interop vectors for these verbs are
+`pkg/pairingproto/testdata/usb_vault_vectors.json` (#2730). For each verb it
+holds the exact JSON-RPC request and response plaintext the desktop and the
+phone exchange inside the Noise session, the error response for each vault
+code, and a key factor (fingerprint, challenge, check) built from the RFC 5903
+section 8.1 P-256 test keys. The file holds no secret: only the RFC keys'
+public halves, and fake passphrases, recovery code and PRF output. It is
+generated by `pkg/pairingproto/usb_vault_vectors_test.go` from the production
+encoders, error codes and `pkg/vaultkey`. The test fails when the committed
+file differs from what they produce, so a wire change shows up as a
+regeneration (`-update-usb-vault-vectors`). xkey-android copies the file into
+its tests and asserts that its Kotlin encoders produce each `json` string byte
+for byte, that each error code maps to its vault error, and that the RFC 5903
+responder key opens the key factor and gives the published check.
 
 ## `PasswordGet` returns entries exactly as stored
 
 There is no per-request decryption step and no plaintext/metadata split:
 `PasswordGet` returns the password field the same way on every call
-(`pkg/xkms/servicer_password.go:168`). Confidentiality at rest is provided by
+(`pkg/xkms/servicer_password.go:226`). Confidentiality at rest is provided by
 the tenant's go-qrdb system database, sealed by that tenant's barrier, and
 every store reachable through this servicer -- `staticpw.DAOStore` and
 `staticpw.ScopedStore` -- returns the entry as stored; none implements a
@@ -182,8 +216,8 @@ but only `session_based` is reachable today: the strategy is fixed at
 composition time by which store is wired at startup, and
 `XKMSService.PasswordStoreSetAccessMode` only succeeds when the requested
 mode already matches the store's active mode
-(`pkg/xkms/servicer_password.go:452`-`474`). There is no store implementation
-of `pin_per_operation` (`pkg/staticpw/access.go:17`-`26`).
+(`pkg/xkms/servicer_password.go:503`-`525`). There is no store implementation
+of `pin_per_operation` (`pkg/staticpw/access.go:16`-`28`).
 
 `PasswordStoreStatus` reports which mode is in force and whether the store is
 unlocked, and **works while locked** — a client should call it before assuming
@@ -198,8 +232,21 @@ it needs to prompt.
 `PasswordStoreSetAccessModeRequest`, `PasswordGenerateRequest`/`Response`.
 
 Entry fields: name, username, URL, notes, folder, `expires_at` (RFC 3339),
-`tenant_id`, `shared`. Listing filters: folder, tenant, scope
-(`own | shared | all`).
+`shared`. The tenant is always the one of the caller's identity: the client
+request types carry a `tenant_id`, and the server ignores it. Listing
+filters: folder and scope (`personal | shared | all`; anything else is
+refused with `ErrInvalidScope`). When a scope is given, the folder filter is
+not applied.
+
+`expires_at` is stored when it arrives over gRPC, the Unix socket or the
+embedded client. The REST, QUIC and MCP bodies have no such field, so a value
+sent there is dropped.
+
+Generate takes `length` (8 to 128, `0` = 32) and `charset` (`all`,
+`alphanumeric`, or the characters to draw from) on every transport. gRPC, the
+Unix socket and the embedded client also take the class flags `upper`,
+`lower`, `digits` and `symbols`; naming a charset and a class flag together is
+refused. REST, QUIC and MCP ignore the class flags.
 
 `expires_at` is **metadata**. Nothing in this API invalidates a credential when
 it passes; an expired entry is a signal to rotate.
@@ -208,20 +255,21 @@ it passes; an expired entry is a signal to rotate.
 
 | Condition | REST | gRPC / Unix | MCP |
 |---|---|---|---|
-| success | 200 | `OK` | `result` |
+| success | 200 (201 for add) | `OK` | `result` |
 | caller lacks the route's `passwords:*` permission | 403 | `PermissionDenied` | error object |
 | store locked (any operation) | 423 | `FailedPrecondition` | error object |
-| unlock: user PIN required, none sent | 400 | `InvalidArgument` | error object |
-| unlock: user PIN not provisioned | 412 | `FailedPrecondition` | error object |
-| unlock: user PIN verification failed | 401 | `PermissionDenied` | error object |
+| unlock while already unlocked, lock while already locked | 409 | `FailedPrecondition` | error object |
+| an entry with this name exists | 409 | `AlreadyExists` | error object |
+| access mode other than the one in force | 501 | `Unimplemented` | error object |
 | entry not found **or out of scope** | 404 | `NotFound` | error object |
 | validation failure | 400 | `InvalidArgument` | JSON-RPC `-32602` |
-| vault not configured | route absent (404) | `Unimplemented` | error object |
+| vault not configured | route absent (404) | `Unavailable` | error object |
 
-The three PIN rows apply to `PasswordStoreUnlock` only
-(`pkg/api/rest/password_handlers.go:769`-`784`,
-`pkg/api/grpc/service_password.go:437`-`450`); `PasswordGet` has no PIN
-parameter to validate.
+The answers to a missing, malformed or wrong vault credential are in the
+condition table under "Capability matrix". The mappings are
+`passwordServiceErrorMappings` and `passwordVaultErrorMappings`
+(`pkg/api/rest/password_handlers.go`) and `mapPasswordError`
+(`pkg/api/grpc/service_password.go`). No password operation takes a user PIN.
 
 Out-of-scope entries return **404, not 403**, so entry existence is not
 enumerable across scopes and tenants. The `403` above is the permission gate,
@@ -230,7 +278,7 @@ it reveals nothing about which entries exist.
 
 ## Pagination
 
-`PasswordList` takes folder, tenant and scope filters. A vault is bounded by
+`PasswordList` takes a folder or a scope filter. A vault is bounded by
 what humans put in it; results are returned filtered rather than paged.
 
 ## Versioning and deprecation
@@ -239,7 +287,7 @@ what humans put in it; results are returned filtered rather than paged.
 capability that cannot work is removed outright rather than deprecated. The
 gRPC `PasswordGetRequest.decrypt` field (`2`) was removed this way in
 go-xkms#1061; its number and name are `reserved` in the proto
-(`pkg/api/grpc/proto/xkmsv1/xkms.proto:3163`-`3166`) and must not be reused.
+(`pkg/api/grpc/proto/xkmsv1/xkms.proto:4251`-`4255`) and must not be reused.
 
 One contract callers rely on: out-of-scope entries reporting as not-found.
 That is a security property rather than a convenience.

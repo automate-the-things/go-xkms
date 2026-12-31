@@ -516,22 +516,6 @@ func (m *mockBackendWithErrors) Close() error {
 	return nil
 }
 
-// TestHybridCertStorage_GetCertChain_ExternalError_NotFound tests chain retrieval when
-// hardware returns not found and external returns error
-func TestHybridCertStorage_GetCertChain_ExternalError_NotFound(t *testing.T) {
-	hw := newMockHardwareCertStorage(10)
-	ext := newMockExternalCertStorage()
-	ext.failGet = true
-
-	hybrid, err := NewHybridCertStorage(hw, ext)
-	require.NoError(t, err)
-
-	// Not in hardware, external fails
-	_, err = hybrid.GetCertChain("chaintest")
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "external storage failed")
-}
-
 // TestHybridCertStorage_SaveCert_HardwareNonCapacityError tests save when hardware
 // returns an error that's not capacity-related
 func TestHybridCertStorage_SaveCert_HardwareNonCapacityError(t *testing.T) {

@@ -1357,6 +1357,58 @@ func TestListTenants_Error(t *testing.T) {
 	}
 }
 
+// TestListTenants_StatusFilter: the status query reaches the admin client as
+// the list filter, and a list without one sends none (go-xkms#2624).
+func TestListTenants_StatusFilter(t *testing.T) {
+	for _, tc := range []struct{ name, target, want string }{
+		{"filtered", "/api/v1/tenants/?status=suspended", "suspended"},
+		{"unfiltered", "/api/v1/tenants/", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got *sdkadmin.ListTenantsRequest
+			admin := defaultFakeAdmin()
+			admin.tenantClient = &fakeTenantClient{
+				listFunc: func(ctx context.Context, req *sdkadmin.ListTenantsRequest) (*sdkadmin.ListTenantsResponse, error) {
+					got = req
+					return &sdkadmin.ListTenantsResponse{}, nil
+				},
+			}
+			rec := httptest.NewRecorder()
+			newTestRouter(t, admin).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.target, nil))
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("expected 200, got %d", rec.Code)
+			}
+			if got == nil {
+				t.Fatal("the list never reached the admin client")
+			}
+			if got.Status != tc.want {
+				t.Errorf("expected status filter %q, got %q", tc.want, got.Status)
+			}
+		})
+	}
+}
+
+// TestListTenants_InvalidStatus: the server's refusal of an unknown status
+// filter answers 400 INVALID_TENANT_STATUS, not an internal error.
+func TestListTenants_InvalidStatus(t *testing.T) {
+	admin := defaultFakeAdmin()
+	admin.tenantClient = &fakeTenantClient{
+		listFunc: func(ctx context.Context, req *sdkadmin.ListTenantsRequest) (*sdkadmin.ListTenantsResponse, error) {
+			return nil, sdkerrors.NewInvalidInput("admin.tenant.list", "tenant status is invalid")
+		},
+	}
+	rec := httptest.NewRecorder()
+	newTestRouter(t, admin).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tenants/?status=deleted", nil))
+
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("expected 400, got %d", rec.Code)
+	}
+	if !bytes.Contains(rec.Body.Bytes(), []byte("INVALID_TENANT_STATUS")) {
+		t.Errorf("expected INVALID_TENANT_STATUS in body, got %s", rec.Body.String())
+	}
+}
+
 func TestCreateTenant_Success(t *testing.T) {
 	router := newTestRouter(t, defaultFakeAdmin())
 	body := bytes.NewBufferString(`{"id":"t1","name":"Tenant One"}`)

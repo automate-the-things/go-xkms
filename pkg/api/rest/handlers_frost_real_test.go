@@ -19,6 +19,7 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"testing"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -135,6 +137,7 @@ func setupFrostService(t *testing.T) *frost.FrostBackend {
 		provider:     be,
 	}
 	err := xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"frost": ks},
 		DefaultBackend: "frost",
 	})
@@ -167,7 +170,7 @@ func withURLParam(r *http.Request, key, val string) *http.Request {
 func TestFrostHexHelpers(t *testing.T) {
 	t.Run("encode/decode round trip", func(t *testing.T) {
 		data := []byte{0xde, 0xad, 0xbe, 0xef}
-		enc := hexEncode(data)
+		enc := hex.EncodeToString(data)
 		assert.Equal(t, "deadbeef", enc)
 		dec, err := hexDecode(enc)
 		require.NoError(t, err)

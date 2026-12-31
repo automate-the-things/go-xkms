@@ -94,6 +94,15 @@ func (tpm *TPM2) CreateActivationKey() (*ActivationKey, error) {
 	}, nil
 }
 
+// PublicBytes returns the key's public area as a marshalled TPMT_PUBLIC, the
+// form a verifier passes to ActivationKeyName.
+func (k *ActivationKey) PublicBytes() []byte {
+	if k == nil {
+		return nil
+	}
+	return tpm2.Marshal(k.Public)
+}
+
 // AnswerCredentialChallenge answers a credential challenge built by
 // NewCredentialChallenge, using an activation key this TPM created with
 // CreateActivationKey. It generalises the flow ActivateCredential
@@ -132,6 +141,14 @@ func (tpm *TPM2) AnswerCredentialChallenge(
 		}
 		return nil, err
 	}
+
+	ekAttrs, releaseEK, err := resolveHierarchyAuth(ekAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer releaseEK()
+
+	defer tpm.lockSessions()()
 
 	_, _, err = tpm.ReadHandle(ekAttrs.TPMAttributes.Handle)
 	if err != nil {

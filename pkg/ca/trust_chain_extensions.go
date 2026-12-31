@@ -18,7 +18,6 @@
 package ca
 
 import (
-	"bytes"
 	"context"
 	"crypto"
 	"crypto/sha256"
@@ -26,7 +25,6 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
-	"io"
 
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -105,10 +103,7 @@ func (ca *CA) TrustedRootCertPoolWithXSigner(cert *x509.Certificate, xsigner cry
 	}
 
 	for _, c := range xsigned {
-		pool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{
-			Type:  "CERTIFICATE",
-			Bytes: c.Raw,
-		}))
+		appendPEM(pool, c)
 	}
 	return pool, nil
 }
@@ -141,10 +136,7 @@ func (ca *CA) TrustedIntermediateCertPoolWithXSigner(cert *x509.Certificate, xsi
 	}
 
 	for _, c := range xsigned {
-		pool.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{
-			Type:  "CERTIFICATE",
-			Bytes: c.Raw,
-		}))
+		appendPEM(pool, c)
 	}
 	return pool, nil
 }
@@ -406,14 +398,4 @@ func appendPEM(pool *x509.CertPool, cert *x509.Certificate) {
 		Type:  "CERTIFICATE",
 		Bytes: cert.Raw,
 	}))
-}
-
-// bufferBytes is a helper used by tests to materialise an io.Reader into a
-// known byte slice in a single statement.
-func bufferBytes(r io.Reader) ([]byte, error) {
-	buf := new(bytes.Buffer)
-	if _, err := io.Copy(buf, r); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
 }

@@ -1,10 +1,10 @@
 # Certificate Authority — CLI
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`. Groups: `ca` (the authority), `cert` (certificate storage
 against a key), `tls` (TLS material). Sources: `cmd/xkmsctl/ca.go`,
-`cmd/xkmsctl/cert.go`, `cmd/xkmsctl/tls.go`.
+`cmd/xkmsctl/ca_tcg.go`, `cmd/xkmsctl/cert.go`, `cmd/xkmsctl/tls.go`.
 
 Global flags — including `--backend`, `--transport`, `--server`, `--token` and
 the TLS set — are documented in
@@ -38,7 +38,7 @@ xkmsctl ca certificate --identity "Example Intermediate CA" -o json
 | Flag | Type | Default | Required |
 |---|---|---|---|
 | `--csr` | string | — | **yes** — path to a CSR PEM file |
-| `--profile` | string | `""` | no — certificate profile (`server`, `client`, `tls-peer`, …) |
+| `--profile` | string | `""` | no — certificate profile (`server`, `client`, `tls-peer`, `code-signing`, `document-signing`, …) |
 | `--validity` | int | `0` | no — days; `0` uses the CA default |
 | `--output` | string | `""` | no — write the signed certificate as PEM |
 
@@ -98,7 +98,7 @@ it directly — see [api.md](api.md).
 
 | Flag | Type | Default |
 |---|---|---|
-| `--output` | string | `""` — stdout when omitted |
+| `--output` | string | `""` — write the CRL (PEM); stdout when omitted |
 
 ```
 xkmsctl ca crl --output current.crl
@@ -116,6 +116,53 @@ Reports whether the serial is revoked.
 xkmsctl ca status --serial 0a1b2c3d4e5f
 ```
 
+### `ca requests`
+
+Lists the signing requests (PEM, one per CA identity) that wait for a
+certificate from an offline root (`GET /api/v1/ca/offline/requests`,
+`certs:read`). No flags.
+
+```
+xkmsctl ca requests -o json
+```
+
+### `ca import`
+
+Imports one CA certificate the offline root signed for a waiting identity
+(`POST /api/v1/ca/offline/import`, `certs:issue`), then names the identities
+that still wait. The CA works once none wait.
+
+| Flag | Type | Default | Required |
+|---|---|---|---|
+| `--cert` | string | — | **yes** — the CA certificate, PEM or DER |
+
+```
+xkmsctl ca import --cert intermediate.pem
+```
+
+### `ca tcg`
+
+TPM certificate verbs (`cmd/xkmsctl/ca_tcg.go`). The TPM side and the
+attestation semantics are in [`../tpm2/cli.md`](../tpm2/cli.md).
+
+| Verb | Required flags | Other flags |
+|---|---|---|
+| `ca tcg sign-csr` | `--cn`, `--csr` (packed `TCG_CSR_IDEVID`) | `--org`, `--output` (directory, DER) |
+| `ca tcg enroll` | `--cn`, `--packed-csr` (packed `TCG_CSR_IDEVID`) | `--org`, `--output` (directory) |
+| `ca tcg enroll-complete` | `--enrollment-id`, `--activated-secret` (file the device's TPM2_ActivateCredential recovered) | `--output` (directory) |
+| `ca tcg issue-lak` | `--tpm-manufacturer`, `--tpm-model`, `--tpm-firmware`, `--iak-cert`, `--certify-info`, `--signature`, `--signature-algorithm`, `--lak-public-area` | `--nonce`, `--output` (PEM) |
+
+There is no `ca tcg issue-ek`: an EK certificate comes only from the ACME
+challenge `endorse-01` (see [`../acme-issuance/cli.md`](../acme-issuance/cli.md)).
+There is no `ca tcg issue-ak`: an AK certificate from a bare public key is
+not issued. Use `ca tcg enroll`, then `ca tcg enroll-complete` (see
+[api.md](api.md#tcg-enrollment-tcgcaservice)). Both commands print only the
+sizes of what they receive (`ca tcg enroll` also prints the enrollment ID).
+To keep the data, give `--output <dir>`: `ca tcg enroll --output <dir>` writes
+`credential_blob.bin` and `encrypted_secret.bin`, and
+`ca tcg enroll-complete --output <dir>` writes `iak_cert.der` and
+`idevid_cert.der`.
+
 ## `xkmsctl cert`
 
 Certificate storage bound to a keystore key. These are storage verbs, not
@@ -128,16 +175,27 @@ issuance verbs.
 | `cert delete <key-id>` | key id | Remove it |
 | `cert list` | — | List stored certificates |
 | `cert exists <key-id>` | key id | Existence check |
-| `cert save-chain <key-id> <cert-file>...` | key id, PEM files | Store a chain |
+| `cert save-chain <key-id> <cert-file>...` | key id, PEM files with one or more certificates each | Store a chain. Files are read in order, leaf first; a file with a private key, a damaged block or text after its last certificate is refused and nothing is stored |
 | `cert get-chain <key-id>` | key id | Retrieve the chain |
-| `cert generate-ca` | — | Generate a CA certificate |
-| `cert issue` | — | Issue against the stored CA |
+| `cert generate-ca` | flags | Generate a self-signed CA certificate and key locally |
+| `cert issue` | flags | Issue a certificate locally, signed by a CA certificate and key file |
 
 ```
 xkmsctl cert save web-tls web.crt
 xkmsctl cert get-chain web-tls > web-chain.pem
 xkmsctl cert exists web-tls && echo present
 ```
+
+`cert generate-ca` flags: `--cn` (required), `--org` (default `Go xKMS`),
+`--ou`, `--country`, `--province`, `--locality`, `--validity` (days, default
+`3650`), `--key-algorithm` (`rsa`, `ecdsa`, `ed25519`; default `ecdsa`),
+`--key-size` (default `256`), `--output`, `--key-output`.
+
+`cert issue` flags: `--ca-cert`, `--ca-key`, `--cn` (required), `--type`
+(`server`, `client`, `tls-peer`; default `server`), `--org`, `--ou`,
+`--country`, `--province`, `--locality`, `--validity` (days, default `365`),
+`--key-algorithm` (default `ecdsa`), `--key-size` (default `256`), `--dns`,
+`--ip`, `--email` (each comma-separated), `--output`, `--key-output`.
 
 Every `cert` verb, and `tls get`, works in the calling tenant's certificate
 namespace: `cert list` shows only that tenant's certificates, and another
@@ -170,9 +228,10 @@ is establishing trust in a server you have not met, not operating the CA.
 
 `CommandDefinition` entries exist in
 `test/integration/api/commands/commands.go` for `ca-bundle`, `ca-certificate`,
-`ca-crl`, `ca-issue`, `ca-revoke`, `ca-sign-csr`, `ca-status`, `cert-info`,
-`cert-list`, `tls-cert` — the `ca` group is the best-covered group in the repo.
+`ca-crl`, `ca-issue`, `ca-revoke`, `ca-sign-csr`,
+`ca-sign-csr-document-signing`, `ca-sign-csr-tls-peer`,
+`ca-status`, `cert-get`, `cert-list`, `tls-get`, `tls-cert-save` (`cert save`),
+`tls-chain-save` (`cert save-chain`) and `tls-cert-delete` (`cert delete`) — the `ca` group is the best-covered group in the repo.
 
-**Defect (parity suite is behind):** `cert save`, `cert delete`, `cert exists`,
-`cert save-chain`, `cert get-chain`, `cert generate-ca` and `cert issue` have no
-definitions.
+**Defect (parity suite is behind):** `cert exists`, `cert get-chain`, `cert generate-ca`, `cert issue`,
+`ca requests`, `ca import` and the `ca tcg` verbs have no definitions.

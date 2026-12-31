@@ -48,6 +48,12 @@ const fullTierJobIf = "(" + fullTierIf + ") && " + draftIf
 // when a changed file matches INTEGRATION_PATTERN.
 const integrationPaths = "needs.preflight.outputs.integration_paths != 'false'"
 
+// docsPushSkip is the v1.87.0 clause: a push to main that changes
+// documentation only runs no job that carries it, and CI Gate accepts the
+// skip of any job it does not tag pr. A `code` and a `scoped` job skip then
+// on docs_only and lint_gates, and Integration on integration_paths.
+const docsPushSkip = "needs.preflight.outputs.docs_push != 'true'"
+
 // gateDraft is CI Gate's DRAFT env, which fails the gate on a draft rather
 // than let it pass on skipped jobs (ci-template v1.26).
 const gateDraft = "${{ github.event.pull_request.draft == true }}"
@@ -80,6 +86,13 @@ const scopedIf = draftIf + " && " + verdictRun + " && needs.preflight.outputs.li
 // not a pull request under the merge queue whose diff misses CODE_PATTERN,
 // on either of which CI Gate accepts its skip.
 const codeIf = verdictRun + " && needs.preflight.outputs.docs_only != 'true' && needs.preflight.outputs.code_paths != 'false'"
+
+// pathsIf is the whole condition of the pkcs11-optee job, CI Gate's `paths`
+// tier (#4147): the guard's `run`, never a draft, not a docs-only push to
+// main, and not a run whose preflight answered false. An empty answer runs
+// the job.
+const pathsIf = verdictRun + " && " + draftIf + " && " + docsPushSkip +
+	" && needs.preflight.outputs.pkcs11_optee != 'false'"
 
 // diffIf is the whole condition of a `diff` job (ci-template v1.80, the
 // gitleaks job): it scans a pull request's diff, so it runs on pull_request
@@ -330,8 +343,8 @@ func gateTiers(gate job) (map[string]string, []string) {
 				continue
 			}
 			name, ref, tier := m[1], m[2], m[3]
-			if tier != "pr" && tier != "code" && tier != "scoped" && tier != "full" && tier != "nightly" && tier != "diff" && tier != "once" {
-				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, code, scoped, full, nightly, diff or once", name, tier))
+			if tier != "pr" && tier != "code" && tier != "scoped" && tier != "full" && tier != "nightly" && tier != "diff" && tier != "once" && tier != "sweep" && tier != "paths" {
+				problems = append(problems, fmt.Sprintf("CI Gate tags %s %q, want pr, sweep, code, scoped, full, nightly, diff, once or paths", name, tier))
 			}
 			if name != ref {
 				problems = append(problems, fmt.Sprintf("CI Gate line for %s reads needs.%s.result", name, ref))
@@ -416,8 +429,12 @@ func tierProblems(wf workflow) []string {
 			if !guarded || !slices.Contains(terms, verdictRun) || !slices.Contains(terms, "needs.preflight.outputs.toolchain_hit == 'false'") {
 				problems = append(problems, fmt.Sprintf("%s is tagged once but its if: is %q, want %q and a toolchain_hit == 'false' term with %s in its needs", name, cond, verdictRun, scheduleGuardJob))
 			}
+		case "paths":
+			if !guarded || !sameTerms(terms, pathsIf) {
+				problems = append(problems, fmt.Sprintf("%s is tagged paths but its if: is %q, want %q with %s in its needs", name, cond, pathsIf, scheduleGuardJob))
+			}
 		case "full":
-			if !sameTerms(terms, fullTierJobIf) && (!guarded || !sameTerms(terms, fullTierJobIf+" && "+verdictRun, integrationPaths)) {
+			if !sameTerms(terms, fullTierJobIf) && (!guarded || !sameTerms(terms, fullTierJobIf+" && "+verdictRun, integrationPaths, docsPushSkip)) {
 				problems = append(problems, fmt.Sprintf("%s is tagged full but its if: is %q, want %q", name, cond, fullTierJobIf))
 			}
 		case "nightly":
@@ -438,6 +455,17 @@ func tierProblems(wf workflow) []string {
 			for _, need := range j.Needs {
 				if t := tiers[need]; t == "full" || t == "nightly" {
 					problems = append(problems, fmt.Sprintf("code-tier %s needs %s-tier %s", name, t, need))
+				}
+			}
+		case "sweep":
+			// v1.87.0 (static-analysis): a pr job on every event but a
+			// docs-only push to main, on which alone CI Gate accepts its skip.
+			if !guarded || !sameTerms(terms, verdictRun+" && "+draftIf+" && "+docsPushSkip) {
+				problems = append(problems, fmt.Sprintf("%s is tagged sweep but its if: is %q, want %q, %q and %q with %s in its needs", name, cond, verdictRun, draftIf, docsPushSkip, scheduleGuardJob))
+			}
+			for _, need := range j.Needs {
+				if t := tiers[need]; t == "full" || t == "nightly" || t == "code" {
+					problems = append(problems, fmt.Sprintf("sweep-tier %s needs %s-tier %s", name, t, need))
 				}
 			}
 		case "pr":
@@ -666,6 +694,7 @@ func TestCIGateTiersCatchEachMismatch(t *testing.T) {
 		{"diff job on every event", "(github.event_name == 'pull_request' || github.event_name == 'merge_group') && ", "", "gitleaks is tagged diff but its if:"},
 		{"diff job without the guard in needs", "  gitleaks:\n    needs: [preflight]\n", "  gitleaks:\n", "gitleaks is tagged diff but its if:"},
 		{"diff tag on a scoped job", `"${{ needs.lint-gates.result }}" scoped`, `"${{ needs.lint-gates.result }}" diff`, "lint-gates is tagged diff but its if:"},
+		{"scoped job tagged paths", `"${{ needs.lint-gates.result }}" scoped`, `"${{ needs.lint-gates.result }}" paths`, "lint-gates is tagged paths but its if:"},
 		{"unknown tier", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}" fast`, `tags build "fast"`},
 		{"tier missing", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}"`, "is malformed"},
 		{"line reads another job", `build "${{ needs.build.result }}"`, `build "${{ needs.race.result }}"`, "reads needs.race.result"},
@@ -685,6 +714,10 @@ func TestCIGateTiersCatchEachMismatch(t *testing.T) {
 		{"full job with integration_paths but no guard", ")) && !github.event.pull_request.draft }}", ")) && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.integration_paths != 'false' }}", "race is tagged full but its if:"},
 		{"full job with integration_paths and no verdict", ")) && !github.event.pull_request.draft }}", ")) && !github.event.pull_request.draft && needs.preflight.outputs.integration_paths != 'false' }}", "race is tagged full but its if:"},
 		{"full job under the guard", "    needs: [build]\n    if: >-", "    needs: [build, preflight]\n    if: >-", ""},
+		{"full job that skips on a docs-only push", "    needs: [build]\n    if: >-\n      ${{ (github.event_name", "    needs: [build, preflight]\n    if: >-\n      ${{ needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' && (github.event_name", ""},
+		{"full job with docs_push but no guard", "    if: >-\n      ${{ (github.event_name", "    if: >-\n      ${{ needs.preflight.outputs.docs_push != 'true' && (github.event_name", "race is tagged full but its if:"},
+		{"sweep job without the docs-only push skip", `"${{ needs.build.result }}" pr`, `"${{ needs.build.result }}" sweep`, "build is tagged sweep but its if:"},
+		{"pr job with the docs-only push skip", "needs: [lint]\n", "needs: [lint, preflight]\n    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' }}\n", "build is tagged pr but its if:"},
 		{"pr job under the guard", "needs: [lint]\n", "needs: [lint, preflight]\n    if: ${{ !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' }}\n", ""},
 		{"pr job with the v1.29.3 guard clause", "needs: [lint]\n", "needs: [lint, preflight]\n    if: ${{ !github.event.pull_request.draft && (github.event_name != 'schedule' || needs.preflight.outputs.verdict == 'run') }}\n", "build is tagged pr but its if:"},
 		{"pr job with a guard clause but no draft guard", "needs: [lint]\n", "needs: [lint, preflight]\n    if: ${{ github.event_name != 'schedule' }}\n", "build is tagged pr but its if:"},

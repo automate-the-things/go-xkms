@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -22,10 +23,12 @@ import (
 
 // Returns the Endorsement Public Key
 func (tpm *TPM2) EK() (crypto.PublicKey, error) {
-	if tpm.ekAttrs == nil {
-		return nil, ErrEKNotInitialized
+	ekAttrs, err := tpm.resolvedPublic(tpm.ekAttrs, tpm.config != nil && tpm.config.EK != nil,
+		tpm.EKAttributes, ErrEKNotInitialized)
+	if err != nil {
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.ekAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(ekAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		return nil, &errs.Detail{Err: ErrEKNotInitialized, Detail: fmt.Sprintf("%v", err)}
 	}
@@ -124,14 +127,15 @@ func (tpm *TPM2) IAKAttributes() (*types.KeyAttributes, error) {
 		// come from applyIAKConfig, the same function the provisioning path
 		// runs, so a restarted process describes and authorizes the key
 		// exactly as the process that provisioned it did.
-		if err := tpm.applyIAKConfig(iakAttrs); err != nil {
+		iakAttrs, err = rebuildCacheOwned(&tpm.cacheOwnedIAK, iakAttrs, tpm.applyIAKConfig)
+		if err != nil {
 			return nil, err
 		}
 
 		// Load parent EK attributes
 		ekAttrs, err := tpm.EKAttributes()
 		if err != nil {
-			return nil, err
+			return nil, &parentKeyError{key: "IAK", err: err}
 		}
 		iakAttrs.Parent = ekAttrs
 
@@ -161,6 +165,9 @@ func (tpm *TPM2) applyIAKConfig(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
+	if err := applyConfigHash(attrs, cfg.Hash); err != nil {
+		return err
+	}
 	return applyDevIDConfig(attrs, types.KeyTypeAttestation, cn, sigAlgo, cfg.PlatformPolicy, cfg.Password)
 }
 
@@ -176,6 +183,9 @@ func (tpm *TPM2) applyIDevIDConfig(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
+	if err := applyConfigHash(attrs, cfg.Hash); err != nil {
+		return err
+	}
 	return applyDevIDConfig(attrs, types.KeyTypeIDevID, cn, sigAlgo, cfg.PlatformPolicy, cfg.Password)
 }
 
@@ -184,6 +194,27 @@ func (tpm *TPM2) applyIDevIDConfig(attrs *types.KeyAttributes) error {
 // never a plain string on the heap; a password the attributes already hold --
 // the provisioning builders set one -- is cleared before it is replaced, so
 // applying the configuration twice leaves no enclave behind.
+// applyConfigHash sets the digest and the TPM hash algorithm of key
+// attributes rebuilt from the TPM to the key's own configured hash, as the
+// provisioning path (the *AttributesFromConfig functions) sets them.
+// KeyAttributes(handle) fills both from the TPM's top-level hash, which
+// may differ: Quote takes its PCR bank from TPMAttributes.HashAlg, so a key
+// rebuilt after a reopen would otherwise attest another bank than the one it
+// attested when it was provisioned. An empty configured hash leaves the
+// rebuilt values.
+func applyConfigHash(attrs *types.KeyAttributes, configured string) error {
+	if configured == "" {
+		return nil
+	}
+	hashAlg, err := ParseHashAlgFromString(configured)
+	if err != nil {
+		return ErrInvalidHashFunction
+	}
+	attrs.Hash = ParseHash(configured)
+	attrs.TPMAttributes.HashAlg = hashAlg
+	return nil
+}
+
 func applyDevIDConfig(
 	attrs *types.KeyAttributes,
 	keyType types.KeyType,
@@ -219,10 +250,12 @@ func applyDevIDConfig(
 
 // Returns the Initial Attestation Key public key
 func (tpm *TPM2) IAK() (crypto.PublicKey, error) {
-	if tpm.iakAttrs == nil {
-		return nil, ErrIAKNotInitialized
+	iakAttrs, err := tpm.resolvedPublic(tpm.iakAttrs, tpm.config != nil && tpm.config.IAK != nil,
+		tpm.IAKAttributes, ErrIAKNotInitialized)
+	if err != nil {
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.iakAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(iakAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		tpm.logger.Error("failed to parse IAK public key", slog.String("error", err.Error()))
 		return nil, &errs.Detail{Err: ErrIAKPublicParse, Detail: fmt.Sprintf("%v", err)}
@@ -243,7 +276,8 @@ func (tpm *TPM2) IDevIDAttributes() (*types.KeyAttributes, error) {
 		}
 		// See the IAK rebuild above: the configuration-derived fields come
 		// from the one function the provisioning path also runs.
-		if err := tpm.applyIDevIDConfig(idevidAttrs); err != nil {
+		idevidAttrs, err = rebuildCacheOwned(&tpm.cacheOwnedIDevID, idevidAttrs, tpm.applyIDevIDConfig)
+		if err != nil {
 			return nil, err
 		}
 		tpm.idevidAttrs = idevidAttrs
@@ -253,11 +287,13 @@ func (tpm *TPM2) IDevIDAttributes() (*types.KeyAttributes, error) {
 
 // Returns the Initial Device IDentifier public key
 func (tpm *TPM2) IDevID() (crypto.PublicKey, error) {
-	if tpm.idevidAttrs == nil {
-		tpm.logger.Error("IDevID not initialized", slog.String("error", ErrIDevIDNotInitialized.Error()))
-		return nil, ErrIDevIDNotInitialized
+	idevidAttrs, err := tpm.resolvedPublic(tpm.idevidAttrs, tpm.config != nil && tpm.config.IDevID != nil,
+		tpm.IDevIDAttributes, ErrIDevIDNotInitialized)
+	if err != nil {
+		tpm.logger.Error("IDevID not available", slog.String("error", err.Error()))
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.idevidAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(idevidAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		tpm.logger.Error("failed to parse IDevID public key", slog.String("error", err.Error()))
 		return nil, &errs.Detail{Err: ErrIDevIDPublicParse, Detail: fmt.Sprintf("%v", err)}
@@ -368,6 +404,15 @@ func (tpm *TPM2) EKAttributes() (*types.KeyAttributes, error) {
 				Curve: eccCurve,
 			}
 		}
+
+		// The TPM's public area carries no hierarchy authorization. A
+		// persistent EK read back after a reconnect takes the endorsement
+		// authorization the dropped EK held (the SO PIN Provision or
+		// Install set); without it ActivateCredential and every other
+		// endorsement-authorized command would use an empty secret.
+		if ekAttrs.TPMAttributes != nil && ekAttrs.TPMAttributes.HierarchyAuth == nil {
+			ekAttrs.TPMAttributes.HierarchyAuth = tpm.reopenEKAuth
+		}
 		tpm.ekAttrs = ekAttrs
 	}
 	return tpm.ekAttrs, nil
@@ -469,6 +514,15 @@ func (tpm *TPM2) PlatformSRKAttributes() (*types.KeyAttributes, error) {
 func (tpm *TPM2) KeyAttributes(
 	handle tpm2.TPMHandle) (*types.KeyAttributes, error) {
 
+	defer tpm.lockSessions()()
+	return tpm.keyAttributesLocked(handle)
+}
+
+// keyAttributesLocked is KeyAttributes for a caller that holds the operation
+// lock.
+func (tpm *TPM2) keyAttributesLocked(
+	handle tpm2.TPMHandle) (*types.KeyAttributes, error) {
+
 	pub, err := tpm2.ReadPublic{
 		ObjectHandle: handle,
 	}.Execute(tpm.transport)
@@ -532,7 +586,7 @@ func (tpm *TPM2) KeyAttributes(
 		return nil, err
 	}
 
-	pubKey, err := tpm.ParsePublicKey(pub.OutPublic.Bytes())
+	pubKey, err := tpm.parsePublicKeyLocked(pub.OutPublic.Bytes())
 	if err != nil {
 		return nil, err
 	}
@@ -619,6 +673,8 @@ func (tpm *TPM2) CreateEK(
 		userAuth = ekAttrs.Password.Bytes()
 	}
 
+	defer tpm.lockSessions()()
+
 	if ekAttrs.TPMPolicy == types.TPMPolicyPlatform {
 		template := ekAttrs.TPMAttributes.Template
 		policyDigest, err := tpm.PlatformPolicyDigest()
@@ -689,7 +745,7 @@ func (tpm *TPM2) CreateEK(
 	ekAttrs.TPMAttributes.Name = primaryKey.Name
 	ekAttrs.TPMAttributes.Public = *pub
 
-	publicKey, err := tpm.ParsePublicKey(primaryKey.OutPublic.Bytes())
+	publicKey, err := tpm.parsePublicKeyLocked(primaryKey.OutPublic.Bytes())
 	if err != nil {
 		return err
 	}
@@ -728,6 +784,8 @@ func (tpm *TPM2) CreateSRK(
 	if srkAttrs.Password != nil {
 		userAuth = srkAttrs.Password.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	// Diagnostic summary of what is about to be passed to CreatePrimary.
 	// Presence flags only -- never the auth bytes nor their lengths, at any
@@ -861,7 +919,7 @@ func (tpm *TPM2) CreateSRK(
 	tpm.logger.Debug("tpm: SRK Hierarchy", slog.String("hierarchy", srkHierName))
 	tpm.logger.Debug("tpm: SRK Name", slog.String("name", fmt.Sprintf("0x%s", Encode(primaryKey.Name.Buffer))))
 
-	publicKey, err := tpm.ParsePublicKey(primaryKey.OutPublic.Bytes())
+	publicKey, err := tpm.parsePublicKeyLocked(primaryKey.OutPublic.Bytes())
 	if err != nil {
 		return err
 	}
@@ -917,6 +975,8 @@ func (tpm *TPM2) CreateIAK(
 	if iakAttrs.Password != nil {
 		iakAuth = iakAttrs.Password.Bytes()
 	}
+
+	defer tpm.lockSessions()()
 
 	// Get the platform PCR bank hash algorithm
 	// This must match the bank used in CreatePlatformPolicy for consistency
@@ -1184,10 +1244,12 @@ func (tpm *TPM2) DeleteIAK(ekAttrs *types.KeyAttributes) error {
 	iakAttrs, err := tpm.IAKAttributes()
 	switch {
 	case err == nil:
+		unlock := tpm.lockSessions()
 		err = tpm.evictControl(tpm2.TPMRHOwner, hierarchyAuth, tpm2.NamedHandle{
 			Handle: iakAttrs.TPMAttributes.Handle,
 			Name:   iakAttrs.TPMAttributes.Name,
 		}, iakAttrs.TPMAttributes.Handle)
+		unlock()
 		if err != nil {
 			tpm.logger.Error("failed to evict IAK", slog.String("error", err.Error()))
 			return err
@@ -1539,6 +1601,9 @@ func (tpm *TPM2) CreateIDevID(
 		idevidAuth = idevidAttrs.Password.Bytes()
 	}
 
+	unlock := tpm.lockSessions()
+	defer unlock()
+
 	// The IDevID is Template H-0 over its configured crypto suite: TCG "TPM
 	// 2.0 Keys for Device Identity and Attestation" v1.00 r12, section 7.3.4,
 	// Templates H-1 (RSA) and H-2 through H-4 (ECC P-256, P-384, P-521). It is
@@ -1608,7 +1673,8 @@ func (tpm *TPM2) CreateIDevID(
 		tpm.logger.Error("failed to create IDevID primary key", slog.String("error", err.Error()))
 		return nil, nil, err
 	}
-	defer tpm.Flush(primaryKey.ObjectHandle)
+	flushPrimary := sync.OnceFunc(func() { tpm.Flush(primaryKey.ObjectHandle) })
+	defer flushPrimary()
 
 	// Evict existing key at this handle if it exists
 	persistentHandle := idevidAttrs.TPMAttributes.Handle
@@ -1667,8 +1733,8 @@ func (tpm *TPM2) CreateIDevID(
 	if err != nil {
 		return nil, nil, err
 	}
-	defer tpm.closeSession(closeAKSession, "IDevID Certify signer")
-	adminSession, closeAdmin, err := tpm.DevIDAdminSession(
+	defer func() { tpm.closeSession(closeAKSession, "IDevID Certify signer") }()
+	adminSession, closeAdmin, err := tpm.devidAdminSessionLocked(
 		DevIDKeySigning, idevidTemplate.NameAlg, tpm2.TPMCCCertify, hierarchyAuth)
 	if err != nil {
 		return nil, nil, err
@@ -1817,6 +1883,14 @@ func (tpm *TPM2) CreateIDevID(
 	idevidAttrs.TPMAttributes.Public = *idevidPub
 	idevidAttrs.TPMAttributes.Signature = signature
 
+	// The CSR is signed by operations that take the lock themselves, so the
+	// signer's session is closed, the primary is flushed and this phase ends
+	// first. The persistent copy of the key signs.
+	tpm.closeSession(closeAKSession, "IDevID Certify signer")
+	closeAKSession = noopCloser
+	flushPrimary()
+	unlock()
+
 	tcgCSR, err := tpm.CreateTCG_CSR_IDEVID(
 		ekCert, akAttrs, idevidAttrs)
 	if err != nil {
@@ -1831,6 +1905,9 @@ func (tpm *TPM2) CreateIDevID(
 	return idevidAttrs, &tcgCSR, nil
 }
 
+// DeleteKey evicts a persistent key, or deletes the stored blobs of any other
+// key once the TPM has loaded it, or unsealed it, for the caller. It is one
+// operation: no other one runs between that proof and the deletion.
 func (tpm *TPM2) DeleteKey(
 	keyAttrs *types.KeyAttributes,
 	backend store.KeyBackend) error {
@@ -1848,6 +1925,8 @@ func (tpm *TPM2) DeleteKey(
 		if keyAttrs.TPMAttributes.HierarchyAuth != nil {
 			hierarchyAuth = keyAttrs.TPMAttributes.HierarchyAuth.Bytes()
 		}
+
+		defer tpm.lockSessions()()
 		err = tpm.evictControl(tpm2.TPMRHOwner, hierarchyAuth, tpm2.NamedHandle{
 			Handle: keyAttrs.TPMAttributes.Handle,
 			Name:   keyAttrs.TPMAttributes.Name,
@@ -1859,19 +1938,25 @@ func (tpm *TPM2) DeleteKey(
 		return nil
 	}
 
+	attrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return err
+	}
+	defer end()
+
 	// For signing keys (RSA/ECDSA), skip the unseal check since they cannot be unsealed.
 	// Unseal only works for sealed objects (KEYEDHASH).
 	// For signing keys, we just verify the key can be loaded and then delete the files.
 	if keyAttrs.KeyAlgorithm == x509.RSA || keyAttrs.KeyAlgorithm == x509.ECDSA {
 		// Load the key to verify ownership/authorization
-		loadResp, err := tpm.LoadKeyPair(keyAttrs, nil, backend)
+		loadResp, err := tpm.loadKeyPairLocked(attrs, nil, backend)
 		if err != nil {
 			return err
 		}
 		tpm.Flush(loadResp.ObjectHandle)
 	} else {
 		// For sealed objects (KEYEDHASH), perform an unseal operation to ensure the caller owns the key
-		if _, err := tpm.UnsealKey(keyAttrs, backend); err != nil {
+		if _, err := tpm.unsealKeyInternal(attrs, backend); err != nil {
 			return err
 		}
 	}

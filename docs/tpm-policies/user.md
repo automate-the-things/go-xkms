@@ -1,6 +1,6 @@
 # TPM Policies — User Guide
 
-> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-10-17
+> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 A TPM policy names the conditions under which many TPM keys and sealed objects
 may be used. The common one is a platform state — a set of PCRs and their
@@ -21,8 +21,29 @@ condition of its own).
    image-v2.corim` (see [Updating without a lockout](#updating-without-a-lockout)).
    No key is re-created, and the server never reads live PCR values to do it.
 5. To stop every key bound to a policy from working without its password,
-   `xkmsctl tpm policy revoke boot`; a signed branch `update` approves it
-   again (`update boot` alone, for a policy with no pcr condition).
+   `xkmsctl tpm policy revoke boot`. A signed branch `update` approves again
+   the branch it names, and that branch alone; the policy's other branches
+   stay revoked. The CoRIM must then cover every PCR of that branch.
+   `update boot` alone approves again every branch of a policy
+   with no pcr condition, and is refused for a policy with one. So a revoked
+   password or locality branch of a policy with a pcr condition cannot be
+   approved again: bind its objects to a new policy to use that branch.
+   A policy whose branch was approved again this way is approved in part.
+   Each node reads and writes only the policies of its own TPM, so nodes of
+   an earlier release sharing the store during a rolling upgrade never see
+   it. Never downgrade the node holding it to a release that approves a
+   policy only as a whole: that release reads the policy as revoked, so its
+   revoke of it reports success and changes nothing, and its next
+   re-approval approves every branch. Before such a downgrade, revoke the
+   policy with this release.
+   An update or a re-approval refuses a policy whose stored record is not one
+   that creating a policy stores, and approves nothing. Bind its objects to a
+   new policy.
+   A policy created by a release that did not sign its branches keeps working
+   and can be updated while the branch is approved. Once it is revoked,
+   nothing proves which branches it was created with, so it cannot be approved
+   again: create a new policy before you revoke it if its objects are still
+   needed.
 6. A policy can be deleted only when nothing is bound to it;
    `xkmsctl tpm policy objects boot` lists what is.
 
@@ -70,7 +91,11 @@ out:
    `xkmsctl tpm policy update unlock --branch next --reference-values image-v2.corim`.
    The server accepts only a CoRIM signed by its configured reference signer
    (`backends.tpm2.reference_signer`). Both the old and the new image now
-   satisfy the policy.
+   satisfy the policy. A PCR of the branch that the CoRIM does not cover keeps
+   its approved value. If the branch was revoked, or no signed approval
+   authenticates its stored values, the CoRIM must cover every PCR of the
+   branch. The CoRIM must state digests in the branch's PCR bank; a `sha1`
+   branch cannot be updated this way.
 3. `xkmsctl tpm policy verify unlock` shows `next` approved for `image-v2`.
 4. After the update, approve `current` the same way; the next update reuses
    `next`.
@@ -84,7 +109,8 @@ That path is gone: whoever controls the platform at update time could approve
 it. To move a deployment:
 
 1. Configure the reference signer whose CoRIMs you trust: on xkmsd,
-   `backends.tpm2.reference_signer`; in xKey local mode, the PEM public key in
+   `backends.tpm2.reference_signer`; in xKey local mode, the PEM public key
+   (or the CA certificates the signer's certificate chains to) in
    `tpm-reference-signer.pem` in the data directory, owned by the user xKey
    runs as and not writable by group or others. Without it every signed
    update is refused.
@@ -95,7 +121,8 @@ it. To move a deployment:
 3. Keep `update <name>` with no flags only for policies with no pcr
    condition (password or locality only). In Go, call
    `TPMPolicyService.ReapprovePolicy` for those and `UpdateBranch` for a
-   pcr branch; `UpdatePolicy` no longer exists.
+   pcr branch. `UpdatePolicy` remains in its signed form only (branch and
+   signed CoRIM, exactly as `UpdateBranch`).
 4. In the TypeScript SDK, pass `{ branch, reference_values }` as the third
    argument of `tpmPolicies.update`.
 - Every policy can carry a description:
@@ -164,7 +191,8 @@ without one, on the machine's own TPM.
    state the policy approves; otherwise xKey asks for the password. From the
    CLI: `xkey tpm policy auto-unseal boot`.
 5. After a trusted firmware or kernel update, **Verify** shows, per branch,
-   which PCRs changed and **Update** re-approves the policy; nothing is re-sealed or
+   which PCRs changed and **Update** approves a branch from a signed
+   CoRIM (a policy with no pcr condition is approved again as it is); nothing is re-sealed or
    re-keyed. **Revoke** stops every object bound to the policy from opening
    without its password.
 6. **Delete** is refused, listing the objects, while anything — the barrier

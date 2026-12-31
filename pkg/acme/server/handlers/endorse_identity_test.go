@@ -24,7 +24,6 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -153,12 +152,18 @@ func TestNewEndorseVerifier(t *testing.T) {
 	verifier := NewEndorseVerifier()
 
 	t.Run("reports the identity the EAB authorized", func(t *testing.T) {
-		attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
+		caHandle := newActivatingCA()
+		_, err := caHandle.BeginEKActivation(context.Background(), "", nil, nil)
+		require.NoError(t, err)
+		attested, err := verifier.VerifyAttested(nil, caHandle, common.AttestationChallenge{
 			IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: "the-order-identifier",
 			AuthorizedIdentity: "the-eab-identity",
+			Payload:            mustJSON(t, completePayload(testActivationSecret)),
+			EKActivationID:     testActivationChallengeID,
 		})
 		require.NoError(t, err)
 		assert.Equal(t, "the-eab-identity", attested.Identifier, "the order's own identifier must not stand in for it")
+		assert.Equal(t, "token-for-"+testActivationChallengeID, attested.Attestation.EKActivation)
 	})
 
 	t.Run("with no authorized identity there is nothing to attest", func(t *testing.T) {
@@ -223,12 +228,15 @@ type endorseChallengeSetup struct {
 
 // newEndorseChallengeSetup creates the order and its authorization. bind, when
 // non-nil, registers an endorse-01 EAB for the account bound to the EK hash it
-// returns for the order's identifier; nil leaves the account with no EAB.
+// returns for the order's identifier; nil leaves the account with no EAB. The
+// account's tenant waived the hardware evidence, so what these tests see
+// refused is refused for the binding or the activation.
 func newEndorseChallengeSetup(t *testing.T, bind func(identifier string) string) *endorseChallengeSetup {
 	t.Helper()
 	service, _, cleanup := setupTestService(t)
 	t.Cleanup(cleanup)
 	service.attestingVerifiers = map[string]common.AttestingVerifier{common.ChallengeTypeEndorse01: NewEndorseVerifier()}
+	service.ca = newActivatingCA()
 
 	key := generateTestKey(t)
 	account := createTestAccount(t, service, key)
@@ -249,7 +257,42 @@ func newEndorseChallengeSetup(t *testing.T, bind func(identifier string) string)
 		require.NoError(t, err)
 		require.NoError(t, accountDAO.Save(context.Background(), account))
 	}
-	return &endorseChallengeSetup{service: service, key: key, account: account, authz: authz, identifier: identifier}
+	setup := &endorseChallengeSetup{service: service, key: key, account: account, authz: authz, identifier: identifier}
+	setup.joinTenant(t, "tenant-waived", true)
+	return setup
+}
+
+// joinTenant puts the account in a tenant of its own whose administrator did
+// or did not waive the endorse-01 hardware evidence.
+func (e *endorseChallengeSetup) joinTenant(t *testing.T, id string, waived bool) {
+	t.Helper()
+	ctx := context.Background()
+	factory, ok := e.service.storageFactory.(*evidenceTenantFactory)
+	if !ok {
+		factory = &evidenceTenantFactory{Factory: e.service.storageFactory, tenants: newMockTenantDAO()}
+		e.service.storageFactory = factory
+	}
+	require.NoError(t, factory.tenants.Save(ctx, &entities.Tenant{
+		ID: id, Settings: &entities.TenantSettings{WaiveEndorseEvidence: waived},
+	}))
+	e.setTenant(t, id)
+}
+
+// waiveEvidence puts account in a tenant that waived the endorse-01 hardware
+// evidence.
+func waiveEvidence(t *testing.T, service *RestService, account *entities.ACMEAccount) {
+	t.Helper()
+	setup := &endorseChallengeSetup{service: service, account: account}
+	setup.joinTenant(t, "tenant-waived", true)
+}
+
+// setTenant stores the account as one of tenant id (empty: of no tenant).
+func (e *endorseChallengeSetup) setTenant(t *testing.T, id string) {
+	t.Helper()
+	e.account.TenantID = id
+	accountDAO, err := e.service.storageFactory.AccountDAO()
+	require.NoError(t, err)
+	require.NoError(t, accountDAO.Save(context.Background(), e.account))
 }
 
 // hashOf is the hash an EAB binds an endorse-01 identifier by.
@@ -262,18 +305,16 @@ func hashOf(identifier string) string {
 	return hex.EncodeToString(digest[:])
 }
 
+// run answers the challenge as a device does: it begins EK credential
+// activation and, when the server answers, completes it (#2875). The first
+// refusal is returned.
 func (e *endorseChallengeSetup) run(t *testing.T) (*httptest.ResponseRecorder, entities.ACMEChallenge) {
 	t.Helper()
-	url := fmt.Sprintf("%s/acme/challenge/%d", e.service.baseRESTURI, e.authz.Challenges[0].ID)
-	req := createJWSRequest(t, e.service, e.key, url, map[string]interface{}{}, true, e.account.ID)
-	resp := httptest.NewRecorder()
-	e.service.ChallengeHandler(resp, req)
-
-	authzDAO, err := e.service.storageFactory.AuthorizationDAO(e.account.ID)
-	require.NoError(t, err)
-	stored, err := authzDAO.Get(context.Background(), e.authz.ID)
-	require.NoError(t, err)
-	return resp, stored.Challenges[0]
+	resp, challenge := e.post(t, beginPayload())
+	if resp.Code != http.StatusOK {
+		return resp, challenge
+	}
+	return e.post(t, completePayload(testActivationSecret))
 }
 
 // The finding: with the old default (EAB not required) every account was

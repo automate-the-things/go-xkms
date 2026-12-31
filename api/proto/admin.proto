@@ -197,6 +197,12 @@ message CreateTenantRequest {
   string id = 1;
   string name = 2;
   TenantSettings settings = 3;
+  // admin_username names the tenant's first admin (required): the user
+  // created in the tenant with the Admin role.
+  string admin_username = 4;
+  // admin_key_fingerprint is the lowercase hex SHA-256 of the first admin's
+  // DER SubjectPublicKeyInfo (required), bound to the admin user.
+  string admin_key_fingerprint = 5;
 }
 
 message GetTenantRequest {

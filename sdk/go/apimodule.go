@@ -82,6 +82,15 @@ type ServiceModuleQRDBClientResolver = apimodule.QRDBClientResolver
 // crypto-operation surface (keys, certs, seal, ...) from the resolved
 // XKMSService, but the WebAuthn and mTLS/PIV login route families stay
 // disabled.
+//
+// A resolver that answers nil says the host's datastore is still starting,
+// not that there is none. From the module's first use until the resolver
+// answers a client, every transport the module composes itself refuses its
+// calls -- REST with 503 "still composing", gRPC with Unavailable and MCP
+// with a tool error, both "the host's datastore is still starting" -- and
+// the service refuses every operation a crypto policy could govern. One that
+// answers nil for ever is refused for ever, so a host without a qrdb client
+// leaves this option out.
 var WithServiceModuleQRDBClient = apimodule.WithQRDBClient
 
 // WithServiceModuleServiceContext wires the host's service-context binder:
@@ -116,6 +125,18 @@ type ServiceModuleCeremonyUserService = auth.CeremonyUserService
 // which such a node confines to the system tenant. Requires
 // WithServiceModuleWebAuthn and WithServiceModuleQRDBClient.
 var WithServiceModuleCeremonyUserService = apimodule.WithCeremonyUserService
+
+// ServiceModuleCertUserResolver is an embedded qrdb node's own user service
+// as PIV login's certificate user lookup reads it.
+type ServiceModuleCertUserResolver = auth.CertUserResolver
+
+// WithServiceModuleCertUserService supplies the host node's own user
+// service to the certificate user lookup of the module's PIV login
+// (POST /api/v1/auth/login/piv). A host needs it for certificate login on
+// an embedded node that requires authorization: without it the lookup runs
+// on the host's qrdb client with no caller, which such a node refuses. Only
+// that lookup uses it. Requires WithServiceModulePIVLogin.
+var WithServiceModuleCertUserService = apimodule.WithCertUserService
 
 // ServiceModuleWebAuthnCredentialStoreDecorator wraps the qrdb-backed
 // WebAuthn credential store the module's self-built relying party persists

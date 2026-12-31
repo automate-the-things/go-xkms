@@ -106,7 +106,7 @@ func TestXKMSEncrypter_RSA(t *testing.T) {
 	plaintext := []byte("xKMS encryption test")
 
 	// Encrypt with key ID
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithKeyID(plaintext, "rsa-key-1") })
+	jweString, ok := requireJWE(t, "RSA-OAEP-256", "A256GCM", func() (string, error) { return encrypter.EncryptWithKeyID(plaintext, "rsa-key-1") })
 	if !ok {
 		return
 	}
@@ -154,7 +154,7 @@ func TestXKMSEncrypter_ECDSA(t *testing.T) {
 	plaintext := []byte("ECDH xkms test")
 
 	// Encrypt with key ID
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithKeyID(plaintext, "ec-key-1") })
+	jweString, ok := requireJWE(t, "ECDH-ES+A256KW", "A256GCM", func() (string, error) { return encrypter.EncryptWithKeyID(plaintext, "ec-key-1") })
 	if !ok {
 		return
 	}
@@ -198,7 +198,7 @@ func TestXKMSDecrypter_ExplicitKeyID(t *testing.T) {
 
 	// Encrypt with key 1 (without kid in header)
 	encrypter1, _ := NewEncrypter("RSA-OAEP", "A256GCM", &rsaKey1.PublicKey)
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter1.Encrypt(plaintext) })
+	jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter1.Encrypt(plaintext) })
 	if !ok {
 		return
 	}
@@ -233,7 +233,7 @@ func TestXKMSEncrypter_EncryptWithoutKID(t *testing.T) {
 	plaintext := []byte("Test without kid")
 
 	// Encrypt without kid
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter.Encrypt(plaintext, "rsa-key-1") })
+	jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.Encrypt(plaintext, "rsa-key-1") })
 	if !ok {
 		return
 	}
@@ -269,7 +269,7 @@ func TestXKMSDecrypter_DecryptAlias(t *testing.T) {
 	encrypter, _ := NewXKMSEncrypter("RSA-OAEP", "A256GCM", keyStore.GetPublicKey)
 	plaintext := []byte("Alias test")
 
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithKeyID(plaintext, "rsa-key-1") })
+	jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.EncryptWithKeyID(plaintext, "rsa-key-1") })
 	if !ok {
 		return
 	}
@@ -382,7 +382,7 @@ func TestXKMSDecrypter_CryptoDecrypter(t *testing.T) {
 
 	// Encrypt
 	encrypter, _ := NewXKMSEncrypter("RSA-OAEP", "A256GCM", keyStore.GetPublicKey)
-	jweString, ok := requireJWE(t, func() (string, error) { return encrypter.EncryptWithKeyID(plaintext, "hsm-key") })
+	jweString, ok := requireJWE(t, "RSA-OAEP", "A256GCM", func() (string, error) { return encrypter.EncryptWithKeyID(plaintext, "hsm-key") })
 	if !ok {
 		return
 	}

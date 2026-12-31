@@ -75,11 +75,12 @@ func (d *tpmRootDeployment) rootCA(t *testing.T, cn string, handle uint32, pin s
 	config.ExpectedRootSPKI = pin
 
 	caIface, err := NewFromMultiIdentityConfig(&MultiIdentityParams{
-		Config:          config,
-		KeyStore:        d.backend,
-		BackendForStore: singleBackendFactory(d.backend),
-		RevocationStore: storage.NewMemory(),
-		CertStore:       d.stores.certs,
+		Config:           config,
+		KeyStore:         d.backend,
+		BackendForStore:  singleBackendFactory(d.backend),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        d.stores.certs,
 	})
 	require.NoError(t, err)
 	concrete, ok := caIface.(*CA)

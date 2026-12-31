@@ -24,6 +24,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -31,6 +32,7 @@ import (
 	"testing"
 
 	"github.com/gorilla/mux"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -47,8 +49,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// newIssuanceCA returns an initialized in-memory pkg/ca CA.
-func newIssuanceCA(t *testing.T) ca.TCGCA {
+// newIssuanceCA returns an initialized in-memory pkg/ca CA, built from the
+// default configuration after each of configure has changed it.
+func newIssuanceCA(t *testing.T, configure ...func(*ca.MultiIdentityCAConfig)) ca.TCGCA {
 	t.Helper()
 	swBackend, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
 	require.NoError(t, err)
@@ -60,15 +63,19 @@ func newIssuanceCA(t *testing.T) ca.TCGCA {
 	config := ca.DefaultMultiIdentityCAConfig()
 	config.Identity[0].Subject.CommonName = "Finalize Issuance Test CA"
 	config.Identity[0].Keys[0].KeyType = "CA"
+	for _, change := range configure {
+		change(config)
+	}
 	trustedCA, err := ca.NewFromMultiIdentityConfig(&ca.MultiIdentityParams{
 		Config:   config,
 		KeyStore: backend,
 		BackendForStore: func(string, types.StoreType) (xkms.Backend, error) {
 			return backend, nil
 		},
-		RevocationStore: storage.NewMemory(),
-		CertStore:       certStore,
-		Profiles:        ca.NewDefaultProfileRegistry(),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+		CertStore:        certStore,
+		Profiles:         ca.NewDefaultProfileRegistry(),
 	})
 	require.NoError(t, err)
 	require.NoError(t, trustedCA.Init(context.Background()))
@@ -93,6 +100,8 @@ func finalizeIdentifierThroughCA(t *testing.T, curve elliptic.Curve, params *Par
 	service, _, cleanup := setupTestService(t)
 	t.Cleanup(cleanup)
 	setCAWithParams(t, service, newIssuanceCA(t), params)
+	service.preSignHooks = params.OrderPreSignHooks
+	service.params.OrderFinalizeHooks = params.OrderFinalizeHooks
 
 	key := generateTestKey(t)
 	account := createTestAccount(t, service, key)
@@ -155,6 +164,40 @@ func TestFinalizeRefusesALintErrorAsBadCSR(t *testing.T) {
 
 	require.Equal(t, http.StatusBadRequest, resp.Code, resp.Body.String())
 	assert.Equal(t, "urn:ietf:params:acme:error:badCSR", problemType(t, resp))
+}
+
+// TestFinalizeAppliesTheIssuerSignaturePolicy: ACME finalization rates the
+// CA it signs with under the issuer signature policy before it produces
+// the precertificate or the certificate, as the XKMS issuance verbs do; a
+// refusal fails the order (finding 2 of #3319 round 16).
+func TestFinalizeAppliesTheIssuerSignaturePolicy(t *testing.T) {
+	id := entities.ACMEIdentifier{Type: common.AuthzTypeDNS, Value: "example.com"}
+	var rated []*x509.Certificate
+	var tenants []string
+	policyFn := func(refuse bool) IssuerSignaturePolicy {
+		return func(_ context.Context, tenant string, issuer *x509.Certificate) error {
+			tenants = append(tenants, tenant)
+			rated = append(rated, issuer)
+			if refuse {
+				return errors.New("the issuer signature is retired")
+			}
+			return nil
+		}
+	}
+
+	resp := finalizeIdentifierThroughCA(t, elliptic.P256(),
+		&Params{Lint: linter.PrivatePKIConfig(), IssuerSignaturePolicy: policyFn(true)}, id)
+	require.Equal(t, http.StatusUnauthorized, resp.Code, resp.Body.String())
+	assert.Equal(t, "urn:ietf:params:acme:error:unauthorized", problemType(t, resp))
+	require.Len(t, rated, 1, "the policy rates the issuer once, before any signature")
+	require.NotNil(t, rated[0], "the CA's issuing certificate is rated")
+	assert.True(t, rated[0].IsCA)
+	assert.Equal(t, qrdbsdk.SystemTenantID, tenants[0], "an account with no tenant is the system tenant's")
+
+	resp = finalizeIdentifierThroughCA(t, elliptic.P256(),
+		&Params{Lint: linter.PrivatePKIConfig(), IssuerSignaturePolicy: policyFn(false)}, id)
+	require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+	assert.Len(t, rated, 2)
 }
 
 // finalizeDeviceThroughCA finalizes a device-attest-01 order for deviceA

@@ -17,6 +17,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -29,6 +30,7 @@ func TestNewService_IsIndependentOfTheSingleton(t *testing.T) {
 
 	software := newMockKeyStoreWithSealer("software", types.BackendTypeSoftware)
 	svc, err := NewService(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": software},
 		DefaultBackend: "software",
 	})
@@ -43,7 +45,7 @@ func TestNewService_IsIndependentOfTheSingleton(t *testing.T) {
 	}
 
 	other := newMockKeyStoreWithSealer("software", types.BackendTypeSoftware)
-	if err := Initialize(&ServiceConfig{Backends: map[string]Backend{"software": other}}); err != nil {
+	if err := Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": other}}); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
 	global, err := Get()
@@ -66,7 +68,7 @@ func TestNewService_RejectsInvalidConfiguration(t *testing.T) {
 		{name: "no backends", config: &ServiceConfig{}, want: ErrNoBackendsConfigured},
 		{
 			name:   "named default missing",
-			config: &ServiceConfig{Backends: map[string]Backend{"software": software}, DefaultBackend: "tpm2"},
+			config: &ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": software}, DefaultBackend: "tpm2"},
 			want:   ErrDefaultBackendNotFound,
 		},
 	}
@@ -78,7 +80,7 @@ func TestNewService_RejectsInvalidConfiguration(t *testing.T) {
 		})
 	}
 
-	if _, err := NewService(&ServiceConfig{Backends: map[string]Backend{"Bad Name": software}}); err == nil {
+	if _, err := NewService(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"Bad Name": software}}); err == nil {
 		t.Fatal("NewService accepted an invalid backend name")
 	}
 }

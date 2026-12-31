@@ -33,7 +33,9 @@ func (f *fakePlatformAuth) ChangeAuth(string, string) error             { return
 func (f *fakePlatformAuth) GetLockoutInfo() (int, int, int, int, error) { return 0, 0, 0, 0, nil }
 func (f *fakePlatformAuth) DictionaryAttackLockoutReset([]byte) error   { return nil }
 func (f *fakePlatformAuth) IsProvisioned() bool                         { return f.provisioned }
+func (f *fakePlatformAuth) Provisioned() (bool, error)                  { return f.provisioned, nil }
 func (f *fakePlatformAuth) IsAuthReady() bool                           { return f.authReady }
+func (f *fakePlatformAuth) CredentialGeneration() uint64                { return 0 }
 
 var _ pintpm2.PlatformAuthProvider = (*fakePlatformAuth)(nil)
 

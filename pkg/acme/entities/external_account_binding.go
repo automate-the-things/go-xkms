@@ -13,7 +13,10 @@
 
 package entities
 
-import "time"
+import (
+	"strings"
+	"time"
+)
 
 // ExternalAccountBinding represents an external account binding for enterprise
 // account registration per RFC 8555 Section 7.3.4.
@@ -99,6 +102,11 @@ type EABDeviceInfo struct {
 	// EKPublicKeyHash is the SHA-256 hash of the EK public key (hex-encoded).
 	// Used for device identity verification in endorse-01 challenges.
 	EKPublicKeyHash string `json:"ekPublicKeyHash,omitempty" yaml:"ekPublicKeyHash,omitempty"`
+
+	// HardwareID is the device identity the factory recorded, as a
+	// hardware-root evidence format names it. When endorse-01 evidence is
+	// presented, the device the evidence proves must equal it.
+	HardwareID string `json:"hardwareId,omitempty" yaml:"hardwareId,omitempty"`
 
 	// TPMManufacturer is the TPM manufacturer identifier.
 	TPMManufacturer string `json:"tpmManufacturer,omitempty" yaml:"tpmManufacturer,omitempty"`
@@ -209,4 +217,29 @@ func (eab *ExternalAccountBinding) MarkUsed(accountID uint64) {
 	eab.Status = EABStatusUsed
 	eab.AccountID = accountID
 	eab.UsedAt = &now
+}
+
+// TenantBindingKeySeparator separates the tenant from the random part of a
+// tenant binding's key identifier. A tenant ID never contains it
+// (storage.ValidateTenantID refuses a colon), so the tenant a key ID names is
+// always the text before the first separator.
+const TenantBindingKeySeparator = ":"
+
+// TenantBindingKeyID returns the key identifier of a binding that belongs to
+// tenantID: "<tenant>:<random>". The ACME server reads such a binding from
+// that tenant's store only.
+func TenantBindingKeyID(tenantID, random string) string {
+	return tenantID + TenantBindingKeySeparator + random
+}
+
+// BindingKeyIDTenant returns the tenant a binding key identifier names and
+// true, or "" and false for a key identifier without a tenant prefix (a
+// binding in the shared store). A key identifier with an empty tenant before
+// the separator names the tenant "", which no tenant store accepts.
+func BindingKeyIDTenant(kid string) (string, bool) {
+	tenantID, _, ok := strings.Cut(kid, TenantBindingKeySeparator)
+	if !ok {
+		return "", false
+	}
+	return tenantID, true
 }

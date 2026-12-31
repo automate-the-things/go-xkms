@@ -18,9 +18,11 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
@@ -45,6 +47,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
+	"github.com/miekg/dns"
 )
 
 // TestStartACMEServer_Disabled verifies that startACMEServer is a no-op when
@@ -205,6 +208,55 @@ func TestBuildChallengeMap_Selection(t *testing.T) {
 	})
 	if !errors.Is(err, acmesdk.ErrACMEEnrollCAUnsupported) {
 		t.Fatalf("enroll-01 with unsupported CA = %v, want ErrACMEEnrollCAUnsupported", err)
+	}
+}
+
+// TestBuildChallengeMap_DNS01VerifiesWithoutDNSService: the stock server
+// offers dns-01 with no DNS service configured. Its verifier reads the client's TXT record from DNS
+// and passes, and refuses a record that does not match (review finding 2
+// of go-xkms#3629).
+func TestBuildChallengeMap_DNS01VerifiesWithoutDNSService(t *testing.T) {
+	const name = "publisher.example.com"
+	keyAuth := "token.thumbprint"
+	sum := sha256.Sum256([]byte(keyAuth))
+	txt := base64.RawURLEncoding.EncodeToString(sum[:])
+
+	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := &dns.Server{PacketConn: pc, Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+		m := new(dns.Msg)
+		m.SetReply(r)
+		for _, q := range r.Question {
+			if q.Qtype == dns.TypeTXT && q.Name == dns.Fqdn("_acme-challenge."+name) {
+				m.Answer = append(m.Answer, &dns.TXT{
+					Hdr: dns.RR_Header{Name: q.Name, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 60},
+					Txt: []string{txt},
+				})
+			}
+		}
+		_ = w.WriteMsg(m)
+	})}
+	go func() { _ = srv.ActivateAndServe() }()
+	t.Cleanup(func() { _ = srv.Shutdown() })
+
+	addr := pc.LocalAddr().String()
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, "udp", addr)
+	}}
+
+	m, _ := buildChallengeMap(config.ACMEChallengesConfig{DNS01: true}, config.ACMEResilienceConfig{}, nil, nil)
+	verify := m[common.ChallengeTypeDNS01]
+	if verify == nil {
+		t.Fatal("dns-01 verifier not registered")
+	}
+	if err := verify(resolver, nil, name, "", "token", keyAuth); err != nil {
+		t.Fatalf("dns-01 verify of a matching record with no DNS service = %v, want nil", err)
+	}
+	if err := verify(resolver, nil, name, "", "token", "other.thumbprint"); err == nil {
+		t.Fatal("dns-01 verify of a record that does not match = nil, want an error")
 	}
 }
 
@@ -969,21 +1021,26 @@ func TestBuildClusterPreSignHooks_StampsEnrolledMembersOnly(t *testing.T) {
 	}
 	enrolled := []string{common.ChallengeTypeEnroll01}
 
-	exts, err := registry.Execute(&handlers.OrderPreSignHookContext{
+	member := &handlers.OrderPreSignHookContext{
 		Context:             context.Background(),
 		Order:               orderFor("10.0.0.2:8301"),
 		IsTCGCSR:            true,
 		ValidatedChallenges: enrolled,
-	})
+	}
+	exts, err := registry.Execute(member)
 	if err != nil {
 		t.Fatalf("registry.Execute: %v", err)
 	}
-	if len(exts) != 1 {
-		t.Fatalf("registry.Execute returned %d extensions, want 1", len(exts))
+	// The hook names the node; the CA encodes the subjectAltName extension.
+	if len(exts) != 0 {
+		t.Errorf("registry.Execute returned %d extensions, want 0", len(exts))
+	}
+	if len(member.URIs) != 1 {
+		t.Fatalf("registry.Execute granted %d URI names, want 1", len(member.URIs))
 	}
 	wantURI := "spiffe://cluster.example.org/node/10.0.0.2:8301"
-	if !strings.Contains(string(exts[0].Value), wantURI) {
-		t.Errorf("extension value = %x, want it to embed URI %q", exts[0].Value, wantURI)
+	if got := member.URIs[0].String(); got != wantURI {
+		t.Errorf("granted URI = %q, want %q", got, wantURI)
 	}
 
 	refused := []struct {
@@ -1012,6 +1069,9 @@ func TestBuildClusterPreSignHooks_StampsEnrolledMembersOnly(t *testing.T) {
 		}
 		if len(exts) != 0 {
 			t.Errorf("%s: registry.Execute returned %d extensions, want 0", tt.name, len(exts))
+		}
+		if len(tt.ctx.URIs) != 0 {
+			t.Errorf("%s: registry.Execute granted %d URI names, want 0", tt.name, len(tt.ctx.URIs))
 		}
 	}
 }

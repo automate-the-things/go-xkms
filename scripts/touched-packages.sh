@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# touched-packages.sh <base> <tip>
+# touched-packages.sh [--with-integration] <base> <tip>
 #
 # Prints the packages whose unit tests a diff requires, as repo-relative
 # directories (pkg/acme/admin), sorted, one per line: the input of
@@ -11,6 +11,11 @@
 # module (sdk/go) is not printed itself, but its
 # root-module importers are; test/integration/ is touched-features.sh's.
 #
+# --with-integration also prints the test/integration/ packages among the
+# direct importers, those that build under the same tags: the lint and vet
+# scope (scripts/lint-scope.sh) checks them, `make test-pkg` does not run them.
+# A change inside test/integration/ still selects nothing.
+#
 # Renames count on both sides. Imports come from the working tree, under the
 # tags `make test-pkg` passes (read from `make -n`). A package of ./... that
 # does not load (Error or DepsErrors) hides its imports, so the script prints
@@ -19,9 +24,14 @@
 set -euo pipefail
 
 usage() {
-	echo "usage: $0 <base> <tip>" >&2
+	echo "usage: $0 [--with-integration] <base> <tip>" >&2
 	exit 2
 }
+with_integration=
+if [ "${1-}" = --with-integration ]; then
+	with_integration=1
+	shift
+fi
 [ "$#" -eq 2 ] || usage
 base=$1
 tip=$2
@@ -119,7 +129,7 @@ import_path() {
 	local d=$1 mod
 	while :; do
 		if [ -f "$d/go.mod" ]; then
-			mod=$(sed -n 's/^module[[:space:]]\{1,\}//p' "$d/go.mod" | head -1)
+			mod=$(sed -n '/^module[[:space:]]\{1,\}/{s///p;q;}' "$d/go.mod")
 			if [ "$d" = "$1" ]; then
 				printf '%s\n' "$mod"
 			elif [ "$d" = . ]; then
@@ -134,7 +144,9 @@ import_path() {
 	done
 }
 root_ip() { # root_ip <dir>: the import path of a root-module package dir
-	printf '%s\n' "$rel_pkgs" | d=$1 awk -F'\t' '$1 == ENVIRON["d"] { print $2; exit }'
+	# Not piped in: awk stops at the match, and under pipefail the writer's
+	# SIGPIPE would end the script (#3289).
+	d=$1 awk -F'\t' '$1 == ENVIRON["d"] { print $2; exit }' <<<"$rel_pkgs"
 }
 
 out=()
@@ -169,4 +181,8 @@ if [ "${#changed_ips[@]}" -gt 0 ]; then
 fi
 
 [ "${#out[@]}" -gt 0 ] || exit 0
-printf '%s\n' "${out[@]}" | grep -v '^test/integration/' | LC_ALL=C sort -u || true
+if [ -n "$with_integration" ]; then
+	printf '%s\n' "${out[@]}" | LC_ALL=C sort -u
+else
+	printf '%s\n' "${out[@]}" | grep -v '^test/integration/' | LC_ALL=C sort -u || true
+fi

@@ -32,6 +32,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
+
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
 // fakeTenantServicer is a partial qrdbsdk.ServiceTenantServicer. Embedding
@@ -186,7 +188,7 @@ func TestHandleCreateTenant_Success(t *testing.T) {
 	server := newTenantAdminServer(t, newFakeTenantServicer())
 
 	result, err := server.handleCreateTenant(systemCtx(),
-		tenantAdminRequest(t, "xkms.createTenant", transport.CreateTenantRequest{ID: "t1", Name: "Acme"}))
+		tenantAdminRequest(t, "xkms.createTenant", transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "t1", Name: "Acme"}))
 
 	require.NoError(t, err)
 	resp, ok := result.(*transport.CreateTenantResponse)
@@ -198,7 +200,7 @@ func TestHandleCreateTenant_NotConfigured(t *testing.T) {
 	server := newTenantAdminServer(t, nil)
 
 	_, err := server.handleCreateTenant(systemCtx(),
-		tenantAdminRequest(t, "xkms.createTenant", transport.CreateTenantRequest{ID: "t1", Name: "Acme"}))
+		tenantAdminRequest(t, "xkms.createTenant", transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: "t1", Name: "Acme"}))
 
 	require.Error(t, err, "a service with no tenant servicer must report failure, not panic")
 }

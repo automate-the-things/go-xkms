@@ -213,6 +213,27 @@ export interface AppraisalCheck {
  */
 export type AttestationRootClass = 'virtual' | 'platform-rooted' | 'hardware-rooted';
 
+/**
+ * Mirrors appraisal.StageClaim: one stage's claim. register and position are
+ * absent when the claim has none, so position 0 is told apart from none.
+ */
+export interface AttestationStageClaim {
+  /** The stage's name in the signed stage table, or a PC or UEFI claim's; absent for an unlisted or unclassified event. */
+  stage?: string;
+  class: 'measured' | 'endorsed' | 'absent' | 'unlisted' | 'unclassified';
+  /** The PCR the event was extended into. */
+  register?: number;
+  /** The event's 0-based position among the events of its register. */
+  position?: number;
+  /** The bank of digest ("sha256", ...). */
+  algorithm?: string;
+  digest?: Base64;
+  /** The hardware report that vouches for an endorsed stage. */
+  report?: string;
+  /** The measured bytes of a PC or UEFI claim, when they hash to the proven digest. */
+  contents?: Base64;
+}
+
 /** Mirrors transport.AttestationResult: the outcome of an appraisal. */
 export interface AttestationResult {
   /** True only when every check that ran passed and none was absent. */
@@ -237,6 +258,18 @@ export interface AttestationResult {
    * verified attestation key.
    */
   root_class?: AttestationRootClass;
+  /**
+   * The claims of the stages a stage table names, in the firmware and the
+   * boot layer; absent when the reference values carry no stage table.
+   */
+  firmware_stages?: AttestationStageClaim[];
+  boot_stages?: AttestationStageClaim[];
+  /**
+   * The claims a PC or UEFI platform's log makes without a stage table, in
+   * the firmware and the boot layer.
+   */
+  uefi_firmware?: AttestationStageClaim[];
+  uefi_boot?: AttestationStageClaim[];
   appraised_at: RFC3339;
   /**
    * The signed per-layer attestation results (one compact JWS per layer),

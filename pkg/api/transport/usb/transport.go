@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -130,6 +131,41 @@ type phoneTransport interface {
 	Send(ctx context.Context, message []byte) error
 	Receive(ctx context.Context) ([]byte, error)
 	SendAndReceive(ctx context.Context, message []byte) ([]byte, error)
+}
+
+// userVerbTimeout is how long the phone has to answer a verb it may ask its
+// user about first, for at most 60 seconds.
+const userVerbTimeout = 120 * time.Second
+
+// timedBus gives each Send and each Receive on a bus its own timeout. An
+// operation that runs into it ends with pairingproto.ErrTimeout as its cause,
+// as the bus's own operation timeout does.
+type timedBus struct {
+	phoneTransport
+	timeout time.Duration
+}
+
+// Send sends one message within the timeout.
+func (b *timedBus) Send(ctx context.Context, message []byte) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, b.timeout, pairingproto.ErrTimeout)
+	defer cancel()
+	return b.phoneTransport.Send(ctx, message)
+}
+
+// Receive receives one message within the timeout.
+func (b *timedBus) Receive(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, b.timeout, pairingproto.ErrTimeout)
+	defer cancel()
+	return b.phoneTransport.Receive(ctx)
+}
+
+// SendAndReceive sends a message and receives the answer, each within the
+// timeout.
+func (b *timedBus) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+	if err := b.Send(ctx, message); err != nil {
+		return nil, err
+	}
+	return b.Receive(ctx)
 }
 
 // Transport implements the transport.Transport interface over USB AOA.
@@ -307,6 +343,39 @@ func (t *Transport) WithNoiseConfig(cfg *NoiseConfig) *Transport {
 	return t
 }
 
+// operationTimeout is the timeout of one Send or Receive on the bus, for the
+// handshake and for every verb without a longer one of its own.
+func (t *Transport) operationTimeout() time.Duration {
+	if t.config.Timeout > 0 {
+		return t.config.Timeout
+	}
+	return pairingproto.DefaultUSBOperationTimeout
+}
+
+// verbTimeout is the timeout of one Send or Receive on the bus for a verb.
+func (t *Transport) verbTimeout(method string) time.Duration {
+	switch method {
+	case methodPasswordStoreUnlock,
+		methodPasswordVaultStatus,
+		methodPasswordVaultEnroll,
+		methodPasswordVaultRotate,
+		methodPasswordVaultRemoveFactor,
+		methodPasswordVaultRecover:
+		return userVerbTimeout
+	default:
+		return t.operationTimeout()
+	}
+}
+
+// busConfig configures the bus. Its operation timeout bounds every verb, so
+// it is the longest one a verb may have; timedBus applies the verb's own.
+func (t *Transport) busConfig() *pairingproto.USBTransportConfig {
+	cfg := pairingproto.DefaultUSBTransportConfig()
+	cfg.OperationTimeout = max(t.operationTimeout(), userVerbTimeout)
+	cfg.Logger = t.log
+	return cfg
+}
+
 // Connect opens the USB AOA channel, performs the identity exchange, and runs
 // the Noise XX handshake. It fails without touching the bus when no pairing
 // keys are configured.
@@ -333,7 +402,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	noise := t.noise
 	if noise == nil || noise.localKey == nil {
 		if noise != nil && noise.loadErr != nil && !errors.Is(noise.loadErr, ErrNoiseNotConfigured) {
-			return &errs.Detail{Err: ErrNoiseNotConfigured, Detail: fmt.Sprintf("%v", noise.loadErr)}
+			return fmt.Errorf("%w: %w", ErrNoiseNotConfigured, noise.loadErr)
 		}
 		return ErrNoiseNotConfigured
 	}
@@ -346,7 +415,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	// memory, never touching the Go heap in between.
 	localKey, err := bootstrap.CloneNoiseStaticKey(noise.localKey)
 	if err != nil {
-		return &errs.Detail{Err: ErrNoiseNotConfigured, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrNoiseNotConfigured, err)
 	}
 	// Until the handshake succeeds this key belongs to Connect, and every
 	// failure path below has to release it.
@@ -358,15 +427,9 @@ func (t *Transport) Connect(ctx context.Context) error {
 	}()
 
 	if t.phoneUSB == nil {
-		usbCfg := pairingproto.DefaultUSBTransportConfig()
-		if t.config.Timeout > 0 {
-			usbCfg.OperationTimeout = t.config.Timeout
-		}
-		usbCfg.Logger = t.log
-
-		usb, err := pairingproto.NewUSBTransport(usbCfg)
+		usb, err := pairingproto.NewUSBTransport(t.busConfig())
 		if err != nil {
-			return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+			return fmt.Errorf("%w: %w", transport.ErrConnectionFailed, err)
 		}
 		// Published under busMu, the single lock guarding this field.
 		t.busMu.Lock()
@@ -381,7 +444,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 		// failed instance would be silently reused by every retry — the same
 		// defect Close had, on the other path into it.
 		t.discardPhoneUSB()
-		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", transport.ErrConnectionFailed, err)
 	}
 
 	session, err := bootstrap.NewNoiseSession(&bootstrap.NoiseSessionConfig{
@@ -391,21 +454,21 @@ func (t *Transport) Connect(ctx context.Context) error {
 	})
 	if err != nil {
 		t.discardPhoneUSB()
-		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("noise session: %v", err)}
+		return fmt.Errorf("%w: noise session: %w", transport.ErrConnectionFailed, err)
 	}
 
 	// The identity exchange runs on every connection: the phone's stream
 	// responder always expects it, and it binds the phone's attestation
 	// fingerprint into the prologue.
 	if err := pairingproto.PerformHandshake(ctx, &pairingproto.HandshakeConfig{
-		Transport:                 t.phoneUSB,
+		Transport:                 &timedBus{phoneTransport: t.phoneUSB, timeout: t.operationTimeout()},
 		Session:                   session,
 		Logger:                    t.log,
 		LocalStaticPublicKey:      session.LocalStaticPublicKey(),
 		ExpectedDeviceFingerprint: noise.expectedDeviceFingerprint,
 	}); err != nil {
 		t.discardPhoneUSB()
-		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("noise handshake: %v", err)}
+		return fmt.Errorf("%w: noise handshake: %w", transport.ErrConnectionFailed, err)
 	}
 
 	// Publication under mu so a concurrent Request never observes a
@@ -543,8 +606,14 @@ func (t *Transport) Conn() interface{} {
 // Request performs a unary request/response operation over the encrypted USB
 // channel. The method parameter becomes the JSON-RPC method name and req its
 // params; the JSON-RPC result is unmarshalled into resp.
+//
+// The phone has the configured timeout to answer, or userVerbTimeout for a
+// verb it may ask its user about; an earlier end of ctx wins. A reply that
+// does not carry the request's ID is refused with ErrInvalidResponse and
+// leaves the transport disconnected: Close it and connect again.
 func (t *Transport) Request(ctx context.Context, method string, req, resp interface{}) error {
-	plaintext, err := pairingproto.EncodeRequest(pairingproto.NewRequest(method, req))
+	rpcReq := pairingproto.NewRequest(method, req)
+	plaintext, err := pairingproto.EncodeRequest(rpcReq)
 	if err != nil {
 		return &errs.Detail{Err: transport.ErrInvalidRequest, Detail: fmt.Sprintf("failed to marshal request: %v", err)}
 	}
@@ -571,7 +640,8 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 	// The snapshot, not the field: Close nils the field under busMu to end a
 	// stalled request, and this call must still be operating on the bus it
 	// started against.
-	responseCiphertext, err := bus.SendAndReceive(ctx, ciphertext)
+	timed := &timedBus{phoneTransport: bus, timeout: t.verbTimeout(method)}
+	responseCiphertext, err := timed.SendAndReceive(ctx, ciphertext)
 	if err != nil {
 		t.connected = false
 		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
@@ -585,6 +655,12 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 	rpcResp, err := pairingproto.DecodeResponse(responsePlaintext)
 	if err != nil {
 		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("failed to decode response: %v", err)}
+	}
+	if rpcResp.ID != rpcReq.ID {
+		// The exchange is out of step: the reply to this request may still
+		// come, and the next request would read it.
+		t.connected = false
+		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("response has ID %d, the request has %d", rpcResp.ID, rpcReq.ID)}
 	}
 	if rpcResp.Error != nil {
 		return rpcError(rpcResp.Error)
@@ -617,8 +693,63 @@ var vaultErrors = map[int]error{
 	pairingproto.ErrorCodeVaultLocked:               staticpw.ErrStoreLocked,
 }
 
-// VaultError is a phone's password-vault refusal. It matches ErrRequestFailed,
-// the pairingproto sentinel of its code and the vault's typed error.
+// rpcRefusal is a phone's refusal with a verify-user or phone-only code. It
+// matches the *errs.Detail of ErrRequestFailed this transport has always
+// returned for a refusal (the phone's code and message) and the pairingproto
+// sentinel of its code. The type is not exported: callers match the refusal
+// with errors.Is on those sentinels, or errors.As on *errs.Detail. A vault
+// code is a VaultError instead.
+type rpcRefusal struct {
+	code    int
+	message string
+	// causes holds the *errs.Detail of ErrRequestFailed, then the
+	// pairingproto sentinel.
+	causes []error
+}
+
+// Error implements the error interface.
+func (e *rpcRefusal) Error() string {
+	return fmt.Sprintf("%s: %s: [%d] %s", ErrRequestFailed, e.causes[len(e.causes)-1], e.code, e.message)
+}
+
+// Unwrap returns the *errs.Detail of ErrRequestFailed and the pairingproto
+// sentinel.
+func (e *rpcRefusal) Unwrap() []error {
+	return e.causes
+}
+
+// rpcError converts a phone's JSON-RPC error: a code of the verify-user,
+// vault or phone-only blocks (ErrorCodeVerifyUserNotEnrolled down to
+// ErrorCodePINLocked) becomes a VaultError for a vault code, else an
+// rpcRefusal carrying its pairingproto sentinel; any other code,
+// known to pairingproto or not, stays a generic ErrRequestFailed carrying
+// the code and message, as it always has on this transport.
+func rpcError(rpcErr *pairingproto.RPCError) error {
+	mapped := pairingproto.ErrProtocolError
+	if rpcErr.Code <= pairingproto.ErrorCodeVerifyUserNotEnrolled && rpcErr.Code >= pairingproto.ErrorCodePINLocked {
+		mapped = pairingproto.MapRPCError(rpcErr)
+	}
+	if mapped == pairingproto.ErrProtocolError {
+		return &errs.Detail{
+			Err:    ErrRequestFailed,
+			Detail: fmt.Sprintf("[%d] %s", rpcErr.Code, rpcErr.Message),
+		}
+	}
+	if _, ok := vaultErrors[rpcErr.Code]; ok {
+		return &VaultError{Code: rpcErr.Code, Message: rpcErr.Message}
+	}
+	detail := &errs.Detail{
+		Err:    ErrRequestFailed,
+		Detail: fmt.Sprintf("[%d] %s", rpcErr.Code, rpcErr.Message),
+	}
+	return &rpcRefusal{code: rpcErr.Code, message: rpcErr.Message, causes: []error{detail, mapped}}
+}
+
+// VaultError is a phone's password-vault refusal (a code of the vault block,
+// ErrorCodeVaultNotInitialized to ErrorCodeVaultLocked): match it with
+// errors.As to read the phone's code and message. It also matches
+// ErrRequestFailed, the pairingproto sentinel of its code and the vault's
+// typed error.
 type VaultError struct {
 	// Code is the phone's JSON-RPC error code.
 	Code int
@@ -635,18 +766,6 @@ func (e *VaultError) Error() string {
 // typed error.
 func (e *VaultError) Unwrap() []error {
 	return []error{ErrRequestFailed, pairingproto.MapRPCError(&pairingproto.RPCError{Code: e.Code}), vaultErrors[e.Code]}
-}
-
-// rpcError converts a phone's JSON-RPC error: a vault code to its VaultError,
-// any other code to a generic ErrRequestFailed carrying the code and message.
-func rpcError(rpcErr *pairingproto.RPCError) error {
-	if _, ok := vaultErrors[rpcErr.Code]; ok {
-		return &VaultError{Code: rpcErr.Code, Message: rpcErr.Message}
-	}
-	return &errs.Detail{
-		Err:    ErrRequestFailed,
-		Detail: fmt.Sprintf("[%d] %s", rpcErr.Code, rpcErr.Message),
-	}
 }
 
 // Config returns the transport configuration.

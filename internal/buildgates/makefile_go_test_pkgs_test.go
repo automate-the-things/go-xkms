@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -128,7 +129,7 @@ func TestUnitTestPkgsListUnderTheTestTags(t *testing.T) {
 	if want := unitPkgsUnder(t, testTags); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("make unit-test-pkgs listed %d packages, want the %d of go list -tags=%q", len(got), len(want), testTags)
 	}
-	if !containsField(got, tagged) {
+	if !slices.Contains(got, tagged) {
 		t.Fatalf("make unit-test-pkgs leaves out %s, which builds only under the kubernetes tag", tagged)
 	}
 
@@ -172,6 +173,74 @@ func TestGoTestPkgsUnsetListsEveryUnitPackage(t *testing.T) {
 	}
 }
 
+// kubernetesOnlyPkgs are the packages of the KMS v2 plugin and of the
+// service-account token signer binary, whose files all carry the kubernetes
+// build tag.
+var kubernetesOnlyPkgs = []string{
+	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/kmsplugin",
+	"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-kms",
+	"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-signer",
+}
+
+// TestGoTestPkgsKubernetesUnitTestsRun asserts test-go, and through it the
+// coverage lanes, lists and tests the unit packages with TEST_TAGS, which
+// carries the kubernetes tag the KMS v2 plugin's packages need (#3452).
+func TestGoTestPkgsKubernetesUnitTestsRun(t *testing.T) {
+	if !slices.Contains(strings.Fields(makefileAssignment(t, "TEST_TAGS")), "kubernetes") {
+		t.Fatal("Makefile TEST_TAGS has no kubernetes tag: the unit lanes skip the KMS v2 plugin's unit tests")
+	}
+	// make -n test-go would run the suite (its recipe names $(MAKE)): print
+	// the list command test-go runs instead.
+	const target = "print-unit-test-pkg-list"
+	line := runGoTestPkgsMake(t, "--eval", target+": ; @echo '$(unit_test_pkg_list)'", target)
+	// The list runs go list -e, directly or through scripts/unit-test-pkgs.sh,
+	// which passes its flags to go list -e.
+	if !strings.Contains(line, "go list -e") && !strings.Contains(line, "scripts/unit-test-pkgs.sh") {
+		t.Fatalf("test-go's list command is neither go list -e nor scripts/unit-test-pkgs.sh: %s", line)
+	}
+	m := goTestTagsFlag.FindStringSubmatch(line)
+	if m == nil {
+		t.Fatalf("test-go lists its packages with no -tags: %s", line)
+	}
+	tags := strings.FieldsFunc(m[1]+m[2]+m[3], func(r rune) bool { return r == ',' || r == ' ' })
+	if !slices.Contains(tags, "kubernetes") {
+		t.Errorf("test-go lists its packages with tags %q, without kubernetes: %s", tags, line)
+	}
+}
+
+// TestUnitTestPkgsBuildWithBatchRaceTags asserts make unit-test-pkgs, under
+// batch.yml's RACE_TAGS as that job runs it, lists no package batch.yml's race-full cannot build with its RACE_TAGS: that job
+// passes the list to go test -tags="$RACE_TAGS", and a package whose files
+// all need a tag RACE_TAGS lacks fails the whole job.
+func TestUnitTestPkgsBuildWithBatchRaceTags(t *testing.T) {
+	raceTags := batchRaceTags(t)
+	tags := strings.Fields(raceTags)
+	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs", "RACE_TAGS="+raceTags))
+	if !slices.Contains(tags, "kubernetes") {
+		for _, pkg := range kubernetesOnlyPkgs {
+			if slices.Contains(got, pkg) {
+				t.Errorf("make unit-test-pkgs lists %s, which batch.yml's RACE_TAGS %v cannot build", pkg, tags)
+			}
+		}
+	}
+}
+
+// TestUnitTestPkgsRaceJobRunsTheKubernetesPlugin asserts batch.yml's RACE_TAGS
+// carry the kubernetes tag and that make unit-test-pkgs, under them, lists the
+// KMS v2 plugin's packages, so the race job runs their tests (#3071).
+func TestUnitTestPkgsRaceJobRunsTheKubernetesPlugin(t *testing.T) {
+	raceTags := batchRaceTags(t)
+	if !slices.Contains(strings.Fields(raceTags), "kubernetes") {
+		t.Errorf("batch.yml's RACE_TAGS %q has no kubernetes tag", raceTags)
+	}
+	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs", "RACE_TAGS="+raceTags))
+	for _, pkg := range kubernetesOnlyPkgs {
+		if !slices.Contains(got, pkg) {
+			t.Errorf("make unit-test-pkgs RACE_TAGS=%q leaves out %s", raceTags, pkg)
+		}
+	}
+}
+
 func TestGoTestPkgsSelectionListsExactlyThosePackages(t *testing.T) {
 	want := goListPkgs(t, strings.Fields(goTestPkgsPair)...)
 	if len(want) != 2 {
@@ -199,30 +268,20 @@ func TestGoTestPkgsRaceRunsTheSelection(t *testing.T) {
 	line := raceTestLine(t, runGoTestPkgsMake(t, "-n", "race", "GO_TEST_PKGS="+goTestPkgsPair))
 	fields := strings.Fields(line)
 	for _, pkg := range strings.Fields(goTestPkgsPair) {
-		if !containsField(fields, pkg) {
+		if !slices.Contains(fields, pkg) {
 			t.Errorf("make -n race GO_TEST_PKGS=%q does not name %s: %s", goTestPkgsPair, pkg, line)
 		}
 	}
-	if containsField(fields, "./...") {
+	if slices.Contains(fields, "./...") {
 		t.Errorf("make -n race GO_TEST_PKGS=%q still names ./...: %s", goTestPkgsPair, line)
 	}
 }
 
 func TestGoTestPkgsUnsetRaceRunsEveryPackage(t *testing.T) {
 	line := raceTestLine(t, runGoTestPkgsMake(t, "-n", "race"))
-	if !containsField(strings.Fields(line), "./...") {
+	if !slices.Contains(strings.Fields(line), "./...") {
 		t.Errorf("make -n race (GO_TEST_PKGS unset) does not name ./...: %s", line)
 	}
-}
-
-// containsField reports whether fields holds want exactly.
-func containsField(fields []string, want string) bool {
-	for _, f := range fields {
-		if f == want {
-			return true
-		}
-	}
-	return false
 }
 
 // makefileAssignment returns the value of the Makefile's "<name> :=" line.
@@ -267,12 +326,12 @@ func assertFullUnitScope(t *testing.T, target, out string) {
 	for _, line := range goListLines(t, target, out) {
 		fields := strings.Fields(line)
 		for _, s := range scope {
-			if !containsField(fields, s) {
+			if !slices.Contains(fields, s) {
 				t.Errorf("make -n %s GO_TEST_PKGS=%q does not list %s: %s", target, goTestPkgsPair, s, line)
 			}
 		}
 		for _, pkg := range strings.Fields(goTestPkgsPair) {
-			if containsField(fields, pkg) {
+			if slices.Contains(fields, pkg) {
 				t.Errorf("make -n %s GO_TEST_PKGS=%q narrows its packages to the selection: %s", target, goTestPkgsPair, line)
 			}
 		}
@@ -295,7 +354,7 @@ func TestGoTestPkgsCoverageJudgesTheFloorOnEveryPackage(t *testing.T) {
 	}
 	clearsSelection := false
 	for _, l := range nonEmptyLines(out) {
-		if fields := strings.Fields(l); containsField(fields, "test") && containsField(fields, "GO_TEST_PKGS=") {
+		if fields := strings.Fields(l); slices.Contains(fields, "test") && slices.Contains(fields, "GO_TEST_PKGS=") {
 			clearsSelection = true
 		}
 	}
@@ -335,13 +394,13 @@ func TestGoTestPkgsLintLintsEveryModule(t *testing.T) {
 		if calls, err := os.ReadFile(called); err == nil {
 			t.Fatalf("make -n lint %s%q ran actionlint:\n%s", sel, goTestPkgsPair, calls)
 		}
-		_, loop, ok := strings.Cut(out, "for m in ")
-		if !ok {
-			t.Fatalf("make -n lint %s%q printed no module loop:\n%s", sel, goTestPkgsPair, out)
-		}
-		loop, _, _ = strings.Cut(loop, ";")
-		if got := strings.Fields(loop); strings.Join(got, " ") != strings.Join(want, " ") {
-			t.Errorf("make -n lint %s%q lints modules %v, want every LINT_MODULES module %v", sel, goTestPkgsPair, got, want)
+		// Each pass reaches scripts/run-passes.sh labelled
+		// 'golangci-lint (<module>)', so every LINT_MODULES module must be
+		// named there whatever the selection.
+		for _, m := range want {
+			if !strings.Contains(out, "'golangci-lint ("+m+")") {
+				t.Errorf("make -n lint %s%q does not lint module %s, want every LINT_MODULES module %v", sel, goTestPkgsPair, m, want)
+			}
 		}
 	}
 }

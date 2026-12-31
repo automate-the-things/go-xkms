@@ -466,8 +466,8 @@ func TestLinuxHIDDeviceEnumerator_Enumerate_NoDevices(t *testing.T) {
 	// depending on whether /sys/class/hidraw exists
 	devices, err := enum.Enumerate(0, 0)
 
-	// If /sys/class/hidraw doesn't exist, we'll get an error
-	// If it exists but is empty (no FIDO devices), we get empty list (nil is acceptable)
+	// A missing /sys/class/hidraw lists no devices (see _NoHidrawClass);
+	// an unreadable one is an error naming hidraw.
 	if err != nil {
 		assert.Contains(t, err.Error(), "hidraw")
 	}

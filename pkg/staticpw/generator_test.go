@@ -14,6 +14,9 @@
 package staticpw
 
 import (
+	"bytes"
+	"io"
+	"math"
 	"strings"
 	"testing"
 
@@ -243,4 +246,85 @@ func TestResolveCharset_Custom(t *testing.T) {
 	// Unrecognized strings are returned as-is for use as custom charsets.
 	assert.Equal(t, "abc123!@#", resolveCharset("abc123!@#"))
 	assert.Equal(t, "XYZ", resolveCharset("XYZ"))
+}
+
+// Test the setup wizard lengths and a subset of the character classes.
+func TestGeneratePIN(t *testing.T) {
+	for _, tc := range []struct {
+		length  int
+		policy  PINPolicy
+		classes []string
+	}{
+		{MaxLength, PINPolicyAll, []string{CharsetUpper, CharsetLower, CharsetDigits, CharsetSymbols}},
+		{16, PINPolicyAll, []string{CharsetUpper, CharsetLower, CharsetDigits, CharsetSymbols}},
+		{12, PINPolicyAll, []string{CharsetUpper, CharsetLower, CharsetDigits, CharsetSymbols}},
+		{4, PINPolicyAll, []string{CharsetUpper, CharsetLower, CharsetDigits, CharsetSymbols}},
+		{2, PINPolicyUppercase | PINPolicyDigits, []string{CharsetUpper, CharsetDigits}},
+		{1, PINPolicyDigits, []string{CharsetDigits}},
+	} {
+		for i := 0; i < 32; i++ {
+			pin, err := GeneratePIN(tc.length, tc.policy)
+			require.NoError(t, err)
+			require.Len(t, pin, tc.length)
+			for _, class := range tc.classes {
+				assert.True(t, strings.ContainsAny(pin, class))
+			}
+			for _, char := range pin {
+				assert.Contains(t, strings.Join(tc.classes, ""), string(char))
+			}
+		}
+	}
+}
+
+func TestGeneratePINInvalidPolicyOrLength(t *testing.T) {
+	for _, tc := range []struct {
+		length int
+		policy PINPolicy
+	}{
+		{12, 0},
+		{12, PINPolicyAll | 0x80},
+		{0, PINPolicyDigits},
+		{-1, PINPolicyDigits},
+		{3, PINPolicyAll},
+		{math.MaxInt, PINPolicyAll},
+		{MaxLength + 1, PINPolicyAll},
+	} {
+		pin, err := GeneratePIN(tc.length, tc.policy)
+		assert.Error(t, err)
+		assert.Empty(t, pin)
+	}
+}
+
+func TestGeneratePINUniformCandidates(t *testing.T) {
+	// Each equally likely two-character draw with both required classes
+	// must be returned unchanged, including either ordering of the classes.
+	alphabet := CharsetUpper + CharsetDigits
+	for i := range alphabet {
+		for j := range alphabet {
+			if (i < len(CharsetUpper)) == (j < len(CharsetUpper)) {
+				continue
+			}
+			reader := bytes.NewReader([]byte{byte(i), byte(j)})
+			pin, err := generatePIN(reader, 2, PINPolicyUppercase|PINPolicyDigits)
+			require.NoError(t, err)
+			require.Equal(t, string([]byte{alphabet[i], alphabet[j]}), pin)
+			require.Zero(t, reader.Len())
+		}
+	}
+}
+
+func TestGeneratePINRetriesWithoutAttemptCap(t *testing.T) {
+	// Each rejected draw is "AA", which lacks a digit.
+	entropy := append(bytes.Repeat([]byte{0, 0}, 100001), 0, byte(len(CharsetUpper)))
+	reader := bytes.NewReader(entropy)
+	pin, err := generatePIN(reader, 2, PINPolicyUppercase|PINPolicyDigits)
+	require.NoError(t, err)
+	assert.Equal(t, "A0", pin)
+	assert.Zero(t, reader.Len())
+}
+
+func TestGeneratePINEntropyError(t *testing.T) {
+	pin, err := generatePIN(bytes.NewReader([]byte{0}), 2, PINPolicyAll&^(PINPolicyLowercase|PINPolicySymbols))
+	require.ErrorIs(t, err, io.EOF)
+	assert.Empty(t, pin)
 }

@@ -337,8 +337,17 @@ func TestService_ResolverReadsTheRegistry(t *testing.T) {
 
 	policy.Approvals[1] = nil
 	require.NoError(t, registry.UpdatePolicy(ctx, "acme", policy))
-	_, err = svc.Approvals("acme", "boot")
-	require.ErrorIs(t, err, ErrPolicyRevoked, "a policy missing any branch approval is revoked")
+	approvals, err = svc.Approvals("acme", "boot")
+	require.NoError(t, err)
+	require.Len(t, approvals, 1, "a revoked branch has no entry, never a nil one")
+	assert.Equal(t, pkgtpm2.PolicyConditionPCR, approvals[0].Branch.Conditions[0].Type)
+
+	policy.Approvals[0], policy.Approvals[1] = nil, policy.Approvals[0]
+	require.NoError(t, registry.UpdatePolicy(ctx, "acme", policy))
+	approvals, err = svc.Approvals("acme", "boot")
+	require.NoError(t, err)
+	require.Len(t, approvals, 1)
+	assert.True(t, approvals[0].Branch.HasAuthValue(), "the approval names the branch it approves")
 
 	policy.revoke()
 	require.NoError(t, registry.UpdatePolicy(ctx, "acme", policy))
@@ -370,12 +379,14 @@ func TestErrorMessages(t *testing.T) {
 		&ConditionOperandError{Type: ConditionAuthValue, Operand: "bank"},
 		&InvalidBranchError{Branch: "branch-2", Err: ErrEmptyBranch},
 		&DescriptionTooLongError{Length: 5000, Max: maxDescription},
+		&StoredPolicyError{Scope: "acme", Policy: "boot", Err: cause},
 	} {
 		assert.Contains(t, err.Error(), "tpmpolicy:")
 	}
 	for _, err := range []error{
 		&TPMError{Err: cause}, &SecretsError{Err: cause}, &VTPMError{Err: cause},
 		&InvalidTenantError{Err: cause}, &StoreError{Err: cause}, &InvalidBranchError{Err: cause},
+		&StoredPolicyError{Err: cause},
 	} {
 		assert.ErrorIs(t, err, cause)
 	}

@@ -33,6 +33,16 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
+// softwareReport is the report of a token key: PKCS#11 gives no evidence of
+// hardware for it, and does not say where the module is.
+func softwareReport(exportability types.KeyExportability) types.KeyCustodyReport {
+	return types.KeyCustodyReport{
+		StorageClass:  types.StorageSoftware,
+		Locality:      types.KeyLocalityUnknown,
+		Exportability: exportability,
+	}
+}
+
 // TestKeyCustodyOfGeneratedKey is the first finding of #3103: the custody
 // of a key is read from the object DeriveKeyECDH uses, resolved by CKA_ID,
 // not from a listing matched by name.
@@ -42,7 +52,7 @@ func TestKeyCustodyOfGeneratedKey(t *testing.T) {
 
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody, "a token-generated EC key is sealed, in SoftHSM's software")
+	require.Equal(t, softwareReport(types.KeyNonExportable), custody, "a token-generated EC key is sealed, in SoftHSM's software")
 
 	// The same name under another algorithm resolves to another CKA_ID: the
 	// custody query does not vouch for a key by its name.
@@ -50,7 +60,7 @@ func TestKeyCustodyOfGeneratedKey(t *testing.T) {
 	other.KeyAlgorithm = x509.RSA
 	custody, err = b.KeyCustody(context.Background(), &other)
 	require.ErrorIs(t, err, backend.ErrKeyNotFound)
-	require.Equal(t, types.KeyCustodyUnknown, custody)
+	require.Equal(t, types.KeyCustodyReport{}, custody)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -72,9 +82,9 @@ func TestKeyCustodyRequiresDisclosure(t *testing.T) {
 		}
 	}
 
-	custody, err := custodyFromValues(sealed())
+	exportability, err := exportabilityFromValues(sealed())
 	require.NoError(t, err)
-	require.Equal(t, types.KeyCustodyNonExportable, custody)
+	require.Equal(t, types.KeyNonExportable, exportability)
 
 	for _, tc := range []struct {
 		name   string
@@ -88,9 +98,9 @@ func TestKeyCustodyRequiresDisclosure(t *testing.T) {
 		{"nothing disclosed", func() []*pkcs11.Attribute { return nil }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			custody, err := custodyFromValues(tc.values())
+			exportability, err := exportabilityFromValues(tc.values())
 			require.ErrorIs(t, err, ErrCustodyUndisclosed)
-			require.Equal(t, types.KeyCustodyUnknown, custody)
+			require.Equal(t, types.KeyExportabilityUnknown, exportability)
 		})
 	}
 
@@ -106,41 +116,62 @@ func TestKeyCustodyRequiresDisclosure(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			v := sealed()
 			tc.edit(v)
-			custody, err := custodyFromValues(v)
+			exportability, err := exportabilityFromValues(v)
 			require.NoError(t, err)
-			require.Equal(t, types.KeyCustodyExportable, custody)
+			require.Equal(t, types.KeyExportable, exportability)
 		})
 	}
 }
 
-// TestKeyCustodyNeedsHardwareSlot is the second finding of #3119 and the
-// third of #3131: the four custody attributes are API restrictions a
-// software token sets too, and CKF_HW_SLOT only describes a physical slot,
-// so a sealed key is non-exportable in hardware only when the module states
-// the device performs its ECDH mechanism (CKF_HW).
-func TestKeyCustodyNeedsHardwareSlot(t *testing.T) {
-	sealed := types.KeyCustodyNonExportable
-	// The module states the device performs CKM_ECDH1_DERIVE: hardware.
-	require.Equal(t, sealed, custodyOnSlot(sealed, pkcs11.CKF_HW|pkcs11.CKF_DERIVE))
-	// CKF_HW_SLOT alone, a physical slot, is no evidence of hardware key
-	// protection (#3131): the value is a CK_SLOT_INFO flag, never a
-	// mechanism's CKF_HW, and the key is held in software.
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custodyOnSlot(sealed, pkcs11.CKF_HW_SLOT|pkcs11.CKF_DERIVE))
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custodyOnSlot(sealed, pkcs11.CKF_DERIVE))
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custodyOnSlot(sealed, 0))
-	require.Equal(t, types.KeyCustodyExportable, custodyOnSlot(types.KeyCustodyExportable, pkcs11.CKF_HW))
-	require.Equal(t, types.KeyCustodyExportable, custodyOnSlot(types.KeyCustodyExportable, 0))
+// TestKeyCustodyNeedsHardwareEvidence is the second finding of #3119, the
+// third of #3131 and the second of #3216: the four custody attributes are
+// API restrictions a software token sets too, CKF_HW_SLOT only describes a
+// physical slot, and a mechanism's CKF_HW is a slot-wide statement with no
+// key handle (a module can keep an EC key in software and offload ECDH to a
+// device). PKCS#11 gives no evidence tied to the key's hardware residency,
+// so a sealed key is never non-exportable in hardware.
+func TestKeyCustodyNeedsHardwareEvidence(t *testing.T) {
+	for _, e := range []types.KeyExportability{types.KeyNonExportable, types.KeyExportable} {
+		require.Equal(t, softwareReport(e), reportWithoutHardwareEvidence(e))
+	}
 
-	// SoftHSM performs ECDH in software (no CKF_HW): its sealed key is
-	// software even if a module flagged its slot CKF_HW_SLOT.
-	b := newProvisionedBackend(t, "custody-hw")
-	attrs := provisionDerivableECKey(t, b, "custody-hw-p256", elliptic.P256())
-	info, err := b.p11ctx.GetMechanismInfo(b.Pool().SlotID(), []*pkcs11.Mechanism{pkcs11.NewMechanism(CKM_ECDH1_DERIVE, nil)})
+	// A sealed key in a module that advertises CKF_HW on every mechanism
+	// and CKF_HW_SLOT on its slot, but keeps the key in software
+	// (testdata/hwflag_module.c over SoftHSM), is software.
+	b := newHWFlagBackend(t, "custody-hw")
+	slot, err := b.resolveSlot()
 	require.NoError(t, err)
-	require.Zero(t, info.Flags&pkcs11.CKF_HW)
+	slotInfo, err := b.p11ctx.GetSlotInfo(slot)
+	require.NoError(t, err)
+	require.NotZero(t, slotInfo.Flags&pkcs11.CKF_HW_SLOT, "the fixture advertises a hardware slot")
+	mechInfo, err := b.p11ctx.GetMechanismInfo(slot, []*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_ECDH1_DERIVE, nil)})
+	require.NoError(t, err)
+	require.NotZero(t, mechInfo.Flags&pkcs11.CKF_HW, "the fixture advertises hardware ECDH")
+
+	attrs := provisionDerivableECKey(t, b, "custody-hw-p256", elliptic.P256())
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody)
+	require.Equal(t, softwareReport(types.KeyNonExportable), custody)
+}
+
+// newHWFlagBackend builds testdata/hwflag_module.c and returns a logged-in
+// backend on it: a PKCS#11 module that reports CKF_HW for every mechanism
+// and CKF_HW_SLOT for its slot while SoftHSM, underneath, holds every key.
+func newHWFlagBackend(t *testing.T, label string) *Backend {
+	t.Helper()
+
+	token := softhsmtest.Provision(t, label)
+	module := buildModuleFixture(t, "hwflag_module.c")
+	t.Setenv("XKMS_HWFLAG_TARGET", token.Library)
+
+	config := testConfig(module, token.Label)
+	config.PIN = secrettest.Literal(t, []byte(token.UserPIN))
+	config.SOPIN = secrettest.Literal(t, []byte(token.SOPIN))
+	b, err := NewBackend(config)
+	require.NoError(t, err, "pkcs11 backend must construct on the fixture module")
+	require.NoError(t, b.Login(), "backend must log in through the fixture module")
+	t.Cleanup(func() { require.NoError(t, b.Close()) })
+	return b
 }
 
 // TestKeyCustodyOfOnceReadableKey is the P1 review finding on #3111: a key
@@ -202,7 +233,7 @@ func TestKeyCustodyOfOnceReadableKey(t *testing.T) {
 
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
-	require.Equal(t, types.KeyCustodyExportable, custody, "a key whose value was once readable is never non-exportable")
+	require.Equal(t, softwareReport(types.KeyExportable), custody, "a key whose value was once readable is never non-exportable")
 }
 
 // TestOneTokenForCustodyECDHAndDelete is the first finding of #3119: with a
@@ -241,7 +272,7 @@ func TestOneTokenForCustodyECDHAndDelete(t *testing.T) {
 
 	custody, err := b.KeyCustody(context.Background(), attrs)
 	require.NoError(t, err)
-	require.Equal(t, types.KeyCustodySoftwareNonExportable, custody)
+	require.Equal(t, softwareReport(types.KeyNonExportable), custody)
 
 	derive := func() ([]byte, error) {
 		peer, err := ecdh.P256().GenerateKey(rand.Reader)

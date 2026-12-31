@@ -1,0 +1,70 @@
+# Routes xkmsd mounts beside the REST API (cmd/xkmsd).
+# One line per route: <mount> METHOD PATH [public|perm=<permission>], where
+# <mount> is acme (the ACME router, default directory path /acme, with the
+# cluster CA secret-delivery endpoint) or admin (the admin module on the
+# unified listener). Guarded by route_surface_golden_test.go (docs/SPEC.md row
+# public-surface-stability). Regenerate with -update-xkmsd-routes; from the
+# version 1 release-candidate freeze a removed or changed line is an
+# incompatible change and is refused.
+acme GET /acme/ca-bundle
+acme GET /acme/directory
+acme GET /acme/health
+acme GET /acme/new-nonce
+acme GET /acme/renewal-info/{id}
+acme HEAD /acme/ca-bundle
+acme HEAD /acme/directory
+acme HEAD /acme/new-nonce
+acme POST /acme/account/{id:[0-9]+}
+acme POST /acme/authz/{id:[0-9]+}
+acme POST /acme/cert/{id:[0-9a-fA-F]+}
+acme POST /acme/challenge/{id:[0-9]+}
+acme POST /acme/key-change
+acme POST /acme/new-account
+acme POST /acme/new-order
+acme POST /acme/order/{id:[0-9]+}
+acme POST /acme/order/{id:[0-9]+}/device-configuration
+acme POST /acme/order/{id:[0-9]+}/finalize
+acme POST /acme/orders/{id:[0-9]+}
+acme POST /acme/revoke-cert
+acme POST /api/v1/cluster/secret
+admin DELETE /admin/accounts/{id} perm=acme_accounts:disable
+admin DELETE /api/v1/tenants/{id}/device-configurations/{configId} perm=acme_device_configurations:configure
+admin DELETE /api/v1/tenants/{id}/eab/{kid} perm=acme_eab:delete
+admin DELETE /api/v1/tenants/{id}/roles/{roleID} perm=roles:delete
+admin DELETE /api/v1/tenants/{id}/users/{userID} perm=users:delete
+admin GET /admin-ui public
+admin GET /admin-ui/* public
+admin GET /admin/accounts perm=acme_accounts:list
+admin GET /admin/accounts/{id} perm=acme_accounts:read
+admin GET /admin/algorithms perm=admin:capabilities
+admin GET /admin/audit perm=audit:read
+admin GET /admin/certificates perm=certs:list
+admin GET /admin/certificates/expiring perm=certs:list
+admin GET /admin/certificates/{serial} perm=certs:read
+admin GET /admin/orders perm=acme_orders:list
+admin GET /admin/orders/{id} perm=acme_orders:read
+admin GET /admin/stats perm=admin:status
+admin GET /admin/status perm=admin:status
+admin GET /api/v1/tenants/{id}/ca-status perm=ca:read
+admin GET /api/v1/tenants/{id}/eab perm=acme_eab:list
+admin GET /api/v1/tenants/{id}/eab/{kid} perm=acme_eab:read
+admin GET /api/v1/tenants/{id}/intermediate-cas perm=ca:list
+admin GET /api/v1/tenants/{id}/intermediate-cas/{caid} perm=ca:read
+admin GET /api/v1/tenants/{id}/roles perm=roles:list
+admin GET /api/v1/tenants/{id}/roles/{roleID} perm=roles:read
+admin GET /api/v1/tenants/{id}/users perm=users:list
+admin GET /api/v1/tenants/{id}/users/{userID} perm=users:read
+admin POST /admin/certificates/{serial}/revoke perm=certs:revoke
+admin POST /api/v1/tenants/{id}/device-configurations perm=acme_device_configurations:configure
+admin POST /api/v1/tenants/{id}/eab perm=acme_eab:create
+admin POST /api/v1/tenants/{id}/endorsements perm=acme_endorsements:approve
+admin POST /api/v1/tenants/{id}/intermediate-cas perm=ca:create
+admin POST /api/v1/tenants/{id}/roles perm=roles:create
+admin POST /api/v1/tenants/{id}/root-ca perm=ca:create
+admin POST /api/v1/tenants/{id}/users perm=users:create
+admin PUT /api/v1/tenants/{id} perm=identity:gated
+admin PUT /api/v1/tenants/{id}/default-intermediate-ca perm=ca:update
+admin PUT /api/v1/tenants/{id}/intermediate-cas/{caid}/status perm=ca:update
+admin PUT /api/v1/tenants/{id}/roles/{roleID} perm=roles:update
+admin PUT /api/v1/tenants/{id}/status perm=identity:gated
+admin PUT /api/v1/tenants/{id}/users/{userID} perm=users:update

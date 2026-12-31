@@ -21,6 +21,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/grpc/pbconv"
+	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tpmpolicytest"
 )
@@ -94,31 +96,28 @@ func parityVerify(name string) transport.TPMPolicyVerifyResponse {
 func TestTPMPolicy_BranchAndReferenceParity(t *testing.T) {
 	updates := make(chan transport.TPMPolicyUpdateRequest, 4)
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
-		var result any
 		switch req.Method {
 		case "health":
-			result = map[string]string{"status": "ok", "version": "1.0.0"}
-		case "tpm.policy.update":
-			var params transport.TPMPolicyUpdateRequest
-			if err := json.Unmarshal(req.Params, &params); err != nil {
+			d, _ := json.Marshal(map[string]string{"status": "ok", "version": "1.0.0"})
+			return jsonrpcResponse{Result: d}
+		case "TPMPolicyUpdate":
+			var in pb.TPMPolicyUpdateRequest
+			if err := protoParams(req, &in); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error()}
 			}
-			updates <- params
-			result = parityPolicy(&params)
-		case "tpm.policy.verify":
-			var params transport.TPMPolicyRequest
-			if err := json.Unmarshal(req.Params, &params); err != nil {
+			params := pbconv.TPMPolicyUpdateRequestFromProto(&in)
+			updates <- *params
+			p := parityPolicy(params)
+			return protoResult(pbconv.TPMPolicyToProto(&p))
+		case "TPMPolicyVerify":
+			var in pb.TPMPolicyRequest
+			if err := protoParams(req, &in); err != nil {
 				return jsonrpcResponse{ErrorText: err.Error()}
 			}
-			result = parityVerify(params.Name)
-		default:
-			return jsonrpcResponse{ErrorText: "unexpected method " + req.Method}
+			v := parityVerify(in.GetName())
+			return protoResult(pbconv.TPMPolicyVerifyResponseToProto(&v))
 		}
-		d, err := json.Marshal(result)
-		if err != nil {
-			return jsonrpcResponse{ErrorText: err.Error()}
-		}
-		return jsonrpcResponse{Result: d}
+		return jsonrpcResponse{ErrorText: "unexpected method " + req.Method}
 	})
 	defer cleanup()
 	tr := connectToMockServer(t, addr)

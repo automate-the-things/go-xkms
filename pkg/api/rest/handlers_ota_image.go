@@ -21,7 +21,6 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
-	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // OTAImageKeyRequest creates or rotates a board's OTA image-signing key. The
@@ -54,8 +53,7 @@ func (req *OTAImageSignRequest) bodyBackend() string { return req.Backend }
 // false when the service is not initialized or the body or backend is
 // missing or malformed.
 func (h *HandlerContext) decodeOTARequest(w http.ResponseWriter, r *http.Request, req otaRequest) (string, bool) {
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return "", false
 	}
 	if err := json.NewDecoder(r.Body).Decode(req); err != nil {
@@ -131,8 +129,7 @@ func (h *HandlerContext) RotateOTAImageKeyHandler(w http.ResponseWriter, r *http
 // GET /api/v1/ota-image-keys/{board}/public-key: the board's OTA image
 // public key as the raw 64-byte X||Y and as a COSE_Key.
 func (h *HandlerContext) ExportOTAImagePublicKeyHandler(w http.ResponseWriter, r *http.Request) {
-	if h.xkmsService == nil {
-		mapKeyOpError(w, xkms.ErrNotInitialized)
+	if !h.serviceReady(w) {
 		return
 	}
 	backendID := backendFromRequest(r, r.URL.Query().Get("backend"))
@@ -177,5 +174,6 @@ func (h *HandlerContext) SignOTAImageHandler(w http.ResponseWriter, r *http.Requ
 		Signature:  resp.Signature,
 		Algorithm:  resp.Algorithm,
 		KeyVersion: resp.KeyVersion,
+		Hash:       resp.Hash,
 	}, http.StatusOK)
 }

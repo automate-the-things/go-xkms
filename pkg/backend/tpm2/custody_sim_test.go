@@ -19,8 +19,13 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"errors"
+	"log/slog"
 	"testing"
 
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -46,8 +51,8 @@ func TestKeyCustodyReadsTheECDHObject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("KeyCustody: %v", err)
 	}
-	if got != types.KeyCustodySoftwareNonExportable {
-		t.Fatalf("KeyCustody = %v, want %v", got, types.KeyCustodySoftwareNonExportable)
+	if got != softwareReport(types.KeyNonExportable) {
+		t.Fatalf("KeyCustody = %v, want %v", got, softwareReport(types.KeyNonExportable))
 	}
 
 	if err := backend.DeleteKey(ctx, attrs); err != nil {
@@ -55,6 +60,75 @@ func TestKeyCustodyReadsTheECDHObject(t *testing.T) {
 	}
 	if got, err := backend.KeyCustody(ctx, attrs); err == nil {
 		t.Fatalf("KeyCustody after DeleteKey = %v, want an error", got)
+	}
+}
+
+// TestKeyCustodyRefusesAttributesDeleteKeyWouldUnseal: an EC key resolves by
+// its name with KeyAlgorithm unset, but DeleteKey would then unseal it and
+// fail before deleting its blobs, so custody is refused for those
+// attributes and the key stays destroyable by the ones that name it (#3216).
+func TestKeyCustodyRefusesAttributesDeleteKeyWouldUnseal(t *testing.T) {
+	backend := simSigningBackend(t)
+	ctx := context.Background()
+
+	attrs := &types.KeyAttributes{
+		CN:            "custody-unset-algorithm",
+		KeyAlgorithm:  x509.ECDSA,
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreTPM2,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := backend.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	unset := *attrs
+	unset.KeyAlgorithm = x509.UnknownPublicKeyAlgorithm
+	got, err := backend.KeyCustody(ctx, &unset)
+	if !errors.Is(err, errCustodyKeyAlgorithm) {
+		t.Fatalf("KeyCustody with no key algorithm = %v, %v; want errCustodyKeyAlgorithm", got, err)
+	}
+	if got != (types.KeyCustodyReport{}) {
+		t.Fatalf("KeyCustody with no key algorithm = %v, want %v", got, types.KeyCustodyReport{})
+	}
+	if got, err := backend.KeyCustody(ctx, attrs); err != nil || got != softwareReport(types.KeyNonExportable) {
+		t.Fatalf("KeyCustody = %v, %v; want %v", got, err, softwareReport(types.KeyNonExportable))
+	}
+	if err := backend.DeleteKey(ctx, attrs); err != nil {
+		t.Fatalf("DeleteKey: %v", err)
+	}
+}
+
+// TestKeyCustodyScopeCloseFailureGivesNoReport: a report is never returned
+// beside an error, also when the key was judged and only its scope fails to
+// close.
+func TestKeyCustodyScopeCloseFailureGivesNoReport(t *testing.T) {
+	backend := simSigningBackend(t)
+	attrs := &types.KeyAttributes{
+		CN:            "custody-scope-close",
+		KeyAlgorithm:  x509.ECDSA,
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreTPM2,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := backend.GenerateKey(context.Background(), attrs); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+
+	scope := func(release func() error) *keyScope {
+		return &keyScope{tpm: backend.tpm, keys: backend.keyBackend, parent: backend.srkAttrs, release: release}
+	}
+	got, err := scopeCustody(scope(func() error { return errScopeCause }), attrs)
+	if !errors.Is(err, errScopeCause) {
+		t.Fatalf("scopeCustody = %v, %v; want errScopeCause", got, err)
+	}
+	if got != (types.KeyCustodyReport{}) {
+		t.Fatalf("scopeCustody with a failed close = %v, want no report", got)
+	}
+
+	// The same key in a scope that closes is reported.
+	if got, err := scopeCustody(scope(nil), attrs); err != nil || got != softwareReport(types.KeyNonExportable) {
+		t.Fatalf("scopeCustody = %v, %v; want %v", got, err, softwareReport(types.KeyNonExportable))
 	}
 }
 
@@ -87,7 +161,82 @@ func TestKeyCustodyFollowsTheLoadingTPM(t *testing.T) {
 	if err != nil {
 		t.Fatalf("KeyCustody: %v", err)
 	}
-	if got != types.KeyCustodySoftwareNonExportable {
-		t.Fatalf("KeyCustody = %v, want %v", got, types.KeyCustodySoftwareNonExportable)
+	if got != softwareReport(types.KeyNonExportable) {
+		t.Fatalf("KeyCustody = %v, want %v", got, softwareReport(types.KeyNonExportable))
+	}
+}
+
+// scopeTPMProvider is a ScopeProvider whose every scope is on tpm, with the
+// backend's key store and storage parent.
+type scopeTPMProvider struct {
+	ScopeProvider
+	tpm    *pkgtpm2.TPM2
+	keys   store.KeyBackend
+	parent *types.KeyAttributes
+}
+
+func (p *scopeTPMProvider) ScopeTPM(_ context.Context, tenant string) (*tpmpolicy.ScopeTPM, error) {
+	return &tpmpolicy.ScopeTPM{Scope: tenant, TPM: p.tpm, Keys: p.keys, Parent: p.parent}, nil
+}
+
+// TestKeyCustodyFollowsTheTenantScopeTPM: custody is judged from the TPM of
+// the tenant scope that loads the key, not from the backend's own TPM. The
+// backend runs on the simulator; the tenant scope's TPM reaches the same
+// simulator over a caller-supplied transport with a device Config, as a
+// tenant vTPM does, and has no known provenance, so custody is refused for
+// the tenant scope where the backend's own TPM would answer software
+// (#3216).
+func TestKeyCustodyFollowsTheTenantScopeTPM(t *testing.T) {
+	backend := simSigningBackend(t)
+	ctx := context.Background()
+
+	simTPM, ok := backend.tpm.(*pkgtpm2.TPM2)
+	if !ok {
+		t.Fatalf("backend TPM is %T, want *pkgtpm2.TPM2", backend.tpm)
+	}
+	cfg := *simTPM.Config()
+	cfg.UseSimulator = false
+	cfg.Device = "/dev/tpmrm0"
+	tenantModule, err := pkgtpm2.NewTPM2(&pkgtpm2.Params{
+		Backend:   backend.keyBackend,
+		Config:    &cfg,
+		Logger:    slog.Default(),
+		Transport: simTPM.Transport(),
+	})
+	tenantTPM, ok := tenantModule.(*pkgtpm2.TPM2)
+	if !ok || tenantTPM == nil {
+		t.Fatalf("NewTPM2 over the simulator transport = %T, %v", tenantModule, err)
+	}
+
+	attrs := &types.KeyAttributes{
+		CN:            "custody-tenant-scope",
+		KeyAlgorithm:  x509.ECDSA,
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreTPM2,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := backend.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	if got, err := backend.KeyCustody(ctx, attrs); err != nil || got != softwareReport(types.KeyNonExportable) {
+		t.Fatalf("KeyCustody on the backend's TPM = %v, %v; want %v", got, err, softwareReport(types.KeyNonExportable))
+	}
+
+	backend.SetScopeProvider(&scopeTPMProvider{tpm: tenantTPM, keys: backend.keyBackend, parent: backend.srkAttrs})
+	t.Cleanup(func() { backend.SetScopeProvider(nil) })
+	tenant := *attrs
+	tenant.TenantID = "tenant-custody"
+	got, err := backend.KeyCustody(ctx, &tenant)
+	if !errors.Is(err, errCustodyProvenance) {
+		t.Fatalf("KeyCustody in the tenant scope = %v, %v; want errCustodyProvenance", got, err)
+	}
+	if got != (types.KeyCustodyReport{}) {
+		t.Fatalf("KeyCustody in the tenant scope = %v, want %v", got, types.KeyCustodyReport{})
+	}
+
+	// The same tenant scope on the backend's simulator TPM answers software.
+	backend.SetScopeProvider(&scopeTPMProvider{tpm: simTPM, keys: backend.keyBackend, parent: backend.srkAttrs})
+	if got, err := backend.KeyCustody(ctx, &tenant); err != nil || got != softwareReport(types.KeyNonExportable) {
+		t.Fatalf("KeyCustody in a simulator tenant scope = %v, %v; want %v", got, err, softwareReport(types.KeyNonExportable))
 	}
 }

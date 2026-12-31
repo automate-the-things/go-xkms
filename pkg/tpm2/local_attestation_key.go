@@ -88,14 +88,18 @@ func (tpm *TPM2) CreateLAK(
 	// blobs are saved -- nothing in ordinary key creation needs it loaded
 	// afterward -- so the LAK must be reloaded before TPM2_EvictControl can
 	// make it persistent.
-	loadResp, err := tpm.LoadKeyPair(lakAttrs, nil, backend)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to reload LAK for persistence", Err: err}
-	}
-
 	var hierarchyAuthBytes []byte
 	if ownerAuth != nil {
 		hierarchyAuthBytes = ownerAuth.Bytes()
+	}
+	loadAttrs, end, err := tpm.lockForKey(lakAttrs)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to reload LAK for persistence", Err: err}
+	}
+	defer end()
+	loadResp, err := tpm.loadKeyPairLocked(loadAttrs, nil, backend)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to reload LAK for persistence", Err: err}
 	}
 
 	persistentHandle := tpm2.TPMHandle(tpm.config.LAK.Handle)
@@ -117,7 +121,7 @@ func (tpm *TPM2) CreateLAK(
 	// Re-derive the cached attributes from the persisted handle itself,
 	// exactly as the restart path (LAKAttributes) does, so a key created in
 	// this process and one rebuilt after a restart are described identically.
-	persistedAttrs, err := tpm.KeyAttributes(persistentHandle)
+	persistedAttrs, err := tpm.keyAttributesLocked(persistentHandle)
 	if err != nil {
 		return nil, err
 	}
@@ -174,13 +178,16 @@ func (tpm *TPM2) LAKAttributes() (*types.KeyAttributes, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := tpm.applyLAKConfig(lakAttrs); err != nil {
+		// The rebuilt attributes own the password applyLAKConfig allocates;
+		// see rebuildCacheOwned.
+		lakAttrs, err = rebuildCacheOwned(&tpm.cacheOwnedLAK, lakAttrs, tpm.applyLAKConfig)
+		if err != nil {
 			return nil, err
 		}
 
 		srkAttrs, err := tpm.PlatformSRKAttributes()
 		if err != nil {
-			return nil, err
+			return nil, &parentKeyError{key: "LAK", err: err}
 		}
 		lakAttrs.Parent = srkAttrs
 
@@ -204,6 +211,9 @@ func (tpm *TPM2) applyLAKConfig(attrs *types.KeyAttributes) error {
 	if err != nil {
 		return err
 	}
+	if err := applyConfigHash(attrs, cfg.Hash); err != nil {
+		return err
+	}
 	return applyDevIDConfig(attrs, types.KeyTypeLAK, cn, sigAlgo, cfg.PlatformPolicy, cfg.Password)
 }
 
@@ -211,10 +221,12 @@ func (tpm *TPM2) applyLAKConfig(attrs *types.KeyAttributes) error {
 //
 // Returns ErrLAKNotInitialized if LAKAttributes has not been called yet.
 func (tpm *TPM2) LAK() (crypto.PublicKey, error) {
-	if tpm.lakAttrs == nil {
-		return nil, ErrLAKNotInitialized
+	lakAttrs, err := tpm.resolvedPublic(tpm.lakAttrs, tpm.config != nil && tpm.config.LAK != nil,
+		tpm.LAKAttributes, ErrLAKNotInitialized)
+	if err != nil {
+		return nil, err
 	}
-	pub, err := x509.ParsePKIXPublicKey(tpm.lakAttrs.TPMAttributes.PublicKeyBytes)
+	pub, err := x509.ParsePKIXPublicKey(lakAttrs.TPMAttributes.PublicKeyBytes)
 	if err != nil {
 		tpm.logger.Error("failed to parse LAK public key", slog.String("error", err.Error()))
 		return nil, &errs.Detail{Err: ErrLAKPublicParse, Detail: fmt.Sprintf("%v", err)}
@@ -230,14 +242,18 @@ func (tpm *TPM2) LAK() (crypto.PublicKey, error) {
 //
 // Returns ErrIAKNotProvisioned if the device's IAK has not been provisioned.
 func (tpm *TPM2) CertifyLAK(nonce []byte, backend store.KeyBackend) (*CertifyResult, error) {
-	if tpm.iakAttrs == nil {
+	iak, err := tpm.resolvedIAK()
+	if err != nil {
+		return nil, err
+	}
+	if iak == nil {
 		return nil, ErrIAKNotProvisioned
 	}
 	lakAttrs, err := tpm.LAKAttributes()
 	if err != nil {
 		return nil, err
 	}
-	return tpm.certifyKeyAs(tpm.iakAttrs, lakAttrs, nonce, backend)
+	return tpm.certifyKeyAs(iak, lakAttrs, nonce, backend)
 }
 
 // CertifyKeyWithLAK certifies keyAttrs under the device's Local Attestation

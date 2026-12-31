@@ -271,6 +271,17 @@ type Params struct {
 	// Common values: "device_id", "ek_pubkey_hash", "serial_number"
 	EndorseDeviceIDMetaKey string
 
+	// EndorseEvidence verifies the hardware evidence an endorse-01 answer
+	// carries. Nil refuses any evidence, and so every endorse-01 answer but
+	// those of a tenant whose WaiveEndorseEvidence setting is on.
+	EndorseEvidence *EndorseEvidence
+
+	// Tenants holds the tenant records whose settings (WaiveEndorseEvidence)
+	// govern endorse-01. Nil uses the StorageFactory's TenantDAO when it is a
+	// storage.TenantAwareFactory; with neither, an account of a named tenant
+	// is refused endorse-01, since its setting cannot be read.
+	Tenants qrdbsdk.GenericDAO[*entities.Tenant]
+
 	// ExternalAccountRequired indicates whether external account binding is required
 	// per RFC 8555 Section 7.3.4. When true, newAccount requests MUST include an
 	// externalAccountBinding field associating the new account with an external account.
@@ -355,6 +366,13 @@ type Params struct {
 	// network-zone extension OIDTPNetworkZone) that are appended to ExtraExtensions in
 	// registration order. A hook error aborts finalization fail-closed.
 	OrderPreSignHooks *OrderPreSignHookRegistry
+
+	// IssuerSignaturePolicy, when set, rates the certificate of the CA
+	// that is about to sign an order's precertificate and certificate
+	// (the tenant's own CA, or the CA's issuing certificate) under the
+	// crypto policies of the order's tenant, as the XKMS issuance verbs
+	// do. An error refuses the order before either signature is produced.
+	IssuerSignaturePolicy IssuerSignaturePolicy
 
 	// DeviceConfigurations holds the configurations tenants defined for
 	// their devices. An enroll-01 device downloads its own from its order
@@ -519,6 +537,9 @@ type EndorsementApprovals interface {
 
 // RestService implements the ACME REST service handlers.
 type RestService struct {
+	// bindingClaimMu serializes the claim of a single-use external
+	// account binding, so one binding admits one account.
+	bindingClaimMu          sync.Mutex
 	allowLoopbackIdentifier bool
 	auditLog                audit.AuditLogger
 	baseRESTURI             string
@@ -531,6 +552,8 @@ type RestService struct {
 	caaValidator            CAAValidatorInterface
 	challengeMap            map[string]common.ChallengeVerifierFunc
 	attestingVerifiers      map[string]common.AttestingVerifier
+	endorseEvidence         *EndorseEvidence
+	tenants                 qrdbsdk.GenericDAO[*entities.Tenant]
 	challengePolicy         *policy.ChallengePolicy
 	clusterCACN             string
 	endorseEABRequired      bool
@@ -539,8 +562,17 @@ type RestService struct {
 	failedValidationLimiter *server.TenantRateLimiter
 	globalComplianceConfig  *GlobalComplianceConfig
 	kmsService              kms.KMSService
-	logger                  *slog.Logger
-	nonceGenerator          NonceGeneratorFunc
+	// tenantCAKeys finds a tenant CA key and certificate by CA identifier,
+	// so a tenant may hold several intermediates; nil when KMSService does
+	// not implement kms.TenantCAKeys. kmsBreaker, when set, guards its calls.
+	tenantCAKeys kms.TenantCAKeys
+	tenantStatus tenantStatusFunc
+	kmsBreaker   *circuitbreaker.CircuitBreaker
+	// kmsTimeout bounds each tenant CA key call kmsBreaker guards: the
+	// breaker's configured operation timeout.
+	kmsTimeout     time.Duration
+	logger         *slog.Logger
+	nonceGenerator NonceGeneratorFunc
 
 	// nonceService routes a nonce's redemption to the epoch registered under
 	// its prefix (see nonceEpoch and nonceRotateMu). It always holds exactly
@@ -569,12 +601,14 @@ type RestService struct {
 	nonceLifetime time.Duration
 	nonceMaxUsed  int
 
-	orderFinalizeHooks   *OrderFinalizeHookRegistry
-	orderCommitHooks     *OrderFinalizeCommitHookRegistry
-	params               *Params
-	preIssuanceHooks     *PreIssuanceHookRegistry
-	preSignHooks         *OrderPreSignHookRegistry
-	deviceConfigurations *deviceconfig.Store
+	orderFinalizeHooks *OrderFinalizeHookRegistry
+	orderCommitHooks   *OrderFinalizeCommitHookRegistry
+	params             *Params
+	preIssuanceHooks   *PreIssuanceHookRegistry
+	preSignHooks       *OrderPreSignHookRegistry
+	// issuerSignaturePolicy is Params.IssuerSignaturePolicy (nil: none).
+	issuerSignaturePolicy IssuerSignaturePolicy
+	deviceConfigurations  *deviceconfig.Store
 	// orderWrites serializes an order's state changes against the device
 	// configuration probe's conditional record (orderWriteLocks).
 	orderWrites orderWriteLocks
@@ -879,13 +913,22 @@ func NewRestService(params *Params) (RestServicer, error) {
 	// signing operation this service performs (getTenantCASigner,
 	// tenantIssuerCertificate in order_finalize.go). Left unwrapped when
 	// either Breakers or KMSService is nil.
+	//
+	// The tenant CA key service, which finds a key by tenant and CA
+	// identifier, is taken from KMSService before the wrap hides it; its
+	// calls run through the same breaker.
 	kmsService := params.KMSService
+	tenantCAKeys, _ := params.KMSService.(kms.TenantCAKeys)
+	var kmsBreaker *circuitbreaker.CircuitBreaker
+	var kmsTimeout time.Duration
 	if params.Breakers != nil && kmsService != nil {
 		kmsBreakerCfg := params.KMSBreaker
 		if kmsBreakerCfg == nil {
 			kmsBreakerCfg = circuitbreaker.DefaultConfig("kms")
 		}
-		kmsService = circuitbreaker.WrapKMSService(params.Breakers.GetOrCreate(kmsBreakerCfg), kmsService)
+		kmsBreaker = params.Breakers.GetOrCreate(kmsBreakerCfg)
+		kmsTimeout = kmsBreakerCfg.Timeout
+		kmsService = circuitbreaker.WrapKMSService(kmsBreaker, kmsService)
 	}
 
 	degradationDefaults := degradation.DefaultConfig()
@@ -920,10 +963,15 @@ func NewRestService(params *Params) (RestServicer, error) {
 		clusterCACN:             params.ClusterCACN,
 		endorseEABRequired:      params.EndorseEABRequired || !params.EndorseEABOptional,
 		endorseDeviceIDMetaKey:  params.EndorseDeviceIDMetaKey,
+		endorseEvidence:         params.EndorseEvidence,
+		tenants:                 params.Tenants,
 		externalAccountRequired: params.ExternalAccountRequired,
 		failedValidationLimiter: params.FailedValidationRateLimiter,
 		globalComplianceConfig:  params.GlobalComplianceConfig,
 		kmsService:              kmsService,
+		tenantCAKeys:            tenantCAKeys,
+		kmsBreaker:              kmsBreaker,
+		kmsTimeout:              kmsTimeout,
 		logger:                  params.Logger,
 		nonceGenerator:          params.NonceGenerator,
 		nonceService:            acmenonce.NewMultiService(epoch),
@@ -936,6 +984,7 @@ func NewRestService(params *Params) (RestServicer, error) {
 		params:                  params,
 		preIssuanceHooks:        params.PreIssuanceHooks,
 		preSignHooks:            params.OrderPreSignHooks,
+		issuerSignaturePolicy:   params.IssuerSignaturePolicy,
 		deviceConfigurations:    params.DeviceConfigurations,
 		endorsementApprovals:    params.EndorsementApprovals,
 		rejectReservedIPs:       rejectReservedIPs,
@@ -1169,7 +1218,7 @@ func (s *RestService) respondWithAccount(
 	}{
 		Status:                 account.Status,
 		Contact:                account.Contact,
-		Orders:                 account.Orders,
+		Orders:                 s.ordersURL(account.ID),
 		ExternalAccountBinding: account.ExternalAccountBinding,
 	}
 

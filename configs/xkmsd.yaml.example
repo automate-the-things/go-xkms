@@ -22,6 +22,10 @@ protocols:
   quic: false     # QUIC disabled by default
   mcp: false      # MCP (Model Context Protocol) disabled by default
 
+# REST port settings
+rest:
+  http3: true     # HTTP/3 beside TCP on rest_port; false = TCP only, no UDP socket, no Alt-Svc (protocols.quic does not decide this)
+
 # Unix domain socket configuration
 unix:
   socket_path: "/var/run/xkms/xkms.sock"
@@ -168,6 +172,10 @@ backends:
   #   # seal under instead of provisioning a new one. Leave unset to let
   #   # xkmsd create and persist a CMK on first use.
   #   key_id: ""
+  #   # Needed when this section serves a seal (barrier.strategy or
+  #   # credentials.seal_strategy): "instance" is the identity the provider
+  #   # gives this machine, "preseal" a credential sealed to its TPM.
+  #   credential_source: ""
 
   # GCP KMS backend
   # gcpkms:
@@ -176,6 +184,7 @@ backends:
   #   location: "global"
   #   key_ring: ""
   #   credentials_file: ""
+  #   credential_source: ""  # for a seal, as under awskms
 
   # Azure Key Vault backend
   # azurekv:
@@ -184,6 +193,7 @@ backends:
   #   tenant_id: ""
   #   client_id: ""
   #   client_secret: ""
+  #   credential_source: ""  # for a seal, as under awskms
   #   allow_local_vault_url: false  # dev-only: permits a localhost/127.0.0.1 vault_url
 
   # HashiCorp Vault backend
@@ -204,6 +214,7 @@ backends:
 # - XKMS_SERVER_GRPC_PORT: Override gRPC port
 # - XKMS_SERVER_QUIC_PORT: Override QUIC port
 # - XKMS_SERVER_MCP_PORT: Override MCP port
+# - XKMS_REST_HTTP3: Turn HTTP/3 on the REST port on or off (true/false)
 # - XKMS_UNIX_SOCKET_PATH: Override Unix socket path
 # - XKMS_LOGGING_LEVEL: Override log level
 # - XKMS_LOGGING_FORMAT: Override log format

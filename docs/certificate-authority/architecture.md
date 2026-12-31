@@ -1,6 +1,6 @@
 # Certificate Authority — Architecture
 
-> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `certificate-authority` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -95,7 +95,7 @@ Issuance:
 
 ```
 CSR (PEM)
-  → POST /api/v1/ca/sign-csr        (session-authenticated, hasCA-gated)
+  → POST /api/v1/ca/sign-csr        (`certs:issue`, hasCA-gated)
     → TrustedCA.SignCSR(ctx, csrPEM, opts)
       → policy + extension construction (pkg/ca/ca_extensions.go, certpolicy)
         → CASigningIdentity.Signer(ctx)      — a crypto.Signer from the keystore
@@ -137,7 +137,7 @@ ordered so the state enforcement reads lands first), and the next stale read
 repairs the CRL.
 
 There is deliberately **no leader election and no background scheduler**
-(owner ruling, #275, option A). A CRL was never a live query — it is a
+(#275, option A). A CRL was never a live query — it is a
 document with `thisUpdate`/`nextUpdate` — so "regenerate on write, detect
 and repair staleness on read" needs no cluster awareness the CA layer does
 not already have, and is correct on a single node with no configuration
@@ -161,22 +161,19 @@ the node that issued the certificate.
 Every revocation reader goes through one read path, and every one of them
 fails closed (go-xkms#1116):
 
-- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:856`)
+- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1637`)
   checks this instance's in-memory map, then reads through to
-  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:2152`) — and so `Verify`
-  (`pkg/ca/ca.go:2030`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:502`,
-  `:538`) — and the OCSP responder's `checkCertificateStatus`
-  (`pkg/ca/ocsp.go:231`) all call it. Before #1116 only OCSP read through;
-  `IsRevoked` answered from the map alone, which is filled at `Load` and by
-  this instance's own revocations, so a certificate revoked on node A still
-  passed `Verify` on node B.
+  `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3975`) — and so `Verify`
+  (`pkg/ca/ca.go:3838`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:527`,
+  `:563`) — and the OCSP responder's `checkCertificateStatus`
+  (`pkg/ca/ocsp.go:242`) all call it. A certificate revoked on one
+  node is therefore refused by `Verify` on every node that shares the store.
 - **Full set** — `CA.loadPersistedRevocations`
-  (`pkg/ca/ca_extensions.go:888`) scans every record in `revocationStore`
-  into the map. `Load` runs it at startup (`pkg/ca/ca.go:914`), and
+  (`pkg/ca/ca_extensions.go:1703`) scans every record in `revocationStore`
+  into the map. `Load` runs it at startup (`pkg/ca/ca.go:1490`), and
   `generateAndPersistCRL` runs it before building a CRL
-  (`pkg/ca/crl_persistence.go:179`). Before #1116 CRL generation built from
-  the map alone, so node B's regenerated CRL overwrote the shared
-  `crl/<ski>` artifact without node A's revocations.
+  (`pkg/ca/crl_persistence.go:285`), so the shared `crl/<ski>` artifact
+  holds the revocations of every node, whichever node builds it.
 
 A store hit on the single-serial path is cached in the map; a miss never is.
 Revocation is permanent here — there is no un-revoke or certificate-hold
@@ -307,7 +304,7 @@ Root CA  (self-signed)
 |---|---|---|
 | Root CA | the intermediates only | DevID v1.10 §5.7 Fig. 7, the owner's root |
 | Intermediate CA (issuing) | TLS leaves, AK, IAK and IDevID certificates | DevID v1.10 §5.7 Fig. 7, the IAK/IDevID issuer |
-| TPM Endorsement CA | EK certificates | EK Credential Profile v2.6 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
+| TPM Endorsement CA | EK certificates | EK Credential Profile v2.7 §2.2 (the TPM manufacturer / endorsement issuer role) and §3.2.16 (EKU tcg-kp-EKCertificate) |
 
 The endorsement intermediate is the identity whose `purpose` is
 `tpm-endorsement`. `Validate` refuses a configuration that selects it as the
@@ -364,7 +361,7 @@ endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
   `ImportDistributionCRLs` fetch through one bounded path, `fetchPKIObject`
   (`pkg/ca/pki_fetch.go:112`). It fetches only http and https URLs
   (`checkFetchURL`, `pki_fetch.go:86`). Its client is built by
-  `pkg/netguard.GuardedTransport` (`pki_fetch.go:63-81`), the same guarded
+  `pkg/netguard.GuardedTransport` (`newPKIFetchClient`, `pki_fetch.go:63`), the same guarded
   dialer the ACME challenge-validation client uses (see
   [`../acme-issuance/architecture.md`](../acme-issuance/architecture.md)):
   the dialer's `Control` hook refuses every `netguard.ReservedAddr` address
@@ -374,11 +371,11 @@ endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
   capped at 64 KiB for a certificate and 32 MiB for a CRL
   (`netguard.ReadLimited`, `pki_fetch.go:137`). The AIA walk also verifies
   that each fetched certificate signed the certificate that named it
-  (`trust_chain_extensions.go:314`), ends on a repeated certificate
-  (`:310`), and refuses a walk more than five issuers deep (`:295`), so an
+  (`trust_chain_extensions.go:332`), ends on a repeated certificate
+  (`:327`), and refuses a walk more than five issuers deep (`:312`), so an
   AIA URL can neither plant an unrelated certificate in the store nor loop
   forever.
-- **Multi-keystore CAs** (`pkg/ca/multi_keystore*.go`) let one CA identity hold
+- **Multi-keystore CAs** (`pkg/ca`, tested by `pkg/ca/multi_keystore*_test.go`) let one CA identity hold
   parallel keys of different algorithms in different backends. Each is a
   distinct trust root even though they share a name — `CABundleFiltered(storeType, keyAlgorithm)`
   exists so a relying party gets the chain it can actually verify.
@@ -397,8 +394,8 @@ endorsement identity is built whole (`NewFromMultiIdentityConfig` hands it to
   responder does exist (`pkg/ca/ocsp.go`, `NewOCSPResponder`) — it answers
   from the same revocation state the CRL renders, described above — and
   `pkg/acme/server/handlers/ocsp.go`'s `OCSPHandler` adapts it to
-  `net/http`, but no route registers that handler today; a caller mounts it
-  or feeds the responder DER-encoded requests directly.
+  `net/http` and refuses a request over 1 MiB with 413, but no route
+  registers that handler today; a caller mounts it or feeds the responder DER-encoded requests directly.
 - **It does not distribute vendor roots or walk AIA for EK issuers.** It
   anchors EK certificates against the operator-configured
   `TCGConfig.TrustAnchors` (`pkg/attestation/truststore.Config`) -- see

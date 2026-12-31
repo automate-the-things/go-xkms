@@ -36,6 +36,12 @@ type PlatformAuthProvider interface {
 	// IsProvisioned returns true if the TPM is provisioned with a PlatformSRK.
 	IsProvisioned() bool
 
+	// Provisioned is IsProvisioned with the error that keeps the answer from
+	// being known: a read of the SRK's handle that failed for any reason
+	// other than an empty handle. The PIN paths use it, so a TPM that cannot
+	// be read is reported as that fault and never as a PIN that is not set.
+	Provisioned() (bool, error)
+
 	// IsAuthReady returns true when the PlatformSRK's auth value is in a
 	// known-good state: it was set by this application or confirmed by a
 	// successful verification. IsProvisioned alone is not sufficient — an
@@ -43,6 +49,15 @@ type PlatformAuthProvider interface {
 	// unknown, and treating that as a configured user PIN makes the
 	// backend claim a PIN it cannot verify.
 	IsAuthReady() bool
+
+	// CredentialGeneration returns a counter the provider advances whenever
+	// the credential it verifies may have changed: by exactly one on each
+	// successful ChangeAuth, and on anything else that may replace the
+	// credential (a failed change, a rebind onto another TPM). A backend
+	// honours a PIN, and its FIDO2 hash, only at the generation it was
+	// confirmed at, so every backend over one provider stops accepting a PIN
+	// changed or rebound through any of them.
+	CredentialGeneration() uint64
 }
 
 // isAuthError returns true if the error indicates a TPM authorization failure.

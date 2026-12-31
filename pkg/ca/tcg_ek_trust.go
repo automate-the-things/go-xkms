@@ -24,6 +24,7 @@ package ca
 
 import (
 	"crypto/x509"
+	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
@@ -120,6 +121,13 @@ func parseEKCertificateChain(raw []byte) (*x509.Certificate, []*x509.Certificate
 func (ca *CA) verifyEKCertificateChain(leaf *x509.Certificate, requestIntermediates []*x509.Certificate) error {
 	if leaf == nil {
 		return &errs.Detail{Err: ErrTCGInvalidEKCert, Detail: "nil ek certificate"}
+	}
+	// A vTPM EK chains to the same endorsement intermediate as a platform
+	// EK; only the virtual TPM policy tells them apart. The platform paths
+	// that call this keep no virtual classification, so a vTPM EK would
+	// enroll as a platform TPM: refuse it.
+	if evidence.HasVirtualTPMPolicy(leaf) {
+		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: fmt.Sprintf("virtual TPM EK certificate %q is not a platform EK", leaf.Subject.CommonName)}
 	}
 
 	var tcgConfig *TCGConfig

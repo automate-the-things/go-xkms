@@ -39,17 +39,24 @@ import (
 // Challenge Flow:
 // 1. Client creates CSR with EK public key as permanent identifier
 // 2. Client submits CSR to ACME server
-// 3. Server validates request (optionally via EAB) and issues EK certificate
-// 4. Client receives EK certificate for subsequent enroll-01 challenges
+// 3. Server validates request (optionally via EAB)
+// 4. Client proves it holds the EK by credential activation: it posts its
+//    activation key to the challenge URL, then posts back the secret its TPM
+//    recovered from the server's credential challenge
+// 5. Server issues EK certificate
+// 6. Client receives EK certificate for subsequent enroll-01 challenges
 //
 // Security Properties:
 // - Can be combined with ACME External Account Binding (EAB) for authorized enrollment
 // - EK certificate enables subsequent TPM-based attestation via enroll-01
 // - Server policy determines which devices can receive EK certificates
 //
-// Note: This challenge does NOT perform credential activation because the TPM
-// does not have an EK certificate yet - that's what this challenge issues!
-// For TPMs with manufacturer EK certificates, use enroll-01 directly.
+// Note: The ACME server runs EK credential activation (TPM2_MakeCredential
+// against the EK the binding names, answered with TPM2_ActivateCredential)
+// over two client POSTs to the challenge URL before the challenge validates;
+// the CA certifies the EK only with the single-use token that mints (#2875,
+// pkg/acme/server/handlers/endorse_activation.go). For TPMs with
+// manufacturer EK certificates, use enroll-01 directly.
 
 // CSRCreator generates the Certificate Signing Request used to request an
 // EK certificate during endorse-01 setup.
@@ -106,10 +113,9 @@ type KeyAttributesWithCN interface {
 // - Server-side policy validation of the EK public key
 // - Optional integration with manufacturer databases
 //
-// This is different from enroll-01 which performs TPM2_MakeCredential/
-// TPM2_ActivateCredential to prove TPM possession. The endorse-01 cannot
-// do credential activation because the TPM doesn't have an EK certificate
-// yet - that's what this challenge is meant to issue.
+// The server-side endorse-01 verifier (handlers.NewEndorseVerifier) does not
+// use it: it requires a completed EK credential activation, as enroll-01
+// requires TPM2_MakeCredential/TPM2_ActivateCredential (#2875).
 //
 // Parameters:
 //   - resolver: DNS resolver (not used in endorse-01)

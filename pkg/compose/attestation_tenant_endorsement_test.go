@@ -34,7 +34,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/hostdeps"
 )
 
@@ -54,7 +54,9 @@ func (r *endorsementRecords) TenantRecord(context.Context, string) (*transport.T
 	return nil, nil
 }
 
-func (r *endorsementRecords) ReleaseTenant(context.Context, string) {}
+func (r *endorsementRecords) PrepareTenantRelease(context.Context, string) func(context.Context) {
+	return func(context.Context) {}
+}
 
 func (r *endorsementRecords) DeleteTenantRecord(context.Context, string) error { return nil }
 
@@ -88,7 +90,7 @@ func TestBuild_AppraiserAppliesTenantEndorsementRecords(t *testing.T) {
 	records := &endorsementRecords{intermediate: intermediate.Certificate}
 	svc.SetTenantRecords(records)
 
-	st, err := Build(context.Background(), Deps{Service: svc, DAOs: testutil.NewMemoryDAOFactory()})
+	st, err := Build(context.Background(), Deps{Service: svc, DAOs: daotestutil.NewGuardedMemoryDAOFactory(t)})
 	require.NoError(t, err)
 	require.NotNil(t, st.AttestationAppraiser, "%v", st.Disabled)
 

@@ -14,7 +14,7 @@ go-xkms supports three certificate storage modes:
 
 ### 1. PKCS#11 Hardware Storage
 
-**File:** `pkcs11_hardware_storage.go`
+**File:** `pkcs11/main.go`
 
 Demonstrates storing certificates directly in a PKCS#11 HSM alongside keys.
 
@@ -40,18 +40,17 @@ softhsm2-util --show-slots
 
 **Run:**
 ```bash
-go run -tags=pkcs11 pkcs11_hardware_storage.go
+go run -tags=pkcs11 ./pkcs11
 ```
 
 **Key Takeaways:**
 - HSM provides tamper-resistant certificate storage
-- Capacity: 100-10,000 objects depending on HSM model
-- Performance: ~50ms writes, ~20ms reads
+- Capacity and speed depend on the HSM model
 - Suitable for CA certificates and high-value certs
 
 ### 2. TPM2 NV RAM Storage
 
-**File:** `tpm2_nvram_storage.go`
+**File:** `tpm2/main.go`
 
 Demonstrates storing certificates in TPM2 Non-Volatile RAM.
 
@@ -78,22 +77,19 @@ swtpm socket \
 
 **Run:**
 ```bash
-# With hardware TPM
-go run -tags=tpm2 tpm2_nvram_storage.go
-
-# With simulator
-go run -tags=tpm2 tpm2_nvram_storage.go
+# Uses /dev/tpmrm0; if it cannot be opened, connects to the simulator on localhost:2321
+go run ./tpm2
 ```
 
 **Key Takeaways:**
 - TPM NV RAM is very limited (2-8KB total)
 - Practical limit: 2-4 certificates per TPM
-- Performance: ~100-200ms writes, ~50-100ms reads
+- A certificate record is limited to 2048 bytes by default (`MaxCertSize`, 512 to 4096)
 - Use for critical certificates only (CA roots, device identity)
 
 ### 3. Hybrid Storage
 
-**File:** `hybrid_storage.go`
+**File:** `hybrid/main.go`
 
 Demonstrates hybrid storage with automatic failover between hardware and external storage.
 
@@ -116,7 +112,7 @@ softhsm2-util --init-token --slot 0 --label "hybrid-demo" --pin 1234 --so-pin 12
 
 **Run:**
 ```bash
-go run -tags=pkcs11 hybrid_storage.go
+go run -tags=pkcs11 ./hybrid
 ```
 
 **Key Takeaways:**
@@ -143,14 +139,17 @@ if err != nil {
 }
 defer certStorage.Close()
 
+// The certificate methods are on the hardware storage behind the adapter
+hwStorage := certStorage.(*hardware.HardwareBackendAdapter).GetHardwareStorage()
+
 // Store certificate
-err = certStorage.SaveCert("my-cert", cert)
+err = hwStorage.SaveCert("my-cert", cert)
 if err != nil {
     log.Fatal(err)
 }
 
 // Retrieve certificate
-cert, err := certStorage.GetCert("my-cert")
+stored, err := hwStorage.GetCert("my-cert")
 if err != nil {
     log.Fatal(err)
 }
@@ -160,7 +159,7 @@ if err != nil {
 
 ```go
 // Create external storage
-externalStorage, _ := file.NewCertStorage("./certs")
+externalStorage, _ := file.New("./certs")
 
 // Create hybrid storage
 certConfig := &pkcs11.CertStorageConfig{
@@ -172,16 +171,18 @@ certConfig := &pkcs11.CertStorageConfig{
 
 certStorage, _ := backend.CreateCertificateStorage(certConfig)
 
+hwStorage := certStorage.(*hardware.HardwareBackendAdapter).GetHardwareStorage()
+
 // Automatic failover on capacity errors
-err := certStorage.SaveCert("cert", largeCert)
-// Tries hardware first, falls back to external if full
+err := hwStorage.SaveCert("cert", largeCert)
+// Tries hardware first, falls back to external if full or unavailable
 ```
 
 ### Capacity Monitoring
 
 ```go
-if hwStorage, ok := certStorage.(hardware.HardwareCertStorage); ok {
-    total, available, err := hwStorage.GetCapacity()
+if adapter, ok := certStorage.(*hardware.HardwareBackendAdapter); ok {
+    total, available, err := adapter.GetHardwareStorage().GetCapacity()
     if err == nil {
         usagePercent := float64(total-available) / float64(total) * 100
         log.Printf("Storage: %.1f%% used", usagePercent)
@@ -193,12 +194,17 @@ if hwStorage, ok := certStorage.(hardware.HardwareCertStorage); ok {
 }
 ```
 
+`GetCapacity` is an approximation. For TPM2 it assumes room for four certificates and subtracts the ones
+stored. For PKCS#11 it returns the session figures of the token, not free certificate space, and it returns
+`hardware.ErrNotSupported` when the token does not report a session limit. Use the tools of your HSM vendor
+to monitor the free space of an HSM.
+
 ### Error Handling
 
 ```go
 import "github.com/jeremyhahn/go-xkms/pkg/storage/hardware"
 
-err := certStorage.SaveCert("cert", cert)
+err := hwStorage.SaveCert("cert", cert)
 if err != nil {
     // Check for capacity errors
     if hardware.IsCapacityError(err) {
@@ -218,22 +224,22 @@ if err != nil {
 
 | Feature | PKCS#11 HSM | TPM2 NV RAM | External |
 |---------|-------------|-------------|----------|
-| **Capacity** | 100-10,000 certs | 2-4 certs | Unlimited |
-| **Performance (write)** | ~50ms | ~100-200ms | ~5ms |
-| **Performance (read)** | ~20ms | ~50-100ms | ~2ms |
+| **Capacity** | Depends on the HSM | 2-4 certs | Limited by the storage |
 | **Security** | Tamper-resistant | Tamper-resistant | File permissions |
 | **Portability** | Hardware-specific | Device-specific | Fully portable |
 | **Use Case** | Production CA, critical | Device identity | Development, bulk |
+
+Measure the speed of your hardware with the storage benchmarks: `make bench-pkcs11-certs`,
+`make bench-tpm2-certs` and `make bench-hybrid-certs`.
 
 ## Production Recommendations
 
 ### For PKCS#11 HSMs:
 
 1. **Use Hardware Mode** for CA certificates and critical keys
-2. **Monitor Capacity** regularly (80% threshold)
-3. **Set MaxCertificates** conservatively
-4. **Use Hybrid Mode** for production systems
-5. **Implement Backup** for external storage
+2. **Monitor Capacity** regularly with the tools of the HSM vendor
+3. **Use Hybrid Mode** for production systems
+4. **Implement Backup** for external storage
 
 ### For TPM2 Devices:
 
@@ -279,8 +285,8 @@ pkcs11-tool --list-objects --login --pin 1234
 # Check TPM device
 ls -l /dev/tpm*
 
-# Check permissions
-sudo chmod 666 /dev/tpmrm0
+# Give your user access through the group that owns the device (tss on most distributions)
+sudo usermod -aG tss "$USER"
 ```
 
 **Problem:** NV RAM full
@@ -288,16 +294,16 @@ sudo chmod 666 /dev/tpmrm0
 # List NV indices
 tpm2_nvreadpublic
 
-# Delete specific index
-tpm2_nvundefine 0x01800000
+# Delete one index from that list; certificates are at 0x01800000 to 0x01bfffff
+tpm2_nvundefine 0x01812345
 ```
 
 ## See Also
 
-- [Certificate Management Guide](../../../docs/certificate-management.md)
+- [Certificate Authority User Guide](../../../docs/certificate-authority/user.md)
 - [PKCS#11 Backend Documentation](../../../docs/pkcs11-backend/user.md)
 - [TPM2 Backend Documentation](../../../docs/tpm2/user.md)
-- [Storage Abstraction](../../../docs/storage-abstraction.md)
+- [Datastore User Guide](../../../docs/datastore/user.md)
 
 ## License
 

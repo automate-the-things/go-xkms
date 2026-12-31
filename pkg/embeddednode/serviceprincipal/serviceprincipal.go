@@ -53,7 +53,19 @@ const Name = "xkms"
 //   - admin:shard_state -- a clustered xkmsd waits for its shard's leader
 //     before serving (Server.waitForClusterLeader); the leader query is a
 //     shard-state read.
+//   - admin:peers -- a clustered xkmsd names the leader's API address in a
+//     not-leader response (Server's clusterClientAdapter); the address is
+//     read from the shard's peer list.
 //   - users:create, users:read, users:update -- the WebAuthn relying party's ceremonies read, create and update accounts.
+//   - vlog:list, vlog:create, vlog:append -- the CA writes each issued
+//     certificate's cert-issued entry, naming its tenant, to the system
+//     tenant's issuance log (pkg/ca/tlog.IssuanceLog), creating the log on
+//     first use.
+//   - vlog:get -- the node reads the issuance log's entries back (the CA's
+//     audit of what it logged).
+//   - vlog:create, vlog:append -- the CA transparency log
+//     (tlog.NodeAppender) also creates its log when missing and appends
+//     each entry.
 var grant = []qrdbsdk.Permission{
 	"kv:get",
 	"kv:put",
@@ -69,9 +81,14 @@ var grant = []qrdbsdk.Permission{
 	"index:create",
 	"index:query",
 	"admin:shard_state",
+	"admin:peers",
 	"users:create",
 	"users:read",
 	"users:update",
+	"vlog:list",
+	"vlog:create",
+	"vlog:append",
+	"vlog:get",
 }
 
 var registerOnce sync.Once
@@ -89,6 +106,47 @@ func Option() qrdbnode.NodeOption {
 		qrdbsdk.RegisterPermissionRoleGrant(Name, grant...)
 	})
 	return qrdbnode.WithServicePrincipal(Name)
+}
+
+// clusterGrant is what the principal additionally holds on a member of a Raft
+// cluster, where the datastore keeps every named database on Raft
+// (datastore.WithClustered):
+//
+//   - databases:create_raft -- creating a named database on Raft.
+//   - databases:read -- reading the backend a database is recorded on, so
+//     one that a single member serves is refused.
+//   - databases:list -- reading every recorded database before a member
+//     reports ready, so one that no feature opens at start is refused too.
+//
+// It is registered under clusterRole alone, so the principal of a standalone
+// node never holds it, not even in a process that also hosts a member.
+var clusterGrant = []qrdbsdk.Permission{
+	"databases:create_raft",
+	"databases:read",
+	"databases:list",
+}
+
+var registerClusterOnce sync.Once
+
+// ClusterGrant returns a copy of the permissions ClusteredOption adds.
+func ClusterGrant() []qrdbsdk.Permission {
+	return append([]qrdbsdk.Permission(nil), clusterGrant...)
+}
+
+// clusterRole is the name a clustered node's principal runs under. go-qrdb
+// keys a principal's grant by its name and keeps grants process-wide, so a
+// member needs a name other than Name to hold more than a standalone node
+// does. go-qrdb audits it as "qrdb-service:xkms-cluster-member".
+const clusterRole = "xkms-cluster-member"
+
+// ClusteredOption is Option for a clustered node: its principal has a role of
+// its own, which holds Grant and ClusterGrant. Both are registered once per
+// process.
+func ClusteredOption() qrdbnode.NodeOption {
+	registerClusterOnce.Do(func() {
+		qrdbsdk.RegisterPermissionRoleGrant(clusterRole, append(Grant(), clusterGrant...)...)
+	})
+	return qrdbnode.WithServicePrincipal(clusterRole)
 }
 
 // ceremonyGrant is what the principal additionally holds during `xkmsd init`,
