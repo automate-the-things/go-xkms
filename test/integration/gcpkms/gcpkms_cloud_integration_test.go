@@ -18,76 +18,156 @@ package integration
 import (
 	"context"
 	"crypto"
-	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
-	"crypto/rsa"
-	"crypto/sha256"
-	"crypto/x509"
+	"errors"
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"strconv"
+	"strings"
 	"testing"
-	"time"
 
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
-
-	kms "cloud.google.com/go/kms/apiv1"
-	kmspb "cloud.google.com/go/kms/apiv1/kmspb"
+	"cloud.google.com/go/kms/apiv1/kmspb"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/gcpkms"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
+// The variables an operator sets to run the live test. resolvedProjectVar is the
+// project the run uses; projectVar is the one the operator approved.
+const (
+	freeTierVar        = "XKMS_CLOUD_TEST_FREE_TIER"
+	ceilingVar         = "XKMS_CLOUD_TEST_SPENDING_CEILING_USD"
+	projectVar         = "XKMS_CLOUD_TEST_GCP_PROJECT_ID"
+	keysVar            = "XKMS_CLOUD_TEST_GCP_MLDSA_KEYS"
+	resolvedProjectVar = "GCP_PROJECT_ID"
+)
+
+// Values of the tests that reach no cloud service.
+const (
+	approvedProject = "approved-project"
+	otherProject    = "other-project"
+	keyRing         = "projects/" + approvedProject + "/locations/us-central1/keyRings/live-test"
+)
+
 // cloudRunRefusal returns why the live test must not run, or "" when it may.
 //
-// The test creates keys on a real account, so found credentials are not enough:
-// the operator states that the account is a free-tier account
-// (XKMS_CLOUD_TEST_FREE_TIER) and which spending ceiling is configured on it
-// (XKMS_CLOUD_TEST_SPENDING_CEILING_USD). Both are the operator's statement;
-// the provider enforces the ceiling, the test does not measure what it spends.
-// An empty or malformed value refuses.
+// The test calls a real account, so found credentials are not enough. The
+// operator states that the account is a free-tier account
+// (XKMS_CLOUD_TEST_FREE_TIER), which spending ceiling is configured on it
+// (XKMS_CLOUD_TEST_SPENDING_CEILING_USD), which project both statements are about
+// (XKMS_CLOUD_TEST_GCP_PROJECT_ID) and which existing ML-DSA keys the test may
+// sign with (XKMS_CLOUD_TEST_GCP_MLDSA_KEYS). The provider enforces the ceiling;
+// the test does not measure what it spends. An empty or malformed value refuses.
 func cloudRunRefusal(getenv func(string) string) string {
-	freeTier, err := strconv.ParseBool(getenv("XKMS_CLOUD_TEST_FREE_TIER"))
+	freeTier, err := strconv.ParseBool(getenv(freeTierVar))
 	if err != nil || !freeTier {
-		return "XKMS_CLOUD_TEST_FREE_TIER is not true: the live test runs only on a free-tier account"
+		return freeTierVar + " is not true: the live test runs only on a free-tier account"
 	}
-	ceiling, err := strconv.ParseFloat(getenv("XKMS_CLOUD_TEST_SPENDING_CEILING_USD"), 64)
+	ceiling, err := strconv.ParseFloat(getenv(ceilingVar), 64)
 	if err != nil || !(ceiling > 0) || math.IsInf(ceiling, 0) {
-		return "XKMS_CLOUD_TEST_SPENDING_CEILING_USD is not a positive amount: the live test runs only on an account with a configured spending ceiling"
+		return ceilingVar + " is not a positive amount: the live test runs only on an account with a configured spending ceiling"
+	}
+	if strings.TrimSpace(getenv(projectVar)) == "" {
+		return projectVar + " is not set: name the project the opt-in and the spending ceiling are for"
+	}
+	if len(namedKeys(getenv(keysVar))) == 0 {
+		return keysVar + " is not set: name the existing ML-DSA keys to sign with; the live test creates none"
 	}
 	return ""
 }
 
-// TestCloudRunRefusal proves the live test runs only when both statements are
+// namedKeys splits a comma-separated list of key names and drops empty entries.
+func namedKeys(list string) []string {
+	var keys []string
+	for _, key := range strings.Split(list, ",") {
+		if key = strings.TrimSpace(key); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// projectRefusal returns why the live test must not call Cloud KMS, or "" when
+// it may: the project of the run, and the project of every named key, must be
+// the one the operator approved.
+func projectRefusal(approved, resolved string, keys []string) string {
+	if approved = strings.TrimSpace(approved); approved == "" {
+		return projectVar + " is not set"
+	}
+	if resolved == "" {
+		return resolvedProjectVar + " is not set"
+	}
+	if approved != resolved {
+		return projectVar + " is not the project " + resolvedProjectVar + " names"
+	}
+	for i, name := range keys {
+		key, ok := parseKeyVersion(name)
+		if !ok {
+			return fmt.Sprintf("%s is not a list of key version names: key %d must be projects/P/locations/L/keyRings/R/cryptoKeys/K/cryptoKeyVersions/N", keysVar, i+1)
+		}
+		if key.project != approved {
+			return fmt.Sprintf("%s is not the project of key %d of %s", projectVar, i+1, keysVar)
+		}
+	}
+	return ""
+}
+
+// keyVersion holds the parts of a key version's resource name.
+type keyVersion struct {
+	project, location, keyRing, key string
+}
+
+// parseKeyVersion splits the resource name of a key version.
+func parseKeyVersion(name string) (keyVersion, bool) {
+	p := strings.Split(name, "/")
+	if len(p) != 10 || p[0] != "projects" || p[2] != "locations" || p[4] != "keyRings" || p[6] != "cryptoKeys" || p[8] != "cryptoKeyVersions" {
+		return keyVersion{}, false
+	}
+	for _, part := range p {
+		if part == "" {
+			return keyVersion{}, false
+		}
+	}
+	return keyVersion{project: p[1], location: p[3], keyRing: p[5], key: p[7]}, true
+}
+
+// TestCloudRunRefusal proves the live test runs only when every statement is
 // well formed, and that every refusal names the variable to set.
 func TestCloudRunRefusal(t *testing.T) {
-	const freeTier, ceiling = "XKMS_CLOUD_TEST_FREE_TIER", "XKMS_CLOUD_TEST_SPENDING_CEILING_USD"
 	tests := []struct {
-		name     string
-		freeTier string
-		ceiling  string
-		names    string
+		name  string
+		env   map[string]string
+		names string
 	}{
-		{"allowed", "true", "5", ""},
-		{"allowed-fraction", "1", "0.50", ""},
-		{"unset", "", "", freeTier},
-		{"opt-in-false", "false", "5", freeTier},
-		{"opt-in-malformed", "yes please", "5", freeTier},
-		{"ceiling-unset", "true", "", ceiling},
-		{"ceiling-zero", "true", "0", ceiling},
-		{"ceiling-negative", "true", "-5", ceiling},
-		{"ceiling-malformed", "true", "$5", ceiling},
-		{"ceiling-nan", "true", "NaN", ceiling},
-		{"ceiling-infinite", "true", "Inf", ceiling},
+		{"allowed", nil, ""},
+		{"allowed-fraction", map[string]string{freeTierVar: "1", ceilingVar: "0.50"}, ""},
+		{"opt-in-unset", map[string]string{freeTierVar: ""}, freeTierVar},
+		{"opt-in-false", map[string]string{freeTierVar: "false"}, freeTierVar},
+		{"opt-in-malformed", map[string]string{freeTierVar: "yes please"}, freeTierVar},
+		{"ceiling-unset", map[string]string{ceilingVar: ""}, ceilingVar},
+		{"ceiling-zero", map[string]string{ceilingVar: "0"}, ceilingVar},
+		{"ceiling-negative", map[string]string{ceilingVar: "-5"}, ceilingVar},
+		{"ceiling-malformed", map[string]string{ceilingVar: "$5"}, ceilingVar},
+		{"ceiling-nan", map[string]string{ceilingVar: "NaN"}, ceilingVar},
+		{"ceiling-infinite", map[string]string{ceilingVar: "Inf"}, ceilingVar},
+		{"project-unset", map[string]string{projectVar: ""}, projectVar},
+		{"project-blank", map[string]string{projectVar: " "}, projectVar},
+		{"keys-unset", map[string]string{keysVar: ""}, keysVar},
+		{"keys-blank", map[string]string{keysVar: " , "}, keysVar},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := map[string]string{freeTier: tt.freeTier, ceiling: tt.ceiling}
+			env := map[string]string{freeTierVar: "true", ceilingVar: "5", projectVar: approvedProject, keysVar: keyRing + "/cryptoKeys/a/cryptoKeyVersions/1"}
+			for name, value := range tt.env {
+				env[name] = value
+			}
 			refusal := cloudRunRefusal(func(name string) string { return env[name] })
 			if tt.names == "" {
 				assert.Empty(t, refusal)
@@ -98,459 +178,290 @@ func TestCloudRunRefusal(t *testing.T) {
 	}
 }
 
-// TestGCPKMSCloudIntegration tests GCP KMS backend against REAL GCP cloud service
-// This requires valid GCP credentials and will create REAL resources that cost money.
-//
-// Prerequisites:
-//   - gcloud CLI configured with valid credentials
-//   - Application default credentials configured: gcloud auth application-default login
-//   - Environment variables:
-//   - XKMS_CLOUD_TEST_FREE_TIER=true (required: the account is a free-tier account)
-//   - XKMS_CLOUD_TEST_SPENDING_CEILING_USD (required: the ceiling configured on the account)
-//   - GCP_PROJECT_ID (required)
-//   - GCP_LOCATION (optional, defaults to us-central1)
-//   - GCP_KEYRING (optional, defaults to test-keyring)
-//   - GOOGLE_APPLICATION_CREDENTIALS (optional, path to service account JSON)
-//   - A KMS keyring must exist: gcloud kms keyrings create test-keyring --location=us-central1
-//
-// Without the required variables the test skips and says why.
-//
-// Run with:
-//
-//	export XKMS_CLOUD_TEST_FREE_TIER=true
-//	export XKMS_CLOUD_TEST_SPENDING_CEILING_USD=5
-//	export GCP_PROJECT_ID="your-project-id"
-//	export GCP_LOCATION="us-central1"
-//	export GCP_KEYRING="test-keyring"
-//	go test -tags="cloud_integration gcpkms" -v ./test/integration/gcpkms/...
-func TestGCPKMSCloudIntegration(t *testing.T) {
-	if refusal := cloudRunRefusal(os.Getenv); refusal != "" {
-		t.Skip("skipping live GCP KMS tests: " + refusal)
-	}
-
-	// Check required environment variables
-	projectID := os.Getenv("GCP_PROJECT_ID")
-	if projectID == "" {
-		t.Skip("skipping live GCP KMS tests: GCP_PROJECT_ID is not set")
-	}
-
-	location := os.Getenv("GCP_LOCATION")
-	if location == "" {
-		location = "us-central1"
-	}
-
-	keyring := os.Getenv("GCP_KEYRING")
-	if keyring == "" {
-		keyring = "test-keyring"
-	}
-
-	// Create context for GCP service
-	ctx := context.Background()
-
-	// Setup: Ensure KeyRing exists (create if needed)
-	t.Log("Setting up GCP KMS resources...")
-	setupErr := setupGCPKeyRing(ctx, projectID, location, keyring)
-	if setupErr != nil {
-		t.Fatalf("Cannot setup GCP KMS resources: %v\n\n"+
-			"To fix this, you need Cloud KMS Admin permissions. Run:\n"+
-			"  gcloud projects add-iam-policy-binding %s \\\n"+
-			"    --member='user:%s' \\\n"+
-			"    --role='roles/cloudkms.admin'\n\n"+
-			"Or have an admin create the keyring:\n"+
-			"  gcloud kms keyrings create %s --location=%s --project=%s\n",
-			setupErr, projectID, os.Getenv("USER")+"@yourdomain.com", keyring, location, projectID)
-	}
-	t.Logf("✓ GCP KMS resources ready (project=%s, location=%s, keyring=%s)", projectID, location, keyring)
-
-	// Create storage backends
-	keyStorage := storage.New()
-	certStorage := storage.New()
-
-	// Create backend
-	backendCfg := &gcpkms.Config{
-		ProjectID:   projectID,
-		LocationID:  location,
-		KeyRingID:   keyring,
-		KeyStorage:  keyStorage,
-		CertStorage: certStorage,
-	}
-	b, err := gcpkms.NewBackend(ctx, backendCfg)
-	require.NoError(t, err, "Failed to create GCP KMS backend")
-	defer b.Close()
-
-	// Track keys created for cleanup
-	createdKeys := make([]*types.KeyAttributes, 0)
-	cleanup := func() {
-		t.Log("Cleaning up test keys...")
-		for _, attrs := range createdKeys {
-			if err := b.Delete(attrs); err != nil {
-				t.Logf("Warning: Failed to delete key %s: %v", attrs.CN, err)
-			}
-		}
-	}
-	defer cleanup()
-
-	t.Run("RealGCP/CreateAndSignRSAKey", func(t *testing.T) {
-		attrs := &types.KeyAttributes{
-			CN:           "cloud-test-rsa-" + time.Now().Format("20060102-150405"),
-			KeyAlgorithm: x509.RSA,
-			KeyType:      backend.KEY_TYPE_SIGNING,
-			StoreType:    backend.STORE_GCPKMS,
-			Hash:         crypto.SHA256,
-			RSAAttributes: &types.RSAAttributes{
-				KeySize: 2048,
-			},
-		}
-		createdKeys = append(createdKeys, attrs)
-
-		_, err := b.GenerateRSA(ctx, attrs)
-		require.NoError(t, err, "Failed to create RSA key in real GCP KMS")
-
-		// Test signing with real GCP KMS
-		digest := crypto.SHA256.New()
-		digest.Write([]byte("test message for real GCP KMS signing"))
-		signature, err := b.Sign(attrs, digest.Sum(nil), crypto.SHA256)
-		require.NoError(t, err, "Failed to sign with real GCP KMS")
-		assert.NotEmpty(t, signature, "Signature should not be empty")
-
-		t.Logf("✓ Created real GCP KMS RSA key and signed (CN: %s, signature length: %d)", attrs.CN, len(signature))
-	})
-
-	t.Run("RealGCP/CreateAndSignECDSAKey", func(t *testing.T) {
-		attrs := &types.KeyAttributes{
-			CN:           "cloud-test-ecdsa-" + time.Now().Format("20060102-150405"),
-			KeyAlgorithm: x509.ECDSA,
-			KeyType:      backend.KEY_TYPE_SIGNING,
-			StoreType:    backend.STORE_GCPKMS,
-			Hash:         crypto.SHA256,
-			ECCAttributes: &types.ECCAttributes{
-				Curve: elliptic.P256(),
-			},
-		}
-		createdKeys = append(createdKeys, attrs)
-
-		_, err := b.GenerateECDSA(ctx, attrs)
-		require.NoError(t, err, "Failed to create ECDSA key in real GCP KMS")
-
-		// Test signing
-		digest := crypto.SHA256.New()
-		digest.Write([]byte("test ecdsa message"))
-		signature, err := b.Sign(attrs, digest.Sum(nil), crypto.SHA256)
-		require.NoError(t, err, "Failed to sign with ECDSA key")
-		assert.NotEmpty(t, signature, "Signature should not be empty")
-
-		t.Logf("✓ Created real GCP KMS ECDSA key and signed (CN: %s)", attrs.CN)
-	})
-
-	t.Run("RealGCP/SignAndVerify", func(t *testing.T) {
-		attrs := &types.KeyAttributes{
-			CN:           "cloud-test-verify-" + time.Now().Format("20060102-150405"),
-			KeyAlgorithm: x509.RSA,
-			KeyType:      backend.KEY_TYPE_SIGNING,
-			StoreType:    backend.STORE_GCPKMS,
-			Hash:         crypto.SHA256,
-			RSAAttributes: &types.RSAAttributes{
-				KeySize: 2048,
-			},
-		}
-		createdKeys = append(createdKeys, attrs)
-
-		_, err := b.GenerateRSA(ctx, attrs)
-		require.NoError(t, err, "Failed to create key")
-
-		// Sign
-		message := []byte("test verification with real GCP KMS")
-		digest := crypto.SHA256.New()
-		digest.Write(message)
-		digestBytes := digest.Sum(nil)
-
-		signature, err := b.Sign(attrs, digestBytes, crypto.SHA256)
-		require.NoError(t, err, "Failed to sign")
-
-		// Verify
-		err = b.Verify(attrs, digestBytes, signature)
-		require.NoError(t, err, "Failed to verify signature")
-
-		t.Logf("✓ Successfully signed and verified with real GCP KMS")
-	})
-
-	t.Run("RealGCP/RSA_PSS_Sign_Verify", func(t *testing.T) {
-		attrs := &types.KeyAttributes{
-			CN:           "cloud-test-rsa-pss-" + time.Now().Format("20060102-150405"),
-			KeyAlgorithm: x509.RSA,
-			KeyType:      backend.KEY_TYPE_SIGNING,
-			StoreType:    backend.STORE_GCPKMS,
-			Hash:         crypto.SHA256,
-			RSAAttributes: &types.RSAAttributes{
-				KeySize: 2048,
-			},
-		}
-		createdKeys = append(createdKeys, attrs)
-
-		_, err := b.GenerateRSA(ctx, attrs)
-		require.NoError(t, err, "Failed to create RSA key in real GCP KMS")
-
-		signer, err := b.Signer(ctx, attrs)
-		require.NoError(t, err, "Failed to get Signer")
-
-		message := []byte("GCP KMS RSA-PSS test with real cloud service")
-		h := sha256.New()
-		h.Write(message)
-		digest := h.Sum(nil)
-
-		pssOpts := &rsa.PSSOptions{
-			SaltLength: rsa.PSSSaltLengthAuto,
-			Hash:       crypto.SHA256,
-		}
-
-		signature, err := signer.Sign(rand.Reader, digest, pssOpts)
-		require.NoError(t, err, "Failed to sign with RSA-PSS")
-
-		rsaPub := signer.Public().(*rsa.PublicKey)
-		err = rsa.VerifyPSS(rsaPub, crypto.SHA256, digest, signature, pssOpts)
-		require.NoError(t, err, "Failed to verify RSA-PSS signature")
-
-		t.Logf("✓ RSA-PSS works with real GCP KMS (CN: %s)", attrs.CN)
-	})
-
-	t.Run("RealGCP/ListKeys", func(t *testing.T) {
-		// Create a test key
-		attrs := &types.KeyAttributes{
-			CN:           "cloud-test-list-" + time.Now().Format("20060102-150405"),
-			KeyAlgorithm: x509.RSA,
-			KeyType:      backend.KEY_TYPE_SIGNING,
-			StoreType:    backend.STORE_GCPKMS,
-			RSAAttributes: &types.RSAAttributes{
-				KeySize: 2048,
-			},
-		}
-		createdKeys = append(createdKeys, attrs)
-
-		_, err := b.GenerateRSA(ctx, attrs)
-		require.NoError(t, err, "Failed to create key")
-
-		// List keys
-		keys, err := b.ListKeys(ctx)
-		require.NoError(t, err, "Failed to list keys from real GCP KMS")
-		require.NotNil(t, keys, "Keys list should not be nil")
-		require.NotEmpty(t, keys, "Should have at least 1 key")
-
-		t.Logf("✓ Listed %d keys from real GCP KMS", len(keys))
-	})
-
-	t.Run("RealGCP/SignerInterface", func(t *testing.T) {
-		attrs := &types.KeyAttributes{
-			CN:           "cloud-test-signer-" + time.Now().Format("20060102-150405"),
-			KeyAlgorithm: x509.RSA,
-			KeyType:      backend.KEY_TYPE_SIGNING,
-			StoreType:    backend.STORE_GCPKMS,
-			Hash:         crypto.SHA256,
-			RSAAttributes: &types.RSAAttributes{
-				KeySize: 2048,
-			},
-		}
-		createdKeys = append(createdKeys, attrs)
-
-		_, err := b.GenerateRSA(ctx, attrs)
-		require.NoError(t, err, "Failed to create key")
-
-		// Get Signer interface
-		signer, err := b.Signer(ctx, attrs)
-		require.NoError(t, err, "Failed to get Signer from real GCP KMS")
-		require.NotNil(t, signer, "Signer should not be nil")
-
-		// Test signing via interface
-		digest := crypto.SHA256.New()
-		digest.Write([]byte("test signer interface"))
-		signature, err := signer.Sign(rand.Reader, digest.Sum(nil), crypto.SHA256)
-		require.NoError(t, err, "Failed to sign via Signer interface")
-		require.NotEmpty(t, signature, "Signature should not be empty")
-
-		// Test Public() method
-		pubKey := signer.Public()
-		require.NotNil(t, pubKey, "Public key should not be nil")
-
-		t.Logf("✓ Signer interface works with real GCP KMS")
-	})
-
-	t.Run("RealGCP/ImportExport", func(t *testing.T) {
-		// Create a source key to export
-		sourceAttrs := &types.KeyAttributes{
-			CN:           "cloud-test-import-" + time.Now().Format("20060102-150405"),
-			KeyAlgorithm: x509.RSA,
-			KeyType:      backend.KEY_TYPE_SIGNING,
-			StoreType:    backend.STORE_GCPKMS,
-			RSAAttributes: &types.RSAAttributes{
-				KeySize: 2048,
-			},
-		}
-		createdKeys = append(createdKeys, sourceAttrs)
-
-		// Check if backend supports import/export
-		caps := b.Capabilities()
-		if !caps.SupportsImportExport() {
-			t.Fatal("GCP KMS backend does not support import/export")
-			return
-		}
-
-		// Get import/export backend
-		ieb, ok := interface{}(b).(backend.ImportExportBackend)
-		require.True(t, ok, "Backend should implement ImportExportBackend")
-
-		// Test creating import job
-		params, err := ieb.GetImportParameters(ctx, sourceAttrs, backend.WrappingAlgorithmRSAES_OAEP_SHA_256)
-		if err != nil {
-			t.Logf("GetImportParameters not fully supported yet: %v", err)
-			return
-		}
-		require.NotNil(t, params, "Import parameters should not be nil")
-		require.NotEmpty(t, params.ImportToken, "Import token should not be empty")
-		require.NotNil(t, params.WrappingPublicKey, "Wrapping public key should not be nil")
-
-		t.Logf("✓ Import/export operations work with real GCP KMS")
-	})
-
-	t.Run("RealGCP/SymmetricEncryption", func(t *testing.T) {
-		// Check if backend supports symmetric encryption
-		caps := b.Capabilities()
-		if !caps.SupportsSymmetricEncryption() {
-			t.Fatal("GCP KMS backend does not support symmetric encryption")
-			return
-		}
-
-		symBackend, ok := interface{}(b).(types.SymmetricKeyProvider)
-		require.True(t, ok, "Backend should implement SymmetricBackend")
-
-		attrs := &types.KeyAttributes{
-			CN:                 "cloud-test-aes-" + time.Now().Format("20060102-150405"),
-			SymmetricAlgorithm: types.SymmetricAES256GCM,
-			KeyType:            backend.KEY_TYPE_ENCRYPTION,
-			StoreType:          backend.STORE_GCPKMS,
-		}
-		createdKeys = append(createdKeys, attrs)
-
-		// Generate symmetric key
-		_, err := symBackend.GenerateSymmetricKey(ctx, attrs)
-		require.NoError(t, err, "Failed to generate symmetric key in real GCP KMS")
-
-		// Get encrypter
-		encrypter, err := symBackend.SymmetricEncrypter(ctx, attrs)
-		require.NoError(t, err, "Failed to get symmetric encrypter")
-		require.NotNil(t, encrypter, "Encrypter should not be nil")
-
-		// Test encryption
-		plaintext := []byte("test symmetric encryption with real GCP KMS")
-		encrypted, err := encrypter.Encrypt(plaintext, &types.EncryptOptions{})
-		require.NoError(t, err, "Failed to encrypt with real GCP KMS")
-		require.NotNil(t, encrypted, "Encrypted data should not be nil")
-		require.NotEmpty(t, encrypted.Ciphertext, "Ciphertext should not be empty")
-
-		// Test decryption
-		decrypted, err := encrypter.Decrypt(encrypted, &types.DecryptOptions{})
-		require.NoError(t, err, "Failed to decrypt with real GCP KMS")
-		assert.Equal(t, plaintext, decrypted, "Decrypted data should match plaintext")
-
-		t.Logf("✓ Symmetric encryption works with real GCP KMS (encrypted %d bytes)", len(plaintext))
-	})
-
-	t.Run("RealGCP/DeleteKey", func(t *testing.T) {
-		attrs := &types.KeyAttributes{
-			CN:           "cloud-test-delete-" + time.Now().Format("20060102-150405"),
-			KeyAlgorithm: x509.RSA,
-			KeyType:      backend.KEY_TYPE_SIGNING,
-			StoreType:    backend.STORE_GCPKMS,
-			RSAAttributes: &types.RSAAttributes{
-				KeySize: 2048,
-			},
-		}
-
-		_, err := b.GenerateRSA(ctx, attrs)
-		require.NoError(t, err, "Failed to create key")
-
-		// Note: GCP KMS doesn't actually delete keys immediately - they go into a scheduled deletion state
-		err = b.Delete(attrs)
-		if err != nil {
-			// Some GCP KMS configurations might not allow deletion
-			t.Logf("Key deletion note: %v", err)
-		} else {
-			t.Logf("✓ Scheduled key for deletion in real GCP KMS")
-		}
-	})
-
-}
-
-// TestGCPKMSCloudIntegration_SkipsWithoutOptIn proves the live test skips, and
-// does not fail, unless the run opted in and declared a spending ceiling, even
-// where credentials are present. The environment it sets can reach no GCP
-// account, so a missing gate shows as a failure and never as a paid key.
-func TestGCPKMSCloudIntegration_SkipsWithoutOptIn(t *testing.T) {
+// TestCloudAccountRefusal proves an opt-in holds for the approved project only.
+func TestCloudAccountRefusal(t *testing.T) {
+	const key = keyRing + "/cryptoKeys/a/cryptoKeyVersions/1"
+	otherKey := strings.Replace(key, approvedProject, otherProject, 1)
 	tests := []struct {
-		name string
-		env  map[string]string
+		name     string
+		approved string
+		resolved string
+		keys     []string
+		refusal  string
 	}{
-		{"nothing-set", nil},
-		{"ceiling-without-opt-in", map[string]string{"XKMS_CLOUD_TEST_SPENDING_CEILING_USD": "5"}},
-		{"opt-in-without-ceiling", map[string]string{"XKMS_CLOUD_TEST_FREE_TIER": "true"}},
-		{"opt-in-without-project", map[string]string{
-			"XKMS_CLOUD_TEST_FREE_TIER":            "true",
-			"XKMS_CLOUD_TEST_SPENDING_CEILING_USD": "5",
-			"GCP_PROJECT_ID":                       "",
-		}},
+		{"same-project", approvedProject, approvedProject, []string{key}, ""},
+		{"not-named", "", approvedProject, []string{key}, projectVar + " is not set"},
+		{"nothing-resolved", approvedProject, "", []string{key}, resolvedProjectVar + " is not set"},
+		{"other-project", approvedProject, otherProject, []string{key}, projectVar + " is not the project " + resolvedProjectVar},
+		{"key-of-other-project", approvedProject, approvedProject, []string{key, otherKey}, projectVar + " is not the project of key 2"},
+		{"key-without-version", approvedProject, approvedProject, []string{keyRing + "/cryptoKeys/a"}, keysVar + " is not a list of key version names"},
+		{"key-with-empty-part", approvedProject, approvedProject, []string{keyRing + "/cryptoKeys//cryptoKeyVersions/1"}, keysVar + " is not a list of key version names"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent/credentials.json")
-			t.Setenv("GCP_PROJECT_ID", "no-such-project")
-			t.Setenv("XKMS_CLOUD_TEST_FREE_TIER", "")
-			t.Setenv("XKMS_CLOUD_TEST_SPENDING_CEILING_USD", "")
-			for name, value := range tt.env {
-				t.Setenv(name, value)
+			refusal := projectRefusal(tt.approved, tt.resolved, tt.keys)
+			if tt.refusal == "" {
+				assert.Empty(t, refusal)
+				return
 			}
-
-			var skipped bool
-			t.Run("live", func(t *testing.T) {
-				defer func() { skipped = t.Skipped() }()
-				TestGCPKMSCloudIntegration(t)
-			})
-			assert.True(t, skipped, "the live test must skip")
+			assert.Contains(t, refusal, tt.refusal)
 		})
 	}
 }
 
-// setupGCPKeyRing ensures the KeyRing exists for testing.
-// GCP KMS KeyRings cannot be deleted, so we check if it exists first.
-// If it doesn't exist, we try to create it.
-// Returns an error if the KeyRing doesn't exist and can't be created.
-func setupGCPKeyRing(ctx context.Context, projectID, location, keyringID string) error {
-	// Import the KMS client package dynamically
-	kmsClient, err := kms.NewKeyManagementClient(ctx)
-	if err != nil {
-		return &errs.Wrapped{Msg: "failed to create KMS client", Err: err}
-	}
-	defer kmsClient.Close()
+// TestGCPKMSCloudIntegration signs and verifies with existing ML-DSA keys on the
+// real Cloud KMS. It creates, rotates, changes and deletes no key and no key
+// ring. Google Cloud may charge for the requests.
+//
+// Prerequisites:
+//   - Google Cloud application default credentials that may read the named keys
+//     and their versions and sign with them
+//   - GCP_PROJECT_ID: the project the run uses
+//   - XKMS_CLOUD_TEST_FREE_TIER=true: the project's account is a free-tier account
+//   - XKMS_CLOUD_TEST_SPENDING_CEILING_USD: the ceiling configured on it
+//   - XKMS_CLOUD_TEST_GCP_PROJECT_ID: the project both statements are about
+//   - XKMS_CLOUD_TEST_GCP_MLDSA_KEYS: comma-separated existing ML-DSA key
+//     versions, each its key's newest enabled version, as
+//     projects/P/locations/L/keyRings/R/cryptoKeys/K/cryptoKeyVersions/N
+//
+// Without these variables, or for another project, the test skips before the
+// first Cloud KMS call and says why.
+//
+// Run with: make integration-test-cloud-gcp
+func TestGCPKMSCloudIntegration(t *testing.T) {
+	runLiveTest(t, gcpkms.NewBackend)
+}
 
-	// Check if KeyRing exists
-	keyringName := fmt.Sprintf("projects/%s/locations/%s/keyRings/%s", projectID, location, keyringID)
-	_, err = kmsClient.GetKeyRing(ctx, &kmspb.GetKeyRingRequest{
-		Name: keyringName,
+// runLiveTest is the live test on the backends open starts.
+func runLiveTest(t *testing.T, open func(context.Context, *gcpkms.Config) (*gcpkms.Backend, error)) {
+	t.Helper()
+	if refusal := cloudRunRefusal(os.Getenv); refusal != "" {
+		t.Skip("skipping live GCP KMS tests: " + refusal)
+	}
+	keys := namedKeys(os.Getenv(keysVar))
+	if refusal := projectRefusal(os.Getenv(projectVar), os.Getenv(resolvedProjectVar), keys); refusal != "" {
+		t.Skip("skipping live GCP KMS tests: " + refusal)
+	}
+	for i, key := range keys {
+		t.Run(fmt.Sprintf("RealGCP/NamedKey%d", i+1), func(t *testing.T) {
+			signWithNamedKey(t, open, key)
+		})
+	}
+}
+
+// signWithNamedKey starts a backend that probes the key version called name, and
+// signs and verifies with its key under the parameter set the backend then
+// declares.
+func signWithNamedKey(t *testing.T, open func(context.Context, *gcpkms.Config) (*gcpkms.Backend, error), name string) {
+	t.Helper()
+	key, ok := parseKeyVersion(name)
+	require.True(t, ok)
+
+	b, err := open(t.Context(), &gcpkms.Config{
+		ProjectID:      key.project,
+		LocationID:     key.location,
+		KeyRingID:      key.keyRing,
+		KeyStorage:     storage.New(),
+		CertStorage:    storage.New(),
+		MLDSAProbeKeys: []string{name},
+	})
+	require.NoError(t, err, "failed to start the GCP KMS backend with the named key")
+	defer func() { assert.NoError(t, b.Close()) }()
+
+	sets := b.Capabilities().KeyAlgorithms.MLDSA
+	require.Len(t, sets, 1, "the backend must declare the parameter set of the named key")
+	attrs := &types.KeyAttributes{
+		CN:                key.key,
+		KeyType:           backend.KEY_TYPE_SIGNING,
+		StoreType:         backend.STORE_GCPKMS,
+		QuantumAttributes: &types.QuantumAttributes{Algorithm: sets[0]},
+	}
+	message := []byte("go-xkms live ML-DSA test")
+	altered := []byte("go-xkms live ML-DSA test, altered")
+
+	signer, err := b.Signer(t.Context(), attrs)
+	require.NoError(t, err)
+	public, ok := signer.Public().(*mldsa.PublicKey)
+	require.True(t, ok, "the public key is a %T", signer.Public())
+	signature, err := signer.Sign(rand.Reader, message, crypto.Hash(0))
+	require.NoError(t, err)
+	require.NoError(t, mldsa.Verify(public, message, signature, nil))
+
+	signature, err = b.Sign(attrs, message, crypto.Hash(0))
+	require.NoError(t, err)
+	require.NoError(t, b.Verify(attrs, message, signature))
+	require.Error(t, b.Verify(attrs, altered, signature), "a signature must not hold for another message")
+	t.Logf("signed and verified with %s", sets[0])
+}
+
+// readOnlyKMS records the calls that would create, change or delete a key, and
+// refuses them.
+type readOnlyKMS struct {
+	gcpkms.KMSClient
+	refused []string
+	signed  []string
+}
+
+func (c *readOnlyKMS) refuse(call string) error {
+	c.refused = append(c.refused, call)
+	return errors.New("the live test must not call " + call)
+}
+
+func (c *readOnlyKMS) CreateCryptoKey(context.Context, *kmspb.CreateCryptoKeyRequest, ...interface{}) (*kmspb.CryptoKey, error) {
+	return nil, c.refuse("CreateCryptoKey")
+}
+
+func (c *readOnlyKMS) CreateCryptoKeyVersion(context.Context, *kmspb.CreateCryptoKeyVersionRequest, ...interface{}) (*kmspb.CryptoKeyVersion, error) {
+	return nil, c.refuse("CreateCryptoKeyVersion")
+}
+
+func (c *readOnlyKMS) UpdateCryptoKeyPrimaryVersion(context.Context, *kmspb.UpdateCryptoKeyPrimaryVersionRequest, ...interface{}) (*kmspb.CryptoKey, error) {
+	return nil, c.refuse("UpdateCryptoKeyPrimaryVersion")
+}
+
+func (c *readOnlyKMS) DestroyCryptoKeyVersion(context.Context, *kmspb.DestroyCryptoKeyVersionRequest, ...interface{}) (*kmspb.CryptoKeyVersion, error) {
+	return nil, c.refuse("DestroyCryptoKeyVersion")
+}
+
+func (c *readOnlyKMS) CreateImportJob(context.Context, *kmspb.CreateImportJobRequest, ...interface{}) (*kmspb.ImportJob, error) {
+	return nil, c.refuse("CreateImportJob")
+}
+
+func (c *readOnlyKMS) ImportCryptoKeyVersion(context.Context, *kmspb.ImportCryptoKeyVersionRequest, ...interface{}) (*kmspb.CryptoKeyVersion, error) {
+	return nil, c.refuse("ImportCryptoKeyVersion")
+}
+
+func (c *readOnlyKMS) AsymmetricSign(ctx context.Context, req *kmspb.AsymmetricSignRequest, opts ...interface{}) (*kmspb.AsymmetricSignResponse, error) {
+	c.signed = append(c.signed, req.Name)
+	return c.KMSClient.AsymmetricSign(ctx, req, opts...)
+}
+
+// setCloudEnv sets the live test's variables to env and to nothing where env has
+// none, with credentials that do not exist.
+func setCloudEnv(t *testing.T, env map[string]string) {
+	t.Helper()
+	t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", "/nonexistent/credentials.json")
+	for _, name := range []string{freeTierVar, ceilingVar, projectVar, keysVar, resolvedProjectVar} {
+		t.Setenv(name, env[name])
+	}
+}
+
+// liveTestSkips runs live and reports whether it skipped.
+func liveTestSkips(t *testing.T, live func(*testing.T)) bool {
+	t.Helper()
+	var skipped bool
+	t.Run("live", func(t *testing.T) {
+		defer func() { skipped = t.Skipped() }()
+		live(t)
+	})
+	return skipped
+}
+
+// TestGCPKMSCloudIntegration_SkipsWithoutOptIn proves found credentials and a
+// project alone do not reach Google Cloud: the credentials file does not exist,
+// so a live test that ran would fail instead of skipping.
+func TestGCPKMSCloudIntegration_SkipsWithoutOptIn(t *testing.T) {
+	const key = keyRing + "/cryptoKeys/a/cryptoKeyVersions/1"
+	// Each case leaves one statement out, or names another project.
+	complete := map[string]string{
+		freeTierVar: "true", ceilingVar: "5", projectVar: approvedProject, keysVar: key, resolvedProjectVar: approvedProject,
+	}
+	tests := []struct {
+		name string
+		env  map[string]string
+	}{
+		{"opt-in", map[string]string{freeTierVar: ""}},
+		{"ceiling", map[string]string{ceilingVar: ""}},
+		{"approved-project", map[string]string{projectVar: ""}},
+		{"keys", map[string]string{keysVar: ""}},
+		{"project", map[string]string{resolvedProjectVar: ""}},
+		{"same-project", map[string]string{resolvedProjectVar: otherProject}},
+	}
+
+	t.Run("nothing-set", func(t *testing.T) {
+		setCloudEnv(t, nil)
+		assert.True(t, liveTestSkips(t, TestGCPKMSCloudIntegration), "the live test must skip")
+	})
+	for _, tt := range tests {
+		t.Run("without-"+tt.name, func(t *testing.T) {
+			setCloudEnv(t, complete)
+			for name, value := range tt.env {
+				t.Setenv(name, value)
+			}
+			assert.True(t, liveTestSkips(t, TestGCPKMSCloudIntegration), "the live test must skip")
+		})
+	}
+}
+
+// TestGCPKMSCloudIntegration_UsesNamedKeysOnly proves the live test signs with
+// every named key and makes no call that creates, changes or deletes one.
+func TestGCPKMSCloudIntegration_UsesNamedKeysOnly(t *testing.T) {
+	mock := &gcpkms.MockKMSClient{}
+	var keys []string
+	for id, algorithm := range map[string]kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm{
+		"a": kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_65,
+		"b": kmspb.CryptoKeyVersion_PQ_SIGN_ML_DSA_44,
+	} {
+		key, err := mock.CreateCryptoKey(t.Context(), &kmspb.CreateCryptoKeyRequest{
+			Parent:      keyRing,
+			CryptoKeyId: id,
+			CryptoKey: &kmspb.CryptoKey{
+				Purpose:         kmspb.CryptoKey_ASYMMETRIC_SIGN,
+				VersionTemplate: &kmspb.CryptoKeyVersionTemplate{Algorithm: algorithm},
+			},
+		})
+		require.NoError(t, err)
+		keys = append(keys, key.Name+"/cryptoKeyVersions/1")
+	}
+	setCloudEnv(t, map[string]string{
+		freeTierVar: "true", ceilingVar: "5", projectVar: approvedProject, resolvedProjectVar: approvedProject,
+		keysVar: strings.Join(keys, ", "),
 	})
 
-	if err == nil {
-		// KeyRing exists, we're good
-		return nil
-	}
-
-	// KeyRing doesn't exist, try to create it
-	parent := fmt.Sprintf("projects/%s/locations/%s", projectID, location)
-	_, err = kmsClient.CreateKeyRing(ctx, &kmspb.CreateKeyRingRequest{
-		Parent:    parent,
-		KeyRingId: keyringID,
+	client := &readOnlyKMS{KMSClient: mock}
+	skipped := liveTestSkips(t, func(t *testing.T) {
+		runLiveTest(t, func(_ context.Context, cfg *gcpkms.Config) (*gcpkms.Backend, error) {
+			return gcpkms.NewBackendWithClient(cfg, client)
+		})
 	})
+	assert.False(t, skipped, "the live test must run")
+	assert.Empty(t, client.refused)
+	assert.Subset(t, keys, client.signed)
+	assert.Subset(t, client.signed, keys)
+}
 
-	if err != nil {
-		return &errs.Wrapped{Msg: "keyring does not exist and cannot be created (check permissions)", Err: err}
+// runMake runs a target of the repository's Makefile with GO set to a stand-in
+// for the go command and no variable of the live test, and returns its output.
+func runMake(t *testing.T, target, goCommand string) (string, error) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), "make", "-C", "../../..", target, "GO="+goCommand)
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		// The variables of an outer make would reach this one.
+		if strings.HasPrefix(name, "MAKE") || name == "MFLAGS" || name == "GNUMAKEFLAGS" ||
+			strings.HasPrefix(name, "XKMS_CLOUD_TEST_") || name == resolvedProjectVar {
+			continue
+		}
+		cmd.Env = append(cmd.Env, entry)
 	}
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
 
-	return nil
+// TestCloudTargetLeavesSkipToTest proves the GCP target reaches the Go test with
+// no variable set, so an unconfigured run skips with the test's reason.
+func TestCloudTargetLeavesSkipToTest(t *testing.T) {
+	out, err := runMake(t, "integration-test-cloud-gcp", "echo")
+	require.NoError(t, err, out)
+	assert.Contains(t, out, "./test/integration/gcpkms/")
+}
+
+// TestCloudOptInTargetNeedsMatch proves the target CI runs fails when go test
+// succeeds without running the tests it names.
+func TestCloudOptInTargetNeedsMatch(t *testing.T) {
+	out, err := runMake(t, "test-cloud-opt-in", "echo")
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, out)
+	assert.Contains(t, out, "TestCloudRunRefusal did not run")
 }
