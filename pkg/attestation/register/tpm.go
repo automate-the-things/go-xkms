@@ -24,8 +24,6 @@ import (
 	"strings"
 	"sync"
 
-	gotpm "github.com/google/go-tpm/tpm2"
-
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -58,7 +56,8 @@ type TPMDevice interface {
 	// IAKAttributes describes the attestation key Quote signs with.
 	IAKAttributes() (*types.KeyAttributes, error)
 	// IAKCertificate returns the attestation key's certificate. A key that
-	// has none is tpm2.ErrIAKCertNotFound.
+	// has none is tpm2.ErrIAKCertNotFound, and only that error gives evidence
+	// without a certificate: any other one refuses the evidence.
 	IAKCertificate() (*x509.Certificate, error)
 }
 
@@ -217,7 +216,7 @@ func (r *tpmRegister) Evidence(ctx context.Context, nonce []byte) (*Evidence, er
 			return nil, err
 		}
 		if raced == nil {
-			if ev.Certificates, err = r.certificates(); err != nil {
+			if ev.Certificates, err = r.certificates(ev, nonce); err != nil {
 				return nil, err
 			}
 			return ev, nil
@@ -275,14 +274,12 @@ func (r *tpmRegister) quote(nonce []byte) (ev *Evidence, raced, err error) {
 	}, nil, nil
 }
 
-// certificates returns the attestation key's certificate, DER, or none when
-// the key was never given one. A certificate that cannot be read, or that
-// names another key than the one that signs the quote, is refused.
-func (r *tpmRegister) certificates() ([][]byte, error) {
+// certificates returns the certificate of the key that signed ev, DER, or
+// none when the attestation key was never given one. A certificate that
+// cannot be read, or whose key did not sign the quote, is refused.
+func (r *tpmRegister) certificates(ev *Evidence, nonce []byte) ([][]byte, error) {
 	cert, err := r.device.IAKCertificate()
-	// TPM_RC_HANDLE: the NV index configured for the certificate was never
-	// written.
-	if errors.Is(err, tpm2.ErrIAKCertNotFound) || errors.Is(err, tpm2.ErrCertStoreNotConfigured) || errors.Is(err, gotpm.TPMRCHandle) {
+	if errors.Is(err, tpm2.ErrIAKCertNotFound) {
 		return nil, nil
 	}
 	if err != nil {
@@ -291,21 +288,23 @@ func (r *tpmRegister) certificates() ([][]byte, error) {
 	if cert == nil {
 		return nil, tpmError(ErrDevice, "the TPM returned no certificate for the attestation key", nil)
 	}
-	attrs, err := r.device.IAKAttributes()
+	// The key is taken from the bytes that are returned, and the quote says
+	// whether it is the signer's: the device could describe another key by now.
+	der := bytes.Clone(cert.Raw)
+	leaf, err := x509.ParseCertificate(der)
 	if err != nil {
-		return nil, tpmError(ErrDevice, "read the attestation key", err)
+		return nil, tpmError(ErrEvidence, "the attestation key's certificate does not parse", err)
 	}
-	if attrs == nil || attrs.TPMAttributes == nil {
-		return nil, tpmError(ErrDevice, "the TPM has no attestation key", nil)
+	if _, err := evidence.VerifyQuote(evidence.QuoteInput{
+		Attest:         ev.Body,
+		Signature:      ev.Signature,
+		Key:            leaf.PublicKey,
+		QualifyingData: nonce,
+		PCRs:           ev.Values,
+	}); err != nil {
+		return nil, tpmError(ErrEvidence, "the quote does not verify under the certificate's key", err)
 	}
-	key, err := x509.ParsePKIXPublicKey(attrs.TPMAttributes.PublicKeyBytes)
-	if err != nil {
-		return nil, tpmError(ErrDevice, "parse the attestation key", err)
-	}
-	if pub, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !pub.Equal(key) {
-		return nil, tpmError(ErrEvidence, "the certificate is of another key than the attestation key", nil)
-	}
-	return [][]byte{bytes.Clone(cert.Raw)}, nil
+	return [][]byte{der}, nil
 }
 
 // read returns the values of pcrs in the register's bank.
