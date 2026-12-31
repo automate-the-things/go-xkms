@@ -26,12 +26,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"math/big"
-	"os"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	awstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -44,39 +42,8 @@ import (
 
 // TestAWSKMSFloci tests AWS KMS backend against Floci emulator
 func TestAWSKMSFloci(t *testing.T) {
-	// Check if Floci endpoint is configured
-	endpoint := os.Getenv("AWS_ENDPOINT_URL")
-	if endpoint == "" {
-		endpoint = os.Getenv("FLOCI_ENDPOINT")
-	}
-	if endpoint == "" {
-		endpoint = "http://localhost:4566"
-	}
-
-	region := os.Getenv("AWS_REGION")
-	if region == "" {
-		region = "us-east-1"
-	}
-
-	// Configure AWS SDK to use Floci
 	ctx := context.Background()
-	cfg, err := config.LoadDefaultConfig(ctx,
-		config.WithRegion(region),
-		config.WithEndpointResolverWithOptions(
-			aws.EndpointResolverWithOptionsFunc(
-				func(service, region string, options ...interface{}) (aws.Endpoint, error) {
-					return aws.Endpoint{
-						URL:           endpoint,
-						SigningRegion: region,
-					}, nil
-				},
-			),
-		),
-	)
-	require.NoError(t, err, "Failed to load AWS config")
-
-	// Create KMS client
-	kmsClient := kms.NewFromConfig(cfg)
+	kmsClient, region := flociKMSClient(t)
 
 	// Create storage backends
 	keyStorage := storage.New()
