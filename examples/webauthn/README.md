@@ -13,14 +13,20 @@ WebAuthn (Web Authentication) enables passwordless login using:
 
 This example includes:
 
-1. **Server** (`server/main.go`) - A complete WebAuthn server with REST API endpoints
-2. **Client** (`client/`) - HTML/JavaScript client for browser-based authentication
+1. **Server** (`server/main.go`) - A WebAuthn server with REST API endpoints
+2. **Client** (`server/static/index.html`) - HTML/JavaScript client for browser-based authentication, embedded in the server
 
 ## Prerequisites
 
-- Go 1.21 or later
+- Go 1.27.5 or later (the version in `go.mod`)
 - A modern web browser with WebAuthn support
 - (Optional) A hardware security key for testing
+
+## Current State
+
+The server builds, but it stops before it listens. Building the credential store
+fails with `qrdb/auth: unauthenticated: no valid credentials provided`. The sections
+below describe what the code does once that step succeeds.
 
 ## Running the Example
 
@@ -31,7 +37,7 @@ cd examples/webauthn/server
 go run main.go
 ```
 
-The server will start on `https://localhost:8443`.
+The server is set up to listen on `https://localhost:8443`.
 
 **Note:** The server uses a self-signed certificate. You'll need to accept the security warning in your browser.
 
@@ -48,7 +54,7 @@ Open your browser to: `https://localhost:8443`
 
 ### 4. Authenticate
 
-1. Click "Login"
+1. Enter your email address and click "Login", or click "Login with Passkey"
 2. Use your registered credential to authenticate
 3. Upon success, you'll see your user information
 
@@ -64,14 +70,16 @@ Open your browser to: `https://localhost:8443`
 │  /api/v1/webauthn/registration/finish  - Complete reg       │
 │  /api/v1/webauthn/login/begin          - Start login        │
 │  /api/v1/webauthn/login/finish         - Complete login     │
+│  /api/v1/webauthn/debug                - Debug information  │
+│  /health                               - Health check       │
 ├─────────────────────────────────────────────────────────────┤
 │                    WebAuthn Service                         │
 │  - User management                                          │
 │  - Session management                                       │
 │  - Credential management                                    │
 ├─────────────────────────────────────────────────────────────┤
-│                    Memory Stores                            │
-│  (Replace with database stores for production)              │
+│         In-memory go-qrdb node: users and credentials       │
+│         Memory session store: ceremony sessions             │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -134,8 +142,9 @@ The server can be configured via environment variables:
 |----------|---------|-------------|
 | `WEBAUTHN_RP_ID` | `localhost` | Relying Party ID (your domain) |
 | `WEBAUTHN_RP_NAME` | `go-xkms Example` | Display name shown to users |
-| `WEBAUTHN_RP_ORIGINS` | `https://localhost:8443` | Allowed origins (comma-separated) |
+| `WEBAUTHN_RP_ORIGINS` | `https://localhost:8443` | Allowed origins (comma-separated); the default follows `PORT` and `TLS_ENABLED` |
 | `PORT` | `8443` | Server port |
+| `TLS_ENABLED` | `true` | `false` serves plain HTTP, for example for mobile tests over `adb reverse` |
 
 ## Production Considerations
 
@@ -165,14 +174,18 @@ export WEBAUTHN_RP_ORIGINS="https://example.com,https://www.example.com"
 
 ### 3. Enable Rate Limiting
 
-The server includes rate limiting support:
+The example has no rate limiting. Package `pkg/ratelimit` has a limiter; ask it
+before you serve a request:
 
 ```go
-rateLimiter := ratelimit.NewLimiter(&ratelimit.Config{
-    Enabled:        true,
-    RequestsPerMin: 60,
-    Burst:          10,
+rateLimiter := ratelimit.New(&ratelimit.Config{
+    Enabled:           true,
+    RequestsPerMinute: 60,
+    Burst:             10,
 })
+defer rateLimiter.Stop()
+
+allowed := rateLimiter.Allow(clientID)
 ```
 
 ### 4. Use Real TLS Certificates
@@ -224,5 +237,5 @@ go webauthn.SweepSessions(ctx, sessions, time.Minute)
 ## Further Reading
 
 - [WebAuthn Specification](https://www.w3.org/TR/webauthn-2/)
-- [go-xkms WebAuthn Documentation](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/webauthn.md)
+- [go-xkms WebAuthn Documentation](../../docs/webauthn/user.md)
 - [FIDO Alliance](https://fidoalliance.org/)

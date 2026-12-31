@@ -1,6 +1,6 @@
 # Host Embedding — User Guide
 
-> **Status: NORMATIVE** · Feature: `host-embedding` · Repo: `go-xkms` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `host-embedding` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 For a developer embedding go-xkms in a daemon that hosts a go-qrdb node.
 
@@ -21,9 +21,10 @@ if err != nil {
 defer hn.Server.Shutdown()
 ```
 
-A nil, unnamed or duplicate module is refused with a `*hostnode.ModuleError`
-before anything starts. An error `hostnode.BootCompletionFailure` matches
-still owns the open node: pass it to `hostnode.ServeBootFailure`, or close it.
+A nil, unnamed or duplicate module, or one named like the xkms module (`xkms`),
+is refused with a `*hostnode.ModuleError` before anything starts. An error
+`hostnode.BootCompletionFailure` matches still owns the open node: pass it to
+`hostnode.ServeBootFailure`, or close it.
 
 When the barrier is sealed, `Start` blocks and serves only the unseal flow
 (`POST /v1/barrier/unseal`) until an operator unseals it; your own routes answer
@@ -45,16 +46,22 @@ Supply only what you have. Each missing dependency turns off exactly the
 features that need it, and the module logs one line per feature:
 
 ```
-level=INFO msg="xkms feature off" module=xkms feature=policies reason="compose: policies is off: no PCR reader was supplied"
+level=INFO msg="xkms feature off" module=xkms feature=tpm-policies reason="compose: tpm-policies is off: no TPM2 backend was supplied"
 ```
 
 ## Check what composed
 
 After the first request, `module.HostStores()` returns the composition.
-Inspect `Disabled` to report or alert on features that are off:
+It returns nil before that, and always on a module with a REST server of the
+host (`WithRESTServer`). Inspect `Disabled` to report or alert on features
+that are off:
 
 ```go
-for _, reason := range module.HostStores().Disabled {
+stores := module.HostStores()
+if stores == nil {
+    return // nothing has composed yet
+}
+for _, reason := range stores.Disabled {
     var off *xkmssdk.ServiceModuleFeatureDisabledError
     if errors.As(reason, &off) {
         log.Printf("xkms %s off: missing %s", off.Feature, off.Missing)
@@ -70,11 +77,17 @@ those paths and operates its own go-qrdb barrier.
 ## Tenant passwords
 
 A tenant user's Password Manager entries live behind that tenant's barrier.
-The user opens the session with `POST /api/v1/password-vault/unlock`
-(`{"user_pin": "..."}`), verified against the PIN backend you supplied.
-Without `WithServiceModulePINBackend`, tenant stores cannot be unlocked.
+Supply `WithServiceModuleTenantStores` and `WithServiceModuleQRDBClient` for
+them. Each user enrolls a vault factor of their own with
+`POST /api/v1/password-vault/factors`, then opens the session for their
+personal entries with `POST /api/v1/password-vault/unlock`, for example
+`{"factor": "passphrase", "passphrase": "..."}`. Shared entries need no
+session. The PIN backend plays no part in this. See
+[password-vault](../password-vault/user.md).
 
-The same option also mounts PIN management on your host: `/api/v1/pin/*`
+## PIN management
+
+`WithServiceModulePINBackend` mounts PIN management on your host: `/api/v1/pin/*`
 (set, change and verify the SO and user PINs, read and reset the lockout).
 Each route is permission-gated -- `pin:read` to verify a PIN or read the
 lockout, `pin:write` to set, change or reset -- and, like the platform store

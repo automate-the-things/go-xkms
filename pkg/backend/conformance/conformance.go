@@ -24,6 +24,10 @@
 // round-trips without being declared. KeyAlgorithms.HMAC is not driven,
 // because the backend contract has no MAC operation.
 //
+// Under GODEBUG=fips140=only a declared shape the Go Cryptographic Module does
+// not approve must be refused by a backend that computes in this process, and
+// its case then runs in a child process outside that mode.
+//
 // The package is exported so a backend registered from another module runs
 // the same suite unchanged:
 //
@@ -285,7 +289,7 @@ func (s *suite) ed25519KeyShape() shape {
 // type is always the encryption one.
 func (s *suite) x25519KeyShape() shape {
 	return shape{
-		name: "X25519",
+		name: x25519Name,
 		attrs: func(cn string, _ types.KeyType) (*types.KeyAttributes, error) {
 			return &types.KeyAttributes{
 				CN:               cn,
@@ -452,10 +456,17 @@ func (s *suite) keys(t *testing.T) {
 
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
+			// A symmetric key runs its algorithm here only when it is opaque.
+			if sh.symmetric == "" && !s.runsHere(t, sh) {
+				return
+			}
 			get := sh.op("GetKey")
 			attrs, id := s.generate(t, sh, "keys", backend.KEY_TYPE_TLS)
 			var generated types.SymmetricEncrypter
 			if isOpaque(id) {
+				if !s.runsHere(t, sh) {
+					return
+				}
 				var err error
 				if generated, err = s.encrypter(t, attrs); err != nil {
 					t.Fatalf("conformance: after %s: %v", sh.op("GenerateKey"), err)
@@ -785,6 +796,9 @@ func (s *suite) symmetricEncryption(t *testing.T) {
 	}
 	for _, alg := range s.caps.KeyAlgorithms.Symmetric {
 		t.Run(string(alg), func(t *testing.T) {
+			if !s.runsHere(t, s.symmetricShape(alg)) {
+				return
+			}
 			if err := s.symmetricRoundTrip(t, alg); err != nil {
 				t.Fatalf("conformance: %v", err)
 			}
@@ -1176,7 +1190,8 @@ var (
 
 // keyAlgorithms proves Capabilities().KeyAlgorithms field by field: every
 // declared shape round-trips and no shape of the fixed list round-trips
-// undeclared.
+// undeclared. An undeclared shape is attempted as it is in FIPS mode too: any
+// refusal is right for it.
 func (s *suite) keyAlgorithms(t *testing.T) {
 	algs := s.caps.KeyAlgorithms
 	t.Run("RSAKeySizes", func(t *testing.T) {
@@ -1205,10 +1220,16 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 		})
 	})
 	t.Run("X25519", func(t *testing.T) {
+		if algs.X25519 && !s.runsHere(t, s.x25519KeyShape()) {
+			return
+		}
 		checkFlag(t, "X25519", algs.X25519, s.x25519RoundTrip)
 	})
 	t.Run("Symmetric", func(t *testing.T) {
 		checkField(t, "Symmetric", symmetricShapes, algs.Symmetric, func(t *testing.T, alg types.SymmetricAlgorithm) (string, error) {
+			if slices.Contains(algs.Symmetric, alg) && !s.runsHere(t, s.symmetricShape(alg)) {
+				return string(alg), nil
+			}
 			return string(alg), s.symmetricRoundTrip(t, alg)
 		})
 	})
