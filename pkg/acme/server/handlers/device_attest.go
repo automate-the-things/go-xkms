@@ -71,8 +71,10 @@ import (
 // certificates and the roots that vouch for a device are different
 // configuration, and the shipped CA type cannot implement
 // deviceattest01.AttestationVerifier without an import cycle. A nil verifier,
-// or a nil pointer inside the interface, is refused at verification time with
-// deviceattest01.ErrNoAttestationVerifier, never run without anchors.
+// or a nil pointer inside the interface, is no trust policy: NewRestService
+// refuses to build a server with it, VerifyAttested refuses the challenge with
+// deviceattest01.ErrNoAttestationVerifier, and finalization refuses the record
+// of an earlier challenge as unauthorized. Nothing is verified without anchors.
 //
 // draft-ietf-acme-device-attest-10's identifier binding is defined for
 // permanent-identifier only, and deviceattest01.VerifiedAttestation.DeviceIdentity
@@ -94,9 +96,10 @@ func NewDeviceAttestVerifier(formats *format.Registry, verifier deviceattest01.A
 }
 
 // checkDeviceAttestVerifier refuses a device-attest-01 entry of verifiers that
-// NewDeviceAttestVerifier did not build. Finalization binds the certificate
-// request by the format registry and the trust policy such an entry carries,
-// so any other verifier could pass a challenge and never finalize its order.
+// NewDeviceAttestVerifier did not build from a trust policy. Finalization binds
+// the certificate request by the format registry and the trust policy such an
+// entry carries, so any other verifier could pass a challenge and never
+// finalize its order, and one without a policy verifies nothing.
 // No entry, or a nil one, leaves the challenge type unserved; a nil pointer
 // inside the interface is an entry, and is refused.
 func checkDeviceAttestVerifier(verifiers map[string]common.AttestingVerifier) error {
@@ -105,17 +108,21 @@ func checkDeviceAttestVerifier(verifiers map[string]common.AttestingVerifier) er
 		return nil
 	}
 	if _, ok := asDeviceAttestVerifier(verifier); !ok {
-		return caerrors.MalformedError("handlers: AttestingVerifiers[\"device-attest-01\"] must be built with handlers.NewDeviceAttestVerifier")
+		return caerrors.MalformedError("handlers: AttestingVerifiers[\"device-attest-01\"] must be built with handlers.NewDeviceAttestVerifier from a trust policy that is not nil")
 	}
 	return nil
 }
 
 // asDeviceAttestVerifier returns verifier as the one NewDeviceAttestVerifier
-// builds, and false for any other, a nil pointer of that type included: it
-// carries neither a format registry nor a trust policy.
+// builds from a trust policy. It returns nil and false for any other: a nil
+// pointer of that type, and one built without a policy, which no order may be
+// finalized by.
 func asDeviceAttestVerifier(verifier common.AttestingVerifier) (*deviceAttestVerifier, bool) {
 	v, ok := verifier.(*deviceAttestVerifier)
-	return v, ok && v != nil
+	if !ok || v == nil || v.verifier == nil {
+		return nil, false
+	}
+	return v, true
 }
 
 // deviceAttestVerifier is the device-attest-01 common.AttestingVerifier. It

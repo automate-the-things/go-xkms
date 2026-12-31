@@ -539,7 +539,15 @@ func TestNewRestService_DeviceAttestVerifierMustBeTheServersOwn(t *testing.T) {
 	err = build(common.ChallengeTypeDeviceAttest01, (*deviceAttestVerifier)(nil))
 	require.ErrorContains(t, err, "handlers.NewDeviceAttestVerifier", "a nil pointer carries no format registry")
 
-	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), nil)))
+	for name, policy := range map[string]deviceattest01.AttestationVerifier{
+		"no trust policy":            nil,
+		"a nil *TrustAnchorVerifier": (*deviceattest01.TrustAnchorVerifier)(nil),
+	} {
+		err = build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), policy))
+		require.ErrorContains(t, err, "a trust policy that is not nil", name)
+	}
+
+	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), newRegisteredDevices(t))))
 	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, nil))
 	require.NoError(t, build(common.ChallengeTypeEndorse01, foreignAttestingVerifier{}))
 }
@@ -585,8 +593,8 @@ func TestNewDeviceAttestVerifier_TypedNilVerifierRefused(t *testing.T) {
 	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), (*deviceattest01.TrustAnchorVerifier)(nil))
 
 	built, ok := asDeviceAttestVerifier(verifier)
-	require.True(t, ok)
-	require.True(t, built.verifier == nil, "the typed nil was kept as a trust policy")
+	require.False(t, ok, "the typed nil was kept as a trust policy")
+	require.Nil(t, built)
 
 	leafDER := newDICEAliasCert(t, newDICEAliasDeviceKey(t), deviceAttestTestKeyAuth, []byte{0x01})
 	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
