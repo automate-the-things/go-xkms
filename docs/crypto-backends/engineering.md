@@ -520,18 +520,18 @@ not-found contract never applying to a method that cannot reach a lookup.
 ### Build toggles
 
 Every optional feature is a `WITH_*` variable in the root `Makefile`
-(`Makefile:38-59`), and every one defaults to `1`: a build opts a feature
-**out** with `WITH_<FEATURE>=0`. `FEATURE_TOGGLES` (`Makefile:63`) lists them
-all. The provider umbrellas `WITH_AWS`, `WITH_GCP` and `WITH_AZURE`
-(`Makefile:70-72`) are unset by default and, when set, override their
+(`Makefile:38-62`). Every one but `WITH_IMX_EDGELOCK` defaults to `1`: a build
+opts a feature **out** with `WITH_<FEATURE>=0`. `FEATURE_TOGGLES`
+(`Makefile:66`) lists all the features that are on by default. The provider umbrellas `WITH_AWS`, `WITH_GCP` and `WITH_AZURE`
+(`Makefile:73-75`) are unset by default and, when set, override their
 provider's KMS and object-storage toggles together.
 
-Each toggle appends its build tag to `BUILD_TAGS` (`Makefile:106-146`), which
+Each toggle appends its build tag to `BUILD_TAGS` (`Makefile:109-152`), which
 becomes `TAG_FLAGS := -tags "$(call go_tags,$(BUILD_TAGS))"`
-(`Makefile:150-154`). `build-cli`
-builds `xkmsctl` with `CLI_TAGS` (`Makefile:158`, `BUILD_TAGS` minus `pkcs11`,
+(`Makefile:156-160`). `build-cli`
+builds `xkmsctl` with `CLI_TAGS` (`Makefile:164`, `BUILD_TAGS` minus `pkcs11`,
 plus `gms_pure_go`). `make build-full` and `make build-minimal`
-(`Makefile:588-593`) run the `build-profile` target with every toggle forced
+(`Makefile:595-601`) run the `build-profile` target with every toggle forced
 to `1` or `0`.
 
 The toggles that gate a backend are the ones `backendFeatures` maps
@@ -554,32 +554,34 @@ SDK's re-export of the TPM2 NV-backed PIV certificate store
 (`sdk/go/pivcert_backends_tpm2.go`).
 
 The map also names `imxedgelock` (tag `imx_edgelock`), the NXP EdgeLock
-backend. The name is known, but this repository has no implementation and no
-`Makefile` toggle for it. `xkmsd` built without the tag refuses a
+backend. Its toggle `WITH_IMX_EDGELOCK` (`Makefile:47`) defaults to `0` and is
+not in `FEATURE_TOGGLES`, so `make build-full` leaves it off. The backend has
+no driver yet and no registration: with the tag, `imxedgelock.New` returns
+`ErrDeviceUnsupported`. `xkmsd` built with or without the tag refuses a
 `default_backend` of `imxedgelock` with `*xkms.FeatureNotCompiledError`
 (`refuseBackendsNotCompiledIn` in `pkg/server/backend_notcompiled.go`).
 
 The release targets build with the fixed lists `CLI_BUILD_TAGS` and
-`SERVER_BUILD_TAGS` (`Makefile:91-93`), not with
+`SERVER_BUILD_TAGS` (`Makefile:94-96`), not with
 the toggles.
 
 The remaining toggles gate no key backend. `WITH_AWS_S3`,
 `WITH_GCP_STORAGE`, `WITH_AZURE_BLOB`, `WITH_GLACIER` and `WITH_AZURE_ARCHIVE`
-(`Makefile:49-53`) add the go-objstore tags `awss3`, `gcpstorage`,
-`azureblob`, `glacier` and `azurearchive` (`Makefile:131-146`) for the
+(`Makefile:52-56`) add the go-objstore tags `awss3`, `gcpstorage`,
+`azureblob`, `glacier` and `azurearchive` (`Makefile:137-152`) for the
 embedded qrdb datastore's object-store and backup targets; `WITH_AWS` also
 sets `WITH_AWS_S3` and `WITH_GLACIER`, `WITH_GCP` sets `WITH_GCP_STORAGE`, and
-`WITH_AZURE` sets `WITH_AZURE_BLOB` and `WITH_AZURE_ARCHIVE` (`Makefile:70-86`).
+`WITH_AZURE` sets `WITH_AZURE_BLOB` and `WITH_AZURE_ARCHIVE` (`Makefile:73-89`).
 An S3-compatible server has no toggle or tag of its own: it is reached through
 go-objstore's `s3` provider (`WITH_AWS_S3`) with the provider's `endpoint`
 setting naming the server's URL, and `forcePathStyle` set to `"true"` when the
 server needs path-style addressing.
 
 The tags `codec_cbor codec_json codec_msgpack` and `qrdb_vlog` are not
-toggles: they seed `BUILD_TAGS` (`Makefile:106`) because the qrdb layer needs
+toggles: they seed `BUILD_TAGS` (`Makefile:109`) because the qrdb layer needs
 them. The
-toggles do not reach `TEST_TAGS` (`Makefile:491`), and a plain `go build`
-outside `make` passes no tags at all. `make show-backends` (`Makefile:5903`)
+toggles do not reach `TEST_TAGS` (`Makefile:498`), and a plain `go build`
+outside `make` passes no tags at all. `make show-backends` (`Makefile:6122`)
 prints the key-backend toggles and the resulting `BUILD_TAGS`.
 
 `go-xkey/Makefile` has its own, smaller set: `WITH_PKCS11` (`go-xkey/Makefile:35`)
