@@ -296,9 +296,11 @@ func (s *Store) stage(ctx context.Context, name string, revision uint64, p *cryp
 
 // Within reports whether a tenant policy stays inside an operator policy
 // (contract §4): every name the tenant policy allows for a use must be one
-// the operator policy allows for it. A use whose allow-list is empty names
-// nothing, and a minimum strength or a required class only narrows, so
-// neither can widen. A nil policy limits nothing: a nil tenant policy is
+// the operator policy allows for it, the default it sets for a use
+// included, and where the operator policy requires a class for a use, the
+// tenant policy sets no other class for it (classWithin). A use whose
+// allow-list is empty names nothing, and a minimum strength only narrows,
+// so neither can widen. A nil policy limits nothing: a nil tenant policy is
 // within any operator policy, and any tenant policy is within a nil one.
 //
 // A name the use's own signer never produces for new use (Allowed drops
@@ -314,8 +316,15 @@ func Within(tenant, operator *cryptoagility.Policy) error {
 	if tenant == nil {
 		return nil
 	}
+	if err := classWithin(tenant, operator); err != nil {
+		return err
+	}
 	for _, up := range tenant.Uses {
-		for _, name := range up.Allowed {
+		names := up.Allowed
+		if up.Default != "" {
+			names = append(slices.Clone(names), up.Default)
+		}
+		for _, name := range names {
 			one := cryptoagility.NewSet(name)
 			allowed, err := cryptoagility.Allowed(up.Use, one, operator, nil, nil)
 			if err != nil {
@@ -330,6 +339,39 @@ func Within(tenant, operator *cryptoagility.Policy) error {
 			}
 			if producible.Contains(name) || !verifiableWithin(operator, up.Use, name) {
 				return fmt.Errorf("%w: use %s: %s", ErrWiderThanOperator, up.Use, name)
+			}
+		}
+	}
+	return nil
+}
+
+// classWithin refuses, with ErrWiderThanOperator, a tenant policy that sets
+// another class for a use than the operator policy requires for it: as the
+// class it requires, as the class of that use, or as the default class of a
+// use it does not set apart. A tenant that sets no class follows the
+// operator's requirement.
+func classWithin(tenant, operator *cryptoagility.Policy) error {
+	if operator == nil {
+		return nil
+	}
+	for _, required := range operator.Uses {
+		if required.RequiredClass == cryptoagility.ClassNone {
+			continue
+		}
+		set := []cryptoagility.Class{tenant.DefaultClass}
+		for _, up := range tenant.Uses {
+			if up.Use != required.Use {
+				continue
+			}
+			if up.Class != cryptoagility.ClassNone {
+				set[0] = up.Class
+			}
+			set = append(set, up.RequiredClass)
+		}
+		for _, class := range set {
+			if class != cryptoagility.ClassNone && class != required.RequiredClass {
+				return fmt.Errorf("%w: use %s: class %s, and the operator policy requires %s",
+					ErrWiderThanOperator, required.Use, class, required.RequiredClass)
 			}
 		}
 	}
