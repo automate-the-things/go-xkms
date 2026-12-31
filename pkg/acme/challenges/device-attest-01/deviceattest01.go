@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
 // device-attest-01 Challenge Implementation
@@ -378,7 +379,7 @@ func verifyTPMAttestation(_ context.Context, attestObj *AttestationObject, verif
 		return nil, nil, caerrors.BadAttestationStatementError("device-attest-01: attestation verification failed: %v", err)
 	}
 
-	established := map[string]claims.Class{claimKeyOrigin: claims.ClassVerified}
+	established := make(map[string]claims.Class, 2)
 	// Every x5c entry must be a certificate: dropping one that is not would
 	// anchor a chain other than the one sent.
 	if len(attestObj.AttStatement.X5c) > 0 {
@@ -399,7 +400,30 @@ func verifyTPMAttestation(_ context.Context, attestObj *AttestationObject, verif
 	if err != nil {
 		return nil, nil, err
 	}
+	if tpmKeyOriginProven(verified.PubArea) {
+		established[claimKeyOrigin] = claims.ClassVerified
+	}
 	return verified, established, nil
+}
+
+// tpmKeyOriginProven reports whether the attributes of a certified public
+// area show that the TPM made the key and that it never existed outside that
+// TPM. The area must have been checked against the name the TPM certified
+// (verifyTPMEvidence): without that the attributes are the sender's own word.
+//
+// All three are needed (TCG TPM 2.0 Library Part 2, section 8.3.3, the
+// TPMA_OBJECT attribute descriptions). sensitiveDataOrigin says that the TPM
+// generated the sensitive data, but a key that was made in another TPM and
+// duplicated to this one carries it too. fixedTPM and fixedParent rule that
+// out: an object with both cannot be duplicated, and one that is imported or
+// loaded from outside has both clear.
+func tpmKeyOriginProven(pubArea []byte) bool {
+	public, err := tpm2.UnmarshalPublic(pubArea)
+	if err != nil {
+		return false
+	}
+	attrs := public.ObjectAttributes
+	return attrs.SensitiveDataOrigin && attrs.FixedTPM && attrs.FixedParent
 }
 
 // verifyDICEAttestation anchors a "dice" alias certificate in its device's
