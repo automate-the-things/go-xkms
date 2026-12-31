@@ -88,9 +88,10 @@ for the per-strategy sealer resolution:
   naming `PlatformKeyStore.EnrollPlatformSRK` when the Platform SRK is not
   yet enrolled — enrollment is a deliberate, separate operator/ceremony
   step this call never performs implicitly.
-- **`awskms`/`gcpkms`/`azurekv`** authenticate with each cloud SDK's ambient
-  credential chain (IAM role, Application Default Credentials,
-  `DefaultAzureCredential`) and resolve their symmetric wrapping key through
+- **`awskms`/`gcpkms`/`azurekv`** authenticate with the source that
+  `backends.<strategy>.credential_source` names, the machine's own identity
+  (`instance`) or a credential in the pre-barrier store (`preseal`), and with
+  no other; without that setting the server does not start. They resolve their symmetric wrapping key through
   `seal_strategies.go` (`sealKeyAttributesFor`, `ensureSealKey`), over the
   same `seal.EnsureSealKey` the node seal's cloud-KMS strategy provisions
   through — the same fixed key name, not a second scheme.

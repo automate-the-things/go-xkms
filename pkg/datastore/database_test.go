@@ -16,6 +16,8 @@ package datastore
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"path/filepath"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -252,6 +254,54 @@ func TestEnsureDatabase_ClusteredCreatesOnRaft(t *testing.T) {
 
 	_, err = openClustered(t, local).DatabaseKVStore(ctx, "ca")
 	assert.NoError(t, err)
+}
+
+// TestCreateDatabase_ClusteredRefusesALocalBackend proves a create on a local
+// backend is refused under the clustered rule with a typed error that does not
+// call the database recorded, and leaves no record. A node that is not
+// clustered creates the same database.
+func TestCreateDatabase_ClusteredRefusesALocalBackend(t *testing.T) {
+	local := openTestDatastore(t, memoryConfig(t))
+	ctx, err := local.callContext(t.Context())
+	require.NoError(t, err)
+
+	for _, backend := range []string{"memory", "file", "pebble", ""} {
+		err = createDatabase(ctx, local.Client(), true, "one-member", backend)
+		var refused *ErrDatabaseNotClustered
+		require.ErrorAs(t, err, &refused, "backend %q", backend)
+		assert.Equal(t, "one-member", refused.Name)
+		assert.Equal(t, backend, refused.Backend)
+		assert.NotContains(t, err.Error(), "is recorded")
+		_, err = local.Client().Database().GetDatabase(ctx, "one-member")
+		assert.Error(t, err, "backend %q left a record", backend)
+	}
+
+	require.NoError(t, createDatabase(ctx, local.Client(), false, "one-member", "memory"))
+	info, err := local.Client().Database().GetDatabase(ctx, "one-member")
+	require.NoError(t, err)
+	assert.Equal(t, "memory", info.Backend)
+}
+
+// TestOpen_RefusesClustering proves Open, which never builds a clustered node,
+// refuses a configuration with clustering on in either mode, names the entry
+// point that builds one, and leaves nothing behind.
+func TestOpen_RefusesClustering(t *testing.T) {
+	for _, mode := range []string{"", "standalone", "remote"} {
+		t.Run("mode "+mode, func(t *testing.T) {
+			cfg := memoryConfig(t)
+			cfg.Datastore.Mode = mode
+			cfg.Datastore.Path = filepath.Join(t.TempDir(), "datastore")
+			cfg.Cluster.Enabled = true
+
+			ds, err := Open(t.Context(), cfg, slog.New(slog.DiscardHandler))
+			if ds != nil {
+				require.NoError(t, ds.Close())
+			}
+			require.ErrorIs(t, err, errOpenClustered)
+			assert.ErrorContains(t, err, "embeddednode.NewNode")
+			assert.NoDirExists(t, cfg.Datastore.Path)
+		})
+	}
 }
 
 // racedDatabases is a database plane on which another member creates the
