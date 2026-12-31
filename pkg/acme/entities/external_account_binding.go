@@ -206,13 +206,6 @@ func (eab *ExternalAccountBinding) CanBeUsed() bool {
 	return eab.IsActive() && !eab.IsExpired()
 }
 
-// IsPendingClaimOf reports whether the binding is marked used by accountID
-// and has not expired: the claim that account's key made, which a retry of
-// the same registration resumes when the account itself was never saved.
-func (eab *ExternalAccountBinding) IsPendingClaimOf(accountID uint64) bool {
-	return accountID != 0 && eab.Status == EABStatusUsed && eab.AccountID == accountID && !eab.IsExpired()
-}
-
 // MarkUsed marks the binding as used and records the bound account ID.
 func (eab *ExternalAccountBinding) MarkUsed(accountID uint64) {
 	now := time.Now()
