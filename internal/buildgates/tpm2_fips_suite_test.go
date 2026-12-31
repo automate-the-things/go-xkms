@@ -180,7 +180,7 @@ func tpm2FIPSLineTags(t *testing.T, line string) []string {
 // tpm2FIPSTagsFlag matches the -tags flag in every spelling
 // parseTPM2FIPSCommand accepts: the value after an equals sign or after blanks,
 // quoted or bare.
-var tpm2FIPSTagsFlag = regexp.MustCompile(`( -tags(?:=|[ \t]+))(?:"[^"]*"|[^" \t]+)`)
+var tpm2FIPSTagsFlag = regexp.MustCompile(`([ \t]-tags(?:=|[ \t]+))(?:"[^"]*"|[^" \t]+)`)
 
 // withTPM2FIPSTags writes line again with value as its tag list, and keeps the
 // spelling of the flag.
@@ -231,6 +231,8 @@ func TestWithoutTPM2FIPSTag(t *testing.T) {
 		{` -tags "codec_json tpm_simulator frost"`, ` -tags "codec_json,frost"`},
 		{` -tags "codec_json,tpm_simulator,frost"`, ` -tags "codec_json,frost"`},
 		{` -tags codec_json,tpm_simulator,frost`, ` -tags "codec_json,frost"`},
+		{"\t" + `-tags="codec_json tpm_simulator frost"`, "\t" + `-tags="codec_json,frost"`},
+		{"\t-tags\tcodec_json,tpm_simulator,frost", "\t-tags\t" + `"codec_json,frost"`},
 	} {
 		t.Run(tc.flag, func(t *testing.T) {
 			line := prefix + tc.flag + suffix
