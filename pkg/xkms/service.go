@@ -2157,7 +2157,7 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 	var (
 		signature, savedDigest []byte
 		saveTo                 Backend
-		saveAttrs              *types.KeyAttributes
+		saveOpts               *store.SignerOpts
 	)
 	err := gateHelperKeyUse(ctx, kid, keypolicy.OpSign, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
 		signer, err := b.Signer(ctx, attrs)
@@ -2165,17 +2165,21 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 			return &ErrCryptoOperation{Operation: "signer", Err: err}
 		}
 
-		var digest, sig []byte
+		var (
+			digest, sig []byte
+			format      string
+		)
 		// Ed25519 uses pure signing (no prehashing) by default, and ML-DSA
 		// has no other form. The signer expects the raw message and
 		// crypto.Hash(0) as SignerOpts. The digest persisted for BlobCN is
 		// the raw message for Ed25519, matching how
-		// signing.SignerOpts.GetDigest treats a zero Hash, and a tagged
-		// checksum of the message for ML-DSA (mldsaBlobRecord).
+		// signing.SignerOpts.GetDigest treats a zero Hash, and a checksum of
+		// the message, marked as one, for ML-DSA (mldsaBlobFormat).
 		switch {
 		case isMLDSAKey(attrs, signer.Public()):
 			if opts.BlobCN != "" {
-				digest = mldsaBlobRecord(data)
+				sum := sha256.Sum256(data)
+				digest, format = sum[:], mldsaBlobFormat
 			}
 			sig, err = signer.Sign(nil, data, crypto.Hash(0))
 		case attrs.KeyAlgorithm == x509.Ed25519:
@@ -2207,7 +2211,8 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 			return err
 		}
 
-		signature, savedDigest, saveTo, saveAttrs = sig, digest, b, attrs
+		signature, savedDigest, saveTo = sig, digest, b
+		saveOpts = &store.SignerOpts{KeyAttributes: attrs, BlobCN: opts.BlobCN, DigestFormat: format}
 		return nil
 	})
 	if err != nil {
@@ -2216,7 +2221,7 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 	// The signature is saved only once its use's audit event is written: a
 	// use that cannot be audited leaves no saved signature.
 	if opts.BlobCN != "" {
-		if saveErr := saveTo.SignerStore().SaveSignature(&store.SignerOpts{KeyAttributes: saveAttrs, BlobCN: opts.BlobCN}, signature, savedDigest); saveErr != nil {
+		if saveErr := saveTo.SignerStore().SaveSignature(saveOpts, signature, savedDigest); saveErr != nil {
 			return nil, saveErr
 		}
 	}
@@ -2307,23 +2312,23 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	return verifier.Verify(pubKey, digest, signature)
 }
 
-// mldsaBlobRecordTag starts the record of a blob an ML-DSA key signed. A
-// record without it is of the earlier format, which held the message itself;
-// a 32-byte message there would read as the checksum of another one.
-const mldsaBlobRecordTag = "mldsa-blob-sha256-v1:"
+// mldsaBlobFormat is the store.SignerOpts.DigestFormat of a blob an ML-DSA key
+// signed: the digest is the SHA-256 checksum of the message, whatever hash the
+// caller's options name. The signature covers the message itself, so the
+// checksum only identifies the blob. A record without the format is an earlier
+// one, whose digest is the message itself: bytes the signer's caller chose,
+// which can equal any checksum.
+const mldsaBlobFormat = "mldsa-blob-sha256-v1"
 
-// mldsaBlobRecord is what is recorded for a blob an ML-DSA key signs: the tag
-// of the format and a checksum of the message. The signature covers the
-// message itself, so the checksum only identifies the blob; it is SHA-256
-// whatever hash the caller's options name.
-func mldsaBlobRecord(message []byte) []byte {
-	sum := sha256.Sum256(message)
-	return append([]byte(mldsaBlobRecordTag), sum[:]...)
+// formatChecksumProvider is a types.ChecksumProvider that tells the formats of
+// its records apart, as store.SignerStore does.
+type formatChecksumProvider interface {
+	ChecksumFormat(opts *types.VerifyOpts, format string) ([]byte, error)
 }
 
 // checkMLDSABlob confirms that message is the blob recorded under opts.BlobCN
-// when an ML-DSA key signed it. A record of the earlier format, without
-// mldsaBlobRecordTag, confirms nothing and is refused.
+// when an ML-DSA key signed it. A record without mldsaBlobFormat confirms
+// nothing and is refused, and so is a provider that cannot tell.
 func checkMLDSABlob(opts *types.VerifyOpts, message []byte) error {
 	if opts.BlobCN == "" {
 		return types.ErrBlobCNRequired
@@ -2331,14 +2336,15 @@ func checkMLDSABlob(opts *types.VerifyOpts, message []byte) error {
 	if opts.ChecksumProvider == nil {
 		return types.ErrChecksumProviderRequired
 	}
-	recorded, err := opts.ChecksumProvider.Checksum(opts)
+	provider, ok := opts.ChecksumProvider.(formatChecksumProvider)
+	if !ok {
+		return &errs.Detail{Err: types.ErrIntegrityCheckFailed, Detail: opts.BlobCN + ": the checksum provider reports no record format"}
+	}
+	recorded, err := provider.ChecksumFormat(opts, mldsaBlobFormat)
 	if err != nil {
 		return err
 	}
-	if !bytes.HasPrefix(recorded, []byte(mldsaBlobRecordTag)) {
-		return &errs.Detail{Err: types.ErrIntegrityCheckFailed, Detail: opts.BlobCN + ": the record has no format tag"}
-	}
-	if !bytes.Equal(recorded, mldsaBlobRecord(message)) {
+	if sum := sha256.Sum256(message); !bytes.Equal(recorded, sum[:]) {
 		return &errs.Detail{Err: types.ErrIntegrityCheckFailed, Detail: opts.BlobCN}
 	}
 	return nil

@@ -19,6 +19,7 @@ import (
 	"crypto/mldsa"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -210,7 +211,7 @@ func TestSignVerifyKID_MLDSA_SignsMessage(t *testing.T) {
 	recorded, recordedSig, err := e.svc.backends["quantum"].SignerStore().GetSignature(&store.SignerOpts{KeyAttributes: pqAttrs(), BlobCN: "blob"})
 	require.NoError(t, err)
 	want := sha256.Sum256(message)
-	assert.Equal(t, append([]byte("mldsa-blob-sha256-v1:"), want[:]...), recorded, "the record holds the tagged digest of the message")
+	assert.Equal(t, want[:], recorded, "the record holds the digest of the message")
 	assert.Equal(t, sig, recordedSig)
 
 	other := []byte("another message")
@@ -260,28 +261,84 @@ func TestSignVerify_MLDSA_HashNameNotRead(t *testing.T) {
 	assert.True(t, got.Valid)
 }
 
-// TestVerifyKID_MLDSA_UntaggedRecordRefused: a record of the earlier format
-// held the message itself. One that is 32 bytes long equals the checksum of
-// another message, and must not confirm that message, nor its own.
-func TestVerifyKID_MLDSA_UntaggedRecordRefused(t *testing.T) {
-	e, _ := peMLDSA(t)
-	e.svc.backends["quantum"] = namedKeyBackend{e.svc.backends["quantum"]}
+// TestVerifyKID_MLDSA_EarlierRecordRefused: a record of the earlier format
+// held the message itself, bytes the caller chose. Whatever they are, also the
+// checksum of another message or a copy of the new record, they confirm neither
+// that message nor their own.
+func TestVerifyKID_MLDSA_EarlierRecordRefused(t *testing.T) {
 	ctx := context.Background()
 	const kid = "quantum:signing::pq"
 	message := []byte("the whole message")
 	sum := sha256.Sum256(message)
-	legacy := sum[:]
-
-	legacySig, err := Sign(ctx, kid, legacy, nil)
-	require.NoError(t, err)
-	require.NoError(t, e.svc.backends["quantum"].SignerStore().SaveSignature(
-		&store.SignerOpts{KeyAttributes: pqAttrs(), BlobCN: "blob"}, legacySig, legacy))
-	messageSig, err := Sign(ctx, kid, message, nil)
-	require.NoError(t, err)
-
 	check := &types.VerifyOpts{BlobCN: "blob", IntegrityCheck: true}
-	require.ErrorIs(t, Verify(ctx, kid, message, messageSig, check), types.ErrIntegrityCheckFailed)
-	require.ErrorIs(t, Verify(ctx, kid, legacy, legacySig, check), types.ErrIntegrityCheckFailed)
+
+	for name, scope := range map[string]func(Backend) Backend{
+		"unscoped": func(b Backend) Backend { return b },
+		"tenant":   func(b Backend) Backend { return tenantStoreBackend{b} },
+	} {
+		for of, legacy := range map[string][]byte{
+			"a checksum":                 sum[:],
+			"a checksum with its format": append([]byte("mldsa-blob-sha256-v1:"), sum[:]...),
+			"the whole new record":       []byte(fmt.Sprintf(`{"format":"mldsa-blob-sha256-v1","digest":"%x"}`, sum)),
+			"the message":                message,
+		} {
+			t.Run(name+" record of "+of, func(t *testing.T) {
+				e, _ := peMLDSA(t)
+				e.svc.backends["quantum"] = scope(namedKeyBackend{e.svc.backends["quantum"]})
+				legacySig, err := Sign(ctx, kid, legacy, nil)
+				require.NoError(t, err)
+				record := &store.SignerOpts{KeyAttributes: pqAttrs(), BlobCN: "blob"}
+				require.NoError(t, e.svc.backends["quantum"].SignerStore().SaveSignature(record, legacySig, legacy))
+				messageSig, err := Sign(ctx, kid, message, nil)
+				require.NoError(t, err)
+				require.ErrorIs(t, Verify(ctx, kid, message, messageSig, check), types.ErrIntegrityCheckFailed)
+				require.ErrorIs(t, Verify(ctx, kid, legacy, legacySig, check), types.ErrIntegrityCheckFailed)
+
+				// Signing the blob again replaces the record, format included.
+				messageSig, err = Sign(ctx, kid, message, &SignOptions{BlobCN: "blob"})
+				require.NoError(t, err)
+				require.NoError(t, Verify(ctx, kid, message, messageSig, check))
+				recorded, _, err := e.svc.backends["quantum"].SignerStore().GetSignature(record)
+				require.NoError(t, err)
+				assert.Equal(t, sum[:], recorded)
+
+				// And an earlier release that signs it once more leaves no format.
+				require.NoError(t, e.svc.backends["quantum"].SignerStore().SaveSignature(record, legacySig, legacy))
+				require.ErrorIs(t, Verify(ctx, kid, message, messageSig, check), types.ErrIntegrityCheckFailed)
+			})
+		}
+	}
+}
+
+// tenantStoreBackend is a backend whose signer store is scoped to a tenant.
+type tenantStoreBackend struct{ Backend }
+
+func (b tenantStoreBackend) SignerStore() store.SignerStorer {
+	return NewTenantScopedBackend(b.Backend, "tenant-a").SignerStore()
+}
+
+// plainStoreBackend is a backend with a signer store that knows no formats.
+type plainStoreBackend struct{ Backend }
+
+func (b plainStoreBackend) SignerStore() store.SignerStorer {
+	return struct{ store.SignerStorer }{b.Backend.SignerStore()}
+}
+
+// TestVerifyKID_MLDSA_StoreWithoutFormats: a store that cannot tell the format
+// of a record confirms no ML-DSA blob, behind the tenant scope too.
+func TestVerifyKID_MLDSA_StoreWithoutFormats(t *testing.T) {
+	e, _ := peMLDSA(t)
+	plain := plainStoreBackend{namedKeyBackend{e.svc.backends["quantum"]}}
+	message := []byte("the whole message")
+	for name, b := range map[string]Backend{"unscoped": plain, "tenant": tenantStoreBackend{plain}} {
+		t.Run(name, func(t *testing.T) {
+			e.svc.backends["quantum"] = b
+			sig, err := Sign(context.Background(), "quantum:signing::pq", message, &SignOptions{BlobCN: "blob"})
+			require.NoError(t, err)
+			err = Verify(context.Background(), "quantum:signing::pq", message, sig, &types.VerifyOpts{BlobCN: "blob", IntegrityCheck: true})
+			require.ErrorIs(t, err, types.ErrIntegrityCheckFailed)
+		})
+	}
 }
 
 // noStoreBackend is a backend without a signer store.

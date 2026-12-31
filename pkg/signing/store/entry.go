@@ -45,6 +45,10 @@ type SignatureEntry struct {
 
 	// Data holds the formatted signature and digest data.
 	Data string `json:"data"`
+
+	// Format names what the digest in Data is; see SignerOpts.DigestFormat.
+	// A record written before the field existed has none.
+	Format string `json:"format,omitempty"`
 }
 
 // EntityID returns the unique identifier for this entity.

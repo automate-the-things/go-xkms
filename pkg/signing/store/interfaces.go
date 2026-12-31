@@ -35,6 +35,12 @@ type SignerOpts struct {
 	// Empty means "no blob CN" -- the record is keyed by KeyAttributes.CN
 	// alone (see signatureKey).
 	BlobCN string
+
+	// DigestFormat names what SaveSignature records as the digest, when that
+	// is not what a verifier compares with its own digest. It is kept beside
+	// the digest, never in it. Reading such a record back needs
+	// SignerStore.ChecksumFormat. Empty means "a plain digest".
+	DigestFormat string
 }
 
 // SignerStorer provides crypto.Signer storage and per-blob signature
