@@ -116,11 +116,11 @@ func (m *mockService) ExportOTAImagePublicKey(_ context.Context, req *transport.
 	return &transport.OTAImagePublicKeyResponse{KeyID: "ota-image-" + req.BoardID, BoardID: req.BoardID, Version: 1}, nil
 }
 
-func (m *mockService) SignOTAImage(_ context.Context, _ *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
+func (m *mockService) SignOTAImage(_ context.Context, _ *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
 	if m.shouldFail {
 		return nil, errMock
 	}
-	return &transport.SignResponse{Signature: []byte("sig"), KeyVersion: 2}, nil
+	return &transport.OTAImageSignResponse{Signature: []byte("sig"), KeyVersion: 2}, nil
 }
 
 func (m *mockService) GetImportParameters(_ context.Context, _ *transport.GetImportParametersRequest) (*transport.GetImportParametersResponse, error) {

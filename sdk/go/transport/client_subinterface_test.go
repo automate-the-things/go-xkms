@@ -74,7 +74,7 @@ func (s *stubClient) ExportOTAImagePublicKey(context.Context, *OTAImageKeyReques
 	panic("stub")
 }
 
-func (s *stubClient) SignOTAImage(context.Context, *OTAImageSignRequest) (*SignResponse, error) {
+func (s *stubClient) SignOTAImage(context.Context, *OTAImageSignRequest) (*OTAImageSignResponse, error) {
 	panic("stub")
 }
 func (s *stubClient) GetImportParameters(context.Context, *GetImportParametersRequest) (*GetImportParametersResponse, error) {

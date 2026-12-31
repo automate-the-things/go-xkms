@@ -130,8 +130,8 @@ func (m *MockXKMSService) ExportOTAImagePublicKey(ctx context.Context, req *xkms
 	return &xkms.OTAImagePublicKeyResponse{KeyID: "ota-image-" + req.BoardID, BoardID: req.BoardID, Version: 1}, nil
 }
 
-func (m *MockXKMSService) SignOTAImage(ctx context.Context, req *xkms.OTAImageSignRequest) (*xkms.SignResponse, error) {
-	return &xkms.SignResponse{Signature: []byte("mock-signature"), KeyVersion: 1}, nil
+func (m *MockXKMSService) SignOTAImage(ctx context.Context, req *xkms.OTAImageSignRequest) (*xkms.OTAImageSignResponse, error) {
+	return &xkms.OTAImageSignResponse{Signature: []byte("mock-signature"), KeyVersion: 1}, nil
 }
 
 func (m *MockXKMSService) GetImportParameters(ctx context.Context, req *xkms.GetImportParametersRequest) (*xkms.GetImportParametersResponse, error) {

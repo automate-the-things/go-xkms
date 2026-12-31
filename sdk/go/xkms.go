@@ -348,6 +348,7 @@ type (
 	OTAImageKeyRequest        = transport.OTAImageKeyRequest
 	OTAImagePublicKeyResponse = transport.OTAImagePublicKeyResponse
 	OTAImageSignRequest       = transport.OTAImageSignRequest
+	OTAImageSignResponse      = transport.OTAImageSignResponse
 	SignRequest               = transport.SignRequest
 	SignResponse              = transport.SignResponse
 	VerifyRequest             = transport.VerifyRequest
