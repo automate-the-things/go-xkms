@@ -1,0 +1,317 @@
+// Copyright (c) 2026 Jeremy Hahn
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+// 1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//    See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+// 2. Commercial License
+//    Contact licensing@automatethethings.com for commercial licensing options.
+
+package xkms
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport/vlogwire"
+
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
+	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
+)
+
+// The transparency log service layer. A caller appends to and reads its own
+// tenant's logs only, under its own identity; go-qrdb authorizes that
+// identity again. Creating a missing log and signing its head are the
+// service's own work and run as its service principal in the caller's tenant.
+
+// delegationSerialKey is the identity metadata go-qrdb sets when it verified
+// a tenant-issued delegation certificate (Node.DelegatedContext).
+const delegationSerialKey = "delegation_serial"
+
+// The go-qrdb permissions the service principal acts with, one per call.
+const (
+	vlogCreatePermission   = "vlog:create"
+	vlogSignHeadPermission = "vlog:sign_head"
+)
+
+// ErrNoDelegation refuses a service principal acting inside a tenant that
+// issued it no delegation.
+var ErrNoDelegation = errors.New("service principal holds no delegation of the tenant")
+
+// LogOfKindError refuses an append that names a log its entry kind does not
+// belong to.
+type LogOfKindError struct {
+	Kind string
+	Log  string
+	Want string
+}
+
+func (e *LogOfKindError) Error() string {
+	return fmt.Sprintf("transparency log entry kind %q belongs to log %q, not %q", e.Kind, e.Want, e.Log)
+}
+
+// TransparencyLogConfig wires the transparency log of an XKMSService.
+type TransparencyLogConfig struct {
+	// Logs is the node client whose verifiable logs hold the entries.
+	Logs tlog.VlogSource
+	// Keys gives the signature type a new log is created with.
+	Keys tlog.KeyTypeSource
+	// Principal names the service principal that creates logs and signs heads.
+	Principal string
+	// Cosigner, when set, adds its extra signatures to every checkpoint
+	// TransparencyLogHead answers.
+	Cosigner *tlog.Cosigner
+}
+
+// SetTransparencyLog wires the transparency log. A nil cfg, the state before
+// any call, answers every method with ErrNotConfigured.
+func (s *XKMSService) SetTransparencyLog(cfg *TransparencyLogConfig) { s.tlogConfig.store(cfg) }
+
+// asPrincipal returns ctx carrying the service principal inside tenant,
+// holding only permission.
+func (c *TransparencyLogConfig) asPrincipal(ctx context.Context, tenant, permission string) context.Context {
+	id := qrdbsdk.NewServicePrincipal(c.Principal, tenant, []string{permission})
+	return qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(ctx, id), tenant)
+}
+
+// TransparencyLogAppend appends one entry to the caller's tenant's log of the
+// entry's kind, creating the log on its first entry.
+//
+// Permission: the kind's action on transparency_log (appendAction).
+func (s *XKMSService) TransparencyLogAppend(ctx context.Context, req *transport.TransparencyLogAppendRequest) (*transport.TransparencyLogAppendResponse, error) {
+	const op = "transparency log append"
+	cfg := s.tlogConfig.load()
+	if cfg == nil {
+		return nil, ErrNotConfigured
+	}
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	identity := auth.GetIdentity(ctx)
+	if identity == nil {
+		return nil, auth.ErrUnauthenticated
+	}
+	action, err := appendAction(req.Kind)
+	if err != nil {
+		return nil, err
+	}
+	tenant, err := s.transparencyLogTenant(ctx, op, req.TenantID, action)
+	if err != nil {
+		return nil, err
+	}
+	id, err := callerSPIFFEID(identity, tenant)
+	if err != nil {
+		return nil, &tlog.InvalidEntryError{Kind: req.Kind, Field: "spiffe_id", Err: err}
+	}
+	entry, err := tlog.NewCallerEntry(req.Kind, tlog.CallerDocument{
+		Event: req.Event, SHA256: req.SHA256, Reason: req.Reason,
+	}, id)
+	if err != nil {
+		return nil, err
+	}
+	if req.Log != "" && req.Log != entry.Log() {
+		return nil, &LogOfKindError{Kind: req.Kind, Log: req.Log, Want: entry.Log()}
+	}
+	body, err := json.Marshal(entry)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	node := tlog.NewNodeAppender(cfg.Logs, tlog.NodeAppenderConfig{
+		Tenant: tenant,
+		Keys:   cfg.Keys,
+		CreateContext: func(ctx context.Context) (context.Context, error) {
+			return cfg.asPrincipal(ctx, tenant, vlogCreatePermission), nil
+		},
+	})
+	index, err := node.AppendIndexed(qrdbsdk.ContextWithTenant(ctx, tenant), entry.Log(), body)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	return &transport.TransparencyLogAppendResponse{Log: entry.Log(), Index: index}, nil
+}
+
+// TransparencyLogHead returns the current head of one of the caller's
+// tenant's logs with the checkpoint over it. When the stored checkpoint is
+// missing or older than the tree, the log's own key signs the current head; a
+// head that cannot be signed is an error, never an unsigned or older one. With
+// a Cosigner the checkpoint also carries its extra signatures, and one that
+// cannot be added is an error too.
+//
+// Permission: transparency_log:get.
+func (s *XKMSService) TransparencyLogHead(ctx context.Context, req *transport.TransparencyLogHeadRequest) (*transport.TransparencyLogHeadResponse, error) {
+	const op = "transparency log head"
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	cfg, tenant, err := s.transparencyLogReader(ctx, op, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	logs := cfg.Logs.Vlog()
+	callerCtx := qrdbsdk.ContextWithTenant(ctx, tenant)
+	named := &vlogwire.LogRequest{Log: req.Log}
+	head, err := logs.VlogHead(callerCtx, named)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	if signedHead(head) {
+		return cfg.headResponse(ctx, op, tenant, req.Log, head)
+	}
+	signed, signErr := logs.VlogSignHead(cfg.asPrincipal(ctx, tenant, vlogSignHeadPermission), named)
+	if signErr == nil {
+		return cfg.headResponse(ctx, op, tenant, req.Log, &vlogwire.Head{
+			Size: signed.Head.Size, Root: signed.Head.Root, Checkpoint: signed.Checkpoint,
+		})
+	}
+	// A concurrent reader may have signed the same tree first.
+	head, err = logs.VlogHead(callerCtx, named)
+	if err != nil || !signedHead(head) {
+		return nil, fmt.Errorf("%s: sign the current head: %w", op, signErr)
+	}
+	return cfg.headResponse(ctx, op, tenant, req.Log, head)
+}
+
+// TransparencyLogInclusionProof returns go-qrdb's proof that an entry of one
+// of the caller's tenant's logs is in its tree of the requested size.
+//
+// Permission: transparency_log:get.
+func (s *XKMSService) TransparencyLogInclusionProof(ctx context.Context, req *transport.TransparencyLogInclusionProofRequest) (*transport.TransparencyLogInclusionProofResponse, error) {
+	const op = "transparency log inclusion proof"
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	cfg, tenant, err := s.transparencyLogReader(ctx, op, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := cfg.Logs.Vlog().VlogProveInclusion(qrdbsdk.ContextWithTenant(ctx, tenant),
+		&vlogwire.InclusionRequest{Log: req.Log, Index: req.Index, Size: req.Size})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	return &transport.TransparencyLogInclusionProofResponse{
+		Log: req.Log, Index: proof.Index, Size: proof.Size, Hashes: proof.Hashes,
+	}, nil
+}
+
+// TransparencyLogConsistencyProof returns go-qrdb's proof that one tree of
+// one of the caller's tenant's logs is a prefix of another.
+//
+// Permission: transparency_log:get.
+func (s *XKMSService) TransparencyLogConsistencyProof(ctx context.Context, req *transport.TransparencyLogConsistencyProofRequest) (*transport.TransparencyLogConsistencyProofResponse, error) {
+	const op = "transparency log consistency proof"
+	if req == nil {
+		return nil, ErrNilRequest
+	}
+	cfg, tenant, err := s.transparencyLogReader(ctx, op, req.TenantID)
+	if err != nil {
+		return nil, err
+	}
+	proof, err := cfg.Logs.Vlog().VlogProveConsistency(qrdbsdk.ContextWithTenant(ctx, tenant),
+		&vlogwire.ConsistencyRequest{Log: req.Log, Size1: req.Size1, Size2: req.Size2})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", op, err)
+	}
+	return &transport.TransparencyLogConsistencyProofResponse{
+		Log: req.Log, Size1: proof.Size1, Size2: proof.Size2, Hashes: proof.Hashes,
+	}, nil
+}
+
+// transparencyLogReader returns the wiring and the tenant of a read the
+// caller is authorized for.
+func (s *XKMSService) transparencyLogReader(ctx context.Context, op, requested string) (*TransparencyLogConfig, string, error) {
+	cfg := s.tlogConfig.load()
+	if cfg == nil {
+		return nil, "", ErrNotConfigured
+	}
+	tenant, err := s.transparencyLogTenant(ctx, op, requested, auth.ActionGet)
+	if err != nil {
+		return nil, "", err
+	}
+	return cfg, tenant, nil
+}
+
+// transparencyLogTenant returns the caller's tenant after refusing a request
+// for another one, a service principal that tenant issued no delegation to,
+// and a caller without action.
+func (s *XKMSService) transparencyLogTenant(ctx context.Context, op, requested, action string) (string, error) {
+	tenant, err := ownTenant(ctx, op, requested)
+	if err != nil {
+		return "", err
+	}
+	if identity := auth.GetIdentity(ctx); tenant != "" && qrdbsdk.IsServicePrincipal(identity) &&
+		identity.Metadata[delegationSerialKey] == "" {
+		return "", ErrNoDelegation
+	}
+	if err := s.AuthorizeCaller(ctx, auth.ResourceTransparencyLog, action); err != nil {
+		return "", err
+	}
+	return qrdbsdk.NormalizeTenantID(tenant), nil
+}
+
+// appendAction returns the action that appends an entry of kind.
+func appendAction(kind string) (string, error) {
+	switch kind {
+	case tlog.KindExternal:
+		return auth.ActionAppendExternal, nil
+	case tlog.KindManifestHead:
+		return auth.ActionAppendManifestHead, nil
+	case tlog.KindManifestHeadRevoked:
+		return auth.ActionRevokeManifestHead, nil
+	case tlog.KindManifestDeclaration:
+		return auth.ActionAppendManifestDeclaration, nil
+	case tlog.KindManifestDeclarationRevoked:
+		return auth.ActionRevokeManifestDeclaration, nil
+	case tlog.KindRegistryRevision:
+		return auth.ActionAppendRegistryRevision, nil
+	case tlog.KindCertIssued, tlog.KindImageSigned, tlog.KindRevoked, tlog.KindCeremony:
+		return "", &tlog.ReservedKindError{Kind: kind}
+	default:
+		return "", &tlog.UnknownKindError{Kind: kind}
+	}
+}
+
+// callerSPIFFEID returns the SPIFFE ID of identity in tenant: a user account
+// by its username, any other principal by its subject.
+func callerSPIFFEID(identity *auth.Identity, tenant string) (string, error) {
+	id := spiffe.ID{
+		TenantID: tenant,
+		Kind:     spiffe.KindService,
+		Name:     strings.TrimPrefix(identity.Subject, qrdbsdk.ServicePrincipalSubjectPrefix),
+	}
+	if identity.UserID != 0 {
+		id.Kind, id.Name = spiffe.KindUser, identity.Username
+	}
+	uri, err := id.URI()
+	if err != nil {
+		return "", err
+	}
+	return uri.String(), nil
+}
+
+// signedHead reports whether head's stored checkpoint covers its whole tree.
+func signedHead(head *vlogwire.Head) bool {
+	return len(head.Checkpoint) > 0 && head.CheckpointSize == head.Size
+}
+
+// headResponse answers head with the extra signatures of the Cosigner, if any,
+// on its checkpoint.
+func (c *TransparencyLogConfig) headResponse(ctx context.Context, op, tenant, log string, head *vlogwire.Head) (*transport.TransparencyLogHeadResponse, error) {
+	note, err := c.Cosigner.Cosign(ctx, tenant, log, head.Checkpoint)
+	if err != nil {
+		return nil, fmt.Errorf("%s: add the extra signatures: %w", op, err)
+	}
+	return &transport.TransparencyLogHeadResponse{
+		Log: log, Size: head.Size, Root: head.Root, Checkpoint: note,
+	}, nil
+}

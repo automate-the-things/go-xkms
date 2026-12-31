@@ -195,7 +195,7 @@ the resources below, verbatim from the constants.
 `attestation_endorsements`, `attestation_reference_values`,
 `attestation_signing_keys`, `attestation_verifier`, `barrier`, `bootstrap`,
 `crypto_policy`, `oidc_credentials`, `peer_attestation`, `tpm_policy`,
-`trust_roots`.
+`transparency_log`, `trust_roots`.
 
 A local constant is not a claim to the permission's scope. go-qrdb declares
 the scopes of the permissions it registers, and a module registration that
@@ -222,7 +222,10 @@ gates; no gate names them (`TestVocabulary_KeepsTheExportsOutsideTheRow`).
 `initialize_shamir`, `unseal-share`, `enable_encryption`, `init`,
 `claim_cert`, `claim_share_begin`, `claim_share_complete`, `sign_csr`,
 `enroll_custodian`, `revoke_custodian`, `submit`, `strategy`, `challenge`,
-`restore`, `approve`, `configure`.
+`restore`, `approve`, `configure`, `append_external`,
+`append_manifest_head`, `revoke_manifest_head`,
+`append_manifest_declaration`, `revoke_manifest_declaration`,
+`append_registry_revision`.
 
 There is no cross-tenant audit action: go-qrdb v0.28 removed
 `audit:read:cross`, and `TestAudit_NoCrossTenantRead`
@@ -284,6 +287,7 @@ named one by one.
 | `attestation_endorsements` | `create`, `delete`, `list` |
 | `attestation_reference_values` | `create`, `delete`, `get`, `list` |
 | `attestation_verifier` | `verify` |
+| `transparency_log` | `get`, `append_external`, `append_manifest_head`, `revoke_manifest_head`, `append_manifest_declaration`, `revoke_manifest_declaration`, `append_registry_revision` |
 | `passwords` | `administer_shared` |
 | `acme_endorsements` | `approve` |
 | `acme_device_configurations` | `configure` |
@@ -333,9 +337,9 @@ governance duty → grant, because the authorizer resolves scope before consulti
 | Admin | Every module permission |
 | Owner | Nothing here; go-qrdb gives it every registered permission |
 | Security Officer | `passwords:administer_shared` only |
-| Operator | `oidc_credentials` get, list and token; `ssh:service`; the Auditor set; peer-attestation challenge and submit |
-| User | `passwords` write and delete; `oidc_credentials` get, list and token; `keys:health` and `keys:algorithms`; peer-attestation challenge and submit |
-| Auditor | `keys:health` and `keys:algorithms`; `bootstrap:read`; `tpm_policy` get, list and verify; `trust_roots` list and get; `crypto_policy:get` |
+| Operator | `oidc_credentials` get, list and token; `ssh:service`; the `transparency_log` append and revoke actions; the Auditor set; peer-attestation challenge and submit |
+| User | `passwords` write and delete; `oidc_credentials` get, list and token; `keys:health` and `keys:algorithms`; every `transparency_log` action; peer-attestation challenge and submit |
+| Auditor | `keys:health` and `keys:algorithms`; `bootstrap:read`; `tpm_policy` get, list and verify; `trust_roots` list and get; `crypto_policy:get`; `transparency_log:get` |
 
 The function is exported so that `xkmsd init` seeds the same grants as the
 running daemon. A role also holds whatever go-qrdb's own built-in role

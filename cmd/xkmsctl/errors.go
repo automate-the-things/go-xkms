@@ -925,6 +925,26 @@ var (
 	// policy flags".
 	ErrInvalidCryptoPolicyFlags = errors.New("invalid crypto policy flags")
 
+	// ErrTransparencyLogAppendFailed is the sentinel error "failed to append
+	// to the transparency log".
+	ErrTransparencyLogAppendFailed = errors.New("failed to append to the transparency log")
+
+	// ErrTransparencyLogHeadFailed is the sentinel error "failed to read the
+	// transparency log head".
+	ErrTransparencyLogHeadFailed = errors.New("failed to read the transparency log head")
+
+	// ErrTransparencyLogInclusionProofFailed is the sentinel error "failed to
+	// get the transparency log inclusion proof".
+	ErrTransparencyLogInclusionProofFailed = errors.New("failed to get the transparency log inclusion proof")
+
+	// ErrTransparencyLogConsistencyProofFailed is the sentinel error "failed
+	// to get the transparency log consistency proof".
+	ErrTransparencyLogConsistencyProofFailed = errors.New("failed to get the transparency log consistency proof")
+
+	// ErrTransparencyLogFlagRequired is the sentinel error "required
+	// transparency log flag not set".
+	ErrTransparencyLogFlagRequired = errors.New("required transparency log flag not set")
+
 	// ErrPutAttestationReferenceValuesFailed is the sentinel error "failed to
 	// put the attestation reference values".
 	ErrPutAttestationReferenceValuesFailed = errors.New("failed to put the attestation reference values")

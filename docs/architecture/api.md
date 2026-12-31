@@ -152,7 +152,7 @@ configured CA, `/ca/bundle` falls back to the generic bundle handler
 | GET, DELETE | `/oidc/credentials/{scope}/{name}` |
 | POST | `/oidc/credentials/{scope}/{name}/import`, `/refresh`, `/token`, `/device`, `/device/poll` |
 
-### `/api/v1` — trust roots, crypto policy, attestation
+### `/api/v1` — trust roots, crypto policy, transparency log, attestation
 
 | Method | Path |
 |---|---|
@@ -160,6 +160,8 @@ configured CA, `/ca/bundle` falls back to the generic bundle handler
 | GET, DELETE | `/trust-roots/{fingerprint}` |
 | POST | `/trust-roots/{fingerprint}/quarantine` |
 | GET, PUT | `/crypto-policy` |
+| POST | `/transparency-log/{log}/entries` |
+| GET | `/transparency-log/{log}/head`, `/transparency-log/{log}/inclusion-proof`, `/transparency-log/{log}/consistency-proof` |
 | PUT, GET | `/attestation/signing-keys` |
 | GET, DELETE | `/attestation/signing-keys/binding` |
 | GET | `/attestation/signing-keys/resolve` |
@@ -260,6 +262,7 @@ Regenerate the stubs with `make proto`.
 | Key safety | `SetKeySafety`, `ClearKeySafety`, `SafetyCheck`, `SafetyReport` |
 | Crypto | `Sign`, `Verify`, `Encrypt`, `Decrypt`, `EncryptAsym`, `EncryptBatch`, `DecryptBatch`, `Rewrap`, `GenerateDataKey`, `GenerateWrappedDataKey`, `GenerateHMAC`, `VerifyHMAC`, `GenerateRandom`, `Hash` |
 | Crypto policy | `CryptoPolicyGet`, `CryptoPolicySet` |
+| Transparency log | `TransparencyLogAppend`, `TransparencyLogHead`, `TransparencyLogInclusionProof`, `TransparencyLogConsistencyProof` |
 | OTA image keys | `CreateOTAImageKey`, `RotateOTAImageKey`, `ExportOTAImagePublicKey`, `SignOTAImage` |
 | Paired devices | `PairDevice`, `RevokeDevice`, `ShareDevice`, `UnshareDevice`, `SyncDevices` |
 | Trust roots | `TrustRootList`, `TrustRootGet`, `TrustRootImport`, `TrustRootRemove`, `TrustRootQuarantine` |
@@ -330,6 +333,7 @@ also declares each method's permission:
 | Key safety | `xkms.setKeySafety`, `xkms.clearKeySafety`, `xkms.safetyCheck`, `xkms.safetyReport` |
 | Crypto | `xkms.sign`, `xkms.verify`, `xkms.encrypt`, `xkms.decrypt`, `xkms.asymmetricEncrypt`, `xkms.asymmetricDecrypt`, `xkms.deriveKey`, `xkms.deriveKeyECDH`, `xkms.encryptBatch`, `xkms.decryptBatch`, `xkms.rewrap`, `xkms.generateDataKey`, `xkms.generateWrappedDataKey`, `xkms.generateHMAC`, `xkms.verifyHMAC`, `xkms.generateRandom`, `xkms.hash` |
 | Crypto policy | `crypto.policy.get`, `crypto.policy.set` |
+| Transparency log | `transparency.log.append`, `transparency.log.head`, `transparency.log.inclusion_proof`, `transparency.log.consistency_proof` |
 | OTA image keys | `xkms.createOTAImageKey`, `xkms.rotateOTAImageKey`, `xkms.exportOTAImagePublicKey`, `xkms.signOTAImage` |
 | Paired devices | `device.pair`, `device.revoke`, `device.share`, `device.unshare`, `device.sync` |
 | FROST | `frost.generateKey`, `frost.importKey`, `frost.listKeys`, `frost.getKey`, `frost.deleteKey`, `frost.generateNonces`, `frost.signRound`, `frost.aggregate`, `frost.verify` |

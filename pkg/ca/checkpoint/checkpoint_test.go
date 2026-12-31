@@ -15,6 +15,7 @@ package checkpoint
 
 import (
 	"bytes"
+	"crypto"
 	"encoding/base64"
 	"errors"
 	"slices"
@@ -152,5 +153,64 @@ func TestSignOpenCheckpointRefusals(t *testing.T) {
 	}
 	if _, _, err := OpenCheckpoint(notCheckpoint, log.Verifier()); !errors.Is(err, ErrMalformedCheckpoint) {
 		t.Fatalf("OpenCheckpoint non-checkpoint: err = %v, want ErrMalformedCheckpoint", err)
+	}
+}
+
+func TestOpenCheckpointSignedBy(t *testing.T) {
+	first, second := newEd25519Signer(t, "example.com/log"), newEd25519Signer(t, "example.com/log")
+	witness := newEd25519Signer(t, "witness.example")
+	c := &Checkpoint{Origin: "example.com/log", Size: 42, Hash: testRoot}
+	both := []*Verifier{first.Verifier(), second.Verifier()}
+	cases := map[string]struct {
+		signers  []*Signer
+		required []*Verifier
+		want     error
+	}{
+		"one key":                  {[]*Signer{first, witness}, both[:1], nil},
+		"both keys":                {[]*Signer{witness, second, first}, both, nil},
+		"first of two missing":     {[]*Signer{second, witness}, both, ErrSignatureMissing},
+		"second of two missing":    {[]*Signer{first, witness}, both, ErrSignatureMissing},
+		"other key alone":          {[]*Signer{witness}, both[:1], ErrSignatureMissing},
+		"no required key":          {[]*Signer{first, witness}, nil, ErrNoVerifier},
+		"required and other equal": {[]*Signer{first}, []*Verifier{first.Verifier(), witness.Verifier()}, ErrDuplicateVerifier},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			note, err := SignCheckpoint(c, tc.signers...)
+			if err != nil {
+				t.Fatalf("SignCheckpoint: %v", err)
+			}
+			got, n, err := OpenCheckpointSignedBy(note, tc.required, witness.Verifier())
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("err = %v, want %v", err, tc.want)
+			}
+			if tc.want != nil {
+				if got != nil || n != nil {
+					t.Fatal("a refused checkpoint was returned")
+				}
+				return
+			}
+			if got.Size != 42 || len(n.Verified) != len(tc.signers) {
+				t.Fatalf("checkpoint = %+v, verified %d", got, len(n.Verified))
+			}
+		})
+	}
+}
+
+func TestVerifierSameKey(t *testing.T) {
+	verifier := func(name string, key crypto.Signer, id string) *Verifier {
+		s, err := NewSigner(name, key, WithAlgorithm(id))
+		if err != nil {
+			t.Fatalf("NewSigner: %v", err)
+		}
+		return s.Verifier()
+	}
+	ed := newEd25519Signer(t, "a")
+	rsaKey := verifier("a", rsaTestKey(), AlgorithmRSAPKCS1SHA256)
+	if !ed.Verifier().SameKey(ed.Verifier()) || !rsaKey.SameKey(verifier("b", rsaTestKey(), AlgorithmRSAPSSSHA512)) {
+		t.Fatal("one key under two names or algorithms is not the same key")
+	}
+	if ed.Verifier().SameKey(newEd25519Signer(t, "a").Verifier()) || ed.Verifier().SameKey(rsaKey) || rsaKey.SameKey(ed.Verifier()) {
+		t.Fatal("two keys are the same key")
 	}
 }

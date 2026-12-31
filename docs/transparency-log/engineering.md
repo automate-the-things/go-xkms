@@ -36,12 +36,14 @@ func (c *Checkpoint) Marshal() ([]byte, error)
 func ParseCheckpoint(text []byte) (*Checkpoint, error)
 func SignCheckpoint(c *Checkpoint, signers ...*Signer) ([]byte, error)
 func OpenCheckpoint(note []byte, verifiers ...*Verifier) (*Checkpoint, *Note, error)
+func OpenCheckpointSignedBy(note []byte, required []*Verifier, others ...*Verifier) (*Checkpoint, *Note, error)
 
 func NewSigner(name string, signer crypto.Signer, opts ...SignerOption) (*Signer, error)
 func WithAlgorithm(id string) SignerOption
 func (s *Signer) VerifierKey() string
 func (s *Signer) Verifier() *Verifier
 func NewVerifier(vkey string) (*Verifier, error)
+func (v *Verifier) SameKey(other *Verifier) bool
 
 func Sign(text []byte, signers ...*Signer) ([]byte, error)
 func Open(note []byte, verifiers ...*Verifier) (*Note, error)
@@ -49,12 +51,38 @@ func Open(note []byte, verifiers ...*Verifier) (*Note, error)
 func Register(alg Algorithm) error
 ```
 
-`Checkpoint` is at `pkg/ca/checkpoint/checkpoint.go:28`, `Marshal` at `:46`,
-`ParseCheckpoint` at `:69`, `SignCheckpoint` at `:117` and `OpenCheckpoint` at
-`:128`. `NewSigner` is at `signer.go:62`, `WithAlgorithm` at `:49`,
+`Checkpoint` is at `pkg/ca/checkpoint/checkpoint.go:31`, `Marshal` at `:49`,
+`ParseCheckpoint` at `:72`, `SignCheckpoint` at `:120`, `OpenCheckpoint` at
+`:131`, `OpenCheckpointSignedBy` at `:149` and `SameKey` at `:170`. `NewSigner` is at `signer.go:62`, `WithAlgorithm` at `:49`,
 `VerifierKey` at `:107` and `NewVerifier` at `:143`. `Sign` is at
 `note.go:72` and `Open` at `:112`. `Algorithm` is at `algorithm.go:57` and
 `Register` at `:169`.
+
+`pkg/ca/tlog` adds extra signatures to a checkpoint
+([Extra signatures](#extra-signatures)). The SDK does not re-export these:
+
+```go
+func AddSignatures(note []byte, own []*checkpoint.Verifier, extra ...*checkpoint.Signer) ([]byte, error)
+
+type LogKeyError struct{ Signer string }
+
+type HeadVerifierSource interface {
+	HeadVerifiers(ctx context.Context, log qrdbsdk.HeadSignerRequest) ([]*checkpoint.Verifier, error)
+}
+
+func (p *HeadSignerProvider) HeadVerifiers(ctx context.Context, log qrdbsdk.HeadSignerRequest) ([]*checkpoint.Verifier, error)
+
+type Cosigner struct {
+	Heads    HeadVerifierSource
+	Database string // empty is go-qrdb's default database
+	Signers  []*checkpoint.Signer
+}
+
+func (c *Cosigner) Cosign(ctx context.Context, tenant, log string, note []byte) ([]byte, error)
+```
+
+`AddSignatures` is at `pkg/ca/tlog/cosign.go:50`, `HeadVerifiers` at `:91` and
+`Cosign` at `:124`.
 
 ## CA issuance log
 
@@ -114,8 +142,8 @@ entry is never appended: `sha256` is 64 lower-case hex characters,
 `-`. A refusal is an `*InvalidEntryError` naming the kind and the field,
 wrapping `ErrDigestInvalid`, `ErrSPIFFEIDInvalid`, `ErrReasonEmpty` or
 `ErrEventInvalid`; `AppendEntry` returns it inside an `*AppendError`. The
-verbs that append these kinds, each behind its own permission, come with
-the row's verbs.
+append verb writes these kinds, each behind its own permission: see
+[Verbs](#verbs).
 
 ## Ceremony entries
 
@@ -225,6 +253,32 @@ Signatures from unknown keys are not errors. `Open` returns them in
 `Signer.sign` (`signer.go:117`) verifies each signature it produces. A
 `crypto.Signer` that signs with a scheme other than the selected algorithm's
 fails with `ErrSigningFailed` and never yields a bad note.
+
+### Extra signatures
+
+A checkpoint can carry signatures of further keys beside the log's own, for
+example an ML-DSA one on a head the CA signs with ECDSA. `tlog.AddSignatures`
+appends one line per extra signer. The text and the lines already there stay
+byte for byte, and each new line covers the same text.
+
+**The rule.** A checkpoint counts only when the log's own key signed it. Extra
+signatures alone never make it valid, also when the reader holds the verifiers
+of the extra keys. `Open` and `OpenCheckpoint` do not check this: they accept a
+note as soon as any supplied verifier matched. Use `OpenCheckpointSignedBy`.
+Its `required` verifiers are the log's own keys, and every one of them must
+have signed, or it returns `ErrSignatureMissing`. Its `others` are checked too
+and never stand in for a required key.
+
+`AddSignatures` refuses, before any extra key signs:
+
+- a checkpoint the log's own key did not sign: `ErrSignatureMissing`, or
+  `ErrSignatureInvalid` when the log's line does not match the text;
+- an extra signer with the name and key ID of another line:
+  `ErrDuplicateSignature`;
+- an extra signer that holds the log's own key: `*LogKeyError`;
+- a result of more than `MaxSignatures` lines: `ErrTooManySignatures`.
+
+When an extra signer fails, the call fails and returns no checkpoint.
 
 ### Verifier keys
 
@@ -354,11 +408,90 @@ returns a signer over the CA key, the same `crypto.Signer` that go-qrdb's
 `cakey.Provider` exposes. Today it signs with Ed25519 and ECDSA P-256 keys
 only. The SPEC row asks for every key go-xkms offers.
 
-## Verbs (planned)
+`HeadVerifiers` returns the verifier of the CA's current key for one log. A
+head the CA signed before its key was rotated does not verify under it.
 
-go-xkms will serve four verbs: append an entry, read the signed tree head, get
-an inclusion proof and get a consistency proof. Their new permissions follow
-go-qrdb's built-in role placement.
+## Verbs
+
+Four verbs append to a log, read its signed head, and prove an entry or an
+earlier tree. The service is `pkg/xkms/servicer_tlog.go`.
+
+| Verb | REST and QUIC, under `/api/v1/transparency-log/{log}` | gRPC and Unix | MCP | `xkmsctl transparency-log` |
+|---|---|---|---|---|
+| Append | `POST /entries` | `TransparencyLogAppend` | `transparency.log.append` | `append` |
+| Signed head | `GET /head` | `TransparencyLogHead` | `transparency.log.head` | `head` |
+| Inclusion proof | `GET /inclusion-proof?index=&size=` | `TransparencyLogInclusionProof` | `transparency.log.inclusion_proof` | `inclusion-proof` |
+| Consistency proof | `GET /consistency-proof?size1=&size2=` | `TransparencyLogConsistencyProof` | `transparency.log.consistency_proof` | `consistency-proof` |
+
+The Go SDK's `Client` has the four methods under their gRPC names, and the
+TypeScript SDK has them in `transparencyLog`. The embedded transport serves
+them once `XKMSService.SetTransparencyLog` has wired a log; without one, as in
+a server built without `qrdb_vlog`, they answer `ErrNotConfigured`. The USB
+transport does not serve them.
+
+**Logs.** The verbs reach the logs of the caller's own tenant that
+[Entry kinds](#entry-kinds) and
+[Entry kinds of the layers above](#entry-kinds-of-the-layers-above) name. A
+log exists from its first entry on; before that a read answers not found. The
+certificates of the node's CA are in the system tenant's `issuance` log. The
+`ca-issuance` log is in the CA's own database and the verbs do not reach it.
+
+**Append.** The request gives the entry's `kind`, the `sha256` of its
+document, and an `event` or a `reason` where the kind has one. The answer is
+the log and the entry's index. The kind selects the log. A request that names
+another log is refused, and a REST caller that names none writes `-` for
+`{log}`. The entry's `spiffe_id` is the caller's own and is not a field of the
+request: `user/<username>` for a user account and `svc/<subject>` for any
+other caller, in the caller's tenant. The kinds go-xkms writes itself
+(`cert-issued`, `image-signed`, `revoked`, `ca-ceremony`) are refused.
+
+**Permissions.** The resource is `transparency_log`. Every verb, append
+included, needs `get`. An append also needs the action of its kind:
+
+| Kind | Action |
+|---|---|
+| `external` | `append_external` |
+| `manifest-head` | `append_manifest_head` |
+| `manifest-head-revoked` | `revoke_manifest_head` |
+| `manifest-declaration` | `append_manifest_declaration` |
+| `manifest-declaration-revoked` | `revoke_manifest_declaration` |
+| `validation-registry-revision` | `append_registry_revision` |
+
+A custom role that holds an append action without `get` is therefore refused.
+go-qrdb checks the same caller again, so a custom role also needs
+`vlog:append` to append, `vlog:head` to read a head and `vlog:proof` to get a
+proof. The built-in roles are listed in
+[the RBAC page](../rbac/engineering.md).
+
+**Tenants.** `tenant_id` is optional and names the caller's own tenant. Any
+other is answered as not found, for a system-tenant caller too. A service
+principal acting inside a tenant needs a delegation that tenant issued and is
+refused without one (`ErrNoDelegation`).
+
+**Signed head.** The answer is the size and root hash of the current tree and
+the checkpoint over them. When the stored checkpoint is missing or older than
+the tree, the log's own key signs the current head first, so a caller who may
+only read still gets a signed head. When that fails the read fails: an
+unsigned or older head is never returned as the current one. An append does
+not depend on it.
+
+**Extra signatures on the head.** With `TransparencyLogConfig.Cosigner` set,
+every head answered carries one more line per extra signer, whether it was
+stored, signed for this call or signed by another reader. The lines are not
+stored: the extra keys sign on each read. When a line cannot be added the read
+fails, and this includes a stored head that the CA's current key did not sign.
+The server sets no `Cosigner`, as it has no setting for extra keys; a program
+that embeds the service can set one.
+
+**Checking an answer.** The head and the proofs are go-qrdb's, passed on
+unchanged but for the extra signature lines. Neither the SDKs nor `xkmsctl` verify them. Open the checkpoint
+with `OpenCheckpointSignedBy` of `pkg/ca/checkpoint` (`sdk/go/checkpoint`) and
+the log's public key before trusting its size and root, then check the proof (RFC 9162) against that root.
+
+**Refusals.** Every transport takes the status of a refusal from
+`pkg/api/apierrors`, and the Go SDK returns the typed errors
+`sdk/go/transparency_log.go` names on every transport. An unexpected failure
+is answered with a fixed message, and its cause is logged on the server.
 
 go-quicbaas is a planned consumer. It appends its admissions, deployments and
 policy changes to the log.

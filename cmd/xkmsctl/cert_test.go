@@ -34,6 +34,7 @@ import (
 
 // mockCertClient implements client.Client for testing certificate operations
 type mockCertClient struct {
+	transport.TransparencyLogService
 	// Connection state
 	connected bool
 

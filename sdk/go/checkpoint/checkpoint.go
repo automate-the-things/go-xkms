@@ -80,6 +80,8 @@ var (
 	SignCheckpoint = pkgcheckpoint.SignCheckpoint
 	// OpenCheckpoint opens a signed checkpoint and parses its text.
 	OpenCheckpoint = pkgcheckpoint.OpenCheckpoint
+	// OpenCheckpointSignedBy opens a checkpoint every required key signed.
+	OpenCheckpointSignedBy = pkgcheckpoint.OpenCheckpointSignedBy
 )
 
 // Errors.
@@ -94,6 +96,7 @@ var (
 	ErrDuplicateSignature   = pkgcheckpoint.ErrDuplicateSignature
 	ErrSignatureInvalid     = pkgcheckpoint.ErrSignatureInvalid
 	ErrNoValidSignature     = pkgcheckpoint.ErrNoValidSignature
+	ErrSignatureMissing     = pkgcheckpoint.ErrSignatureMissing
 	ErrNoSigner             = pkgcheckpoint.ErrNoSigner
 	ErrNoVerifier           = pkgcheckpoint.ErrNoVerifier
 	ErrDuplicateVerifier    = pkgcheckpoint.ErrDuplicateVerifier

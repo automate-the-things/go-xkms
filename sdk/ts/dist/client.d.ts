@@ -20,6 +20,7 @@ import { SealClient } from './clients/seal.js';
 import { SshClient } from './clients/ssh.js';
 import { TenantsClient } from './clients/tenants.js';
 import { TpmPolicyClient } from './clients/tpmPolicy.js';
+import { TransparencyLogClient } from './clients/transparencyLog.js';
 import { UsersClient } from './clients/users.js';
 /**
  * XkmsClient is the full REST client facade for the xkms web UI: one shared
@@ -45,6 +46,7 @@ export declare class XkmsClient {
     readonly oidcCredentials: OidcCredentialClient;
     readonly signingKeys: SigningKeyClient;
     readonly attestation: AttestationAppraisalClient;
+    readonly transparencyLog: TransparencyLogClient;
     readonly platform: PlatformClient;
     readonly tpmPolicies: TpmPolicyClient;
     readonly credentials: CredentialsClient;

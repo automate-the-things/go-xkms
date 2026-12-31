@@ -63,6 +63,10 @@ var (
 	// key.
 	ErrNoValidSignature = errors.New("checkpoint: no signature from a known key")
 
+	// ErrSignatureMissing indicates a checkpoint that a required key did not
+	// sign, whatever other keys did.
+	ErrSignatureMissing = errors.New("checkpoint: not signed by a required key")
+
 	// ErrNoSigner indicates a Sign call without a signer.
 	ErrNoSigner = errors.New("checkpoint: no signer")
 

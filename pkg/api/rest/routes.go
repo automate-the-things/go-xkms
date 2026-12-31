@@ -537,6 +537,15 @@ func Routes() []RouteSpec {
 	// Appraisal evidence carries a whole event log, so it takes the bulk bound.
 	permBulkIf("POST", "/attestation/appraise", auth.ResourceAttestationVerifier, auth.ActionVerify, hasAppraiser, func(s *Server) http.HandlerFunc { return s.attestationAppraisalHandlers.AppraiseHandler })
 
+	// --- Transparency log (go-xkms#1601). The append gates on get as the
+	// reads do: its own permission depends on the kind in the body, and the
+	// service requires it.
+	hasTransparencyLog := func(s *Server) bool { return s.transparencyLogHandlers != nil }
+	permIf("POST", "/transparency-log/{log}/entries", auth.ResourceTransparencyLog, auth.ActionGet, hasTransparencyLog, func(s *Server) http.HandlerFunc { return s.transparencyLogHandlers.AppendHandler })
+	permIf("GET", "/transparency-log/{log}/head", auth.ResourceTransparencyLog, auth.ActionGet, hasTransparencyLog, func(s *Server) http.HandlerFunc { return s.transparencyLogHandlers.HeadHandler })
+	permIf("GET", "/transparency-log/{log}/inclusion-proof", auth.ResourceTransparencyLog, auth.ActionGet, hasTransparencyLog, func(s *Server) http.HandlerFunc { return s.transparencyLogHandlers.InclusionProofHandler })
+	permIf("GET", "/transparency-log/{log}/consistency-proof", auth.ResourceTransparencyLog, auth.ActionGet, hasTransparencyLog, func(s *Server) http.HandlerFunc { return s.transparencyLogHandlers.ConsistencyProofHandler })
+
 	// --- Server-side OIDC credentials (pkg/oidc/credential).
 	// oidc_credentials:* is an xkms-owned permission family
 	// (pkg/auth.ResourceOIDCCredentials) whose tenancy scope

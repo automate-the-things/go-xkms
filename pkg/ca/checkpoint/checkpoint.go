@@ -14,7 +14,10 @@
 package checkpoint
 
 import (
+	"bytes"
 	"encoding/base64"
+	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -136,4 +139,40 @@ func OpenCheckpoint(note []byte, verifiers ...*Verifier) (*Checkpoint, *Note, er
 		return nil, nil, err
 	}
 	return c, n, nil
+}
+
+// OpenCheckpointSignedBy opens a checkpoint like OpenCheckpoint and refuses
+// it with ErrSignatureMissing unless every required key signed it. required
+// are the log's own keys: one for a head of one signature, both for a head
+// that needs two. others are keys whose signatures are checked as well and
+// never stand in for a required one: Open alone accepts a note as soon as any
+// supplied verifier matched.
+func OpenCheckpointSignedBy(note []byte, required []*Verifier, others ...*Verifier) (*Checkpoint, *Note, error) {
+	if len(required) == 0 {
+		return nil, nil, ErrNoVerifier
+	}
+	c, n, err := OpenCheckpoint(note, slices.Concat(required, others)...)
+	if errors.Is(err, ErrNoValidSignature) {
+		return nil, nil, &errs.Detail{Err: ErrSignatureMissing, Detail: required[0].name}
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, v := range required {
+		if !slices.ContainsFunc(n.Verified, func(sig Signature) bool { return sig.Name == v.name && sig.KeyID == v.id }) {
+			return nil, nil, &errs.Detail{Err: ErrSignatureMissing, Detail: v.name}
+		}
+	}
+	return c, n, nil
+}
+
+// SameKey reports whether other holds v's public key, under whatever name or
+// algorithm.
+func (v *Verifier) SameKey(other *Verifier) bool {
+	own, err := v.alg.EncodePublicKey(v.key)
+	if err != nil {
+		return false
+	}
+	theirs, err := v.alg.EncodePublicKey(other.key)
+	return err == nil && bytes.Equal(own, theirs)
 }

@@ -1468,6 +1468,36 @@ field xkms.v1.TenantVTPMStatusResponse 2 running json=running singular bool
 field xkms.v1.TenantVTPMStatusResponse 3 pid json=pid singular int64
 field xkms.v1.TenantVTPMStatusResponse 4 socket json=socket singular string
 field xkms.v1.TenantVTPMStatusResponse 5 restarts json=restarts singular int64
+field xkms.v1.TransparencyLogAppendRequest 1 tenant_id json=tenantId singular string
+field xkms.v1.TransparencyLogAppendRequest 2 log json=log singular string
+field xkms.v1.TransparencyLogAppendRequest 3 kind json=kind singular string
+field xkms.v1.TransparencyLogAppendRequest 4 event json=event singular string
+field xkms.v1.TransparencyLogAppendRequest 5 sha256 json=sha256 singular string
+field xkms.v1.TransparencyLogAppendRequest 6 reason json=reason singular string
+field xkms.v1.TransparencyLogAppendResponse 1 log json=log singular string
+field xkms.v1.TransparencyLogAppendResponse 2 index json=index singular uint64
+field xkms.v1.TransparencyLogConsistencyProofRequest 1 tenant_id json=tenantId singular string
+field xkms.v1.TransparencyLogConsistencyProofRequest 2 log json=log singular string
+field xkms.v1.TransparencyLogConsistencyProofRequest 3 size1 json=size1 singular uint64
+field xkms.v1.TransparencyLogConsistencyProofRequest 4 size2 json=size2 singular uint64
+field xkms.v1.TransparencyLogConsistencyProofResponse 1 log json=log singular string
+field xkms.v1.TransparencyLogConsistencyProofResponse 2 size1 json=size1 singular uint64
+field xkms.v1.TransparencyLogConsistencyProofResponse 3 size2 json=size2 singular uint64
+field xkms.v1.TransparencyLogConsistencyProofResponse 4 hashes json=hashes repeated bytes
+field xkms.v1.TransparencyLogHeadRequest 1 tenant_id json=tenantId singular string
+field xkms.v1.TransparencyLogHeadRequest 2 log json=log singular string
+field xkms.v1.TransparencyLogHeadResponse 1 log json=log singular string
+field xkms.v1.TransparencyLogHeadResponse 2 size json=size singular uint64
+field xkms.v1.TransparencyLogHeadResponse 3 root json=root singular bytes
+field xkms.v1.TransparencyLogHeadResponse 4 checkpoint json=checkpoint singular bytes
+field xkms.v1.TransparencyLogInclusionProofRequest 1 tenant_id json=tenantId singular string
+field xkms.v1.TransparencyLogInclusionProofRequest 2 log json=log singular string
+field xkms.v1.TransparencyLogInclusionProofRequest 3 index json=index singular uint64
+field xkms.v1.TransparencyLogInclusionProofRequest 4 size json=size singular uint64
+field xkms.v1.TransparencyLogInclusionProofResponse 1 log json=log singular string
+field xkms.v1.TransparencyLogInclusionProofResponse 2 index json=index singular uint64
+field xkms.v1.TransparencyLogInclusionProofResponse 3 size json=size singular uint64
+field xkms.v1.TransparencyLogInclusionProofResponse 4 hashes json=hashes repeated bytes
 field xkms.v1.TrustRoot 1 fingerprint json=fingerprint singular string
 field xkms.v1.TrustRoot 10 pem json=pem singular string
 field xkms.v1.TrustRoot 2 purpose json=purpose singular string
@@ -2049,6 +2079,14 @@ message xkms.v1.TenantTPMModeRequest
 message xkms.v1.TenantTPMModeResponse
 message xkms.v1.TenantVTPMRequest
 message xkms.v1.TenantVTPMStatusResponse
+message xkms.v1.TransparencyLogAppendRequest
+message xkms.v1.TransparencyLogAppendResponse
+message xkms.v1.TransparencyLogConsistencyProofRequest
+message xkms.v1.TransparencyLogConsistencyProofResponse
+message xkms.v1.TransparencyLogHeadRequest
+message xkms.v1.TransparencyLogHeadResponse
+message xkms.v1.TransparencyLogInclusionProofRequest
+message xkms.v1.TransparencyLogInclusionProofResponse
 message xkms.v1.TrustRoot
 message xkms.v1.TrustRootImportRequest
 message xkms.v1.TrustRootImportResponse
@@ -2344,6 +2382,10 @@ rpc xkms.v1.KeystoreService.TPMPolicyVerify(xkms.v1.TPMPolicyRequest) returns (x
 rpc xkms.v1.KeystoreService.TenantVTPMStart(xkms.v1.TenantVTPMRequest) returns (xkms.v1.TenantVTPMStatusResponse)
 rpc xkms.v1.KeystoreService.TenantVTPMStatus(xkms.v1.TenantVTPMRequest) returns (xkms.v1.TenantVTPMStatusResponse)
 rpc xkms.v1.KeystoreService.TenantVTPMStop(xkms.v1.TenantVTPMRequest) returns (xkms.v1.TenantVTPMStatusResponse)
+rpc xkms.v1.KeystoreService.TransparencyLogAppend(xkms.v1.TransparencyLogAppendRequest) returns (xkms.v1.TransparencyLogAppendResponse)
+rpc xkms.v1.KeystoreService.TransparencyLogConsistencyProof(xkms.v1.TransparencyLogConsistencyProofRequest) returns (xkms.v1.TransparencyLogConsistencyProofResponse)
+rpc xkms.v1.KeystoreService.TransparencyLogHead(xkms.v1.TransparencyLogHeadRequest) returns (xkms.v1.TransparencyLogHeadResponse)
+rpc xkms.v1.KeystoreService.TransparencyLogInclusionProof(xkms.v1.TransparencyLogInclusionProofRequest) returns (xkms.v1.TransparencyLogInclusionProofResponse)
 rpc xkms.v1.KeystoreService.TrustRootGet(xkms.v1.TrustRootRequest) returns (xkms.v1.TrustRoot)
 rpc xkms.v1.KeystoreService.TrustRootImport(xkms.v1.TrustRootImportRequest) returns (xkms.v1.TrustRootImportResponse)
 rpc xkms.v1.KeystoreService.TrustRootList(xkms.v1.TrustRootListRequest) returns (xkms.v1.TrustRootListResponse)

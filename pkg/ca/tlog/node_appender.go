@@ -32,6 +32,10 @@ type NodeAppenderConfig struct {
 	// Context, when set, derives the context every node call runs in
 	// (tenant and caller identity the node's log service authorizes).
 	Context func(context.Context) (context.Context, error)
+	// CreateContext, when set, derives the context a missing log is created
+	// in, for a caller that may append and may not create a log. Unset, the
+	// log is created in the append's own context.
+	CreateContext func(context.Context) (context.Context, error)
 }
 
 // NodeAppender appends entries to the node's verifiable logs, creating a
@@ -47,6 +51,14 @@ type LogExistsError = vlog.LogExistsError
 
 // LogNotFoundError is returned when an append names a log that does not exist.
 type LogNotFoundError = vlog.LogNotFoundError
+
+// The node's refusals of a read: an entry index past the tree, a tree size
+// past the log or out of order, and a name that addresses no single log.
+type (
+	IndexOutOfRangeError = vlog.IndexOutOfRangeError
+	SizeOutOfRangeError  = vlog.SizeOutOfRangeError
+	InvalidLogNameError  = vlog.InvalidLogNameError
+)
 
 // VerifyHead checks a signed log head's signature over origin's checkpoint with a public key.
 var VerifyHead = vlog.VerifyHead
@@ -69,30 +81,45 @@ func (a *NodeAppender) Append(ctx context.Context, log string, entry []byte) err
 	if a.unsupportedKey(ctx) != nil {
 		return nil
 	}
+	_, err := a.append(ctx, log, entry)
+	return err
+}
+
+// AppendIndexed appends one entry to log, creating the log when the node
+// reports it missing, and returns the entry's index in the log. It never
+// skips the append: a CA key that cannot sign the log's checkpoint fails it
+// with the *UnsupportedKeyError.
+func (a *NodeAppender) AppendIndexed(ctx context.Context, log string, entry []byte) (uint64, error) {
+	if err := a.unsupportedKey(ctx); err != nil {
+		return 0, err
+	}
 	return a.append(ctx, log, entry)
 }
 
-// append appends one entry to log, creating the log when it is missing.
-func (a *NodeAppender) append(ctx context.Context, log string, entry []byte) error {
+// append appends one entry to log, creating the log when it is missing, and
+// returns the entry's index.
+func (a *NodeAppender) append(ctx context.Context, log string, entry []byte) (uint64, error) {
 	if a.cfg.Context != nil {
 		c, err := a.cfg.Context(ctx)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		ctx = c
 	}
 	vl := a.client.Vlog()
 	req := &vlogwire.AppendRequest{Log: log, Entries: [][]byte{entry}}
-	_, err := vl.VlogAppend(ctx, req)
+	res, err := vl.VlogAppend(ctx, req)
 	var nf *vlog.LogNotFoundError
-	if !errors.As(err, &nf) {
-		return err
+	if errors.As(err, &nf) {
+		if err := a.create(ctx, vl, log); err != nil {
+			return 0, err
+		}
+		res, err = vl.VlogAppend(ctx, req)
 	}
-	if err := a.create(ctx, vl, log); err != nil {
-		return err
+	if err != nil {
+		return 0, err
 	}
-	_, err = vl.VlogAppend(ctx, req)
-	return err
+	return res.FirstIndex, nil
 }
 
 func (a *NodeAppender) create(ctx context.Context, vl transport.VlogClient, log string) error {
@@ -104,6 +131,11 @@ func (a *NodeAppender) create(ctx context.Context, vl transport.VlogClient, log 
 	typ, err := a.cfg.Keys.KeyType(ctx)
 	if err != nil {
 		return err
+	}
+	if a.cfg.CreateContext != nil {
+		if ctx, err = a.cfg.CreateContext(ctx); err != nil {
+			return err
+		}
 	}
 	_, err = vl.VlogCreate(ctx, &vlogwire.CreateRequest{
 		Log: log, Origin: a.cfg.Tenant + "/" + log, SigningKeyType: typ,
@@ -133,10 +165,8 @@ type requiredNode struct{ node *NodeAppender }
 // Append appends one entry to log, or returns the *UnsupportedKeyError of a
 // CA key that cannot sign the log's checkpoint.
 func (r requiredNode) Append(ctx context.Context, log string, entry []byte) error {
-	if err := r.node.unsupportedKey(ctx); err != nil {
-		return err
-	}
-	return r.node.append(ctx, log, entry)
+	_, err := r.node.AppendIndexed(ctx, log, entry)
+	return err
 }
 
 // Required returns a for a caller that must not hand anything out unlogged.
