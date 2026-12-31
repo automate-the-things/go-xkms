@@ -1555,6 +1555,24 @@ func CACommands() []CommandDefinition {
 			},
 			VerifyStdout: verifyTLSPeerCertificate,
 		},
+		// Sign CSR with the document-signing profile. The runner seeds the
+		// request.
+		{
+			Name:           "ca-sign-csr-document-signing",
+			Category:       CategoryCA,
+			Command:        []string{"ca", "sign-csr"},
+			Description:    "Sign a Certificate Signing Request with the document-signing profile",
+			RequiresServer: true,
+			RequiredArgs: []ArgDefinition{
+				{Flag: "csr", Value: MatrixWorkDir + "/" + matrixDocumentCSRFile, Description: "Path to CSR PEM file"},
+			},
+			OptionalArgs: []ArgDefinition{
+				{Flag: "profile", Value: "document-signing", Description: "Certificate profile"},
+				{Flag: "validity", Value: "365", Description: "Validity period in days"},
+				{Flag: "output", Value: "", Description: "Output file for signed certificate PEM"},
+			},
+			VerifyStdout: verifyDocumentSigningCertificate,
+		},
 		// Revoke - revoke a certificate
 		{
 			Name:           "ca-revoke",

@@ -426,33 +426,84 @@ func tofuBinary(t *testing.T) string {
 			t.Fatalf("cache OpenTofu %s %s: %v", tofuVersion, platform, err)
 		}
 	}
-	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	body, err := extractTofu(archive, want)
 	if err != nil {
-		t.Fatalf("open the OpenTofu release zip: %v", err)
+		t.Fatalf("OpenTofu %s %s: %v", tofuVersion, platform, err)
 	}
 	bin := filepath.Join(t.TempDir(), "tofu")
+	if err := os.WriteFile(bin, body, 0o755); err != nil {
+		t.Fatalf("write tofu: %v", err)
+	}
+	return bin
+}
+
+// extractTofu returns the tofu binary in the release zip archive. It checks the
+// SHA-256 of the very bytes it opens, wherever they came from.
+func extractTofu(archive []byte, want string) ([]byte, error) {
+	if got := sha256Hex(archive); got != want {
+		return nil, fmt.Errorf("release zip: %w: got %s, want %s", errArchiveSHA256, got, want)
+	}
+	zr, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		return nil, fmt.Errorf("open the release zip: %w", err)
+	}
 	for _, f := range zr.File {
 		if f.Name != "tofu" {
 			continue
 		}
 		rc, err := f.Open()
 		if err != nil {
-			t.Fatalf("open tofu in the zip: %v", err)
+			return nil, fmt.Errorf("open tofu in the zip: %w", err)
 		}
 		body, err := io.ReadAll(rc)
-		if closeErr := rc.Close(); err == nil {
-			err = closeErr
+		if err = errors.Join(err, rc.Close()); err != nil {
+			return nil, fmt.Errorf("read tofu from the zip: %w", err)
 		}
-		if err != nil {
-			t.Fatalf("read tofu from the zip: %v", err)
-		}
-		if err := os.WriteFile(bin, body, 0o755); err != nil {
-			t.Fatalf("write tofu: %v", err)
-		}
-		return bin
+		return body, nil
 	}
-	t.Fatalf("the OpenTofu %s zip has no tofu binary", tofuVersion)
-	return ""
+	return nil, errNoTofu
+}
+
+// Errors of extractTofu.
+var (
+	errArchiveSHA256 = errors.New("wrong SHA-256")
+	errNoTofu        = errors.New("the release zip has no tofu binary")
+)
+
+// TestExtractTofu checks that the binary comes only out of an archive with the
+// wanted SHA-256.
+func TestExtractTofu(t *testing.T) {
+	release := func(name, body string) []byte {
+		t.Helper()
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.WriteString(w, body); err != nil {
+			t.Fatal(err)
+		}
+		if err := zw.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return buf.Bytes()
+	}
+	good := release("tofu", "the binary")
+	if body, err := extractTofu(good, sha256Hex(good)); err != nil || string(body) != "the binary" {
+		t.Fatalf("extractTofu = %q, %v", body, err)
+	}
+	if body, err := extractTofu(release("tofu", "another binary"), sha256Hex(good)); !errors.Is(err, errArchiveSHA256) || body != nil {
+		t.Fatalf("a valid zip with another SHA-256 gave %q, %v", body, err)
+	}
+	empty := release("README", "no binary")
+	if body, err := extractTofu(empty, sha256Hex(empty)); !errors.Is(err, errNoTofu) || body != nil {
+		t.Fatalf("a zip without tofu gave %q, %v", body, err)
+	}
+	broken := []byte("no zip")
+	if body, err := extractTofu(broken, sha256Hex(broken)); !errors.Is(err, zip.ErrFormat) || body != nil {
+		t.Fatalf("a file that is no zip gave %q, %v", body, err)
+	}
 }
 
 // tofuCacheDir returns the directory that keeps the OpenTofu release between
