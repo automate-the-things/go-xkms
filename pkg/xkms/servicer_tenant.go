@@ -51,15 +51,14 @@ type TenantRecords interface {
 	// after the tenant's deletion has committed. It removes nothing a
 	// tenant made again under the ID meanwhile holds.
 	//
-	// It may also hold new CA data off until the deletion has ended. A nil
-	// release says that this failed: the tenant must not be deleted.
+	// A nil release says that this failed: the tenant must not be deleted.
+	// Records that hold new CA data off until the deletion has ended
+	// implement TenantLifecycleRecords, whose abort takes that back.
 	PrepareTenantRelease(ctx context.Context, tenantID string) (release func(context.Context))
 	// DeleteTenantRecord removes the record of a deleted tenant, never that
-	// of a tenant made again under the ID. It ends the deletion that
-	// PrepareTenantRelease began, so it is also called when that deletion is
-	// known to have failed: a tenant that still exists keeps its record. A
-	// deletion whose release was skipped does not call it.
-	// Records that implement TenantLifecycleRecords are told so by abort.
+	// of a tenant made again under the ID. It is called only once the
+	// deletion has committed and its release was carried out, never when the
+	// deletion failed.
 	DeleteTenantRecord(ctx context.Context, tenantID string) error
 }
 
@@ -490,6 +489,9 @@ func (s *XKMSService) DeleteTenant(ctx context.Context, tenantID string) error {
 	// deletion has committed: a failed delete keeps a live tenant's CA keys.
 	records := s.tenantRecords.load()
 	if records == nil {
+		if err := hold.Confirm(ctx); err != nil {
+			return err
+		}
 		return s.tenantService.DeleteTenant(ctx, tenantID)
 	}
 	tenant, err := s.tenantService.GetTenant(ctx, tenantID)
@@ -574,8 +576,8 @@ func deletionEnded(err error) bool {
 }
 
 // beginTenantDeletion readies records for the deletion of tenantID. Release and
-// abort are those of TenantLifecycleRecords.BeginTenantDeletion; records
-// without it are told of a failed deletion by DeleteTenantRecord.
+// abort are those of TenantLifecycleRecords.BeginTenantDeletion; for records
+// without it abort does nothing.
 func beginTenantDeletion(ctx context.Context, records TenantRecords, tenantID string) (release func(context.Context) error, abort func(context.Context), err error) {
 	if lifecycle, ok := records.(TenantLifecycleRecords); ok {
 		return lifecycle.BeginTenantDeletion(ctx, tenantID)
@@ -591,11 +593,9 @@ func beginTenantDeletion(ctx context.Context, records TenantRecords, tenantID st
 		releaseAll(ctx)
 		return nil
 	}
-	return release, func(ctx context.Context) {
-		// The caller gets the error of the deletion, not that of the
-		// records.
-		_ = records.DeleteTenantRecord(context.WithoutCancel(ctx), tenantID)
-	}, nil
+	// Such records cannot be told that the tenant lives on. Its record is not
+	// deleted in place of that: it would be lost with the inventory it names.
+	return release, func(context.Context) {}, nil
 }
 
 // finishTenantDeletion releases and removes the record an earlier deletion of tenantID,
