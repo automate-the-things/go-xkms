@@ -15,6 +15,8 @@ package server
 
 import (
 	"context"
+	"strconv"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -51,6 +53,21 @@ type namedKeyBackend struct {
 
 // NamedKeyBackend returns the backend and its name to the key service.
 func (b namedKeyBackend) NamedKeyBackend() (string, xkms.Backend) { return b.name, b.Backend }
+
+// KeyOwner names this server among those that share its tenant records, for the
+// key service to tell on which of them a key is held: by its cluster node ID,
+// which no other member has and which stays the same, or as the only one. It is
+// empty when the records are in a remote datastore, where other servers may
+// share them and nothing tells one from the other.
+func (b namedKeyBackend) KeyOwner() string {
+	switch cfg := b.server.config; {
+	case cfg == nil || !strings.EqualFold(cfg.Datastore.Mode, "standalone"):
+		return ""
+	case cfg.Cluster.Enabled:
+		return "node-" + strconv.FormatUint(cfg.Cluster.NodeID, 10)
+	}
+	return "standalone"
+}
 
 // TenantTPM returns the TPM that makes the keys of tenantID, for the key service
 // to ask what keys it makes: the tenant's virtual TPM where it has one, else the
