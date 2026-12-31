@@ -32,6 +32,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -219,7 +220,7 @@ func TestRotateAllDueKeys_OneTenantsFailureDoesNotStopAnother(t *testing.T) {
 				scheduleTenantKey(t, svc, tenant, "key-"+tenant, time.Now().Add(-time.Minute))
 			}
 
-			rotated, err := svc.RotateAllDueKeys(context.Background(), time.Now())
+			rotated, err := svc.RotateAllDueKeys(systemCtx(), time.Now())
 			require.ErrorContains(t, err, "injected generate failure")
 			require.ErrorContains(t, err, fmt.Sprintf("software/key-%s of tenant %q", failing, failing))
 			assert.NotContains(t, err.Error(), other)
@@ -231,6 +232,49 @@ func TestRotateAllDueKeys_OneTenantsFailureDoesNotStopAnother(t *testing.T) {
 			}
 		})
 	}
+}
+
+// RotateAllDueKeys acts on every tenant, so only a system-tenant caller may
+// run it. A caller with no identity and a tenant caller are refused before
+// the clock is read, and no key of any tenant is rotated (#2664).
+func TestRotateAllDueKeys_NeedsPlatformScope(t *testing.T) {
+	svc := schedulerService(t, setupDeriveService(t).backends["software"])
+	tenants := []string{"acme", "globex"}
+	for _, tenant := range tenants {
+		scheduleTenantKey(t, svc, tenant, "key-"+tenant, time.Now().Add(-time.Minute))
+	}
+	clockReads := 0
+	svc.processClock = func() time.Time {
+		clockReads++
+		return time.Now()
+	}
+	requireVersions := func(t *testing.T, want uint64) {
+		t.Helper()
+		for _, tenant := range tenants {
+			resp, err := svc.GetKeyMetadata(ctxFor(tenant), keyRequest("key-"+tenant))
+			require.NoError(t, err)
+			assert.Equal(t, want, resp.Metadata.Version, "the key of %s", tenant)
+		}
+	}
+
+	rotated, err := svc.RotateAllDueKeys(context.Background(), time.Now())
+	require.ErrorIs(t, err, auth.ErrUnauthenticated)
+	assert.Zero(t, rotated)
+	requireVersions(t, 1)
+
+	rotated, err = svc.RotateAllDueKeys(ctxFor("acme"), time.Now())
+	var refusal *TenantBindingError
+	require.ErrorAs(t, err, &refusal)
+	assert.Equal(t, "acme", refusal.CallerTenantID)
+	require.ErrorIs(t, err, qrdbsdk.ErrTenantMissing)
+	assert.Zero(t, rotated)
+	requireVersions(t, 1)
+	assert.Zero(t, clockReads, "a refused caller is refused before the clock is read")
+
+	rotated, err = svc.RotateAllDueKeys(systemCtx(), time.Now())
+	require.NoError(t, err)
+	assert.Equal(t, len(tenants), rotated)
+	requireVersions(t, 2)
 }
 
 // A key not yet due, and an overdue key whose policy does not set

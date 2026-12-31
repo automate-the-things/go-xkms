@@ -506,7 +506,7 @@ func TestRotateAllDueKeys_FailedScanKeepsTheOverdueGauge(t *testing.T) {
 	setScheduledRotation(t, svc, "bad", true, time.Now().Add(-time.Minute))
 	metrics.Enable()
 
-	_, err = svc.RotateAllDueKeys(context.Background(), time.Now())
+	_, err = svc.RotateAllDueKeys(systemCtx(), time.Now())
 	require.Error(t, err)
 	require.Equal(t, 1.0, testutil.ToFloat64(metrics.KeysRotationOverdue))
 
@@ -516,14 +516,14 @@ func TestRotateAllDueKeys_FailedScanKeepsTheOverdueGauge(t *testing.T) {
 	_, err = policies.Tenants(context.Background())
 	require.NoError(t, err)
 	kv.allowed.Store(1000 - kv.allowed.Load())
-	_, err = svc.RotateAllDueKeys(context.Background(), time.Now())
+	_, err = svc.RotateAllDueKeys(systemCtx(), time.Now())
 	var scan *tenantScanError
 	require.ErrorAs(t, err, &scan)
 	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.KeysRotationOverdue), "the last complete count is kept")
 
 	kv.failing.Store(false)
 	setScheduledRotation(t, svc, "bad", false, time.Now().Add(-time.Minute))
-	_, err = svc.RotateAllDueKeys(context.Background(), time.Now())
+	_, err = svc.RotateAllDueKeys(systemCtx(), time.Now())
 	require.NoError(t, err)
 	assert.Equal(t, 0.0, testutil.ToFloat64(metrics.KeysRotationOverdue))
 }
@@ -540,18 +540,18 @@ func TestRotateAllDueKeys_TickAheadKeepsTheOverdueGauge(t *testing.T) {
 	setScheduledRotation(t, svc, "bad", true, now.Add(-time.Minute))
 	metrics.Enable()
 
-	_, err := svc.RotateAllDueKeys(context.Background(), now)
+	_, err := svc.RotateAllDueKeys(systemCtx(), now)
 	require.ErrorContains(t, err, "injected generate failure")
 	require.Equal(t, 1.0, testutil.ToFloat64(metrics.KeysRotationOverdue))
 
 	setScheduledRotation(t, svc, "bad", false, now.Add(-time.Minute))
-	rotated, err := svc.RotateAllDueKeys(context.Background(), now.AddDate(5, 0, 0))
+	rotated, err := svc.RotateAllDueKeys(systemCtx(), now.AddDate(5, 0, 0))
 	var ahead *RotationTickAheadError
 	require.ErrorAs(t, err, &ahead)
 	assert.Zero(t, rotated)
 	assert.Equal(t, 1.0, testutil.ToFloat64(metrics.KeysRotationOverdue), "the last complete count is kept")
 
-	_, err = svc.RotateAllDueKeys(context.Background(), now)
+	_, err = svc.RotateAllDueKeys(systemCtx(), now)
 	require.NoError(t, err)
 	assert.Equal(t, 0.0, testutil.ToFloat64(metrics.KeysRotationOverdue))
 }

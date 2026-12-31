@@ -167,15 +167,14 @@ func (h *SSHHandlers) handleImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *SSHHandlers) handleListKeys(w http.ResponseWriter, r *http.Request) {
+	if refuseListWithoutIdentity(w, r) {
+		return
+	}
 	list, err := h.client.Keys().List(r.Context(), sdkssh.ListKeysRequest{
 		Scope: r.URL.Query().Get("scope"),
 		Owner: r.URL.Query().Get("owner"),
 	})
 	if err != nil {
-		writeSSHError(w, err)
-		return
-	}
-	if err := refuseEmptyListWithoutIdentity(r.Context(), len(list)); err != nil {
 		writeSSHError(w, err)
 		return
 	}
@@ -306,15 +305,14 @@ func (h *SSHHandlers) handleAddKnownHost(w http.ResponseWriter, r *http.Request)
 }
 
 func (h *SSHHandlers) handleListKnownHosts(w http.ResponseWriter, r *http.Request) {
+	if refuseListWithoutIdentity(w, r) {
+		return
+	}
 	list, err := h.client.KnownHosts().List(r.Context(), sdkssh.ListKnownHostsRequest{
 		Scope: r.URL.Query().Get("scope"),
 		Owner: r.URL.Query().Get("owner"),
 	})
 	if err != nil {
-		writeSSHError(w, err)
-		return
-	}
-	if err := refuseEmptyListWithoutIdentity(r.Context(), len(list)); err != nil {
 		writeSSHError(w, err)
 		return
 	}
@@ -382,15 +380,14 @@ func (h *SSHHandlers) handleAddAuthorized(w http.ResponseWriter, r *http.Request
 }
 
 func (h *SSHHandlers) handleListAuthorized(w http.ResponseWriter, r *http.Request) {
+	if refuseListWithoutIdentity(w, r) {
+		return
+	}
 	list, err := h.client.AuthorizedKeys().List(r.Context(), sdkssh.ListAuthorizedKeysRequest{
 		Scope: r.URL.Query().Get("scope"),
 		Owner: r.URL.Query().Get("owner"),
 	})
 	if err != nil {
-		writeSSHError(w, err)
-		return
-	}
-	if err := refuseEmptyListWithoutIdentity(r.Context(), len(list)); err != nil {
 		writeSSHError(w, err)
 		return
 	}
@@ -601,15 +598,16 @@ func (e *SSHBadBodyError) Error() string {
 // Unwrap returns the underlying decode failure.
 func (e *SSHBadBodyError) Unwrap() error { return e.Err }
 
-// refuseEmptyListWithoutIdentity returns auth.ErrUnauthenticated for a list
-// call that carries no identity and found nothing. The tenant-aware client
-// serves such a caller an empty partition without an error, so the empty
-// answer is its refusal and must not read as "this caller owns nothing".
-func refuseEmptyListWithoutIdentity(ctx context.Context, items int) error {
-	if items == 0 && auth.GetIdentity(ctx) == nil {
-		return auth.ErrUnauthenticated
+// refuseListWithoutIdentity answers 401 to a list call that carries no
+// identity, before the client is called, and reports whether it did. The
+// tenant-aware client serves such a caller an empty list, which must not read
+// as "this caller owns nothing".
+func refuseListWithoutIdentity(w http.ResponseWriter, r *http.Request) bool {
+	if auth.GetIdentity(r.Context()) != nil {
+		return false
 	}
-	return nil
+	writeSSHError(w, auth.ErrUnauthenticated)
+	return true
 }
 
 // writeSSHError serializes err to the SSH error envelope and routes
