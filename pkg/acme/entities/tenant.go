@@ -223,6 +223,12 @@ type TenantSettings struct {
 	// AllowEnroll01 indicates whether enroll-01 challenges are allowed for this tenant.
 	AllowEnroll01 bool `json:"allowEnroll01,omitempty" yaml:"allowEnroll01,omitempty"`
 
+	// WaiveEndorseEvidence lets endorse-01 accept an answer that carries no
+	// hardware evidence over the challenge nonce, on the External Account
+	// Binding and the EK credential activation alone. Off by default: the
+	// evidence is required. Evidence that is sent is verified either way.
+	WaiveEndorseEvidence bool `json:"waiveEndorseEvidence,omitempty" yaml:"waiveEndorseEvidence,omitempty"`
+
 	// ComplianceConfig contains pre-issuance compliance validation settings.
 	// If nil, the global compliance configuration is used (if set).
 	ComplianceConfig *ComplianceConfig `json:"complianceConfig,omitempty" yaml:"complianceConfig,omitempty"`
