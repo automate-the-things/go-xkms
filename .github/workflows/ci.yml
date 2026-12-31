@@ -7306,10 +7306,10 @@ jobs:
   affected-audit:
     name: Selection audit [nightly, v1.86.0]
     runs-on: ubuntu-latest   # v1.86.0: hosted, API reads only
-    needs: [preflight, coverage]   # CUSTOMIZE (go-xkms): the unit suite runs in coverage, not image
+    needs: [preflight, coverage, nested-module-test]   # CUSTOMIZE (go-xkms): the unit suite runs in coverage, not image, and sdk/go's in nested-module-test
     # The nightly's failures are its input: it runs whether image passed or
     # failed, and not when image never ran.
-    if: ${{ !cancelled() && github.event_name == 'schedule' && github.server_url == 'https://github.com' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && vars.CI_MERGE_QUEUE == 'true' && (needs.coverage.result == 'success' || needs.coverage.result == 'failure') }}
+    if: ${{ !cancelled() && github.event_name == 'schedule' && github.server_url == 'https://github.com' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && vars.CI_MERGE_QUEUE == 'true' && (needs.coverage.result == 'success' || needs.coverage.result == 'failure') && (needs.nested-module-test.result == 'success' || needs.nested-module-test.result == 'failure' || needs.nested-module-test.result == 'skipped') }}
     timeout-minutes: 15
     permissions:
       actions: read           # runs, jobs and job logs

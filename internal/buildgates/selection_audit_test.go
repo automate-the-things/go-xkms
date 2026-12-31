@@ -77,6 +77,7 @@ func TestSelectionAuditNamesTheJobs(t *testing.T) {
 		{"SELECTION_JOB", env["SELECTION_JOB"], "image"},
 		{"UNHELD_JOB", constants["UNHELD_JOB"], "lint"},
 		{"GATE_JOB", constants["GATE_JOB"], gateJob},
+		{"SDK_JOB", constants["SDK_JOB"], "nested-module-test"},
 	} {
 		if tc.prefix == "" {
 			t.Errorf("%s is empty", tc.what)
@@ -98,6 +99,25 @@ func TestSelectionAuditNamesTheJobs(t *testing.T) {
 		}
 		if steps != 1 {
 			t.Errorf("%s %q names %d steps of the image job, want 1", key, constants[key], steps)
+		}
+	}
+
+	// The nightly's own failures are judged, so the audit waits for both jobs.
+	for _, need := range []string{"coverage", "nested-module-test"} {
+		if !slices.Contains(readCI(t).Jobs["affected-audit"].Needs, need) {
+			t.Errorf("the audit job does not wait for %s", need)
+		}
+	}
+	// The log lines that tell whether a pull request run had the sdk/go suite.
+	for _, tc := range []struct{ key, file string }{
+		{"SDK_RAN", "Makefile"}, {"SDK_LEFT_OUT", "scripts/nested-module-scope.sh"},
+	} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if constants[tc.key] == "" || strings.Count(string(data), constants[tc.key]) != 1 {
+			t.Errorf("%s %q is not in one line of %s", tc.key, constants[tc.key], tc.file)
 		}
 	}
 

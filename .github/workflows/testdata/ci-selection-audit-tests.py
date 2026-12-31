@@ -21,6 +21,7 @@ out. Run 10 is a failed merge group of #5 and #6, run 90 the nightly.
   S12 a pull request whose selection cannot be read is incomplete: exit 2, no
      "no failed test", its open packages undecided, other misses still filed
   S13 a selection with no package ran every package
+  S14 a failure of the sdk/go suite is a miss when no pull request run had it
 """
 import copy
 import json
@@ -308,6 +309,58 @@ def empty_not_run(data):
 
 rc, out = audit(empty_not_run)
 check(rc == 0 and (MOD + "/pkg/chosen", GROUP) in missed(out), f"S13 with the test step skipped it ran none: {rc} {missed(out)}")
+
+SDK, SDK_PKG = "Nested Module Tests (", MOD + "/sdk/go/client"
+RAN = "2026-12-23T19:20:00.1234567Z \x1b[36m→ Testing Go SDK package...\x1b[0m\n"
+
+
+def sdk_failed(*selected, full="", log5=""):
+    """The sdk/go suite failed in the group and in the nightly; `selected` is
+    what #5 recorded, log5 its build log, full a ci:full run's SDK log."""
+    def edit(data):
+        for run in (10, 90):
+            j = job(data, run, SDK)
+            j["conclusion"] = "failure"
+            data[f"/repos/{R}/actions/jobs/{j['id']}/logs"] = f"2026-12-23T21:05:03.1234567Z FAIL\t{SDK_PKG}\t0.412s\n"
+        data[f"/repos/{R}/check-runs/500/annotations?per_page=100"][0]["message"] = (
+            "full reason=x" if selected == ("all",) else "scoped tests=1/99 tags=- pkgs=" + " ".join(selected))
+        data[f"/repos/{R}/actions/jobs/500/logs"] = log5
+        data[f"/repos/{R}/actions/jobs/600/logs"] = "make test-affected\n"
+        if full:
+            for j in jobs(data, 50)["jobs"]:
+                if j["name"].startswith((FULL, SDK)):
+                    j["conclusion"] = "success"
+            data[f"/repos/{R}/actions/jobs/505/logs"] = full
+    return edit
+
+
+SDK_MISS = {(SDK_PKG, GROUP), (SDK_PKG, NIGHT)}
+for edit, want, what in (
+        (sdk_failed("./pkg/chosen"), SDK_MISS, "no run had the suite"),
+        (sdk_failed("./pkg/chosen", "./sdk/go/other"), set(), "a selected package of sdk/go runs all of it"),
+        (sdk_failed("./pkg/chosen", log5=RAN), set(), "the short run ran it for another file of sdk/go"),
+        (sdk_failed("-"), set(), "an empty selection runs it"),
+        (sdk_failed("all"), set(), "a full selection runs it"),
+        (sdk_failed("./pkg/chosen", full="ok\n"), set(), "ci:full ran it"),
+        (sdk_failed("./pkg/chosen", full="nested-module-scope: sdk/go: x; skipped on this pull request (y)\n"),
+         SDK_MISS, "ci:full left it out")):
+    rc, out = audit(edit)
+    got = {m for m in missed(out) if m[0] == SDK_PKG}
+    check(rc == 0 and got == want, f"S14 {what}: {rc} {got}")
+
+
+def no_log(data):
+    sdk_failed("./pkg/chosen")(data)
+    data.pop(f"/repos/{R}/actions/jobs/500/logs")
+
+
+rc, out = audit(no_log)
+check(rc == 2 and "the selection of #5 is not known" in out and f"undecided: `{SDK_PKG}`" in out
+      and (MOD + "/pkg/missed", GROUP) in missed(out), f"S14 without the log it is undecided: {rc}")
+rc, out = audit(lambda d: job(d, 90, SDK).update(conclusion=None))
+check(rc == 2 and "has not ended" in out, f"S14 a suite that has not ended is an error: {rc}")
+rc, out = audit(lambda d: job(d, 10, SDK).update(name="Renamed"))
+check(rc == 2 and repr(SDK) in out, f"S14 a full run without the job is an error: {rc}")
 
 print(f"{failures} failure(s)")
 sys.exit(1 if failures else 0)
