@@ -47,7 +47,9 @@
 #                writes into a new private subdirectory of it. The account key
 #                of the attested steps and the endorsement request sent for
 #                approval stay in its attested-state: a run that failed after
-#                the approval is repeated with the same WORK
+#                the approval is repeated with the same WORK. They are kept
+#                per ACME directory and ENDORSE01_EAB_KID, with a lock: while
+#                one run endorses with them, another one stops at "endorse"
 #   STRICT=1     treat the first step that does not work as a failure:
 #                print FAIL and exit 1 there. A run that does not reach both
 #                "OK step endorse" and "OK step enroll" exits 1, whatever
@@ -729,6 +731,8 @@ step_attested() {
 		missing="the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset): the admin client certificate is not presented"
 	elif ! command -v timeout >/dev/null 2>&1; then
 		missing="timeout not installed: the attested steps cannot be bounded"
+	elif ! command -v flock >/dev/null 2>&1; then
+		missing="flock not installed: two runs could use one binding at a time"
 	fi
 	if [[ -n "$missing" ]]; then
 		stop endorse "$missing"
@@ -742,7 +746,18 @@ step_attested() {
 		attested_not_reached enroll "the endorse step stopped"
 		return 0
 	fi
-	step_endorse
+	# One run at a time endorses with a binding: a second one would send the
+	# request the first one's order is about to use up. The lock is held on
+	# file descriptor 9 until the step ends or this process does: the commands
+	# it starts do not get the descriptor. The file stays, since a run that
+	# waits for a removed one would lock another file than the next run.
+	if ! exec 9>>"${STATE:?}/lock" || ! flock -n 9; then
+		stop endorse "another run holds ${STATE}/lock: it endorses with the same binding, repeat this run after it"
+		attested_not_reached enroll "the endorse step stopped"
+		return 0
+	fi
+	step_endorse 9>&-
+	exec 9>&-
 	if ((ENDORSED != 1)); then
 		attested_not_reached enroll "the TPM has no endorsement key certificate of the board"
 		return 0
