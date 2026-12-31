@@ -16,6 +16,7 @@ package dsse
 import (
 	"crypto"
 	"errors"
+	"slices"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
@@ -35,7 +36,8 @@ type VerifyOptions struct {
 	// signatureAlgorithm, such as one cosign wrote or one made before the
 	// member existed. One for a key of another type is passed over; an
 	// unknown name is an error. With none that fits the key such a payload
-	// is refused. A payload that has the member is never judged by them.
+	// is refused. A payload that has the member is never judged by them. A
+	// name that is repeated counts once.
 	Unnamed []cryptoagility.Name
 }
 
@@ -73,11 +75,17 @@ func Verify(env *Envelope, publicKey crypto.PublicKey, opts VerifyOptions) (Sign
 		return Signature{}, &errs.Joined{Lead: ErrSignatureInvalid, Cause: &errs.Detail{Err: ErrAlgorithm, Detail: "payload has no member " + algorithmMember}}
 	}
 
-	// Each name is judged by the policies on its own.
+	// Each name is judged by the policies on its own, and once however
+	// often the caller repeats it.
 	now := time.Now()
+	judged := make([]cryptoagility.Name, 0, len(names))
 	permitted := make([]algorithm, 0, len(names))
 	var misfits, refusals []error
 	for _, name := range names {
+		if slices.Contains(judged, name) {
+			continue
+		}
+		judged = append(judged, name)
 		alg, err := algorithmFor(name, publicKey)
 		if _, known := algorithms[name]; err != nil && known && !named {
 			// One of the caller's algorithms, for a key of another type.
@@ -93,7 +101,7 @@ func Verify(env *Envelope, publicKey crypto.PublicKey, opts VerifyOptions) (Sign
 		}
 		permitted = append(permitted, alg)
 	}
-	if len(misfits) == len(names) {
+	if len(misfits) == len(judged) {
 		return Signature{}, &errs.Joined{Lead: ErrSignatureInvalid, Cause: errors.Join(misfits...)}
 	}
 	refused := errors.Join(refusals...)

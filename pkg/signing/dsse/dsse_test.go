@@ -23,8 +23,10 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
+	"hash"
 	"io"
 	"math/big"
 	"slices"
@@ -583,6 +585,30 @@ func TestVerify_UnnamedTriesEachThatFits(t *testing.T) {
 			require.ErrorIs(t, err, ErrAlgorithm, "a name the payload gives is not passed over")
 		})
 	}
+}
+
+// TestVerify_RepeatedCandidateIsHashedOnce counts the digests Verify makes. It
+// is not parallel: it replaces the process's SHA-384 while it runs.
+func TestVerify_RepeatedCandidateIsHashedOnce(t *testing.T) {
+	key := newRSAKey(t)
+	env := signWith(t, key, nameRS384, []byte("{}"))
+	wrong := Signature{Sig: []byte("signature")}
+	env.Signatures = []Signature{wrong, wrong, env.Signatures[0]}
+
+	digests := 0
+	crypto.RegisterHash(crypto.SHA384, func() hash.Hash {
+		digests++
+		return sha512.New384()
+	})
+	t.Cleanup(func() { crypto.RegisterHash(crypto.SHA384, sha512.New384) })
+
+	require.NoError(t, verify(env, key.Public(), nameRS384, nameRS384, nameES384, nameRS384))
+	assert.Equal(t, 1, digests, "one digest for one algorithm")
+
+	err := verify(env, key.Public(), nameES384, nameES384)
+	require.ErrorIs(t, err, ErrSignatureInvalid)
+	require.ErrorIs(t, err, ErrAlgorithm, "a repeated name that does not fit the key is still a misfit")
+	assert.Equal(t, 1, digests, "nothing is hashed for a key no name fits")
 }
 
 func TestVerify_Errors(t *testing.T) {
