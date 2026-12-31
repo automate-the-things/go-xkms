@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"golang.org/x/net/html"
 )
@@ -27,6 +28,9 @@ const (
 	// figuresSuffix ends the name of the folder an HTML copy takes its
 	// figures from.
 	figuresSuffix = "_files"
+	// maxLinkLabel is the number of characters a link label has at most
+	// (CommonMark 0.31.2 §6.3).
+	maxLinkLabel = 999
 )
 
 // referenceOwnPages are the files of docs/references go-xkms wrote itself.
@@ -73,7 +77,7 @@ var (
 	otherTag      = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9-]*(?:[ />]|$)`)
 	// linkDefinition is a link reference definition on one line (§4.7). One
 	// with a footnote's label, a backslash or a parenthesis in its bare target
-	// is taken for text.
+	// is taken for text. isLinkDefinition has the length of the label.
 	linkDefinition = regexp.MustCompile(`^\[ *[^][\\^\s][^][\\]*\]: *(?:<[^<>\\]*>|[^\s<()\\[:cntrl:]][^\s()\\[:cntrl:]]*)` +
 		`(?: +(?:"[^"\\]*"|'[^'\\]*'|\([^()\\]*\)))?$`)
 	// htmlBlocks are the HTML blocks that end a paragraph, each with the line
@@ -125,7 +129,8 @@ func referenceFiles(root string) ([]string, error) {
 
 // listItems returns the items of a page's lists, each with its own lines: a
 // line belongs to the innermost item that holds it. An empty line parts the
-// paragraphs of an item. itemReader has the rules.
+// paragraphs of an item, and stands for a link definition. itemReader has the
+// rules.
 func listItems(text string) []string {
 	return readItems(text).items
 }
@@ -277,13 +282,23 @@ func (r *itemReader) text(body string, depth int, boxed, code bool) {
 		}
 		r.open = r.open[:depth]
 		if !code {
-			r.addBlock(body)
-			r.paragraph, r.definitions = true, linkDefinition.MatchString(body)
+			r.paragraph, r.definitions = true, isLinkDefinition(body)
+			r.addBlock(r.shown(body))
 		}
 		return
 	}
-	r.add(body)
-	r.definitions = r.definitions && linkDefinition.MatchString(body)
+	r.definitions = r.definitions && isLinkDefinition(body)
+	r.add(r.shown(body))
+}
+
+// shown returns what a line of a paragraph gives its item: nothing for a link
+// definition, which is no text of the page. A line that looks like one below
+// text is text.
+func (r *itemReader) shown(body string) string {
+	if r.definitions {
+		return ""
+	}
+	return body
 }
 
 // item opens the item whose marker, with the spaces after it, starts body.
@@ -302,9 +317,19 @@ func (r *itemReader) item(body, marker string, indent int) {
 	case block, itemMarker.MatchString(text), thematicBreak.MatchString(text), otherBlock.MatchString(text), otherTag.MatchString(text):
 		r.refuse("an item that starts with another block", body)
 	}
-	r.items = append(r.items, body)
+	r.paragraph, r.definitions = text != "", isLinkDefinition(text)
+	r.items = append(r.items, body[:len(marker)]+r.shown(text))
 	r.open = append(r.open, openItem{column: indent + width, index: len(r.items) - 1})
-	r.paragraph, r.definitions = text != "", linkDefinition.MatchString(text)
+}
+
+// isLinkDefinition reports whether line, which starts a paragraph or follows
+// other definitions in it, is a link reference definition.
+func isLinkDefinition(line string) bool {
+	if !linkDefinition.MatchString(line) {
+		return false
+	}
+	label, _, _ := strings.Cut(line[1:], "]")
+	return utf8.RuneCountInString(label) <= maxLinkLabel
 }
 
 // expandTabs replaces each tab by the spaces to the next multiple of four.
@@ -1227,6 +1252,52 @@ func TestReferenceIndex_BreakUnderDefinitions(t *testing.T) {
 	}
 	if got, want := entriesOf("- `a.txt`\n\n  "+ref+"  ---\n  `x.txt`\n"), []string{"a.txt", "x.txt"}; !slices.Equal(got, want) {
 		t.Errorf("entries beside a definition = %q, want %q", got, want)
+	}
+}
+
+// TestReferenceIndex_DefinitionIsNoEntry: a link reference definition shows no
+// text, so what its label, target or title names is no entry. A line that looks
+// like one below text is text.
+func TestReferenceIndex_DefinitionIsNoEntry(t *testing.T) {
+	const definition = "[ref]: /target \"[extra](x.txt)\"\n"
+	a, both := []string{"a.txt"}, []string{"a.txt", "x.txt"}
+	for name, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"link in the title":           {"- `a.txt`\n\n  " + definition + "  ---\n", a},
+		"name in the title":           {"- `a.txt`\n\n  [ref]: /target \"`x.txt`\"\n", a},
+		"name in the label":           {"- `a.txt`\n\n  [`x.txt`]: /target\n", a},
+		"second definition":           {"- `a.txt`\n\n  [one]: /target\n  " + definition, a},
+		"definition on the item":      {"- " + definition + "\n  `a.txt`\n", a},
+		"text under the definition":   {"- `a.txt`\n\n  " + definition + "  `y.txt`\n", []string{"a.txt", "y.txt"}},
+		"dash in the title":           {"- `a.txt`\n\n  [ref]: /target \"one — two\"\n\n  `x.txt`\n", both},
+		"below text":                  {"- `a.txt`\n  " + definition, both},
+		"below text of its own":       {"- `a.txt`\n\n  one\n  " + definition, both},
+		"below a definition and text": {"- `a.txt`\n\n  [one]: /target\n  two\n  " + definition, both},
+	} {
+		if got := entriesOf(c.text); !slices.Equal(got, c.want) {
+			t.Errorf("%s: entries = %q, want %q", name, got, c.want)
+		}
+		if got := refusedLines(c.text); len(got) != 0 {
+			t.Errorf("%s: refused = %q", name, got)
+		}
+	}
+}
+
+// TestReferenceIndex_DefinitionLabelLength: a label has at most 999
+// characters, whatever their bytes. With more the line is text.
+func TestReferenceIndex_DefinitionLabelLength(t *testing.T) {
+	for _, char := range []string{"a", "é", "語"} {
+		for length, want := range map[int]string{
+			999:  "",
+			1000: "2: an underline of text: ---",
+		} {
+			text := "[" + strings.Repeat(char, length) + "]: /target\n---\n"
+			if got := strings.Join(refusedLines(text), "\n"); got != want {
+				t.Errorf("label of %d times %q: refused lines = %q, want %q", length, char, got, want)
+			}
+		}
 	}
 }
 
