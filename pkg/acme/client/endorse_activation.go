@@ -23,6 +23,7 @@ import (
 
 	"golang.org/x/crypto/acme"
 
+	endorse01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/endorse-01"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
 
@@ -62,10 +63,13 @@ type endorseActivationBegin struct {
 	ActivationKey string `json:"activationKey"`
 }
 
-// endorseActivationComplete is the complete step's payload.
+// endorseActivationComplete is the complete step's payload. The hardware
+// evidence, when the device has any, travels in the same object, so evidence
+// and key arrive in one request.
 type endorseActivationComplete struct {
 	ChallengeID string `json:"challengeId"`
 	Secret      string `json:"secret"`
+	*endorse01.Evidence
 }
 
 // endorseActivationAnswer is the begin step's answer: the challenge object
@@ -83,8 +87,8 @@ type endorseActivationAnswer struct {
 // challenge chal: the begin POST carries the activation key, the TPM answers
 // the challenge the server returns, and the complete POST (the challenge's
 // acceptance) carries the secret. The server validates the challenge only
-// when the secret matches.
-func (c *Client) activateEndorsement(ctx context.Context, activator EKActivator, chal *acme.Challenge) error {
+// when the secret matches. evidence, when not nil, is sent with the secret.
+func (c *Client) activateEndorsement(ctx context.Context, activator EKActivator, chal *acme.Challenge, evidence *endorse01.Evidence) error {
 	var challengeID string
 	secret, err := activator.AnswerEKActivation(func(activationKeyPublic []byte) (*tpm2.CredentialChallenge, error) {
 		payload, err := json.Marshal(endorseActivationBegin{
@@ -125,6 +129,7 @@ func (c *Client) activateEndorsement(ctx context.Context, activator EKActivator,
 	payload, err := json.Marshal(endorseActivationComplete{
 		ChallengeID: challengeID,
 		Secret:      base64.RawURLEncoding.EncodeToString(secret),
+		Evidence:    evidence,
 	})
 	clear(secret)
 	if err != nil {
