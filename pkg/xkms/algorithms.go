@@ -18,6 +18,7 @@ import (
 	"crypto/fips140"
 	"crypto/x509"
 	"errors"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -63,6 +64,30 @@ func buildAlgorithms(
 	getCapabilities CapabilitiesProvider,
 	providerType func(name string) types.BackendType,
 ) *types.AlgorithmsResponse {
+	resp, _ := buildInventory(backends, getCapabilities, providerType)
+	return resp
+}
+
+// declaredInventory is what a discovery response does not carry of the
+// backends it lists: which backend's key makes which signature, and which
+// curves a backend agrees keys on.
+type declaredInventory struct {
+	// keys are the keys the backends declare. An RSA or ECDSA key carries
+	// the names it can be used with, which leave out the signatures its own
+	// backend cannot make under it.
+	keys []*cryptoagility.Key
+	// agreementCurves are the curves of the backends that agree ECDH keys;
+	// a curve a backend only signs on is not among them.
+	agreementCurves cryptoagility.Set
+}
+
+// buildInventory is buildAlgorithms, and returns the inventory of the same
+// backends too.
+func buildInventory(
+	backends []BackendType,
+	getCapabilities CapabilitiesProvider,
+	providerType func(name string) types.BackendType,
+) (*types.AlgorithmsResponse, declaredInventory) {
 
 	// signingMap and kemMap accumulate per-algorithm backend lists.
 	signingMap := make(map[string]*types.AlgorithmInfo)
@@ -73,10 +98,23 @@ func buildAlgorithms(
 			signatures[n] = struct{}{}
 		}
 	}
-	addKeySignatures := func(backend string, key *types.KeyAttributes) {
-		for _, n := range declaredSignatureNames(providerType(backend), key) {
+	inventory := declaredInventory{agreementCurves: make(cryptoagility.Set)}
+	// addKey records a declared key. A key that cannot be rated is left out.
+	addKey := func(key *cryptoagility.Key) {
+		if _, err := key.Strength(); err == nil {
+			inventory.keys = append(inventory.keys, key)
+		}
+	}
+	addKeySignatures := func(backend string, attrs *types.KeyAttributes, key *cryptoagility.Key) {
+		names := declaredSignatureNames(providerType(backend), attrs)
+		for _, n := range names {
 			addSignatures(types.SignatureAlgorithmName(n))
 		}
+		makes := cryptoagility.NewSet(names...)
+		key.Names = withoutNames(func(id cryptoagility.Identifier) bool {
+			return id.Kind == cryptoagility.KindSignature && !makes.Contains(id.Name)
+		})
+		addKey(key)
 	}
 
 	for _, bt := range backends {
@@ -101,7 +139,10 @@ func buildAlgorithms(
 				addKeySignatures(name, &types.KeyAttributes{
 					KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.ECDSA,
 					ECCAttributes: &types.ECCAttributes{Curve: curve},
-				})
+				}, &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(c)})
+				if caps.KeyAgreement {
+					inventory.agreementCurves[cryptoagility.Name(c)] = struct{}{}
+				}
 			}
 		}
 		if len(declared.RSAKeySizes) > 0 {
@@ -113,7 +154,7 @@ func buildAlgorithms(
 				addKeySignatures(name, &types.KeyAttributes{
 					KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.RSA,
 					RSAAttributes: &types.RSAAttributes{KeySize: bits},
-				})
+				}, &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: bits})
 			}
 		}
 		if declared.Ed25519 {
@@ -121,6 +162,7 @@ func buildAlgorithms(
 				Algorithm: types.AlgorithmEd25519.String(),
 			}, name)
 			addSignatures(types.SigEd25519)
+			addKey(&cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmEd25519)})
 		}
 		for _, parameterSet := range declared.MLDSA {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
@@ -129,12 +171,14 @@ func buildAlgorithms(
 			}, name)
 			// A post-quantum signature is named by its key algorithm.
 			addSignatures(types.SignatureAlgorithmName(parameterSet))
+			addKey(&cryptoagility.Key{Algorithm: cryptoagility.Name(parameterSet)})
 		}
 		for _, parameterSet := range declared.MLKEM {
 			mergeAlgorithm(kemMap, types.AlgorithmInfo{
 				Algorithm:   string(parameterSet),
 				PostQuantum: true,
 			}, name)
+			addKey(&cryptoagility.Key{Algorithm: cryptoagility.Name(parameterSet)})
 		}
 	}
 
@@ -157,7 +201,7 @@ func buildAlgorithms(
 		LUKS2KDFs:        formatNames(cryptoagility.KindLUKS2KDF),
 		LUKS2Integrity:   formatNames(cryptoagility.KindLUKS2Integrity),
 		OCICryptCiphers:  implementedOCICryptCiphers(),
-	}
+	}, inventory
 }
 
 // buildNames returns the sorted names of a kind the build supports: every
@@ -247,20 +291,44 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 	add(resp.LUKS2KDFs...)
 	add(resp.LUKS2Integrity...)
 	add(resp.OCICryptCiphers...)
-	// The hybrid key exchange is composed of two names of the response: it
-	// is supported when both are.
+	return set
+}
+
+// supportedExchanges is the supported set of the IPsec key exchange: the
+// curves a backend agrees keys on, the ML-KEM parameter sets of resp, and
+// the hybrid pair when both its halves are among them. A curve a backend
+// only signs on (P-384 for ECDSA) is no key exchange.
+func supportedExchanges(resp *types.AlgorithmsResponse, agreementCurves cryptoagility.Set) cryptoagility.Set {
+	set := maps.Clone(agreementCurves)
+	if set == nil {
+		set = make(cryptoagility.Set)
+	}
+	for _, info := range resp.KeyEncapsulation {
+		set[cryptoagility.Name(info.Algorithm)] = struct{}{}
+	}
 	for _, pair := range cryptoagility.UseIPsecKeyExchange.Defaults() {
 		classical, postQuantum, _ := strings.Cut(string(pair), "+")
 		if set.Contains(cryptoagility.Name(classical)) && set.Contains(cryptoagility.Name(postQuantum)) {
-			add(string(pair))
+			set[pair] = struct{}{}
 		}
 	}
 	return set
 }
 
-// allowedAlgorithms returns, per use, the supported names of resp that the
-// operator and tenant policies allow under a key the backends of resp
-// declare (withinDeclaredKeys; for a key-derived use, the names its own
+// devicePolicySignatures is the supported set of the device-policy
+// statement: Ed25519, the one signature SetDeviceSharePolicy makes and
+// devicereg.VerifyPolicy accepts, when supported holds it.
+func devicePolicySignatures(supported cryptoagility.Set) cryptoagility.Set {
+	const signer = cryptoagility.Name(types.SigEd25519)
+	if !supported.Contains(signer) {
+		return cryptoagility.NewSet()
+	}
+	return cryptoagility.NewSet(signer)
+}
+
+// allowedAlgorithmsUnder returns, per use, the supported names of resp that the
+// operator and tenant policies allow under a key of inventory
+// (withinDeclaredKeys; for a key-derived use, the names its own
 // signer makes under such a key: declaredSignerSignatures), and the
 // default each use would really
 // select: the format's own value of a use whose default it is, when the
@@ -270,20 +338,20 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 // certificate-issuer use, and logSigner, the key that signs
 // transparency-log heads, for the log use. With no such key the use
 // reports no default. A nil policy limits nothing.
-func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy, issuer, logSigner *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
-	return allowedAlgorithmsUnder(resp, declaredKeys(resp), tenant, operator, tenantPolicy, issuer, logSigner)
-}
-
-// allowedAlgorithmsUnder is allowedAlgorithms with the keys the backends
-// declare given: those of resp (declaredKeys) and the symmetric keys the
-// backends declare, which resp does not carry (declaredSymmetricKeys).
-func allowedAlgorithmsUnder(resp *types.AlgorithmsResponse, keys []*cryptoagility.Key, tenant string, operator, tenantPolicy *cryptoagility.Policy, issuer, logSigner *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
+// inventory holds what the backends of resp declare and resp does not carry
+// (buildInventory), with their symmetric keys (declaredSymmetricKeys).
+func allowedAlgorithmsUnder(resp *types.AlgorithmsResponse, inventory declaredInventory, tenant string, operator, tenantPolicy *cryptoagility.Policy, issuer, logSigner *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
 	supported := supportedSet(resp)
 	out := &types.AllowedAlgorithms{Tenant: tenant}
 	for _, use := range cryptoagility.Uses() {
 		useSupported := supported
-		if use == cryptoagility.UseChannelKeyExchange {
+		switch use {
+		case cryptoagility.UseChannelKeyExchange:
 			useSupported = implementedChannelGroups()
+		case cryptoagility.UseIPsecKeyExchange:
+			useSupported = supportedExchanges(resp, inventory.agreementCurves)
+		case cryptoagility.UseDevicePolicyStatement:
+			useSupported = devicePolicySignatures(supported)
 		}
 		allowed, err := cryptoagility.Allowed(use, useSupported, operator, tenantPolicy, nil)
 		if err != nil {
@@ -291,9 +359,9 @@ func allowedAlgorithmsUnder(resp *types.AlgorithmsResponse, keys []*cryptoagilit
 		}
 		switch {
 		case use.DefaultSource() != cryptoagility.DefaultFromKey:
-			allowed, err = withinDeclaredKeys(use, allowed, operator, tenantPolicy, keys)
+			allowed, err = withinDeclaredKeys(use, allowed, operator, tenantPolicy, inventory.keys)
 		default:
-			allowed, err = declaredSignerSignatures(use, allowed, operator, tenantPolicy, keys)
+			allowed, err = declaredSignerSignatures(use, allowed, operator, tenantPolicy, inventory.keys)
 		}
 		if err == nil && use == cryptoagility.UseCertificateIssuerSignature && issuer != nil {
 			// The issuer may be a tenant CA in a KMS outside the
@@ -320,38 +388,6 @@ func allowedAlgorithmsUnder(resp *types.AlgorithmsResponse, keys []*cryptoagilit
 	compatibleLUKS2Defaults(out, operator, tenantPolicy)
 	compatibleCertificateDefaults(out, operator, tenantPolicy)
 	return out, nil
-}
-
-// declaredKeys returns the keys the backends of resp declare they hold:
-// an RSA key per declared key size, a key per declared curve, and one key
-// of any other algorithm. A declaration that cannot be rated (an ECDSA
-// key with no curve, an algorithm the identifier table does not rate) is
-// left out.
-func declaredKeys(resp *types.AlgorithmsResponse) []*cryptoagility.Key {
-	var keys []*cryptoagility.Key
-	add := func(k *cryptoagility.Key) {
-		if _, err := k.Strength(); err == nil {
-			keys = append(keys, k)
-		}
-	}
-	for _, infos := range [][]types.AlgorithmInfo{resp.Signing, resp.KeyEncapsulation} {
-		for _, info := range infos {
-			alg := cryptoagility.Name(info.Algorithm)
-			switch {
-			case len(info.KeySizes) > 0:
-				for _, bits := range info.KeySizes {
-					add(&cryptoagility.Key{Algorithm: alg, Bits: bits})
-				}
-			case len(info.Curves) > 0:
-				for _, c := range info.Curves {
-					add(&cryptoagility.Key{Algorithm: alg, Curve: cryptoagility.Name(c)})
-				}
-			default:
-				add(&cryptoagility.Key{Algorithm: alg})
-			}
-		}
-	}
-	return keys
 }
 
 // withinDeclaredKeys narrows the keyless allowed set of a use to what the

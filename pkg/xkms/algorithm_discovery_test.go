@@ -297,9 +297,9 @@ func TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey(t *testing.T) {
 		KeyWraps: []string{string(types.WrapRSAOAEPSHA256), string(types.WrapAES256KWP)},
 	}
 	policy := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseKeyServiceWrap, MinStrength: 128}}}
-	wrapUse := func(keys []*cryptoagility.Key) types.AllowedUse {
+	wrapUse := func(inventory declaredInventory) types.AllowedUse {
 		t.Helper()
-		got, err := allowedAlgorithmsUnder(resp, keys, "tenant-a", policy, nil, nil, nil)
+		got, err := allowedAlgorithmsUnder(resp, inventory, "tenant-a", policy, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			if u.Use == string(cryptoagility.UseKeyServiceWrap) {
@@ -309,11 +309,11 @@ func TestAlgorithms_KeyServiceWrapNeedsADeclaredWrappingKey(t *testing.T) {
 		t.Fatal("no key-service-wrap use")
 		return types.AllowedUse{}
 	}
-	u := wrapUse(declaredKeys(resp))
+	u := wrapUse(inventoryOf(resp))
 	assert.Empty(t, u.Allowed, "no declared key wraps a service key")
 	assert.Empty(t, u.Default)
 
-	u = wrapUse(append(declaredKeys(resp), &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: 256}))
+	u = wrapUse(inventoryOf(resp, &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: 256}))
 	assert.Equal(t, []string{string(types.WrapAES256KWP)}, u.Allowed)
 	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
 }
@@ -358,7 +358,7 @@ func TestAlgorithms_KeyServiceWrapNeedsRawMaterialForAESKWP(t *testing.T) {
 	wrapUse := func(backends map[string]Backend) types.AllowedUse {
 		t.Helper()
 		svc := &XKMSService{backends: backends}
-		got, err := allowedAlgorithmsUnder(resp, append(declaredKeys(resp), svc.declaredSymmetricKeys()...), "tenant-a", nil, nil, nil, nil)
+		got, err := allowedAlgorithmsUnder(resp, inventoryOf(resp, svc.declaredSymmetricKeys()...), "tenant-a", nil, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			if u.Use == string(cryptoagility.UseKeyServiceWrap) {
@@ -409,9 +409,9 @@ func TestAlgorithms_ImageLayerWrapNeedsADeclaredWrappingKey(t *testing.T) {
 		Signing:  []types.AlgorithmInfo{{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP256)}}},
 		KeyWraps: []string{string(types.WrapAES256KWP)},
 	}
-	imageUse := func(keys []*cryptoagility.Key) types.AllowedUse {
+	imageUse := func(inventory declaredInventory) types.AllowedUse {
 		t.Helper()
-		got, err := allowedAlgorithmsUnder(resp, keys, "tenant-a", nil, nil, nil, nil)
+		got, err := allowedAlgorithmsUnder(resp, inventory, "tenant-a", nil, nil, nil, nil)
 		require.NoError(t, err)
 		for _, u := range got.Uses {
 			if u.Use == string(cryptoagility.UseImageLayerKeyWrap) {
@@ -421,11 +421,11 @@ func TestAlgorithms_ImageLayerWrapNeedsADeclaredWrappingKey(t *testing.T) {
 		t.Fatal("no image-layer-key-wrap use")
 		return types.AllowedUse{}
 	}
-	u := imageUse(declaredKeys(resp))
+	u := imageUse(inventoryOf(resp))
 	assert.NotContains(t, u.Allowed, string(types.WrapAES256KWP), "no declared key wraps an image layer key")
 	assert.Empty(t, u.Default)
 
-	u = imageUse(append(declaredKeys(resp), &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: 256}))
+	u = imageUse(inventoryOf(resp, &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: 256}))
 	assert.Contains(t, u.Allowed, string(types.WrapAES256KWP))
 	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
 }
@@ -497,9 +497,11 @@ func TestAlgorithms_GCPKMSOffersItsTemplatesOnly(t *testing.T) {
 		string(types.SigSHA256WithRSAPSS), "another backend signs PSS")
 
 	e := newPolicyEnforcer(t)
-	assert.Contains(t, e.svc.discoverAlgorithms().Signatures, string(types.SigSHA256WithRSAPSS), "the software backend")
+	resp, _ := e.svc.discoverAlgorithms()
+	assert.Contains(t, resp.Signatures, string(types.SigSHA256WithRSAPSS), "the software backend")
 	e.svc.backends["software"] = gcpBackend{e.svc.backends["software"]}
-	assert.NotContains(t, e.svc.discoverAlgorithms().Signatures, string(types.SigSHA256WithRSAPSS),
+	resp, _ = e.svc.discoverAlgorithms()
+	assert.NotContains(t, resp.Signatures, string(types.SigSHA256WithRSAPSS),
 		"the service goes by the backend's provider, not its name")
 }
 
@@ -1403,4 +1405,151 @@ func TestAlgorithms_PolicyReadFailureServesThePublicAnswer(t *testing.T) {
 	require.NotNil(t, got)
 	assert.Nil(t, got.Allowed, "no allowed set when it cannot be computed")
 	assert.Equal(t, DiscoverAlgorithms().Hashes, got.Hashes, "the public lists are served")
+}
+
+// allowedAlgorithms is allowedAlgorithmsUnder for a response given by hand:
+// the inventory is read from resp (inventoryOf).
+func allowedAlgorithms(resp *types.AlgorithmsResponse, tenant string, operator, tenantPolicy *cryptoagility.Policy, issuer, logSigner *cryptoagility.Key) (*types.AllowedAlgorithms, error) {
+	return allowedAlgorithmsUnder(resp, inventoryOf(resp), tenant, operator, tenantPolicy, issuer, logSigner)
+}
+
+// inventoryOf is the inventory of a response given by hand, whose backends
+// agree keys on every curve and make every signature under every key; extra
+// are keys resp does not carry.
+func inventoryOf(resp *types.AlgorithmsResponse, extra ...*cryptoagility.Key) declaredInventory {
+	curves := make(cryptoagility.Set)
+	for _, info := range resp.Signing {
+		for _, c := range info.Curves {
+			curves[cryptoagility.Name(c)] = struct{}{}
+		}
+	}
+	return declaredInventory{keys: append(declaredKeys(resp), extra...), agreementCurves: curves}
+}
+
+// declaredKeys returns the keys the backends of resp declare they hold:
+// an RSA key per declared key size, a key per declared curve, and one key
+// of any other algorithm. A declaration that cannot be rated (an ECDSA
+// key with no curve, an algorithm the identifier table does not rate) is
+// left out.
+func declaredKeys(resp *types.AlgorithmsResponse) []*cryptoagility.Key {
+	var keys []*cryptoagility.Key
+	add := func(k *cryptoagility.Key) {
+		if _, err := k.Strength(); err == nil {
+			keys = append(keys, k)
+		}
+	}
+	for _, infos := range [][]types.AlgorithmInfo{resp.Signing, resp.KeyEncapsulation} {
+		for _, info := range infos {
+			alg := cryptoagility.Name(info.Algorithm)
+			switch {
+			case len(info.KeySizes) > 0:
+				for _, bits := range info.KeySizes {
+					add(&cryptoagility.Key{Algorithm: alg, Bits: bits})
+				}
+			case len(info.Curves) > 0:
+				for _, c := range info.Curves {
+					add(&cryptoagility.Key{Algorithm: alg, Curve: cryptoagility.Name(c)})
+				}
+			default:
+				add(&cryptoagility.Key{Algorithm: alg})
+			}
+		}
+	}
+	return keys
+}
+
+// testBackend is one declared backend of testInventory.
+type testBackend struct {
+	provider types.BackendType
+	caps     types.Capabilities
+}
+
+// allowedNames returns the names each use allows, and the use's default, on
+// a deployment of the backends under the operator policy.
+func allowedNames(t *testing.T, operator *cryptoagility.Policy, backends map[string]testBackend) map[cryptoagility.Use]types.AllowedUse {
+	t.Helper()
+	require.NoError(t, operator.Validate())
+	caps := make(map[string]types.Capabilities)
+	var names []BackendType
+	for name, b := range backends {
+		caps[name] = b.caps
+		names = append(names, BackendType(name))
+	}
+	resp, inventory := buildInventory(names, stubCapabilities(caps), func(name string) types.BackendType { return backends[name].provider })
+	got, err := allowedAlgorithmsUnder(resp, inventory, "tenant-a", operator, nil, nil, nil)
+	require.NoError(t, err)
+	out := make(map[cryptoagility.Use]types.AllowedUse)
+	for _, u := range got.Uses {
+		out[cryptoagility.Use(u.Use)] = u
+	}
+	return out
+}
+
+func limitTo(up cryptoagility.UsePolicy) *cryptoagility.Policy {
+	return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
+}
+
+// TestAlgorithms_ASignatureNeedsAKeyOfItsOwnBackend: under a minimum of 3072
+// bits, the RSA-PSS of a TPM that holds RSA-2048 only is not offered because
+// another backend holds an RSA-3072 key that never signs PSS.
+func TestAlgorithms_ASignatureNeedsAKeyOfItsOwnBackend(t *testing.T) {
+	rsaKeys := func(sizes ...int) types.Capabilities {
+		return types.Capabilities{Keys: true, KeyAlgorithms: types.KeyAlgorithms{RSAKeySizes: sizes}}
+	}
+	backends := map[string]testBackend{
+		"tpm":   {types.BackendTypeTPM2, rsaKeys(types.RSAKeySize2048)},
+		"cloud": {types.BackendTypeGCPKMS, rsaKeys(types.RSAKeySize3072)},
+	}
+	const use = cryptoagility.UseKeyServiceSignature
+	minimum := limitTo(cryptoagility.UsePolicy{Use: use, MinRSAModulus: types.RSAKeySize3072})
+	assert.Equal(t, []string{string(types.SigSHA256WithRSA)}, allowedNames(t, minimum, backends)[use].Allowed)
+	assert.Contains(t, allowedNames(t, nil, backends)[use].Allowed, string(types.SigSHA256WithRSAPSS), "no minimum, the TPM signs PSS")
+
+	backends["tpm"] = testBackend{types.BackendTypeTPM2, rsaKeys(types.RSAKeySize2048, types.RSAKeySize3072)}
+	assert.Contains(t, allowedNames(t, minimum, backends)[use].Allowed, string(types.SigSHA256WithRSAPSS), "the TPM holds the size too")
+}
+
+// TestAlgorithms_ExchangeNeedsKeyAgreement: a P-384 signing key is no key
+// exchange, so without a backend that agrees ECDH keys neither P-384 nor its
+// hybrid with ML-KEM-768 is published for IPsec.
+func TestAlgorithms_ExchangeNeedsKeyAgreement(t *testing.T) {
+	signer := types.Capabilities{Keys: true, KeyAlgorithms: types.KeyAlgorithms{ECDSACurves: []string{string(types.CurveP384)}}}
+	kem := types.Capabilities{Keys: true, KeyEncapsulation: true,
+		KeyAlgorithms: types.KeyAlgorithms{MLKEM: []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}}}
+	backends := map[string]testBackend{"signer": {types.BackendTypeTPM2, signer}, "kem": {types.BackendTypeSoftware, kem}}
+	u := allowedNames(t, nil, backends)[cryptoagility.UseIPsecKeyExchange]
+	assert.Equal(t, []string{string(types.QuantumAlgorithmMLKEM768)}, u.Allowed)
+
+	signer.KeyAgreement = true
+	backends["signer"] = testBackend{types.BackendTypeSoftware, signer}
+	u = allowedNames(t, nil, backends)[cryptoagility.UseIPsecKeyExchange]
+	assert.Equal(t, []string{string(types.QuantumAlgorithmMLKEM768), string(types.CurveP384), "P-384+ML-KEM-768"}, u.Allowed)
+	assert.Equal(t, "P-384+ML-KEM-768", u.Default)
+}
+
+// TestAlgorithms_PhoneOffersItsCreationTemplatesOnly: a phone creates RSA
+// keys with PKCS#1 v1.5 padding and ECDSA keys under the hash of their
+// curve, so discovery offers no other signature for its keys.
+func TestAlgorithms_PhoneOffersItsCreationTemplatesOnly(t *testing.T) {
+	phone := map[string]testBackend{"handset": {types.BackendTypePhone, types.Capabilities{Keys: true, KeyAlgorithms: types.KeyAlgorithms{
+		RSAKeySizes: []int{types.RSAKeySize2048, types.RSAKeySize3072}, ECDSACurves: []string{string(types.CurveP384)}}}}}
+	assert.ElementsMatch(t, []string{string(types.SigSHA256WithRSA), string(types.SigSHA384WithRSA), string(types.SigSHA512WithRSA),
+		string(types.SigECDSAWithSHA384)}, allowedNames(t, nil, phone)[cryptoagility.UseKeyServiceSignature].Allowed)
+}
+
+// TestAlgorithms_DevicePolicyNamesTheSignerThatExists: a device-share policy
+// is signed and verified with Ed25519 only, so a policy that allows the use
+// only another signature leaves it no name and no default.
+func TestAlgorithms_DevicePolicyNamesTheSignerThatExists(t *testing.T) {
+	backends := map[string]testBackend{"software": {types.BackendTypeSoftware, types.Capabilities{Keys: true,
+		KeyAlgorithms: types.KeyAlgorithms{ECDSACurves: []string{string(types.CurveP256)}, Ed25519: true}}}}
+	const use = cryptoagility.UseDevicePolicyStatement
+	u := allowedNames(t, limitTo(cryptoagility.UsePolicy{Use: use,
+		Allowed: []cryptoagility.Name{cryptoagility.Name(types.SigECDSAWithSHA256)}}), backends)[use]
+	assert.Empty(t, u.Allowed)
+	assert.Empty(t, u.Default)
+
+	u = allowedNames(t, nil, backends)[use]
+	assert.Equal(t, []string{string(types.SigEd25519)}, u.Allowed)
+	assert.Equal(t, string(types.SigEd25519), u.Default)
 }
