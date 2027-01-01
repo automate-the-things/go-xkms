@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"errors"
+	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -809,6 +810,68 @@ func TestEnforce_SignOmittedHashIsOneTheBackendSigns(t *testing.T) {
 	require.True(t, got.Valid, "the omitted hash was signed as SHA-256")
 }
 
+// curveHashSigner refuses every hash but the one its key is created for, as
+// a Cloud KMS key does.
+type curveHashSigner struct {
+	crypto.Signer
+	hash crypto.Hash
+}
+
+func (s curveHashSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if opts.HashFunc() != s.hash {
+		return nil, backend.ErrInvalidAlgorithm
+	}
+	return s.Signer.Sign(r, digest, opts)
+}
+
+// strictGCPBackend is gcpBackend whose P-384 keys sign only with SHA-384.
+type strictGCPBackend struct{ gcpBackend }
+
+func (b strictGCPBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	signer, err := b.gcpBackend.Signer(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return curveHashSigner{Signer: signer, hash: crypto.SHA384}, nil
+}
+
+// TestSign_OmittedHashWithoutAPolicyIsTheKeysOwn: with no policy on
+// key-service-signature, a request that names no hash is signed and verified
+// under the hash the key's backend signs with: SHA-384 for a P-384 key of
+// GCP KMS, which refuses SHA-256, and SHA-256 for a backend that signs with
+// any hash.
+func TestSign_OmittedHashWithoutAPolicyIsTheKeysOwn(t *testing.T) {
+	for name, tc := range map[string]struct {
+		wrap func(Backend) Backend
+		want string
+	}{
+		"a backend that fixes the hash": {func(b Backend) Backend { return strictGCPBackend{gcpBackend{b}} }, "SHA-384"},
+		"a backend that signs any hash": {func(b Backend) Backend { return b }, "SHA-256"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newPolicyEnforcer(t)
+			e.svc.backends["software"] = tc.wrap(e.svc.backends["software"])
+			ctx, message := context.Background(), []byte("d")
+			_, err := e.svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
+				Backend: "software", KeyID: "p384", KeyType: "signing", Algorithm: "ecdsa", Curve: string(types.CurveP384),
+			})
+			require.NoError(t, err)
+
+			resp, err := e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "p384", Data: message})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, resp.Hash, "the response names the hash it signed under")
+			for _, hash := range []string{"", tc.want} {
+				got, err := e.svc.Verify(ctx, &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: message, Hash: hash, Signature: resp.Signature})
+				require.NoError(t, err)
+				assert.True(t, got.Valid, "verified with hash %q", hash)
+			}
+			got, err := e.svc.Verify(ctx, &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: []byte("other"), Signature: resp.Signature})
+			require.NoError(t, err)
+			assert.False(t, got.Valid, "another message")
+		})
+	}
+}
+
 // TestEnforce_FailedStoreReplacementRefuses: a store that fails to open
 // after a working one replaces it; the key verbs refuse rather than run
 // under the previous store's policies, until a store is wired again.
@@ -1141,6 +1204,45 @@ func TestEnforce_GenerateKeyJudgesAzureECDSASchemes(t *testing.T) {
 
 	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigECDSAWithSHA384)})
 	require.NoError(t, gen("p384-sha384"))
+}
+
+// phoneProvider is a key provider that reports itself as a phone, which
+// creates an RSA key for one hash and PKCS#1 v1.5 padding.
+type phoneProvider struct{ types.KeyProvider }
+
+func (phoneProvider) Type() types.BackendType { return types.BackendTypePhone }
+
+type phoneBackend struct{ Backend }
+
+func (b phoneBackend) KeyProvider() types.KeyProvider {
+	return phoneProvider{b.Backend.KeyProvider()}
+}
+
+// TestEnforce_GenerateKeyJudgesPhoneSchemes: an RSA key on a phone signs
+// PKCS#1 v1.5 with the hash it was created for, and an ECDSA key with its
+// curve's hash, so a policy without that scheme refuses the key.
+func TestEnforce_GenerateKeyJudgesPhoneSchemes(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	phone := phoneBackend{e.svc.backends["software"]}
+	rsaKey := func(h crypto.Hash) *types.KeyAttributes {
+		return &types.KeyAttributes{KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.RSA, Hash: h,
+			RSAAttributes: &types.RSAAttributes{KeySize: types.RSAKeySize3072}}
+	}
+	p384 := &types.KeyAttributes{KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P384()}}
+	judge := func(attrs *types.KeyAttributes) error {
+		return e.svc.permitKeyCreation(context.Background(), phone, attrs)
+	}
+
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigSHA256WithRSAPSS), string(types.SigECDSAWithSHA256)})
+	require.ErrorIs(t, judge(rsaKey(crypto.SHA256)), cryptoagility.ErrNoAllowedAlgorithm, "a phone signs no PSS")
+	require.ErrorIs(t, judge(p384), cryptoagility.ErrNoAllowedAlgorithm, "a P-384 key signs only with SHA-384")
+
+	e.operator(t, cryptoagility.UseKeyServiceSignature, []string{string(types.SigSHA384WithRSA), string(types.SigECDSAWithSHA384)})
+	require.NoError(t, judge(rsaKey(crypto.SHA384)))
+	require.NoError(t, judge(p384))
+	require.ErrorIs(t, judge(rsaKey(crypto.SHA512)), cryptoagility.ErrNoAllowedAlgorithm)
+	require.ErrorIs(t, judge(rsaKey(0)), cryptoagility.ErrNoAllowedAlgorithm, "a key that names no hash is created as RS256")
 }
 
 // gcpProvider is a key provider that reports itself as GCP KMS, which

@@ -321,11 +321,13 @@ branch updates. The CoRIM is verified first with `VerifySigned`
 manifest that verification returned.
 
 The crypto policy governs signed reference values under its
-`signed-document` use: `refvalue.Sign` signs only with an algorithm the
+`reference-value` use: `refvalue.Sign` signs only with an algorithm the
 policies it is given allow, and `VerifySigned` checks the manifest's
 algorithm against `VerifyOptions.OperatorPolicy` and `TenantPolicy` before it
-verifies, accepting a retired one until its verify-until date. Without a
-policy nothing is limited.
+verifies, accepting a retired one until its verify-until date. The key
+service passes both the operator's policy and that of the tenant when it signs
+a CoRIM and when the `Appraiser` verifies one, and refuses when it cannot read
+them. Without a policy nothing is limited.
 
 - **Final values.** A reference value without an environment class index is
   a final PCR value (`Manifest.PCRDigests`,

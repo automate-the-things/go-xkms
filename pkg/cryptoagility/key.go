@@ -222,9 +222,8 @@ const chachaKeyBits = 256
 // certificate profile certifies and that signs the CSR requesting it
 // (certificateSubjectKeys), on a curve the profile accepts
 // (certificateSubjectCurves): an ML-KEM key, or an X25519 curve, is never
-// a unit certificate key. An IPsec key exchange is one of
-// ipsecKeyExchanges, never a signing key or curve. No other use is limited
-// here.
+// a unit certificate key. No other use is limited here; the names of an
+// IPsec key exchange are limited where they are parsed (Use.KindOf).
 func performs(use Use, kind Kind, name Name) bool {
 	switch {
 	case use == UseKeyServiceWrap && kind == KindKeyWrap:
@@ -233,14 +232,12 @@ func performs(use Use, kind Kind, name Name) bool {
 		return certificateSubjectKeys[name]
 	case use == UseUnitCertificateCurve && kind == KindCurve:
 		return certificateSubjectCurves[name]
-	case use == UseIPsecKeyExchange:
-		return ipsecKeyExchanges[name]
 	}
 	return true
 }
 
 // ipsecKeyExchanges are the key exchanges an IKE proposal can name: the
-// elliptic-curve groups and the ML-KEM parameter sets.
+// elliptic-curve groups, the ML-KEM parameter sets and the hybrid pair.
 var ipsecKeyExchanges = map[Name]bool{
 	Name(types.CurveP256):                 true,
 	Name(types.CurveP384):                 true,
@@ -249,6 +246,7 @@ var ipsecKeyExchanges = map[Name]bool{
 	Name(types.QuantumAlgorithmMLKEM512):  true,
 	Name(types.QuantumAlgorithmMLKEM768):  true,
 	Name(types.QuantumAlgorithmMLKEM1024): true,
+	p384MLKEM768Pair:                      true,
 }
 
 // certificateSubjectKeys are the subject key algorithms the unit
@@ -286,8 +284,8 @@ func usesRSA(kind Kind, name Name) bool {
 // the use: the name is in Names (nil filters none), and a name that signs
 // or wraps with a key (a signature, a key wrap or a suite) does so with
 // the key's own algorithm, for every use and not only one whose default
-// is the key's algorithm. A name that needs two keys (a hybrid pair or a
-// hybrid KEM), or a KEM no key algorithm names (X25519), is not usable
+// is the key's algorithm. A name that needs two keys (a hybrid pair of
+// signatures or key exchanges, or a hybrid KEM), or a KEM no key algorithm names (X25519), is not usable
 // under a single key. An AEAD runs with a symmetric key of its own size:
 // an AES-n-GCM name needs an n-bit AES key (the ocicrypt default cipher a
 // 256-bit one), and ChaCha20-Poly1305 or XChaCha20-Poly1305 a 256-bit
@@ -303,6 +301,8 @@ func (k *Key) canUse(use Use, kind Kind, name Name) bool {
 		return false
 	}
 	switch kind {
+	case kindKeyExchangePair:
+		return false
 	case KindKeyAlgorithm:
 		return name == k.Algorithm
 	case KindCurve:

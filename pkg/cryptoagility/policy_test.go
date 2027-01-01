@@ -691,7 +691,7 @@ func TestChoose_DefaultReplacedByStrongest(t *testing.T) {
 		{"hash", UseEvidenceBindingDigest,
 			NewSet(Name(types.HashSHA256), Name(types.HashSHA384), Name(types.HashSHA3_384)),
 			Name(types.HashSHA384)},
-		{"signature", UseKeyServiceSignature,
+		{"signature", UseSignedDocument,
 			NewSet(Name(types.SigECDSAWithSHA256), Name(types.QuantumAlgorithmMLDSA87), Name(types.SigEd25519)),
 			Name(types.QuantumAlgorithmMLDSA87)},
 		{"only weaker names allowed", UseStoredSecret, NewSet(Name(types.AEADAES128GCM)), Name(types.AEADAES128GCM)},

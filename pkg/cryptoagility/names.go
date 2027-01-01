@@ -96,6 +96,10 @@ const (
 	// library (crypto/tls CurveID), under TLS's own group names
 	// ("X25519MLKEM768").
 	KindKeyExchangeGroup
+	// kindKeyExchangePair: a hybrid key exchange of an IKE proposal, an
+	// elliptic curve and an ML-KEM parameter set that are both run
+	// ("P-384+ML-KEM-768").
+	kindKeyExchangePair
 )
 
 var kindNames = map[Kind]string{
@@ -112,6 +116,7 @@ var kindNames = map[Kind]string{
 	KindLUKS2Integrity:   "luks2-integrity",
 	KindOCICryptCipher:   "ocicrypt-cipher",
 	KindKeyExchangeGroup: "key-exchange-group",
+	kindKeyExchangePair:  "key-exchange-pair",
 }
 
 // The TLS group names pkg/types has no constant for. A group of one
@@ -277,9 +282,15 @@ var ocicryptIdentifiers = []Identifier{
 	{Kind: KindOCICryptCipher, Name: ocicryptDefaultCipher, Class: ClassClassical},
 }
 
+// keyExchangePairs are the hybrid key exchanges an IKE proposal can name.
+// They are composed names, so Identifiers does not list them.
+var keyExchangePairs = []Identifier{
+	{Kind: kindKeyExchangePair, Name: p384MLKEM768Pair, Class: ClassHybrid},
+}
+
 var identifierIndex = func() map[Kind]map[Name]Identifier {
 	idx := make(map[Kind]map[Name]Identifier)
-	for _, id := range slices.Concat(identifierTable, luks2Identifiers, ocicryptIdentifiers) {
+	for _, id := range slices.Concat(identifierTable, luks2Identifiers, ocicryptIdentifiers, keyExchangePairs) {
 		if idx[id.Kind] == nil {
 			idx[id.Kind] = make(map[Name]Identifier)
 		}

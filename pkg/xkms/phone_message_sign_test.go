@@ -215,6 +215,20 @@ func TestPhoneKey_SignsTheMessage(t *testing.T) {
 	}
 }
 
+// TestAlgorithms_PhoneOffersItsCreationSchemes: a phone creates RSA keys as
+// RS256, RS384 or RS512 and an ECDSA key for its curve's hash, so an
+// inventory of only a phone offers no RSA-PSS signature.
+func TestAlgorithms_PhoneOffersItsCreationSchemes(t *testing.T) {
+	svc, _ := setupPhoneService(t)
+	resp, err := svc.Algorithms(context.Background())
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{
+		string(types.SigSHA256WithRSA), string(types.SigSHA384WithRSA), string(types.SigSHA512WithRSA),
+		string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384), string(types.SigECDSAWithSHA512),
+		string(types.SigEd25519),
+	}, resp.Signatures)
+}
+
 // TestPhoneKey_RefusesADigest checks that a request that carries only a
 // digest is refused with backend.ErrInvalidAlgorithm and that nothing
 // reaches the phone to be signed.

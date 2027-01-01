@@ -62,9 +62,13 @@ func (s *XKMSService) SignReleaseCoRIM(ctx context.Context, req *SignReleaseCoRI
 	if err != nil {
 		return nil, err
 	}
+	operator, tenant, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// The signer is named by the repository whose key signs, never by
 	// the caller.
-	signed, err := refvalue.Sign(ctx, req.CoRIM, signer, alg, req.Repository)
+	signed, err := refvalue.Sign(ctx, req.CoRIM, signer, alg, req.Repository, operator, tenant)
 	if err != nil {
 		return nil, err
 	}

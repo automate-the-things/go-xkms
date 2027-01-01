@@ -29,7 +29,7 @@ import (
 // verifyAt is a new signature, which every policy must allow; any other is
 // the time an existing signature is verified at, when a name a policy
 // retired still passes until its VerifyUntil. A nil policy, and one that
-// does not list signed documents, limits nothing; an invalid one is an
+// does not list reference values, limits nothing; an invalid one is an
 // error.
 func permitSignature(alg cose.Algorithm, pub crypto.PublicKey, verifyAt time.Time, policies ...*cryptoagility.Policy) error {
 	for _, p := range policies {
@@ -37,7 +37,7 @@ func permitSignature(alg cose.Algorithm, pub crypto.PublicKey, verifyAt time.Tim
 			return err
 		}
 	}
-	const use = cryptoagility.UseSignedDocument
+	const use = cryptoagility.UseReferenceValue
 	for _, p := range policies {
 		if !cryptoagility.ListsUse(use, p, nil) {
 			continue

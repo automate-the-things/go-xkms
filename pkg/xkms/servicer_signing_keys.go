@@ -20,6 +20,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
 
 // The per-repository signing-key binding service layer (SPEC
@@ -133,10 +134,30 @@ func (s *XKMSService) DeleteSigningKeyBinding(ctx context.Context, req *appraisa
 // verifies a repository's signatures under the tenant's own key. The public
 // key comes from the backend's signer: the cloud KMS backends return no
 // private key from GetKey for a non-extractable key.
-func (s *XKMSService) SigningPublicKey(ctx context.Context, tenant string, key *appraisal.SigningKeyResolution) (crypto.PublicKey, error) {
+//
+// The operator's and the tenant's crypto policies come with it, and alone
+// when the resolution names no key. Both are nil on a server with no policy
+// store; a policy that cannot be read is an error.
+func (s *XKMSService) SigningPublicKey(ctx context.Context, tenant string, key *appraisal.SigningKeyResolution) (pub crypto.PublicKey, operatorPolicy, tenantPolicy *cryptoagility.Policy, err error) {
 	if key == nil {
-		return nil, appraisal.ErrNilRequest
+		return nil, nil, nil, appraisal.ErrNilRequest
 	}
+	operatorPolicy, tenantPolicy, err = s.enforcedCryptoPoliciesOf(ctx, tenant)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	if key.KeyID != "" {
+		pub, err = s.signingPublicKey(ctx, tenant, key)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	return pub, operatorPolicy, tenantPolicy, nil
+}
+
+// signingPublicKey reads the public half of the tenant key a resolution
+// names from its backend.
+func (s *XKMSService) signingPublicKey(ctx context.Context, tenant string, key *appraisal.SigningKeyResolution) (crypto.PublicKey, error) {
 	b, backendName, err := s.resolveTenantBackendWithName(key.Backend, tenant)
 	if err != nil {
 		return nil, err

@@ -967,19 +967,18 @@ func (a *Appraiser) PutReferenceValues(ctx context.Context, tenant string, req *
 }
 
 // verifyCoRIM verifies a signed CoRIM against the tenant's reference-signer
-// endorsements: CA certificates as the x5chain roots, then each pinned key.
+// endorsements: CA certificates as the x5chain roots, then each pinned key,
+// both under the crypto policies.
 func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byte) (*refvalue.Manifest, error) {
-	signers, err := a.loadEndorsements(ctx, tenant, EndorsementReferenceSigner)
+	signers, opts, err := a.referenceSigners(ctx, tenant)
 	if err != nil {
 		return nil, err
 	}
 	if len(signers) == 0 {
 		return nil, &ReferenceValuesRejectedError{Reason: "no reference-signer endorsement is stored; reference values are never trusted on first use"}
 	}
-	now := a.now()
 	var failures []error
 	roots := x509.NewCertPool()
-	haveRoots := false
 	for _, signer := range signers {
 		if len(signer.CertificatePEM) == 0 {
 			continue
@@ -990,10 +989,10 @@ func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byt
 			continue
 		}
 		roots.AddCert(cert)
-		haveRoots = true
+		opts.Roots = roots
 	}
-	if haveRoots {
-		manifest, err := refvalue.VerifySigned(signed, refvalue.VerifyOptions{Roots: roots, Now: now})
+	if opts.Roots != nil {
+		manifest, err := refvalue.VerifySigned(signed, opts)
 		if err == nil {
 			return manifest, nil
 		}
@@ -1008,7 +1007,8 @@ func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byt
 			failures = append(failures, err)
 			continue
 		}
-		manifest, err := refvalue.VerifySigned(signed, refvalue.VerifyOptions{PublicKey: key, Now: now})
+		opts.Roots, opts.PublicKey = nil, key
+		manifest, err := refvalue.VerifySigned(signed, opts)
 		if err == nil {
 			return manifest, nil
 		}

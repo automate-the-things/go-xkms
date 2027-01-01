@@ -41,9 +41,9 @@ func (c *countingSigner) Sign(r io.Reader, digest []byte, opts crypto.SignerOpts
 	return c.Signer.Sign(r, digest, opts)
 }
 
-// documentPolicy is a policy that limits signed documents to what up says.
+// documentPolicy is a policy that limits reference values to what up says.
 func documentPolicy(up cryptoagility.UsePolicy) *cryptoagility.Policy {
-	up.Use = cryptoagility.UseSignedDocument
+	up.Use = cryptoagility.UseReferenceValue
 	return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
 }
 
@@ -53,10 +53,12 @@ const (
 )
 
 var (
-	only384    = documentPolicy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{sha384Name}})
-	only256    = documentPolicy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{sha256Name}})
-	otherUse   = &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseLUKS2KDF, Allowed: []cryptoagility.Name{"argon2id"}}}}
-	unreadable = &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseLUKS2KDF, MinStrength: -1}}}
+	only384  = documentPolicy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{sha384Name}})
+	only256  = documentPolicy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{sha256Name}})
+	otherUse = &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseLUKS2KDF, Allowed: []cryptoagility.Name{"argon2id"}}}}
+	// A limit on signed documents says nothing about reference values.
+	signedDocuments384 = &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{sha384Name}}}}
+	unreadable         = &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseLUKS2KDF, MinStrength: -1}}}
 )
 
 func rsaSigner(t *testing.T, bits int) crypto.Signer {
@@ -86,6 +88,7 @@ func TestSign_CryptoPolicy(t *testing.T) {
 		{"no policy", p256, cose.AlgorithmES256, nil, nil},
 		{"nil policies", p256, cose.AlgorithmES256, []*cryptoagility.Policy{nil, nil}, nil},
 		{"policy of another use", p256, cose.AlgorithmES256, []*cryptoagility.Policy{otherUse}, nil},
+		{"policy of signed documents", p256, cose.AlgorithmES256, []*cryptoagility.Policy{signedDocuments384}, nil},
 		{"allowed", p256, cose.AlgorithmES256, []*cryptoagility.Policy{only256}, nil},
 		{"outside the operator policy", p256, cose.AlgorithmES256, []*cryptoagility.Policy{only384, nil}, cryptoagility.ErrNoAllowedAlgorithm},
 		{"outside the tenant policy", p256, cose.AlgorithmES256, []*cryptoagility.Policy{only256, only384}, cryptoagility.ErrNoAllowedAlgorithm},

@@ -16,9 +16,11 @@ package xkms
 import (
 	"cmp"
 	"crypto/fips140"
+	"crypto/x509"
 	"errors"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/keyrelease"
@@ -40,9 +42,26 @@ type CapabilitiesProvider func(name string) (types.Capabilities, error)
 // keys appear only here. The function deduplicates algorithms by name: when
 // multiple backends support the same algorithm, their identifiers, curves and
 // key sizes are merged into a single AlgorithmInfo entry.
+//
+// The signatures are those the declared keys can sign with on their backend,
+// by the templates key creation is judged under (declaredSignatureNames): a
+// GCP KMS key signs with one scheme and never PSS. A backend is taken to be
+// of the type its name says.
 func BuildAlgorithmsResponse(
 	backends []BackendType,
 	getCapabilities CapabilitiesProvider,
+) *types.AlgorithmsResponse {
+	return buildAlgorithms(backends, getCapabilities, func(name string) types.BackendType {
+		return types.BackendType(name)
+	})
+}
+
+// buildAlgorithms is BuildAlgorithmsResponse with the key provider type of
+// each backend given by name: a service registers a backend under any name.
+func buildAlgorithms(
+	backends []BackendType,
+	getCapabilities CapabilitiesProvider,
+	providerType func(name string) types.BackendType,
 ) *types.AlgorithmsResponse {
 
 	// signingMap and kemMap accumulate per-algorithm backend lists.
@@ -52,6 +71,11 @@ func BuildAlgorithmsResponse(
 	addSignatures := func(names ...types.SignatureAlgorithmName) {
 		for _, n := range names {
 			signatures[n] = struct{}{}
+		}
+	}
+	addKeySignatures := func(backend string, key *types.KeyAttributes) {
+		for _, n := range declaredSignatureNames(providerType(backend), key) {
+			addSignatures(types.SignatureAlgorithmName(n))
 		}
 	}
 
@@ -69,15 +93,28 @@ func BuildAlgorithmsResponse(
 				Algorithm: types.AlgorithmECDSA.String(),
 				Curves:    declared.ECDSACurves,
 			}, name)
-			addSignatures(types.SigECDSAWithSHA256, types.SigECDSAWithSHA384, types.SigECDSAWithSHA512)
+			for _, c := range declared.ECDSACurves {
+				curve, err := types.ParseCurve(c)
+				if err != nil {
+					continue
+				}
+				addKeySignatures(name, &types.KeyAttributes{
+					KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.ECDSA,
+					ECCAttributes: &types.ECCAttributes{Curve: curve},
+				})
+			}
 		}
 		if len(declared.RSAKeySizes) > 0 {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
 				Algorithm: types.AlgorithmRSA.String(),
 				KeySizes:  declared.RSAKeySizes,
 			}, name)
-			addSignatures(types.SigSHA256WithRSAPSS, types.SigSHA384WithRSAPSS, types.SigSHA512WithRSAPSS,
-				types.SigSHA256WithRSA, types.SigSHA384WithRSA, types.SigSHA512WithRSA)
+			for _, bits := range declared.RSAKeySizes {
+				addKeySignatures(name, &types.KeyAttributes{
+					KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.RSA,
+					RSAAttributes: &types.RSAAttributes{KeySize: bits},
+				})
+			}
 		}
 		if declared.Ed25519 {
 			mergeAlgorithm(signingMap, types.AlgorithmInfo{
@@ -210,6 +247,14 @@ func supportedSet(resp *types.AlgorithmsResponse) cryptoagility.Set {
 	add(resp.LUKS2KDFs...)
 	add(resp.LUKS2Integrity...)
 	add(resp.OCICryptCiphers...)
+	// The hybrid key exchange is composed of two names of the response: it
+	// is supported when both are.
+	for _, pair := range cryptoagility.UseIPsecKeyExchange.Defaults() {
+		classical, postQuantum, _ := strings.Cut(string(pair), "+")
+		if set.Contains(cryptoagility.Name(classical)) && set.Contains(cryptoagility.Name(postQuantum)) {
+			add(string(pair))
+		}
+	}
 	return set
 }
 
@@ -307,6 +352,38 @@ func declaredKeys(resp *types.AlgorithmsResponse) []*cryptoagility.Key {
 		}
 	}
 	return keys
+}
+
+// withProviderSignatures limits key, held by a key provider of the type, to
+// the signatures that provider makes with it (providerSignatureNames): the
+// other signature names of the key's algorithm are not its names. A key the
+// provider does not limit is returned as it is.
+func withProviderSignatures(provider types.BackendType, key *cryptoagility.Key) *cryptoagility.Key {
+	attrs := &types.KeyAttributes{KeyType: types.KeyTypeSigning}
+	switch types.KeyAlgorithmString(key.Algorithm) {
+	case types.AlgorithmRSA:
+		attrs.KeyAlgorithm = x509.RSA
+		attrs.RSAAttributes = &types.RSAAttributes{KeySize: key.Bits}
+	case types.AlgorithmECDSA:
+		curve, err := types.ParseCurve(string(key.Curve))
+		if err != nil {
+			return key
+		}
+		attrs.KeyAlgorithm = x509.ECDSA
+		attrs.ECCAttributes = &types.ECCAttributes{Curve: curve}
+	default:
+		return key
+	}
+	made, limited := providerSignatureNames(provider, attrs)
+	if !limited {
+		return key
+	}
+	_, all, _ := keyCreationNames(attrs)
+	own := *key
+	own.Names = namesWithout(func(name cryptoagility.Name) bool {
+		return slices.Contains(all, name) && !slices.Contains(made, name)
+	})
+	return &own
 }
 
 // withinDeclaredKeys narrows the keyless allowed set of a use to what the
@@ -777,8 +854,14 @@ func sortedAlgorithms(m map[string]*types.AlgorithmInfo) []types.AlgorithmInfo {
 	return result
 }
 
-// DiscoverAlgorithms is a convenience wrapper that uses the compiled-in
-// backend registry and the global GetBackendCapabilities function.
+// DiscoverAlgorithms describes the algorithms of the backends configured on
+// the process-wide service (Initialize), under the names they are registered
+// with and by the types of their key providers. With no service it lists no
+// backend's algorithms, only what the build supports.
 func DiscoverAlgorithms() *types.AlgorithmsResponse {
-	return BuildAlgorithmsResponse(SupportedBackends(), GetBackendCapabilities)
+	svc, err := Get()
+	if err != nil {
+		return BuildAlgorithmsResponse(nil, nil)
+	}
+	return svc.discoverAlgorithms()
 }

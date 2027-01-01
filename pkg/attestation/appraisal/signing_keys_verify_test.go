@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
 
 var (
@@ -37,15 +38,18 @@ type keySource struct {
 	err  error
 }
 
-func (s *keySource) SigningPublicKey(_ context.Context, tenant string, key *SigningKeyResolution) (crypto.PublicKey, error) {
+func (s *keySource) SigningPublicKey(_ context.Context, tenant string, key *SigningKeyResolution) (crypto.PublicKey, *cryptoagility.Policy, *cryptoagility.Policy, error) {
 	if s.err != nil {
-		return nil, s.err
+		return nil, nil, nil, s.err
+	}
+	if key.KeyID == "" {
+		return nil, nil, nil, nil
 	}
 	pub, ok := s.keys[tenant+"/"+key.KeyID]
 	if !ok {
-		return nil, errUnknownSigningKey
+		return nil, nil, nil, errUnknownSigningKey
 	}
-	return pub, nil
+	return pub, nil, nil, nil
 }
 
 // signingKeyWorld is a verifier world whose tenant holds a release key and

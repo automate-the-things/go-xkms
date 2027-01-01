@@ -430,6 +430,179 @@ func TestAlgorithms_ImageLayerWrapNeedsADeclaredWrappingKey(t *testing.T) {
 	assert.Equal(t, string(types.WrapAES256KWP), u.Default)
 }
 
+// TestAlgorithms_IPsecDefaultIsTheHybridExchange: discovery names P-384
+// with ML-KEM-768 as the one default of the IPsec key exchange, also where
+// the hybrid class is required, and only where both are supported.
+func TestAlgorithms_IPsecDefaultIsTheHybridExchange(t *testing.T) {
+	const pair = "P-384+ML-KEM-768"
+	exchange := func(op *cryptoagility.Policy, kems ...types.AlgorithmInfo) types.AllowedUse {
+		t.Helper()
+		got, err := allowedAlgorithms(&types.AlgorithmsResponse{
+			Signing:          []types.AlgorithmInfo{{Algorithm: types.AlgorithmECDSA.String(), Curves: []string{string(types.CurveP384)}}},
+			KeyEncapsulation: kems,
+		}, "tenant-a", op, nil, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseIPsecKeyExchange) {
+				return u
+			}
+		}
+		t.Fatal("no ipsec-key-exchange use")
+		return types.AllowedUse{}
+	}
+	kem := types.AlgorithmInfo{Algorithm: string(types.QuantumAlgorithmMLKEM768), PostQuantum: true}
+	hybrid := &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseIPsecKeyExchange, RequiredClass: cryptoagility.ClassHybrid}}}
+
+	u := exchange(nil, kem)
+	assert.Equal(t, pair, u.Default)
+	assert.Equal(t, []string{string(types.QuantumAlgorithmMLKEM768), string(types.CurveP384), pair}, u.Allowed)
+	u = exchange(hybrid, kem)
+	assert.Equal(t, pair, u.Default)
+	assert.Equal(t, []string{pair}, u.Allowed)
+	u = exchange(hybrid)
+	assert.Empty(t, u.Default, "no ML-KEM-768, no pair")
+	assert.Empty(t, u.Allowed)
+}
+
+// TestAlgorithms_GCPKMSOffersItsTemplatesOnly: a Cloud KMS key signs with
+// the one scheme it was created as, so an inventory of GCP KMS alone offers
+// no RSA-PSS and no other hash for a key's signature, whatever name the
+// backend is registered under.
+func TestAlgorithms_GCPKMSOffersItsTemplatesOnly(t *testing.T) {
+	declared := types.Capabilities{Keys: true, KeyAlgorithms: types.KeyAlgorithms{
+		RSAKeySizes: []int{types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096},
+		ECDSACurves: []string{string(types.CurveP256), string(types.CurveP384)},
+	}}
+	signatures := func(resp *types.AlgorithmsResponse) []string {
+		got, err := allowedAlgorithms(resp, "tenant-a", nil, nil, nil, nil)
+		require.NoError(t, err)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseKeyServiceSignature) {
+				return u.Allowed
+			}
+		}
+		return nil
+	}
+	want := []string{string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384), string(types.SigSHA256WithRSA)}
+	gcp := map[string]types.Capabilities{"gcpkms": declared}
+	assert.Equal(t, want, signatures(BuildAlgorithmsResponse([]BackendType{BackendGCPKMS}, stubCapabilities(gcp))))
+
+	named := map[string]types.Capabilities{"cloud": declared}
+	assert.Equal(t, want, signatures(buildAlgorithms([]BackendType{"cloud"}, stubCapabilities(named),
+		func(string) types.BackendType { return types.BackendTypeGCPKMS })), "registered under another name")
+
+	software := map[string]types.Capabilities{"gcpkms": declared, "software": declared}
+	assert.Contains(t, signatures(BuildAlgorithmsResponse([]BackendType{BackendGCPKMS, BackendSoftware}, stubCapabilities(software))),
+		string(types.SigSHA256WithRSAPSS), "another backend signs PSS")
+
+	e := newPolicyEnforcer(t)
+	assert.Contains(t, e.svc.discoverAlgorithms().Signatures, string(types.SigSHA256WithRSAPSS), "the software backend")
+	e.svc.backends["software"] = gcpBackend{e.svc.backends["software"]}
+	assert.NotContains(t, e.svc.discoverAlgorithms().Signatures, string(types.SigSHA256WithRSAPSS),
+		"the service goes by the backend's provider, not its name")
+}
+
+// keyServiceSignatures are the key-service-signature names discovery offers
+// a tenant of svc.
+func keyServiceSignatures(t *testing.T, svc *XKMSService) []string {
+	t.Helper()
+	resp, err := svc.Algorithms(tenantCtx("tenant-a"))
+	require.NoError(t, err)
+	require.NotNil(t, resp.Allowed)
+	for _, u := range resp.Allowed.Uses {
+		if u.Use == string(cryptoagility.UseKeyServiceSignature) {
+			return u.Allowed
+		}
+	}
+	t.Fatal("no key-service-signature use")
+	return nil
+}
+
+// TestAlgorithms_ASchemeNeedsOneBackendWithTheKeyAndTheScheme: a scheme is
+// offered only when one backend holds a key the policy allows and signs that
+// scheme with it. RSA-2048 beside PSS on one backend and RSA-3072 without
+// PSS on another make no PSS signature under a 3072-bit minimum.
+func TestAlgorithms_ASchemeNeedsOneBackendWithTheKeyAndTheScheme(t *testing.T) {
+	e := newPolicyEnforcer(t)
+	software := e.svc.backends["software"]
+	declare := func(typ types.BackendType, keys types.KeyAlgorithms) Backend {
+		return symCapsBackend{Backend: software, typ: typ, caps: types.Capabilities{Keys: true, KeyAlgorithms: keys}}
+	}
+	e.putOperatorPolicy(t, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseKeyServiceSignature, MinRSAModulus: types.RSAKeySize3072}}})
+	e.svc.backends = map[string]Backend{
+		"local": declare(types.BackendTypeSoftware, types.KeyAlgorithms{RSAKeySizes: []int{types.RSAKeySize2048}}),
+		"cloud": declare(types.BackendTypeGCPKMS, types.KeyAlgorithms{RSAKeySizes: []int{types.RSAKeySize3072}}),
+	}
+	assert.Equal(t, []string{string(types.SigSHA256WithRSA)}, keyServiceSignatures(t, e.svc),
+		"only the 3072-bit key signs, and only with its template's scheme")
+
+	e.svc.backends["local"] = declare(types.BackendTypeSoftware, types.KeyAlgorithms{RSAKeySizes: []int{types.RSAKeySize3072}})
+	assert.Contains(t, keyServiceSignatures(t, e.svc), string(types.SigSHA256WithRSAPSS), "a 3072-bit key that signs PSS")
+
+	// The same holds for a curve and the hash the backend signs it with.
+	e.putOperatorPolicy(t, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseKeyServiceSignature, MinStrength: 192}}})
+	e.svc.backends = map[string]Backend{
+		"local": declare(types.BackendTypeSoftware, types.KeyAlgorithms{ECDSACurves: []string{string(types.CurveP256)}}),
+		"cloud": declare(types.BackendTypeAzureKV, types.KeyAlgorithms{ECDSACurves: []string{string(types.CurveP384)}}),
+	}
+	assert.Equal(t, []string{string(types.SigECDSAWithSHA384)}, keyServiceSignatures(t, e.svc))
+}
+
+// TestAlgorithms_KeyServiceDefaultIsWhatAnOmittedHashSigns: the default
+// discovery names for key-service-signature is the signature the service
+// makes with the declared key when a request names no hash.
+func TestAlgorithms_KeyServiceDefaultIsWhatAnOmittedHashSigns(t *testing.T) {
+	allow := func(names ...types.SignatureAlgorithmName) *cryptoagility.Policy {
+		up := cryptoagility.UsePolicy{Use: cryptoagility.UseKeyServiceSignature}
+		for _, n := range names {
+			up.Allowed = append(up.Allowed, cryptoagility.Name(n))
+		}
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
+	}
+	p384 := &types.KeyAttributes{KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P384()}}
+	rsa := &types.KeyAttributes{KeyAlgorithm: x509.RSA, RSAAttributes: &types.RSAAttributes{KeySize: types.RSAKeySize3072}}
+	ecKeys := types.KeyAlgorithms{ECDSACurves: []string{string(types.CurveP384)}}
+	rsaKeys := types.KeyAlgorithms{RSAKeySizes: []int{types.RSAKeySize3072}}
+	software := newPolicyEnforcer(t).svc.backends["software"]
+	for name, c := range map[string]struct {
+		backend  Backend
+		key      *types.KeyAttributes
+		declared types.KeyAlgorithms
+		pss      bool
+		operator *cryptoagility.Policy
+		want     types.SignatureAlgorithmName
+	}{
+		"P-384": {backend: software, key: p384, declared: ecKeys, want: types.SigECDSAWithSHA256},
+		"P-384, all allowed": {backend: software, key: p384, declared: ecKeys,
+			operator: allow(types.SigECDSAWithSHA512, types.SigECDSAWithSHA384, types.SigECDSAWithSHA256), want: types.SigECDSAWithSHA256},
+		"P-384 without SHA-256": {backend: software, key: p384, declared: ecKeys,
+			operator: allow(types.SigECDSAWithSHA512, types.SigECDSAWithSHA384), want: types.SigECDSAWithSHA384},
+		"P-384 on GCP KMS": {backend: gcpBackend{software}, key: p384, declared: ecKeys, want: types.SigECDSAWithSHA384},
+		"RSA":              {backend: software, key: rsa, declared: rsaKeys, want: types.SigSHA256WithRSA},
+		"RSA-PSS": {backend: software, key: rsa, declared: rsaKeys, pss: true,
+			operator: allow(types.SigSHA512WithRSAPSS, types.SigSHA256WithRSAPSS), want: types.SigSHA256WithRSAPSS},
+		"RSA-PSS without SHA-256": {backend: software, key: rsa, declared: rsaKeys, pss: true,
+			operator: allow(types.SigSHA512WithRSAPSS), want: types.SigSHA512WithRSAPSS},
+	} {
+		h, ok := defaultSignatureHash(c.backend, c.key, c.pss, c.operator, nil)
+		require.True(t, ok, name)
+		assert.Equal(t, cryptoagility.Name(c.want), signatureName(c.key, h, c.pss), "%s: the service", name)
+
+		resp := buildAlgorithms([]BackendType{"b"}, stubCapabilities(map[string]types.Capabilities{"b": {Keys: true, KeyAlgorithms: c.declared}}),
+			func(string) types.BackendType { return backendType(c.backend) })
+		got, err := allowedAlgorithms(resp, "tenant-a", c.operator, nil, nil, nil)
+		require.NoError(t, err, name)
+		for _, u := range got.Uses {
+			if u.Use == string(cryptoagility.UseKeyServiceSignature) {
+				assert.Equal(t, string(c.want), u.Default, "%s: discovery", name)
+			}
+		}
+	}
+}
+
 func TestAlgorithms_LogDefaultIsWhatTheLogSignerProduces(t *testing.T) {
 	// The backends declare every signer key shape the cases use.
 	resp := &types.AlgorithmsResponse{Signing: []types.AlgorithmInfo{

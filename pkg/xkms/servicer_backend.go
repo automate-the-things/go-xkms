@@ -133,31 +133,32 @@ func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResp
 	return resp, nil
 }
 
-// discoverAlgorithms is DiscoverAlgorithms for the backends configured on
-// s rather than on the process-wide service: an instance built with
+// discoverAlgorithms describes the algorithms of the backends configured on
+// s, not those of the process-wide service (DiscoverAlgorithms): an instance built with
 // NewService advertises what its own backends declare.
 func (s *XKMSService) discoverAlgorithms() *types.AlgorithmsResponse {
-	names, caps := s.backendCapabilities()
+	names, caps, providers := s.backendCapabilities()
 	sortBackends(names)
-	return BuildAlgorithmsResponse(names, func(name string) (types.Capabilities, error) {
+	return buildAlgorithms(names, func(name string) (types.Capabilities, error) {
 		c, ok := caps[name]
 		if !ok {
 			return types.Capabilities{}, ErrBackendNotFound
 		}
 		return c, nil
-	})
+	}, func(name string) types.BackendType { return providers[name] })
 }
 
-// backendCapabilities returns the names and capabilities of the backends
-// configured on s, read under the service's read lock, which is released
+// backendCapabilities returns the names, capabilities and key provider
+// types of the backends configured on s, read under the service's read lock, which is released
 // on every exit. A nil backend, or one whose key provider is nil,
 // declares nothing and is left out, so an anonymous discovery request
 // never dereferences it.
-func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Capabilities) {
+func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Capabilities, map[string]types.BackendType) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	names := make([]BackendType, 0, len(s.backends))
 	caps := make(map[string]types.Capabilities, len(s.backends))
+	providers := make(map[string]types.BackendType, len(s.backends))
 	for name, b := range s.backends {
 		if b == nil {
 			continue
@@ -166,10 +167,11 @@ func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Cap
 		if kp == nil {
 			continue
 		}
+		providers[name] = kp.Type()
 		names = append(names, BackendType(name))
 		caps[name] = kp.Capabilities()
 	}
-	return names, caps
+	return names, caps, providers
 }
 
 // callerAllowedAlgorithms is the set the caller's tenant may use: the
@@ -183,8 +185,28 @@ func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transpo
 	if err != nil {
 		return nil, err
 	}
-	keys := append(declaredKeys(resp), s.declaredSymmetricKeys()...)
+	keys := append(s.declaredBackendKeys(), s.declaredSymmetricKeys()...)
 	return allowedAlgorithmsUnder(resp, keys, tenant, operator, tenantPolicy, s.tenantIssuerKey(ctx, tenant), s.signerKey())
+}
+
+// declaredBackendKeys returns the asymmetric keys the configured backends
+// declare, each limited to the signatures its own backend makes with it
+// (withProviderSignatures). The keys of the joined response do not say which
+// backend holds which: with an RSA-2048 key on a backend that signs PSS and
+// an RSA-3072 key on one that does not, a 3072-bit minimum would leave PSS
+// offered although no key can make it.
+func (s *XKMSService) declaredBackendKeys() []*cryptoagility.Key {
+	names, caps, providers := s.backendCapabilities()
+	var keys []*cryptoagility.Key
+	for _, name := range names {
+		own := BuildAlgorithmsResponse([]BackendType{name}, func(backend string) (types.Capabilities, error) {
+			return caps[backend], nil
+		})
+		for _, key := range declaredKeys(own) {
+			keys = append(keys, withProviderSignatures(providers[string(name)], key))
+		}
+	}
+	return keys
 }
 
 // declaredSymmetricKeys returns the AES keys the configured backends
@@ -239,7 +261,7 @@ func (s *XKMSService) declaredSymmetricKeys() []*cryptoagility.Key {
 	for _, bits := range slices.Sorted(maps.Keys(sizes)) {
 		key := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: bits}
 		if !raw[bits] || !framed[bits] {
-			key.Names = withoutWraps(func(name cryptoagility.Name) bool {
+			key.Names = namesWithout(func(name cryptoagility.Name) bool {
 				return (!raw[bits] && rawMaterialWraps(name)) || (!framed[bits] && framedAEADWraps(name))
 			})
 		}
@@ -289,10 +311,10 @@ func framedAEADWraps(name cryptoagility.Name) bool {
 	return ok && mech.kind == kindAESGCM
 }
 
-// withoutWraps is every name of the identifier tables (the registry's,
-// LUKS2's and the formats') less the ones excluded reports: the names an
-// AES key can be used with when some wraps cannot run under it.
-func withoutWraps(excluded func(cryptoagility.Name) bool) cryptoagility.Set {
+// namesWithout is every name of the identifier tables (the registry's,
+// LUKS2's and the formats') less the ones excluded reports: the names a key
+// can be used with when some wraps or signatures cannot run under it.
+func namesWithout(excluded func(cryptoagility.Name) bool) cryptoagility.Set {
 	set := make(cryptoagility.Set)
 	for _, ids := range [][]cryptoagility.Identifier{cryptoagility.Identifiers(),
 		cryptoagility.LUKS2Identifiers(), cryptoagility.FormatIdentifiers()} {

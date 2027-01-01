@@ -489,3 +489,34 @@ func TestHandlers_GetAlgorithms_NilResponse(t *testing.T) {
 	assert.NotNil(t, resp.KeyEncapsulation)
 	assert.Empty(t, resp.Signing)
 }
+
+// cloudKMSProvider is a key provider that reports itself as GCP KMS, which
+// signs with PKCS#1 v1.5 and never with PSS.
+type cloudKMSProvider struct{ xkmssdk.KeyProvider }
+
+func (cloudKMSProvider) Type() xkmssdk.BackendType { return xkmssdk.BackendTypeGCPKMS }
+
+// TestGetAlgorithms_ProviderUnderAnotherName: GET /admin/algorithms lists a
+// backend of the configured service under the name it is registered with, and
+// the signatures its key provider's type makes.
+func TestGetAlgorithms_ProviderUnderAnotherName(t *testing.T) {
+	xkmssdk.ServiceReset()
+	t.Cleanup(xkmssdk.ServiceReset)
+	keys, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "keys"))
+	require.NoError(t, err)
+	certs, err := xkmssdk.NewFileStorageBackend(filepath.Join(t.TempDir(), "certs"))
+	require.NoError(t, err)
+	software, err := xkmssdk.NewSoftwareBackend(&xkmssdk.SoftwareBackendConfig{KeyStorage: keys})
+	require.NoError(t, err)
+	cloud, err := xkmssdk.NewServiceBackend(&xkmssdk.ServiceBackendConfig{Backend: cloudKMSProvider{software}, CertStorage: certs})
+	require.NoError(t, err)
+	require.NoError(t, xkmssdk.ServiceInitialize(&xkmssdk.ServiceConfig{
+		Backends:       map[string]xkmssdk.ServiceBackend{"cloud": cloud},
+		DefaultBackend: "cloud",
+	}))
+
+	resp := getAlgorithms(t, NewHandlers(nil, slog.New(slog.DiscardHandler)))
+	assert.Equal(t, []string{"cloud"}, algorithmBackends(resp.Signing, "RSA"))
+	assert.Contains(t, resp.Signatures, string(xkmssdk.SigSHA256WithRSA))
+	assert.NotContains(t, resp.Signatures, string(xkmssdk.SigSHA256WithRSAPSS), "GCP KMS signs no PSS")
+}
