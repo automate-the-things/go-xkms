@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -184,7 +185,7 @@ func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, 
 	t.Helper()
 	const base = "/api/v1/ota-image-keys/cm4"
 	bodies := make(chan map[string]any, 3)
-	queries := make(chan url.Values, 1)
+	queries := make(chan url.Values, 2)
 	mux := http.NewServeMux()
 	answer := func(v any) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
@@ -258,10 +259,58 @@ func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, 
 		"data":              base64.StdEncoding.EncodeToString([]byte("classical-digest")),
 		"post_quantum_data": base64.StdEncoding.EncodeToString(pqData),
 	}, <-bodies)
-	require.Len(t, queries, 1)
+	require.Len(t, queries, 2, "the export, and the one before the sign request")
 	assert.Equal(t, url.Values{
 		"backend": {"software"}, "algorithm": {"ECDSA-SHA256+HSS-LMS"},
 		"post_quantum_backend": {pqBackend}, "hss_levels": {strconv.FormatUint(uint64(levels), 10)},
 		"lms_type": {lmsType}, "lmots_type": {lmotsType},
 	}, <-queries)
+	assert.Equal(t, url.Values{"backend": {"software"}, "algorithm": {"ECDSA-SHA256+HSS-LMS"}}, <-queries)
+}
+
+// TestOTAImageKey_QUIC_ServerWithoutPairs checks that a server that ignores the
+// fields of a pair makes, rotates and uses no key for a pair's request, and
+// that its classical answer is not returned.
+func TestOTAImageKey_QUIC_ServerWithoutPairs(t *testing.T) {
+	var calls atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/health" {
+			writeOTAJSON(t, w, http.StatusOK, transport.HealthResponse{Status: "ok"})
+			return
+		}
+		calls.Add(1)
+		writeOTAJSON(t, w, http.StatusOK, map[string]any{
+			"raw": []byte("raw"), "cose_key": []byte("cose-key"), "signature": []byte("signature"),
+		})
+	}))
+	t.Cleanup(srv.Close)
+	tr := &Transport{config: transport.DefaultConfig(), httpClient: srv.Client(), baseURL: srv.URL, connected: true}
+	ctx := context.Background()
+	levels := uint32(1)
+
+	for _, algorithm := range []string{"", "ES256"} {
+		req := &transport.OTAImageKeyRequest{Backend: "software", BoardID: "cm4", Algorithm: algorithm, HSSLevels: &levels}
+		created, err := tr.CreateOTAImageKey(ctx, req)
+		assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+		assert.Nil(t, created)
+		rotated, err := tr.RotateOTAImageKey(ctx, req)
+		assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+		assert.Nil(t, rotated)
+		exported, err := tr.ExportOTAImagePublicKey(ctx, req)
+		assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+		assert.Nil(t, exported)
+	}
+	assert.Zero(t, calls.Load(), "a request without the pair's name is not sent")
+
+	exported, err := tr.ExportOTAImagePublicKey(ctx, &transport.OTAImageKeyRequest{
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS", HSSLevels: &levels,
+	})
+	assert.ErrorIs(t, err, transport.ErrInvalidResponse)
+	assert.Nil(t, exported)
+	signed, err := tr.SignOTAImage(ctx, &transport.OTAImageSignRequest{
+		Backend: "software", BoardID: "cm4", Data: []byte("image"), PostQuantumData: []byte("image"),
+	})
+	assert.ErrorIs(t, err, transport.ErrInvalidResponse)
+	assert.Nil(t, signed)
+	assert.Equal(t, int32(2), calls.Load(), "two exports, and no request to sign")
 }

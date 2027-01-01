@@ -17,6 +17,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"sync/atomic"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -144,7 +145,7 @@ func TestOTAImageKey_MCP_PairFields(t *testing.T) {
 // and checks that each one arrives, and that each field of the answer does.
 func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, lmotsType string, pqData []byte) {
 	t.Helper()
-	keyRequests := make(chan *pb.OTAImageKeyRequest, 3)
+	keyRequests := make(chan *pb.OTAImageKeyRequest, 4)
 	signRequests := make(chan *pb.SignOTAImageRequest, 1)
 	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
 		switch req.Method {
@@ -211,7 +212,7 @@ func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, 
 		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
 	}, signed)
 
-	require.Len(t, keyRequests, 3)
+	require.Len(t, keyRequests, 4, "the three key calls, and the export before the sign request")
 	for range 3 {
 		got := <-keyRequests
 		assert.True(t, proto.Equal(&pb.OTAImageKeyRequest{
@@ -220,10 +221,62 @@ func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, 
 			LmsType: &lmsType, LmotsType: &lmotsType,
 		}, got), "server got %v", got)
 	}
+	before := <-keyRequests
+	assert.True(t, proto.Equal(&pb.OTAImageKeyRequest{
+		Backend: "software", BoardId: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
+	}, before), "server got %v", before)
 	require.Len(t, signRequests, 1)
 	got := <-signRequests
 	assert.True(t, proto.Equal(&pb.SignOTAImageRequest{
 		Backend: "software", BoardId: "cm4", Data: []byte("classical-digest"),
 		DataIsDigest: true, PostQuantumData: pqData,
 	}, got), "server got %v", got)
+}
+
+// TestOTAImageKey_MCP_ServerWithoutPairs checks that a server that ignores the
+// fields of a pair makes, rotates and uses no key for a pair's request, and
+// that its classical answer is not returned.
+func TestOTAImageKey_MCP_ServerWithoutPairs(t *testing.T) {
+	var calls atomic.Int32
+	addr, cleanup := startMockServer(t, func(req jsonrpcRequest) jsonrpcResponse {
+		if req.Method == "health" {
+			return jsonrpcResponse{Result: json.RawMessage(`{"status":"ok"}`)}
+		}
+		calls.Add(1)
+		if req.Method == "ExportOTAImagePublicKey" {
+			return protoResult(&pb.OTAImagePublicKeyResponse{Raw: []byte("raw"), CoseKey: []byte("cose-key")})
+		}
+		return protoResult(&pb.OTAImageSignResponse{Signature: []byte("signature")})
+	})
+	t.Cleanup(cleanup)
+	tr := connectToMockServer(t, addr)
+	t.Cleanup(func() { assert.NoError(t, tr.Close()) })
+	ctx := context.Background()
+	levels := uint32(1)
+
+	for _, algorithm := range []string{"", "ES256"} {
+		req := &transport.OTAImageKeyRequest{Backend: "software", BoardID: "cm4", Algorithm: algorithm, HSSLevels: &levels}
+		created, err := tr.CreateOTAImageKey(ctx, req)
+		assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+		assert.Nil(t, created)
+		rotated, err := tr.RotateOTAImageKey(ctx, req)
+		assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+		assert.Nil(t, rotated)
+		exported, err := tr.ExportOTAImagePublicKey(ctx, req)
+		assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+		assert.Nil(t, exported)
+	}
+	assert.Zero(t, calls.Load(), "a request without the pair's name is not sent")
+
+	exported, err := tr.ExportOTAImagePublicKey(ctx, &transport.OTAImageKeyRequest{
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS", HSSLevels: &levels,
+	})
+	assert.ErrorIs(t, err, transport.ErrInvalidResponse)
+	assert.Nil(t, exported)
+	signed, err := tr.SignOTAImage(ctx, &transport.OTAImageSignRequest{
+		Backend: "software", BoardID: "cm4", Data: []byte("image"), PostQuantumData: []byte("image"),
+	})
+	assert.ErrorIs(t, err, transport.ErrInvalidResponse)
+	assert.Nil(t, signed)
+	assert.Equal(t, int32(2), calls.Load(), "two exports, and no request to sign")
 }

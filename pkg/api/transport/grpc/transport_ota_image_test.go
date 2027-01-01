@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"net"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -81,10 +82,10 @@ func newOTAImageTransport(t *testing.T) *Transport {
 }
 
 // newOTATransportTo returns a transport connected to server.
-func newOTATransportTo(t *testing.T, server pb.KeystoreServiceServer) *Transport {
+func newOTATransportTo(t *testing.T, server pb.KeystoreServiceServer, opts ...grpc.ServerOption) *Transport {
 	t.Helper()
 	lis := bufconn.Listen(bufSize)
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(opts...)
 	pb.RegisterKeystoreServiceServer(srv, server)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
@@ -230,7 +231,7 @@ func TestOTAImageKey_GRPC_PairFields(t *testing.T) {
 func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, lmotsType string, pqData []byte) {
 	t.Helper()
 	server := &otaPairServer{
-		keyRequests: make(chan *pb.OTAImageKeyRequest, 3),
+		keyRequests: make(chan *pb.OTAImageKeyRequest, 4),
 		signRequest: make(chan *pb.SignOTAImageRequest, 1),
 	}
 	tr := newOTATransportTo(t, server)
@@ -262,7 +263,7 @@ func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, 
 		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
 	}, signed)
 
-	require.Len(t, server.keyRequests, 3)
+	require.Len(t, server.keyRequests, 4, "the three key calls, and the export before the sign request")
 	for range 3 {
 		got := <-server.keyRequests
 		assert.True(t, proto.Equal(&pb.OTAImageKeyRequest{
@@ -271,10 +272,54 @@ func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, 
 			LmsType: &lmsType, LmotsType: &lmotsType,
 		}, got), "server got %v", got)
 	}
+	before := <-server.keyRequests
+	assert.True(t, proto.Equal(&pb.OTAImageKeyRequest{
+		Backend: "software", BoardId: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
+	}, before), "server got %v", before)
 	require.Len(t, server.signRequest, 1)
 	got := <-server.signRequest
 	assert.True(t, proto.Equal(&pb.SignOTAImageRequest{
 		Backend: "software", BoardId: "cm4", Data: []byte("classical-digest"),
 		DataIsDigest: true, PostQuantumData: pqData,
 	}, got), "server got %v", got)
+}
+
+// TestOTAImageKey_GRPC_ServerWithoutPairs checks that a server that ignores the
+// fields of a pair makes, rotates and uses no key for a pair's request, and
+// that its classical answer is not returned.
+func TestOTAImageKey_GRPC_ServerWithoutPairs(t *testing.T) {
+	var calls atomic.Int32
+	tr := newOTATransportTo(t, otaImageServer{}, grpc.UnaryInterceptor(
+		func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+			calls.Add(1)
+			return handler(ctx, req)
+		}))
+	ctx := context.Background()
+	levels := uint32(1)
+
+	for _, algorithm := range []string{"", "ES256"} {
+		req := &transport.OTAImageKeyRequest{Backend: "software", BoardID: "cm4", Algorithm: algorithm, HSSLevels: &levels}
+		created, err := tr.CreateOTAImageKey(ctx, req)
+		assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+		assert.Nil(t, created)
+		rotated, err := tr.RotateOTAImageKey(ctx, req)
+		assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+		assert.Nil(t, rotated)
+		exported, err := tr.ExportOTAImagePublicKey(ctx, req)
+		assert.ErrorIs(t, err, transport.ErrInvalidRequest)
+		assert.Nil(t, exported)
+	}
+	assert.Zero(t, calls.Load(), "a request without the pair's name is not sent")
+
+	exported, err := tr.ExportOTAImagePublicKey(ctx, &transport.OTAImageKeyRequest{
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS", HSSLevels: &levels,
+	})
+	assert.ErrorIs(t, err, transport.ErrInvalidResponse)
+	assert.Nil(t, exported)
+	signed, err := tr.SignOTAImage(ctx, &transport.OTAImageSignRequest{
+		Backend: "software", BoardID: "cm4", Data: []byte("image"), PostQuantumData: []byte("image"),
+	})
+	assert.ErrorIs(t, err, transport.ErrInvalidResponse)
+	assert.Nil(t, signed)
+	assert.Equal(t, int32(2), calls.Load(), "two exports, and no request to sign")
 }
