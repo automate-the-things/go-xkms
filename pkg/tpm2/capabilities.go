@@ -257,44 +257,31 @@ func queryPropertyBatch(t transport.TPM, startProp tpm2.TPMPT, count uint32) (ma
 // Part 2, §6.13). A TPM reports FIPS_140_2 mode only when the firmware
 // was built to enforce FIPS-only operation at runtime; this is distinct
 // from the module-level CMVP certification of the silicon+firmware.
+// A TPM that does not implement TPM_PT_MODES is not in FIPS mode.
 //
-// Per TCG, TPM2_GetCapability with a property that the TPM does not
-// implement returns the NEXT implemented property starting from the
-// requested index — it does not return an error. Callers that do not
-// verify the returned property index will silently read an unrelated
-// value. This implementation:
-//
-//  1. Verifies the returned property is exactly TPM_PT_MODES before
-//     reading its value.
-//  2. Treats a missing/non-implemented TPM_PT_MODES as "not running in
-//     FIPS mode" (false, nil) — the TPM is not advertising FIPS mode,
-//     which is the correct answer for runtime operational status.
-//  3. Parses the value as a bitfield: TPM_PT_MODES bit 0 = FIPS_140_2.
-//     A non-zero value with bit 0 clear means some other mode bit is
-//     set but not FIPS mode, which must also return false.
+// The mode is read once for each transport and cached with the capabilities of
+// the same TPM (see cachedCaps). An error is not cached.
 func (tpm *TPM2) IsFIPS140_2() (bool, error) {
-	modesResp, err := tpm2.GetCapability{
-		Capability:    tpm2.TPMCapTPMProperties,
-		Property:      uint32(tpm2.TPMPTModes),
-		PropertyCount: 1,
-	}.Execute(tpm.transport)
+	t, release := tpm.pinTransport()
+	defer release()
+	entry, err := tpm.capabilitiesOn(t)
 	if err != nil {
 		return false, err
 	}
-	modes, err := modesResp.CapabilityData.Data.TPMProperties()
+	if cached := entry.fips140_2.Load(); cached != nil {
+		return *cached, nil
+	}
+	tpm.fillMu.Lock()
+	defer tpm.fillMu.Unlock()
+	if cached := entry.fips140_2.Load(); cached != nil {
+		return *cached, nil
+	}
+	enabled, err := queryFIPS140_2(t)
 	if err != nil {
 		return false, err
 	}
-	if len(modes.TPMProperty) == 0 {
-		return false, nil
-	}
-	// The TPM returns the next implemented property if TPM_PT_MODES is
-	// not supported; that response is NOT a FIPS mode answer.
-	if modes.TPMProperty[0].Property != tpm2.TPMPTModes {
-		return false, nil
-	}
-	// TPM_PT_MODES is a bitfield; bit 0 is FIPS_140_2.
-	return modes.TPMProperty[0].Value&0x1 == 0x1, nil
+	entry.fips140_2.Store(&enabled)
+	return enabled, nil
 }
 
 // FixedProperties queries the TPM for its fixed properties. Individual property
@@ -1166,28 +1153,17 @@ var curveNames = map[tpm2.TPMECCCurve]string{
 	tpm2.TPMECCCurve448:        "Curve448",
 }
 
-// SupportedAlgorithms returns the list of algorithm names supported by this TPM.
+// SupportedAlgorithms returns the names of the algorithms this TPM supports, in
+// ascending order of identifier, from the one cached read of the device
+// (Capabilities).
 func (tpm *TPM2) SupportedAlgorithms() ([]string, error) {
-	response, err := tpm2.GetCapability{
-		Capability:    tpm2.TPMCapAlgs,
-		Property:      0,
-		PropertyCount: 100,
-	}.Execute(tpm.transport)
+	caps, err := tpm.Capabilities()
 	if err != nil {
 		return nil, err
 	}
-	algProps, err := response.CapabilityData.Data.Algorithms()
-	if err != nil {
-		return nil, err
-	}
-
 	var result []string
-	for _, ap := range algProps.AlgProperties {
-		if name, ok := algNames[ap.Alg]; ok {
-			result = append(result, name)
-		} else {
-			result = append(result, fmt.Sprintf("0x%04X", ap.Alg))
-		}
+	for _, alg := range caps.algorithmIDs() {
+		result = append(result, algorithmName(alg))
 	}
 	return result, nil
 }
@@ -1265,28 +1241,17 @@ func (tpm *TPM2) SupportedCommandsInfo() ([]CommandInfo, error) {
 	return result, nil
 }
 
-// SupportedECCCurves returns the list of ECC curve names supported by this TPM.
+// SupportedECCCurves returns the names of the ECC curves this TPM supports, in
+// ascending order of identifier, from the one cached read of the device
+// (Capabilities).
 func (tpm *TPM2) SupportedECCCurves() ([]string, error) {
-	response, err := tpm2.GetCapability{
-		Capability:    tpm2.TPMCapECCCurves,
-		Property:      0,
-		PropertyCount: 100,
-	}.Execute(tpm.transport)
+	caps, err := tpm.Capabilities()
 	if err != nil {
 		return nil, err
 	}
-	eccCurves, err := response.CapabilityData.Data.ECCCurves()
-	if err != nil {
-		return nil, err
-	}
-
 	var result []string
-	for _, curve := range eccCurves.ECCCurves {
-		if name, ok := curveNames[curve]; ok {
-			result = append(result, name)
-		} else {
-			result = append(result, fmt.Sprintf("0x%04X", curve))
-		}
+	for _, curve := range caps.curveIDs() {
+		result = append(result, curveName(curve))
 	}
 	return result, nil
 }
