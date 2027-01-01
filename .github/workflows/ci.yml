@@ -1242,9 +1242,13 @@ jobs:
       #     tie self-hosted.
       # A listing short of its total_count is read once more. If it stays
       # short, a queue in which a queued job was seen is a queue, and one in
-      # which none was seen is unknown, not empty. Where the queues cannot be
-      # compared for that, the run falls back to the share: hosted below HS,
-      # self-hosted otherwise, and the ::notice says so and why.
+      # which none was seen is unknown, not empty. A queued job whose
+      # created_at is missing or malformed has an unknown age: the ages of
+      # the other jobs in its queue are a lower bound of the longest wait,
+      # and the two waits are compared only when that age cannot change the
+      # result. Where the queues cannot be compared for one of these, the run
+      # falls back to the share: hosted below HS, self-hosted otherwise, and
+      # the ::notice says so and why.
       # C1 and C2 no longer decide, and for a public repository HS decides
       # in that fallback only: they are checked and printed. A repository that is not public goes hosted only
       # below HS, because its hosted minutes are paid. A merge_group run never
@@ -1553,12 +1557,15 @@ jobs:
           # v1.89.0: QW, the same for a job that asks for the queue label.
           # v1.90.0: SQ, W1 and W2 count only the jobs that ask for the label
           # this run would ask for (QEXTRA): the others wait for other units.
-          read -r H S1 S2 HQ SQ W1 W2 HW QW < <(jq -rs --arg ql "$QEXTRA" --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
+          # SU, HU: of the jobs in SQ and HQ, those with no readable
+          # created_at. Their age is null, never 0: where one is counted, W1
+          # and W2, or HW, hold the longest known wait, a lower bound.
+          read -r H S1 S2 HQ SQ W1 W2 HW QW SU HU < <(jq -rs --arg ql "$QEXTRA" --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
-                      w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch $now) as $c
-                          | if $now > $c then ($now - $c | floor) else 0 end),
+                      w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch null) as $c
+                          | if $c == null then null elif $now > $c then ($now - $c | floor) else 0 end),
                       m: ($ql != "" and ($l | any(. == "self-hosted")) and ($l | any(. == $ql))),
                       a: ($ql == "" or ($l | any(. == $ql))),
                       p: (if ($l | any(. == "self-hosted")) then
@@ -1572,10 +1579,13 @@ jobs:
                ([$j[] | select(.p == "s1" and .q and .a) | .w] | max // 0),
                ([$j[] | select(.p == "s2" and .q and .a) | .w] | max // 0),
                ([$j[] | select(.p == "h" and .q) | .w] | max // 0),
-               ([$j[] | select(.m and .q) | .w] | max // 0)]
+               ([$j[] | select(.m and .q) | .w] | max // 0),
+               n((.p == "s1" or .p == "s2") and .q and .a and .w == null),
+               n(.p == "h" and .q and .w == null)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${QW:-}" ] || hosted "the job list could not be counted"
+          [ -n "${HU:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
+          [ "$SU" -eq 0 ] && [ "$HU" -eq 0 ] || echo "no readable created_at: $SU of the self-hosted and $HU of the hosted queued jobs; the longest wait of such a queue is a lower bound"
           # v1.59: a listing that is short on both reads is a lower bound;
           # still choose. UNSEEN names the queues in which it shows no queued
           # job: each is unknown, not empty.
@@ -1595,6 +1605,9 @@ jobs:
           [[ "${OW:-}" =~ ^[0-9]{1,6}$ ]] || OW=90
           # OQ: the longest wait on the self-hosted units this run would use.
           OQ=$W1; [ "$W2" -le "$OQ" ] || OQ=$W2
+          # OT, HT: the two longest waits as the notices name them.
+          OT="${OQ}s"; [ "$SU" -eq 0 ] || OT="at least $OT"
+          HT="${HW}s"; [ "$HU" -eq 0 ] || HT="at least $HT"
           # v1.89.0: a merge_group run with the queue label: the queue units
           # first, whatever the counts of the other events' jobs say.
           mqover=0
@@ -1614,13 +1627,18 @@ jobs:
             pick=self
             why="own runners free (v1.90.0): no self-hosted job of this repository waits for the units this run would use (hosted: $H of $HS, $HQ queued)"
           elif [ "$HQ" -eq 0 ] && { [ "${PRIVATE:-}" = false ] || [ "$H" -lt "$HS" ]; }; then
-            why="hosted free (v1.90.0): $SQ self-hosted queued, the oldest for ${OQ}s, and no hosted job is queued"
+            why="hosted free (v1.90.0): $SQ self-hosted queued, the oldest for $OT, and no hosted job is queued"
           elif [ "${PRIVATE:-}" != false ] && [ "$H" -ge "$HS" ]; then
             pick=self
             why="hosted share used (v1.90.0): not a public repository, hosted $H of $HS, so the run waits for its own runners ($SQ queued)"
+          # An unknown age can only lengthen its queue's wait. It cannot
+          # change the result when that queue already waited longer: the
+          # self-hosted one by more than HW, the hosted one by at least OQ.
+          elif { [ "$SU" -gt 0 ] && { [ "$HU" -gt 0 ] || [ "$OQ" -le "$HW" ]; }; } || { [ "$HU" -gt 0 ] && [ "$OQ" -gt "$HW" ]; }; then
+            byshare "a queued job has no readable created_at, so the longer wait is not known: self-hosted $OT ($SQ queued), hosted $HT ($HQ queued)"
           else
             [ "$OQ" -gt "$HW" ] || pick=self
-            why="both pools wait (v1.90.0), the shorter wait: self-hosted ${OQ}s ($SQ queued), hosted ${HW}s ($HQ queued)"
+            why="both pools wait (v1.90.0), the shorter wait: self-hosted $OT ($SQ queued), hosted $HT ($HQ queued)"
           fi
           if [ "$pick" = self ]; then
             echo "::notice::runner selection: $why; this run's jobs run on the Dells (bigdisk, bigdisk-docker) (ci-template v1.54, ruling 1137)"
