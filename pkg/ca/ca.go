@@ -1174,6 +1174,12 @@ func (ca *CA) Init(ctx context.Context) error {
 		}
 	}
 
+	// Every key exists now, so its backend can state what it signs with. The
+	// stored CA stays: with the algorithm corrected, Load starts it.
+	if err := ca.checkConfiguredSignatureAlgorithms(ctx); err != nil {
+		return err
+	}
+
 	ca.initialized.Store(true)
 	return nil
 }
@@ -1558,6 +1564,10 @@ func (ca *CA) Load(ctx context.Context) error {
 	// corrupt record fails Load with ErrRevocationRecordCorrupt: skipping it
 	// would silently un-revoke the certificate it describes.
 	if err := ca.loadPersistedRevocations(ctx); err != nil {
+		return err
+	}
+
+	if err := ca.checkConfiguredSignatureAlgorithms(ctx); err != nil {
 		return err
 	}
 
