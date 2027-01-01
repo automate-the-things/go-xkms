@@ -694,6 +694,83 @@ func TestShutdown_WaitsForTheTrailClose(t *testing.T) {
 	serveOnce(t, tca, addr)
 }
 
+// TestShutdown_KeepsItsDeadlineWhileTheTrailCloses proves the call that starts
+// the close of the audit trail and one that waits for it both return when their
+// context ends, that the close goes on without them, and that no Serve starts
+// until it is done.
+func TestShutdown_KeepsItsDeadlineWhileTheTrailCloses(t *testing.T) {
+	const closeFailed = "audit trail close: no space left"
+	entered, release := make(chan struct{}), make(chan struct{})
+	tca, trail, addr, done := startAdmin(t, func(tca *TrustedCA) {
+		var once sync.Once
+		setLogHook(tca, auditTrailEnabledMsg, func() {
+			once.Do(func() {
+				tca.mu.Lock()
+				defer tca.mu.Unlock()
+				tca.auditLog = &heldCloseLogger{unclosableLogger{tca.auditLog}, entered, release}
+			})
+		})
+	})
+	letClose := sync.OnceFunc(func() { close(release) })
+	defer letClose()
+
+	// shutdown runs a Shutdown whose deadline passes when expire is called.
+	shutdown := func() (ended <-chan error, expire func()) {
+		ctx := &manualDeadline{Context: context.Background(), passed: make(chan struct{})}
+		result := make(chan error, 1)
+		go func() { result <- tca.Shutdown(ctx) }()
+		return result, func() { close(ctx.passed) }
+	}
+	requireDeadline := func(call string, ended <-chan error) {
+		t.Helper()
+		select {
+		case err := <-ended:
+			require.ErrorContains(t, err, context.DeadlineExceeded.Error(), call)
+		case <-time.After(10 * time.Second):
+			require.FailNow(t, "a Shutdown outlived its deadline", call)
+		}
+	}
+
+	starting, expireStarting := shutdown()
+	<-entered
+	expireStarting()
+	requireDeadline("the call that started the close", starting)
+
+	waiting, expireWaiting := shutdown()
+	expireWaiting()
+	requireDeadline("a call that waited for the close", waiting)
+	require.ErrorIs(t, tca.Serve(context.Background()), ErrAlreadyStarted)
+
+	// This call has found the run before the close ends.
+	gate := &gatedContext{Context: context.Background(), waiting: make(chan struct{}), proceed: make(chan struct{})}
+	last := make(chan error, 1)
+	go func() { last <- tca.Shutdown(gate) }()
+	<-gate.waiting
+	letClose()
+	close(gate.proceed)
+	assert.ErrorContains(t, <-last, closeFailed)
+	assert.ErrorContains(t, <-done, closeFailed)
+	requireRunEnded(t, tca, trail)
+	serveOnce(t, tca, addr)
+}
+
+// manualDeadline is a context whose deadline passes when passed is closed.
+type manualDeadline struct {
+	context.Context
+	passed chan struct{}
+}
+
+func (c *manualDeadline) Done() <-chan struct{} { return c.passed }
+
+func (c *manualDeadline) Err() error {
+	select {
+	case <-c.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // failFirstTrailClose makes closing the audit trail of tca's first run fail.
 func failFirstTrailClose(tca *TrustedCA) {
 	var once sync.Once
