@@ -46,6 +46,19 @@ func persistentHandle(attrs *types.KeyAttributes) tpm2.TPMHandle {
 	return attrs.TPMAttributes.PersistentHandle
 }
 
+// signingHandle returns the handle pkg/tpm2 signs at with the key of attrs, or
+// 0 for a key it loads from its blobs. It never loads an IDevID: without a
+// persistent handle of its own that key signs at the handle it was read from.
+func signingHandle(attrs *types.KeyAttributes) tpm2.TPMHandle {
+	if handle := persistentHandle(attrs); handle != 0 {
+		return handle
+	}
+	if attrs != nil && attrs.TPMAttributes != nil && attrs.KeyType == types.KeyTypeIDevID {
+		return attrs.TPMAttributes.Handle
+	}
+	return 0
+}
+
 // refusePersistentTenant refuses a persistent handle on a tenant key. The
 // persistent handle range is one namespace for the whole TPM, so a tenant
 // naming a handle could reach a key another tenant, or the system, keeps
@@ -246,19 +259,19 @@ func (b *Backend) persistentObject(attrs *types.KeyAttributes, handle tpm2.TPMHa
 
 // persistentCustody answers KeyCustody for a key kept at a persistent handle
 // from the object at that handle, the same object deletePersistentKey checks
-// and evicts; its blobs may be gone. Hardware custody is judged from the TPM
+// and evicts; its blobs may be gone. The storage class is judged from the TPM
 // that holds the object, as KeyCustody judges it: a sealed object on a TPM
 // of unknown provenance is refused with errCustodyProvenance.
-func (b *Backend) persistentCustody(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (types.KeyCustody, error) {
+func (b *Backend) persistentCustody(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (types.KeyCustodyReport, error) {
 	if err := refusePersistentTenant(attrs); err != nil {
-		return types.KeyCustodyUnknown, err
+		return types.KeyCustodyReport{}, err
 	}
 	_, name, pub, err := b.persistentObject(attrs, handle)
 	if err != nil {
-		return types.KeyCustodyUnknown, err
+		return types.KeyCustodyReport{}, err
 	}
 	if err := b.checkPersistentRecord(attrs, handle, name); err != nil {
-		return types.KeyCustodyUnknown, err
+		return types.KeyCustodyReport{}, err
 	}
 	return objectCustody(pub, b.tpm)
 }

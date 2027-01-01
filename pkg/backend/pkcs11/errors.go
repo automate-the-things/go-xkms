@@ -117,6 +117,10 @@ var (
 	ErrDerivedSecretNotDestroyed = errors.New("pkcs11: derived shared secret object could not be destroyed")
 )
 
+// errSeveralObjects is returned when a CKA_ID that must name one key object of
+// a class names more than one.
+var errSeveralObjects = errors.New("pkcs11: more than one key object with this CKA_ID")
+
 // isCKR reports whether err is, or wraps, a pkcs11.Error carrying the given
 // Cryptoki return code (CKR_*). Call sites use this instead of comparing err
 // to a pkcs11.Error value with == so a wrapped Cryptoki error (e.g. via
@@ -126,16 +130,40 @@ func isCKR(err error, code uint) bool {
 	return errors.As(err, &ckErr) && ckErr == pkcs11.Error(code)
 }
 
-// signInitError wraps a C_SignInit failure. A token that does not support
-// the requested mechanism (CKR_MECHANISM_INVALID) has refused the signature
-// algorithm, not failed to sign, so that result also matches
-// backend.ErrInvalidAlgorithm; the Cryptoki result stays reachable.
 // ctxSignInit is C_SignInit on the pool's context; tests replace it to
 // simulate a token that refuses a mechanism.
 var ctxSignInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
 	return ctx.SignInit(session, mech, key)
 }
 
+// ctxVerifyInit is C_VerifyInit on the pool's context for a post-quantum key;
+// tests replace it to see the key object it is given.
+var ctxVerifyInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
+	return ctx.VerifyInit(session, mech, key)
+}
+
+// ctxGenerateQuantumKeyPair is C_GenerateKeyPair for a post-quantum key; tests
+// replace it, since SoftHSM has no such mechanism.
+var ctxGenerateQuantumKeyPair = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, public, private []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {
+	return ctx.GenerateKeyPair(session, mech, public, private)
+}
+
+// ctxReadPublicValue is C_GetAttributeValue for the CKA_VALUE of a post-quantum
+// public key; tests replace it to give a classical key such a value.
+var ctxReadPublicValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, object pkcs11.ObjectHandle) ([]*pkcs11.Attribute, error) {
+	return ctx.GetAttributeValue(session, object, []*pkcs11.Attribute{pkcs11.NewAttribute(pkcs11.CKA_VALUE, nil)})
+}
+
+// ctxDestroyObject is C_DestroyObject on a key pair whose generation failed;
+// tests replace it to simulate a token that fails to destroy a key.
+var ctxDestroyObject = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, object pkcs11.ObjectHandle) error {
+	return ctx.DestroyObject(session, object)
+}
+
+// signInitError wraps a C_SignInit failure. A token that does not support
+// the requested mechanism (CKR_MECHANISM_INVALID) has refused the signature
+// algorithm, not failed to sign, so that result also matches
+// backend.ErrInvalidAlgorithm; the Cryptoki result stays reachable.
 func signInitError(msg string, err error) error {
 	wrapped := &errs.Wrapped{Msg: msg, Err: err}
 	if isCKR(err, pkcs11.CKR_MECHANISM_INVALID) {
