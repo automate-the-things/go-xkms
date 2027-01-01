@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1148,6 +1149,89 @@ func TestStatus_ProvenVersionWaitsForARunningProof(t *testing.T) {
 		t.Fatalf("prove = %v, %v; want cluster-kek/2", got.id, got.err)
 	}
 	h.wantEncrypts(t, 1)
+}
+
+// rotatingClient is a key that is rotated each time it seals, after the seal:
+// whatever version a proof proves is a replaced one by then.
+type rotatingClient struct {
+	Client
+	current atomic.Uint32
+}
+
+// sealedByCaller is the context key of a *uint32, which gets the version that
+// last sealed for the call that context belongs to.
+type sealedByCaller struct{}
+
+func (c *rotatingClient) ListKeyVersions(context.Context, *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
+	cur := c.current.Load()
+	return &transport.ListKeyVersionsResponse{
+		CurrentVersion: cur,
+		Versions:       []transport.KeyVersionInfo{{Version: cur, State: transport.KeyVersionEnabled}},
+		KeyStatus:      string(transport.KeyStatusEnabled),
+	}, nil
+}
+
+func (c *rotatingClient) Encrypt(ctx context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error) {
+	version := c.current.Add(1) - 1
+	*ctx.Value(sealedByCaller{}).(*uint32) = version
+	return &transport.EncryptResponse{
+		Ciphertext: req.Plaintext,
+		Nonce:      make([]byte, nonceSize),
+		Tag:        make([]byte, tagSize),
+		KeyVersion: version,
+	}, nil
+}
+
+func (c *rotatingClient) Decrypt(_ context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+	return &transport.DecryptResponse{Plaintext: req.Ciphertext, KeyVersion: req.KeyVersion}, nil
+}
+
+// A version that another call proved only after it was replaced is never the
+// answer of a call, also when that proof ran between two looks of the call at
+// the plugin's state. The key is replaced during every proof here, so the only
+// version a call may answer with is the one it sealed under itself.
+//
+// No call of the client lies between those looks, so nothing can hold a call
+// there: many calls overlap instead, and the garbage collector stops them at
+// arbitrary points. So the test finds the fault by chance, far more often with
+// the race detector than without, but it never reports one that is not there.
+func TestStatus_VersionProvenAfterItsReplacementIsNoAnswer(t *testing.T) {
+	const callers, callsEach = 64, 2000
+	client := &rotatingClient{}
+	client.current.Store(1)
+	p := pluginOver(t, client, "cluster-kek")
+
+	var calls, collector sync.WaitGroup
+	stop := make(chan struct{})
+	collector.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				runtime.GC()
+			}
+		}
+	})
+	for range callers {
+		calls.Go(func() {
+			for range callsEach {
+				var sealed uint32
+				id, err := p.currentProven(context.WithValue(context.Background(), sealedByCaller{}, &sealed))
+				if err != nil {
+					t.Errorf("currentProven: %v", err)
+					return
+				}
+				if id.version != sealed {
+					t.Errorf("a call answered with %s, which another call proved after it was replaced; its own seal was under version %d", id, sealed)
+					return
+				}
+			}
+		})
+	}
+	calls.Wait()
+	close(stop)
+	collector.Wait()
 }
 
 // deafClient is a client whose version reads do not notice that their context
