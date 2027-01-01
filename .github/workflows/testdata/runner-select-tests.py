@@ -19,7 +19,7 @@ also fails a case whose curl command line carries the token.
      job of this repository waits for the units this run would use; then
      hosted while no hosted job is queued; then the pool with the shorter
      wait, a tie own. Where the queues cannot be compared, the hosted share
-     decides (part C). A repository that is not public goes hosted only below
+     decides (part C and R20 to R26). A repository that is not public goes hosted only below
      CI_HOSTED_SHARE.
   C. No silent pick: under `balanced`, C1, C2 or HS unset, 0 or not a whole
      number fails preflight with an ::error:: and no call (v1.86.1; before,
@@ -324,6 +324,49 @@ case("R18 a waiting light job is no wait for the bigdisk pools: own runners",
      pool(extra=[q(LIGHT, 900)]), PR_SELF, PR_SELF_D, [OWN], **ON_PR)
 case("R19 no label set: every bigdisk and bigdisk-docker job counts",
      pool(extra=[q(QUEUE, 900)]), HOSTED, HOSTED, [HFREE])
+
+# R20 to R26: a queued job with no readable created_at has an unknown age, not
+# 0. The waits are compared only when that age cannot change the result; else
+# the hosted share decides.
+UNKNOWN = "fallback to the hosted share, the queues cannot be compared: a queued job has no readable created_at"
+
+
+def undated(labels, bad):
+    j = q(labels, 0)
+    if bad is None:
+        del j["created_at"]
+    else:
+        j["created_at"] = bad
+    return j
+
+
+for what, bad in (("a missing created_at", None), ("a malformed created_at", "yesterday"), ("an empty created_at", ""),
+                  ("a created_at that is a number", 1700000000), ("a date without a time", "2026-12-31")):
+    for share, h, picked, picked_d in (("below the hosted share", 2, HOSTED, HOSTED), ("above the hosted share", 11, SELF, SELF_D)):
+        case(f"R20 {what} in the own queue, a hosted job waits, {share}: the share",
+             pool(h=h, extra=[undated(SH, bad), q(U, 300)]), picked, picked_d,
+             [UNKNOWN, "self-hosted at least 0s (1 queued)"], [BOTHW, "::warning::"])
+        case(f"R21 {what} in the hosted queue, an own job waits, {share}: the share",
+             pool(h=h, extra=[undated(U, bad), q(B1, 300)]), picked, picked_d,
+             [UNKNOWN, "hosted at least 0s (1 queued)"], [BOTHW, "::warning::"])
+for share, h, picked, picked_d in (("below the hosted share", 2, HOSTED, HOSTED), ("above the hosted share", 11, SELF, SELF_D)):
+    case(f"R22 an unknown age in both queues, {share}: the share, whatever the known ages say",
+         pool(h=h, extra=[undated(SH, None), q(SH, 600), undated(U, None), q(U, 300)]), picked, picked_d, [UNKNOWN], [BOTHW])
+    case(f"R23 an unknown own age beside a known one that waited less than hosted, {share}: the share",
+         pool(h=h, extra=[undated(SH, None), q(B1, 100), q(U, 300)]), picked, picked_d, [UNKNOWN], [BOTHW])
+    case(f"R24 an unknown own age beside a known one that waited longer than hosted, {share}: hosted, it cannot change that",
+         pool(h=h, extra=[undated(SH, None), q(B1, 600), q(U, 300)]), HOSTED, HOSTED, [BOTHW, "self-hosted at least 60"], [UNKNOWN])
+    case(f"R25 an unknown hosted age beside a known one that waited longer than the own, {share}: own runners, it cannot change that",
+         pool(h=h, extra=[undated(U, None), q(U, 600), q(SH, 300)]), SELF, SELF_D, [BOTHW, "hosted at least 60"], [UNKNOWN])
+    case(f"R25b an unknown hosted age beside a known one that waited less than the own, {share}: the share",
+         pool(h=h, extra=[undated(U, None), q(U, 100), q(SH, 300)]), picked, picked_d, [UNKNOWN], [BOTHW])
+    case(f"R26 an unknown own age, no hosted job queued, {share}: hosted free, no wait is compared",
+         pool(h=h, extra=[undated(SH, None)]), HOSTED, HOSTED, [HFREE, "the oldest for at least 0s"], [UNKNOWN])
+case("R26b an unknown hosted age, no own job queued: own runners free, no wait is compared",
+     pool(h=2, extra=[undated(U, None)]), SELF, SELF_D, [OWN], [UNKNOWN])
+case("R26c an unknown age on a job in progress or on a job for other units is no unknown wait",
+     pool(extra=[dict(undated(B1, None), status="in_progress"), undated(QUEUE, None), q(PRT, 30), q(U, 300)]),
+     PR_SELF, PR_SELF_D, [BOTHW], [UNKNOWN, "at least"], **ON_PR)
 
 # C. no silent pick
 # v1.86.1: under balanced a cap or share that is unset, 0 or not a whole

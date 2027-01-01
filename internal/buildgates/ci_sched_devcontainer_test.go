@@ -850,15 +850,22 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	hostedBacklog := append(slices.Clone(twelve), queuedHosted)
 	// bothWaiting adds a self-hosted job queued as long: a tie, self-hosted.
 	bothWaiting := append(slices.Clone(hostedBacklog), queuedSelfHosted)
-	// hostedShorter has the hosted job queued since now: hosted waits less.
-	hostedShorter := []string{queuedSelfHosted, `{"status":"queued","labels":["ubuntu-latest"],"run_id":7}`}
+	// hostedShorter has the hosted job queued for 60 s: hosted waits less.
+	recent := time.Now().Add(-60 * time.Second).UTC().Format("2006-01-02T15:04:05Z")
+	hostedShorter := []string{queuedSelfHosted, `{"status":"queued","labels":["ubuntu-latest"],"run_id":7,"created_at":"` + recent + `"}`}
+	// hostedUndated has the hosted job queued with no created_at: its wait is
+	// unknown, so the hosted share decides, below it and at it.
+	undated := `{"status":"queued","labels":["ubuntu-latest"],"run_id":7}`
+	hostedUndated := []string{queuedSelfHosted, undated}
+	hostedUndatedAtShare := append(slices.Clone(twelve), hostedUndated...)
 	// atShare is the hosted share used and a self-hosted job queued.
 	atShare := append(slices.Clone(twelve), queuedSelfHosted)
 	const (
-		overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
-		allPR    = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"pr-tier\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"pr-tier\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"pr-tier\"]\n"
-		hostNote = "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run but Integration takes the GitHub-hosted default"
-		selfNote = "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+		overflow    = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
+		allPR       = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"pr-tier\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"pr-tier\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"pr-tier\"]\n"
+		hostNote    = "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run but Integration takes the GitHub-hosted default"
+		selfNote    = "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+		undatedNote = "::notice::runner selection: fallback to the hosted share, the queues cannot be compared: a queued job has no readable created_at"
 		// v1.94.0: no value of the pool or a label moves a merge_group run.
 		mergeNote = "::notice::runner selection: a merge_group run; every job of this run takes the GitHub-hosted default"
 	)
@@ -919,6 +926,11 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 			[]string{"PRIVATE=false"}, overflow, "::notice::runner selection: both pools wait (v1.90.0), the shorter wait: self-hosted 9", true},
 		{"balanced, public, both pools queued, hosted waits less", "false", "push", "refs/heads/main", hostedShorter,
 			[]string{"PRIVATE=false"}, hosted, "::notice::runner selection: both pools wait (v1.90.0), the shorter wait: self-hosted 9", true},
+		// A queued job with no created_at has an unknown wait, not one of 0 s.
+		{"balanced, public, both pools queued, the hosted wait unknown, below the hosted share", "false", "push", "refs/heads/main", hostedUndated,
+			[]string{"PRIVATE=false"}, hosted, undatedNote, true},
+		{"balanced, public, both pools queued, the hosted wait unknown, above the hosted share", "false", "push", "refs/heads/main", hostedUndatedAtShare,
+			[]string{"PRIVATE=false"}, overflow, undatedNote, true},
 		// Only a job that asks for this run's label waits for its units.
 		{"balanced, pull request with its own label, a pool job without it queued", "false", "pull_request", "refs/pull/1/merge", waiting,
 			[]string{"PRIVATE=false", "PL=pr-tier"}, allPR, "::notice::runner selection: own runners free (v1.90.0)", true},
