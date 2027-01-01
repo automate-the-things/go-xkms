@@ -658,6 +658,11 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	//   - KeepaliveStatusUpNeeded (0x02): PIN was already verified (or not
 	//     required) and the authenticator is waiting for a physical touch.
 	//   - authenticatorSelection always waits for a touch (CTAP 2.1 §6.9).
+	//
+	// Config.RequireResidentKey is read once, here: the same value chooses the
+	// status and decides the registration, also when the setting changes while
+	// the command waits for its turn.
+	requireResidentKey := h.authenticator.requiresResidentKey()
 	keepaliveDone := make(chan struct{})
 	var keepaliveWG sync.WaitGroup
 	if cmd == CmdMakeCredential || cmd == CmdGetAssertion || cmd == CmdSelection || isUVTokenRequest(cmd, data) {
@@ -665,7 +670,7 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 		if cmd != CmdClientPIN && h.authenticator.NeedsPINBeforeTouch(cmd, data) {
 			keepaliveStatus = KeepaliveStatusProcessing
 		}
-		if cmd == CmdMakeCredential && h.authenticator.refusesNonResidentCredential(data) {
+		if cmd == CmdMakeCredential && refusesNonResidentCredential(data, requireResidentKey) {
 			keepaliveStatus = KeepaliveStatusProcessing
 		}
 		if h.logger != nil {
@@ -685,7 +690,8 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	// Process through the authenticator (release lock during processing).
 	// The cancellable context allows CTAPHID_CANCEL to abort the command.
 	h.mu.Unlock()
-	response, err := h.authenticator.ProcessCBORWithContext(ctx, cmd, data)
+	response, err := h.authenticator.processCommand(ctx, cmd, data,
+		func() bool { return requireResidentKey })
 
 	// Stop keepalive goroutine and wait for it to finish before re-acquiring lock
 	close(keepaliveDone)

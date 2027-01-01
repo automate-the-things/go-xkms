@@ -14,6 +14,7 @@
 package authenticator
 
 import (
+	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
@@ -162,7 +163,10 @@ type MakeCredentialOptions struct {
 	// Options contains optional request flags (rk, uv).
 	Options map[string]bool
 
-	// PINUVAuthParam is the PIN/UV authentication parameter.
+	// PINUVAuthParam is the PIN/UV authentication parameter. Nil leaves it out.
+	// An empty slice that is not nil is the CTAP 2.0 device selection probe:
+	// MakeCredential waits for user presence and then returns ErrPINNotSet or
+	// ErrPINInvalid, and creates no credential.
 	PINUVAuthParam []byte
 
 	// PINUVAuthProtocol specifies which PIN/UV protocol is used.
@@ -192,6 +196,12 @@ type MakeCredentialOptions struct {
 //   - CBOR-encoded MakeCredential response on success
 //   - Error if the request is invalid or operation fails
 func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
+	return a.handleMakeCredential(data, a.requiresResidentKey())
+}
+
+// handleMakeCredential is HandleMakeCredential with the value of
+// Config.RequireResidentKey that decides this registration.
+func (a *Authenticator) handleMakeCredential(data []byte, requireResidentKey bool) ([]byte, error) {
 	// Decode the request
 	req, err := DecodeMakeCredentialRequest(data)
 	if err != nil {
@@ -218,7 +228,7 @@ func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
 
 	// Before the first point that can ask the user anything about a
 	// registration.
-	if err := a.refuseNonResidentCredential(req); err != nil {
+	if err := a.refuseNonResidentCredential(req, requireResidentKey); err != nil {
 		return nil, err
 	}
 
@@ -296,6 +306,7 @@ func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
 		}
 	}
 
+	settings := a.userPromptSettings()
 	if !pinAuthValid {
 		// Apply SO UV override: if policy forces UV required, demand PIN auth
 		if rpPolicy != nil && rpPolicy.UVOverride == "required" {
@@ -311,7 +322,7 @@ func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
 		// This gives users with multiple security keys (e.g., xKey + YubiKey)
 		// the opportunity to decline xKey and use a different device.
 		// Without this check, Chrome immediately commits to xKey's PIN flow.
-		if a.config.EnablePIN && a.IsPINSet() && a.config.EnableUserIntentCheck {
+		if a.config.EnablePIN && a.IsPINSet() && settings.enableUserIntentCheck {
 			if rpPolicy == nil || rpPolicy.UVOverride != "discouraged" {
 				backendHandlesUPCheck := a.backendHandlesUserPresence()
 				if !backendHandlesUPCheck {
@@ -373,11 +384,11 @@ func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
 	excluded := a.excludeListMatches(req.ExcludeList, req.RP.ID, a.userVerificationSatisfied(req, a.backendHandlesUserVerification()))
 
 	upPerformed := false
-	if (!pinAuthValid || a.config.RequireUserPresence) && !backendHandlesUP {
+	if (!pinAuthValid || settings.requireUserPresence) && !backendHandlesUP {
 		if a.logger != nil {
 			a.logger.Info("MakeCredential requesting user presence",
 				slog.Bool("pinAuthValid", pinAuthValid),
-				slog.Bool("requireUP", a.config.RequireUserPresence),
+				slog.Bool("requireUP", settings.requireUserPresence),
 			)
 		}
 		ctx := a.commandContext()
@@ -941,35 +952,38 @@ func isSelectionProbe(req *MakeCredentialRequest) bool {
 	return req.PINUVAuthParam != nil && len(req.PINUVAuthParam) == 0
 }
 
-// violatesResidentKeyRequirement reports whether req asks for a credential
-// that is not resident while Config.RequireResidentKey is set.
-func (a *Authenticator) violatesResidentKeyRequirement(req *MakeCredentialRequest) bool {
+// requiresResidentKey reads Config.RequireResidentKey. One registration reads it
+// once, so that everything said about it agrees. The caller must not hold a.mu.
+func (a *Authenticator) requiresResidentKey() bool {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	return a.config.RequireResidentKey && !req.Options["rk"]
+	return a.config.RequireResidentKey
 }
 
-// refusesNonResidentCredential reports whether HandleMakeCredential will refuse
-// the CBOR-encoded request because of Config.RequireResidentKey. The HID layer
+// refusesNonResidentCredential reports whether handleMakeCredential will refuse
+// the CBOR-encoded request, given the same requireResidentKey. The HID layer
 // asks before it dispatches the request, so that it does not announce a touch
 // nobody will be asked for. It records nothing; the refusal itself does.
-func (a *Authenticator) refusesNonResidentCredential(data []byte) bool {
+func refusesNonResidentCredential(data []byte, requireResidentKey bool) bool {
+	if !requireResidentKey {
+		return false
+	}
 	req, err := DecodeMakeCredentialRequest(data)
 	if err != nil {
 		return false
 	}
-	return !isSelectionProbe(req) && a.violatesResidentKeyRequirement(req)
+	return !isSelectionProbe(req) && !req.Options["rk"]
 }
 
 // refuseNonResidentCredential returns ErrOperationDenied for a request without
-// "rk" true while Config.RequireResidentKey is set, and records the refusal.
+// "rk" true when requireResidentKey is set, and records the refusal.
 // The request is refused as it is, never changed into a resident one: the
 // relying party would not know it holds a discoverable credential.
 //
-// A refusal always leaves a record. With no Config.Logger, and no audit logger
-// that recorded it, the warning goes to the process-wide slog logger.
-func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest) error {
-	if !a.violatesResidentKeyRequirement(req) {
+// A refusal that no audit logger recorded is a warning in Config.Logger, or in
+// the process-wide slog logger when Config.Logger is nil or drops warnings.
+func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest, requireResidentKey bool) error {
+	if !requireResidentKey || req.Options["rk"] {
 		return nil
 	}
 
@@ -985,22 +999,27 @@ func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest) 
 		audited = auditErr == nil
 	}
 
-	logger := a.logger
-	if logger == nil {
-		if audited {
-			return ErrOperationDenied
-		}
-		logger = slog.Default()
+	const refused = "MakeCredential refused: the credential is not resident"
+	rp := slog.String("rp", req.RP.ID)
+	if !audited {
+		a.loggerFor(slog.LevelWarn).Warn(refused, rp, slog.String("setting", setting))
+	} else if a.logger != nil {
+		a.logger.Warn(refused, rp, slog.String("setting", setting))
 	}
-	logger.Warn("MakeCredential refused: the credential is not resident",
-		slog.String("rp", req.RP.ID),
-		slog.String("setting", setting))
 	if auditErr != nil {
-		logger.Error("MakeCredential refusal could not be audited",
-			slog.String("rp", req.RP.ID),
-			slog.String("error", auditErr.Error()))
+		a.loggerFor(slog.LevelError).Error("MakeCredential refusal could not be audited",
+			rp, slog.String("error", auditErr.Error()))
 	}
 	return ErrOperationDenied
+}
+
+// loggerFor returns the configured logger when it takes records of the level,
+// and the process-wide slog logger when there is none or it drops them.
+func (a *Authenticator) loggerFor(level slog.Level) *slog.Logger {
+	if a.logger != nil && a.logger.Enabled(context.Background(), level) {
+		return a.logger
+	}
+	return slog.Default()
 }
 
 // shouldCreateDiscoverable determines if a discoverable credential should be created.
@@ -1609,7 +1628,13 @@ func (a *Authenticator) MakeCredential(
 		return nil, err
 	}
 
-	if err := a.refuseNonResidentCredential(req); err != nil {
+	// The selection idiom creates no credential here either; see
+	// handleMakeCredential.
+	if isSelectionProbe(req) {
+		return nil, a.handleEmptyPinUvAuthParam(req.RP.ID, req.RP.Name, req.User.Name)
+	}
+
+	if err := a.refuseNonResidentCredential(req, a.requiresResidentKey()); err != nil {
 		return nil, err
 	}
 
@@ -1700,7 +1725,7 @@ func (a *Authenticator) MakeCredential(
 	excluded := a.excludeListMatches(req.ExcludeList, req.RP.ID, a.userVerificationSatisfied(req, a.backendHandlesUserVerification()))
 
 	upPerformed := false
-	if (!pinAuthValid || a.config.RequireUserPresence) && !backendHandlesUP {
+	if (!pinAuthValid || a.userPromptSettings().requireUserPresence) && !backendHandlesUP {
 		// When PIN is configured and set, the client MUST provide pinUvAuthParam.
 		// Falling through to interactive UP here would block indefinitely in
 		// non-terminal contexts (e.g., Chrome/UHID).

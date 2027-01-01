@@ -416,7 +416,7 @@ func (a *Authenticator) verifyLargeBlobsWriteAuth(req *largeBlobsRequest) error 
 	// because "the style and opinionated tags flag rewrites rather than
 	// defects" (.golangci.yml).
 	//nolint:staticcheck // QF1001: see above.
-	if !(a.config.EnablePIN && a.IsPINSet()) && !a.config.AlwaysUV {
+	if !(a.config.EnablePIN && a.IsPINSet()) && !a.userPromptSettings().alwaysUV {
 		return nil
 	}
 

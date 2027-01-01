@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -391,15 +390,11 @@ func NewAuthenticator(config *Config) (*Authenticator, error) {
 }
 
 // policyFields returns the policy fields as they stand now, read under the lock
-// that guards configuration changes. The slices are copied: a signed snapshot
-// outlives the lock. The caller must not hold a.mu.
+// that guards configuration changes. The caller must not hold a.mu.
 func (a *Authenticator) policyFields() *PolicyFields {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
-	fields := ExtractPolicyFields(a.config)
-	fields.Transports = slices.Clone(fields.Transports)
-	fields.SupportedAlgorithms = slices.Clone(fields.SupportedAlgorithms)
-	return fields
+	return ExtractPolicyFields(a.config)
 }
 
 // SetPINVerifier sets the external PIN verifier for the authenticator.
@@ -444,7 +439,8 @@ type credentialRefusalAuditor interface {
 //
 // receives one call for each registration Config.RequireResidentKey refuses.
 // Without that method, or when it fails, a refusal is still written as a
-// warning: to Config.Logger, or to slog.Default() when that is nil.
+// warning: to Config.Logger, or to slog.Default() when that is nil or does not
+// take warnings.
 func (a *Authenticator) SetAuditLogger(logger AuditLogger) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -597,6 +593,14 @@ func (a *Authenticator) ProcessCBOR(cmd byte, data []byte) ([]byte, error) {
 // would not be processing a second command while waiting on the first's
 // touch either.
 func (a *Authenticator) ProcessCBORWithContext(ctx context.Context, cmd byte, data []byte) ([]byte, error) {
+	return a.processCommand(ctx, cmd, data, a.requiresResidentKey)
+}
+
+// processCommand is ProcessCBORWithContext with the source of the
+// Config.RequireResidentKey value that decides a registration. It is called at
+// most once, when the registration is handled. The HID layer passes the value
+// its keepalive status was chosen by.
+func (a *Authenticator) processCommand(ctx context.Context, cmd byte, data []byte, requireResidentKey func() bool) ([]byte, error) {
 	a.cmdMu.Lock()
 	defer a.cmdMu.Unlock()
 
@@ -617,7 +621,7 @@ func (a *Authenticator) ProcessCBORWithContext(ctx context.Context, cmd byte, da
 	a.cmdCtx.Store(&cmdCtxHolder{ctx: ctx})
 	defer a.cmdCtx.Store(nil)
 
-	response, err := a.dispatchCommand(cmd, data)
+	response, err := a.dispatchCommand(cmd, data, requireResidentKey)
 	if err != nil {
 		return a.errorResponseFromError(err), err
 	}
@@ -629,14 +633,14 @@ func (a *Authenticator) ProcessCBORWithContext(ctx context.Context, cmd byte, da
 // recover boundary is factored into recoverCommandPanic so it can be
 // exercised directly by tests without relying on a handler happening to have
 // a live bug to panic on.
-func (a *Authenticator) dispatchCommand(cmd byte, data []byte) ([]byte, error) {
+func (a *Authenticator) dispatchCommand(cmd byte, data []byte, requireResidentKey func() bool) ([]byte, error) {
 	return a.recoverCommandPanic(cmd, func() ([]byte, error) {
 		switch cmd {
 		case CmdGetInfo:
 			return a.handleGetInfo()
 
 		case CmdMakeCredential:
-			return a.HandleMakeCredential(data)
+			return a.handleMakeCredential(data, requireResidentKey())
 
 		case CmdGetAssertion:
 			return a.handleGetAssertion(data)
@@ -789,11 +793,33 @@ func (a *Authenticator) Config() *Config {
 	return a.config
 }
 
+// userPromptSettings are the settings that decide which prompts and which
+// verification an operation needs, and that a setter can change at any time.
+type userPromptSettings struct {
+	alwaysUV              bool
+	requireUserPresence   bool
+	enableUserIntentCheck bool
+}
+
+// userPromptSettings reads the settings under the lock their setters hold. An
+// operation reads them once. The caller must not hold a.mu.
+func (a *Authenticator) userPromptSettings() userPromptSettings {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return userPromptSettings{
+		alwaysUV:              a.config.AlwaysUV,
+		requireUserPresence:   a.config.RequireUserPresence,
+		enableUserIntentCheck: a.config.EnableUserIntentCheck,
+	}
+}
+
 // SetEnableUserIntentCheck enables or disables the user intent check for
 // GetAssertion. When enabled, the authenticator shows a user presence dialog
 // before returning StatusPINRequired, allowing the user to decline and use
 // a different security key in multi-authenticator setups.
 func (a *Authenticator) SetEnableUserIntentCheck(enabled bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.config.EnableUserIntentCheck = enabled
 }
 
@@ -801,6 +827,8 @@ func (a *Authenticator) SetEnableUserIntentCheck(enabled bool) {
 // even when PIN authentication succeeds. When false, valid PIN authentication
 // implicitly satisfies the user presence requirement per CTAP2 spec.
 func (a *Authenticator) SetRequireUserPresence(required bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.config.RequireUserPresence = required
 }
 
@@ -808,6 +836,8 @@ func (a *Authenticator) SetRequireUserPresence(required bool) {
 // operation (MakeCredential, GetAssertion, and the getInfo "alwaysUv" option
 // advertised to the platform), even when the request did not ask for it.
 func (a *Authenticator) SetAlwaysUV(enabled bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
 	a.config.AlwaysUV = enabled
 }
 

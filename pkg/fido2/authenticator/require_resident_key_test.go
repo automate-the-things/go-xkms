@@ -146,9 +146,22 @@ func TestRequireResidentKey_MakeCredential(t *testing.T) {
 // TestRequireResidentKey_SelectionProbeAnswered proves that the setting does
 // not reach the CTAP 2.0 device selection probe, a registration with a
 // zero-length pinUvAuthParam: it asks for a touch, then gives the PIN status it
-// gives without the setting, and creates nothing. A real registration without
-// rk is still refused on the same authenticator.
+// gives without the setting, and creates nothing, through either entry. A real
+// registration without rk is still refused on the same authenticator.
 func TestRequireResidentKey_SelectionProbeAnswered(t *testing.T) {
+	probes := map[string]func(*testing.T, *Authenticator, byte) error{
+		"CTAP2": func(t *testing.T, a *Authenticator, status byte) error {
+			resp, err := a.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, []byte{}))
+			require.Equal(t, []byte{status}, resp)
+			return err
+		},
+		"Go API": func(t *testing.T, a *Authenticator, _ byte) error {
+			resp, err := a.MakeCredential(protectCDH(), RelyingParty{ID: "example.com", Name: "Example"},
+				protectUser(), protectParams(), &MakeCredentialOptions{PINUVAuthParam: []byte{}})
+			require.Nil(t, resp)
+			return err
+		},
+	}
 	for _, tc := range []struct {
 		name   string
 		pinSet bool
@@ -158,30 +171,31 @@ func TestRequireResidentKey_SelectionProbeAnswered(t *testing.T) {
 		{"no PIN set", false, ErrPINNotSet, StatusPINNotSet},
 		{"PIN set", true, ErrPINInvalid, StatusPINInvalid},
 	} {
-		for _, required := range []bool{false, true} {
-			t.Run(fmt.Sprintf("%s, required=%t", tc.name, required), func(t *testing.T) {
-				auth, presence, audit := newResidentKeyAuth(t, required)
-				if tc.pinSet {
-					require.NoError(t, auth.SetInitialPIN([]byte("123456")))
-				}
-				before := presence.calls()
+		for path, probe := range probes {
+			for _, required := range []bool{false, true} {
+				t.Run(fmt.Sprintf("%s/%s, required=%t", path, tc.name, required), func(t *testing.T) {
+					auth, presence, audit := newResidentKeyAuth(t, required)
+					if tc.pinSet {
+						require.NoError(t, auth.SetInitialPIN([]byte("123456")))
+					}
+					before := presence.calls()
 
-				resp, err := auth.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, []byte{}))
-				require.ErrorIs(t, err, tc.want)
-				require.Equal(t, []byte{tc.status}, resp)
-				require.Equal(t, before+1, presence.calls(), "the probe asks for one touch")
-				require.Empty(t, audit.refused)
-				stored, err := auth.storage.Count()
-				require.NoError(t, err)
-				require.Zero(t, stored)
+					err := probe(t, auth, tc.status)
+					require.ErrorIs(t, err, tc.want)
+					require.Equal(t, before+1, presence.calls(), "the probe asks for one touch")
+					require.Empty(t, audit.refused)
+					stored, err := auth.storage.Count()
+					require.NoError(t, err)
+					require.Zero(t, stored)
 
-				if required {
-					_, err = auth.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, nil))
-					require.ErrorIs(t, err, ErrOperationDenied)
-					require.Equal(t, before+1, presence.calls())
-					require.Len(t, audit.refused, 1)
-				}
-			})
+					if required {
+						err = registerPaths[path](t, auth, nil)
+						require.ErrorIs(t, err, ErrOperationDenied)
+						require.Equal(t, before+1, presence.calls())
+						require.Len(t, audit.refused, 1)
+					}
+				})
+			}
 		}
 	}
 }
@@ -276,6 +290,32 @@ func TestRequireResidentKey_RefusalAlwaysRecorded(t *testing.T) {
 		require.Equal(t, 1, strings.Count(own.String(), warning), own.String())
 		require.Empty(t, logs.String())
 	})
+	atError := func(own *bytes.Buffer) *slog.Logger {
+		return slog.New(slog.NewTextHandler(own, &slog.HandlerOptions{Level: slog.LevelError}))
+	}
+	t.Run("configured logger drops warnings", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		var own bytes.Buffer
+		refuse(t, nil, atError(&own))
+		require.Equal(t, 1, strings.Count(logs.String(), warning), logs.String())
+		require.Empty(t, own.String())
+	})
+	t.Run("configured logger drops warnings, failed audit write", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		var own bytes.Buffer
+		refuse(t, &refusalAuditLogger{recordingAuditLogger: recordingAuditLogger{failWith: errors.New("audit down")}}, atError(&own))
+		require.Equal(t, 1, strings.Count(logs.String(), warning), logs.String())
+		require.Contains(t, own.String(), "audit down", "the configured logger takes the error")
+	})
+	t.Run("configured logger drops warnings, audited", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		var own bytes.Buffer
+		audit := &refusalAuditLogger{}
+		refuse(t, audit, atError(&own))
+		require.Len(t, audit.refused, 1)
+		require.Empty(t, logs.String())
+		require.Empty(t, own.String())
+	})
 }
 
 // TestRequireResidentKey_ExistingCredentialStillSignsIn proves the setting
@@ -327,22 +367,126 @@ func TestSetRequireResidentKey(t *testing.T) {
 	require.NoError(t, auth.SetRequireResidentKey(false))
 }
 
-// TestSetRequireResidentKey_Concurrent is for the race detector: the setter
-// runs while the transport registers.
-func TestSetRequireResidentKey_Concurrent(t *testing.T) {
+// TestPolicySetters_Concurrent is for the race detector: the four policy
+// setters run while every command that reads one of the settings is handled,
+// through both entries where there are two.
+func TestPolicySetters_Concurrent(t *testing.T) {
+	provider, err := NewSoftwarePolicyProvider(make([]byte, 32))
+	require.NoError(t, err)
+	cfg := DefaultConfig()
+	cfg.Storage = NewMemoryStorage()
+	cfg.UserPresenceHandler = NewAutoGrantHandler()
+	cfg.EnableLargeBlobs = true
+	cfg.PolicyIntegrityProvider = provider
+	auth, err := NewAuthenticator(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auth.Close() })
+
+	options := map[string]bool{"rk": true}
+	makeCredential := residentKeyCBOR(t, options, nil)
+	getAssertion, err := cbor.Marshal(map[int]any{
+		getAssertionParamRPID:           "example.com",
+		getAssertionParamClientDataHash: protectCDH(),
+	})
+	require.NoError(t, err)
+	require.NoError(t, registerPaths["CTAP2"](t, auth, options))
+
+	setters := map[string]func(bool) error{
+		"SetRequireResidentKey":    auth.SetRequireResidentKey,
+		"SetAlwaysUV":              func(on bool) error { auth.SetAlwaysUV(on); return nil },
+		"SetRequireUserPresence":   func(on bool) error { auth.SetRequireUserPresence(on); return nil },
+		"SetEnableUserIntentCheck": func(on bool) error { auth.SetEnableUserIntentCheck(on); return nil },
+	}
+	readers := map[string]func() error{
+		"registration": func() error {
+			_, err := auth.ProcessCBOR(CmdMakeCredential, makeCredential)
+			return err
+		},
+		"registration, Go API": func() error {
+			_, err := auth.MakeCredential(protectCDH(), RelyingParty{ID: "example.com", Name: "Example"},
+				protectUser(), protectParams(), &MakeCredentialOptions{Options: options})
+			return err
+		},
+		"sign-in": func() error {
+			_, err := auth.ProcessCBOR(CmdGetAssertion, getAssertion)
+			return err
+		},
+		"information": func() error {
+			_, err := auth.ProcessCBOR(CmdGetInfo, nil)
+			return err
+		},
+		"large blob authorization": func() error {
+			// Without a PIN, only AlwaysUV asks for a pinUvAuthParam.
+			if err := auth.verifyLargeBlobsWriteAuth(&largeBlobsRequest{}); !errors.Is(err, ErrPINRequired) {
+				return err
+			}
+			return nil
+		},
+		"policy signature": func() error {
+			return auth.PolicyManager().Sign(NewAuthenticatorState())
+		},
+	}
+
+	stop := make(chan struct{})
+	var setting, reading sync.WaitGroup
+	for name, set := range setters {
+		setting.Go(func() {
+			for on := true; ; on = !on {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if err := set(on); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+		})
+	}
+	for name, read := range readers {
+		reading.Go(func() {
+			// Few rounds: each registration and sign-in keeps locked memory,
+			// and all tests of the package share one limit.
+			for range 2 {
+				if err := read(); err != nil {
+					t.Errorf("%s: %v", name, err)
+				}
+			}
+		})
+	}
+	reading.Wait()
+	close(stop)
+	setting.Wait()
+}
+
+// TestPolicySetters_ConcurrentWithPIN is the same for the settings that are
+// read only when a PIN is set: every request without PIN proof ends in
+// ErrPINRequired, whatever the settings are.
+func TestPolicySetters_ConcurrentWithPIN(t *testing.T) {
 	auth, _, _ := newResidentKeyAuth(t, false)
-	data := residentKeyCBOR(t, map[string]bool{"rk": true}, nil)
+	require.NoError(t, registerPaths["CTAP2"](t, auth, map[string]bool{"rk": true}))
+	require.NoError(t, auth.SetInitialPIN([]byte("123456")))
+	makeCredential := residentKeyCBOR(t, map[string]bool{"rk": true}, nil)
+	getAssertion, err := cbor.Marshal(map[int]any{
+		getAssertionParamRPID:           "example.com",
+		getAssertionParamClientDataHash: protectCDH(),
+		getAssertionParamOptions:        map[string]bool{"uv": true},
+	})
+	require.NoError(t, err)
+
 	var wg sync.WaitGroup
 	wg.Go(func() {
-		for i := range 20 {
-			if err := auth.SetRequireResidentKey(i%2 == 0); err != nil {
-				t.Error(err)
-			}
+		for i := range 200 {
+			auth.SetAlwaysUV(i%2 == 0)
+			auth.SetRequireUserPresence(i%2 == 0)
+			auth.SetEnableUserIntentCheck(i%2 == 0)
 		}
 	})
-	for range 10 {
-		_, err := auth.ProcessCBOR(CmdMakeCredential, data)
-		require.NoError(t, err)
+	for range 5 {
+		_, err := auth.ProcessCBOR(CmdMakeCredential, makeCredential)
+		require.ErrorIs(t, err, ErrPINRequired)
+		_, err = auth.ProcessCBOR(CmdGetAssertion, getAssertion)
+		require.ErrorIs(t, err, ErrPINRequired)
 	}
 	wg.Wait()
 }
@@ -398,6 +542,50 @@ func TestRequireResidentKey_ConfigKeys(t *testing.T) {
 	require.True(t, fromYAML.RequireResidentKey)
 	require.NoError(t, json.Unmarshal([]byte(`{"require_resident_key":true}`), &fromJSON))
 	require.True(t, fromJSON.RequireResidentKey)
+}
+
+// TestPolicyManager_EditInPlaceAfterSigning proves that a signed policy does
+// not share its lists with the configuration: a change of one element is a
+// mismatch that names the field, with either constructor.
+func TestPolicyManager_EditInPlaceAfterSigning(t *testing.T) {
+	provider, err := NewSoftwarePolicyProvider(make([]byte, 32))
+	require.NoError(t, err)
+	managers := map[string]func(*testing.T, *Config) *PolicyManager{
+		"NewPolicyManager": func(_ *testing.T, cfg *Config) *PolicyManager {
+			return NewPolicyManager(cfg, provider)
+		},
+		"NewAuthenticator": func(t *testing.T, cfg *Config) *PolicyManager {
+			cfg.Storage = NewMemoryStorage()
+			cfg.UserPresenceHandler = NewAutoGrantHandler()
+			cfg.PolicyIntegrityProvider = provider
+			auth, err := NewAuthenticator(cfg)
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = auth.Close() })
+			return auth.PolicyManager()
+		},
+	}
+	edits := map[string]func(*Config){
+		"transports":          func(cfg *Config) { cfg.Transports[0] = "edited" },
+		"supportedAlgorithms": func(cfg *Config) { cfg.SupportedAlgorithms[0]-- },
+	}
+	for name, newManager := range managers {
+		for field, edit := range edits {
+			t.Run(name+"/"+field, func(t *testing.T) {
+				cfg := DefaultConfig()
+				cfg.Transports = []string{"usb", "nfc"}
+				manager := newManager(t, cfg)
+				state := NewAuthenticatorState()
+				require.NoError(t, manager.Sign(state))
+
+				edit(cfg)
+
+				diag, err := manager.Verify(state)
+				require.ErrorIs(t, err, ErrPolicyTampered)
+				require.Len(t, diag.Mismatches, 1)
+				require.Equal(t, field, diag.Mismatches[0].Field)
+			})
+		}
+	}
 }
 
 func TestRequireResidentKey_PolicyDocument(t *testing.T) {
