@@ -90,8 +90,9 @@ func TestMergeQueueLintHasNoPackageScope(t *testing.T) {
 		}
 		// LINT_PART only splits the passes between the matrix parts; it never
 		// narrows what the parts lint together.
-		if strings.Contains(s.Run, "make lint ") && !regexp.MustCompile(`"make lint (LINT_PART=\$\{PART#lint-\} )?GO_BUILD_TAGS='\$GO_BUILD_TAGS'"`).MatchString(s.Run) {
-			t.Errorf("lint job step %q runs make lint with more than LINT_PART and GO_BUILD_TAGS: %q", s.Name, s.Run)
+		// GOMEMLIMIT bounds golangci-lint's heap and changes no finding.
+		if strings.Contains(s.Run, "make lint ") && !regexp.MustCompile(`"make lint (LINT_PART=\$\{PART#lint-\} )?GO_BUILD_TAGS='\$GO_BUILD_TAGS' GOMEMLIMIT=8GiB"`).MatchString(s.Run) {
+			t.Errorf("lint job step %q must run make lint with LINT_PART, GO_BUILD_TAGS and GOMEMLIMIT=8GiB alone: %q", s.Name, s.Run)
 		}
 		if strings.Contains(s.Run, "make vet") && !strings.Contains(s.Run, `"make vet LINT_PART=${PART#lint-}"`) {
 			t.Errorf("lint job step %q runs make vet with more than LINT_PART: %q", s.Name, s.Run)

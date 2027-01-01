@@ -1,0 +1,1 @@
+- **Lint memory bound.** The lint jobs of CI run golangci-lint with a soft Go memory limit of 8 GiB. No linter, path or threshold changes.
