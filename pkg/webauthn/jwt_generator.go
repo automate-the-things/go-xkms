@@ -16,19 +16,27 @@ package webauthn
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
+	"crypto/rsa"
 	"encoding/base64"
+	"fmt"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/golang-jwt/jwt/v5"
 	xkmsjwt "github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // DefaultJWTGenerator generates JWT tokens for authenticated WebAuthn users.
 type DefaultJWTGenerator struct {
-	// privateKey is the key used to sign tokens
-	privateKey crypto.PrivateKey
+	// key is the handle of the key that signs tokens
+	key crypto.Signer
+	// keyAttrs name the signature algorithm of key
+	keyAttrs *types.KeyAttributes
 	// publicKey is the key used to verify tokens (for validation)
 	publicKey crypto.PublicKey
 	// issuer is the JWT issuer claim
@@ -45,9 +53,12 @@ type DefaultJWTGenerator struct {
 
 // JWTGeneratorConfig contains configuration for the JWT generator.
 type JWTGeneratorConfig struct {
-	// PrivateKey is the key used to sign tokens (required)
-	PrivateKey crypto.PrivateKey
-	// PublicKey is the key used to verify tokens (optional, derived from PrivateKey if not set)
+	// Signer is the handle of the key that signs tokens (required)
+	Signer crypto.Signer
+	// KeyAttributes name the signature algorithm of Signer (required); an
+	// algorithm no JWT carries, or one Signer's key cannot make, is refused
+	KeyAttributes *types.KeyAttributes
+	// PublicKey is the key used to verify tokens (optional, Signer's public key if not set)
 	PublicKey crypto.PublicKey
 	// Issuer is the JWT issuer claim (default: "go-xkms")
 	Issuer string
@@ -64,8 +75,19 @@ func NewDefaultJWTGenerator(config *JWTGeneratorConfig) (*DefaultJWTGenerator, e
 	if config == nil {
 		return nil, &errs.Message{Msg: "config is required"}
 	}
-	if config.PrivateKey == nil {
-		return nil, &errs.Message{Msg: "private key is required"}
+	if config.Signer == nil {
+		return nil, &errs.Message{Msg: "signer is required"}
+	}
+	method, err := xkmsjwt.NewSigningMethodSigner(config.KeyAttributes)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "key attributes cannot sign a token", Err: err}
+	}
+	signerPublic := config.Signer.Public()
+	if !keyFitsAlgorithm(signerPublic, xkmsjwt.Algorithm(method.Alg())) {
+		return nil, &errs.Wrapped{
+			Msg: fmt.Sprintf("a %T signer cannot sign %s", signerPublic, method.Alg()),
+			Err: xkmsjwt.ErrInvalidKey,
+		}
 	}
 
 	// Set defaults
@@ -84,26 +106,45 @@ func NewDefaultJWTGenerator(config *JWTGeneratorConfig) (*DefaultJWTGenerator, e
 		expiresIn = time.Hour
 	}
 
-	// Get public key from private key if not provided
 	publicKey := config.PublicKey
 	if publicKey == nil {
-		type publicKeyGetter interface {
-			Public() crypto.PublicKey
-		}
-		if pk, ok := config.PrivateKey.(publicKeyGetter); ok {
-			publicKey = pk.Public()
-		}
+		publicKey = signerPublic
 	}
 
 	return &DefaultJWTGenerator{
-		privateKey: config.PrivateKey,
-		publicKey:  publicKey,
-		issuer:     issuer,
-		audience:   audience,
-		expiresIn:  expiresIn,
-		keyID:      config.KeyID,
-		signer:     xkmsjwt.NewSigner(),
+		key:       config.Signer,
+		keyAttrs:  config.KeyAttributes,
+		publicKey: publicKey,
+		issuer:    issuer,
+		audience:  audience,
+		expiresIn: expiresIn,
+		keyID:     config.KeyID,
+		signer:    xkmsjwt.NewSigner(),
 	}, nil
+}
+
+// keyFitsAlgorithm reports whether the key of pub can make a signature of alg
+// (RFC 7518 Section 3.1: each ES* algorithm belongs to one curve).
+func keyFitsAlgorithm(pub crypto.PublicKey, alg xkmsjwt.Algorithm) bool {
+	switch key := pub.(type) {
+	case *rsa.PublicKey:
+		switch alg {
+		case xkmsjwt.RS256, xkmsjwt.RS384, xkmsjwt.RS512, xkmsjwt.PS256, xkmsjwt.PS384, xkmsjwt.PS512:
+			return true
+		}
+	case *ecdsa.PublicKey:
+		switch alg {
+		case xkmsjwt.ES256:
+			return key.Curve == elliptic.P256()
+		case xkmsjwt.ES384:
+			return key.Curve == elliptic.P384()
+		case xkmsjwt.ES512:
+			return key.Curve == elliptic.P521()
+		}
+	case ed25519.PublicKey:
+		return alg == xkmsjwt.EdDSA
+	}
+	return false
 }
 
 // GenerateToken creates a JWT for the authenticated user.
@@ -137,10 +178,10 @@ func (g *DefaultJWTGenerator) GenerateToken(ctx context.Context, user User) (str
 	}
 
 	if g.keyID != "" {
-		return g.signer.SignWithKID(g.privateKey, claims, g.keyID)
+		return g.signer.SignWithSignerAndKID(g.key, claims, g.keyAttrs, g.keyID)
 	}
 
-	return g.signer.Sign(g.privateKey, claims)
+	return g.signer.SignWithSigner(g.key, claims, g.keyAttrs)
 }
 
 // VerifyToken verifies a JWT and returns the claims.
