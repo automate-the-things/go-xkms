@@ -78,6 +78,8 @@ RUN test -f /build/xkmsctl || (echo "ERROR: CLI binary not built" && exit 1)
 # The softhsm stage is the same in every Dockerfile that has it, instruction for
 # instruction, so BuildKit compiles SoftHSM once per builder and reuses it for
 # the other images (go-xkms#3947; internal/buildgates/softhsm_stage_test.go).
+# A GO_IMAGE build argument changes the base of this one: it is reused only when
+# the effective base is the same image, digest included.
 FROM ${GO_IMAGE} AS softhsm
 RUN printf 'Acquire::Retries "5";\nAcquire::http::Timeout "30";\n' > /etc/apt/apt.conf.d/80-retries
 RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
