@@ -23,12 +23,9 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
-	"github.com/aws/aws-sdk-go-v2/aws"
-	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/awskms"
@@ -41,35 +38,6 @@ import (
 // in external custody outlives its metadata record. A backend on an empty
 // metadata store adopts the key by its alias and signs with it, and no
 // second KMS key is created.
-
-// flociKMSClient returns a KMS client for the Floci endpoint the suite's
-// compose file starts, and the region it serves.
-func flociKMSClient(t *testing.T) (*kms.Client, string) {
-	t.Helper()
-	endpoint := os.Getenv("AWS_ENDPOINT_URL")
-	if endpoint == "" {
-		endpoint = os.Getenv("FLOCI_ENDPOINT")
-	}
-	if endpoint == "" {
-		endpoint = "http://localhost:4566"
-	}
-	region := os.Getenv("AWS_REGION")
-	if region == "" {
-		region = "us-east-1"
-	}
-	cfg, err := config.LoadDefaultConfig(context.Background(),
-		config.WithRegion(region),
-		config.WithEndpointResolverWithOptions(
-			aws.EndpointResolverWithOptionsFunc(
-				func(service, region string, options ...interface{}) (aws.Endpoint, error) {
-					return aws.Endpoint{URL: endpoint, SigningRegion: region}, nil
-				},
-			),
-		),
-	)
-	require.NoError(t, err, "load AWS config")
-	return kms.NewFromConfig(cfg), region
-}
 
 // newFlociBackend returns an AWS KMS backend over client with a fresh,
 // empty metadata store: each call stands for one start of a deployment

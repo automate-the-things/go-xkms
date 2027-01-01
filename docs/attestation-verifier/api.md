@@ -137,7 +137,7 @@ application).
 
 A quote request may carry the TPM's EK certificate. It is not a check of its
 own: with the AK certificate it decides the result's `root_class`
-(`pkg/attestation/appraisal/verifier.go:1526`). An EK certificate the AK
+(`pkg/attestation/appraisal/verifier.go:1534`). An EK certificate the AK
 certificate does not name is not used.
 
 ### Appraise request
@@ -320,12 +320,12 @@ service can accept Android CSR attestation.
 ## Other routes that call this feature
 
 TCG device enrollment calls `attestation.VerifyInvariants` too, for the TPM2
-format specifically (`CA.SignTCGCSRIDevID`, `pkg/ca/tcg.go:579-590`) — the
+format specifically (`CA.SignTCGCSRIDevID`, `pkg/ca/tcg.go:588-599`) — the
 TCG-CSR-IDEVID carrier and the generic `SignCSR` carrier above both answer to
 the same gate, by design (see [`architecture.md`](architecture.md)). It is
 reached by `POST /api/v1/ca/tcg/enroll/complete`
 (`pkg/ca/tcg_enrollment.go:208`) and by ACME order finalization
-(`pkg/acme/server/handlers/order_finalize.go:2087`). The one-step
+(`pkg/acme/server/handlers/order_finalize.go:2092`). The one-step
 `POST /api/v1/ca/tcg/sign-csr` never issues: it is refused with
 `ca.ErrTCGActivationRequired` (`pkg/ca/service_adapter.go:234`). Failures of
 the gate surface as `ca.ErrTCGCSRVerificationFailed`
@@ -337,7 +337,7 @@ two carriers live in different packages (`pkg/ca` vs `pkg/xkms`). This TCG
 carrier supplies no `ExpectedChallenge` — its certification is produced when
 the IDevID is created, before a CA picks a challenge; freshness there comes
 from credential activation and the quote instead
-(`pkg/ca/tcg.go:575-578`).
+(`pkg/ca/tcg.go:584-587`).
 
 ## Versioning
 
