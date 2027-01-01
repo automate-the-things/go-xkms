@@ -32,7 +32,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 
-	"github.com/jeremyhahn/go-qrdb/pkg/credentials"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
@@ -61,6 +60,10 @@ var secretsPermissions = []qrdbsdk.Permission{
 
 // secretsTenant is the tenant the table of verbs runs in.
 const secretsTenant = "tenant-a"
+
+// secretsMigrationClaims is where go-qrdb keeps the claim of the node that
+// migrated a credential. Its SDK exports no name for it.
+const secretsMigrationClaims = "__sys:credential-migrations/"
 
 // secretsBothClients is what OpenSecrets and HostNode.Secrets both answer.
 type secretsBothClients interface {
@@ -167,7 +170,7 @@ func (n *secretsTransportNode) verbsTenant(t *testing.T) {
 	const name = "never-settled"
 	replicated, err := n.host.Node.Services().TenantHomes().HomeStore(ctx, secretsTenant)
 	require.NoError(t, err)
-	require.NoError(t, replicated.Put(ctx, credentials.MigrationClaimPrefix+name,
+	require.NoError(t, replicated.Put(ctx, secretsMigrationClaims+name,
 		[]byte(`{"digest":"of another node's copy","complete":true}`)))
 	require.NoError(t, n.keepOldCopy(ctx, name, "of this node"))
 	got, err := n.host.Secrets().CredentialMigrationConflicts(qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, secretsTenant),
@@ -307,7 +310,7 @@ var secretsVerbs = []secretsVerb{
 	}},
 	{"resolve migration conflict", qrdbsdk.PermissionCredentialsRotate, func(ctx context.Context, c secretsBothClients, name string) error {
 		return c.CredentialResolveMigrationConflict(ctx, &xkmssdk.SecretsResolveMigrationConflictRequest{
-			Name: secretsConflict(name), Resolution: string(credentials.MigrationImport),
+			Name: secretsConflict(name), Resolution: string(xkmssdk.SecretsMigrationImport),
 		})
 	}},
 	{"put", qrdbsdk.PermissionCredentialsStore, func(ctx context.Context, c secretsBothClients, name string) error {
