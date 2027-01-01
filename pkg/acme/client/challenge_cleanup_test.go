@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/crypto/acme"
 
+	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 )
 
@@ -1683,9 +1684,12 @@ func TestCrossSignWithChallenge_CleansUpOnFailure(t *testing.T) {
 // TestRequestCertificate_CleanupOnAcceptFailure: a challenge the server
 // refuses to take is cleaned up, whether the caller or the client set it up.
 func TestRequestCertificate_CleanupOnAcceptFailure(t *testing.T) {
-	request := func(t *testing.T, req *CertificateRequest) {
+	// request returns the channel that received the responder the client started.
+	request := func(t *testing.T, req *CertificateRequest) <-chan *http01.Responder {
 		t.Helper()
 		client, _ := orderTestClient(t, newOrderTestServer(t, "pending", nil))
+		responders := make(chan *http01.Responder, 1)
+		client.http01Responders = responders
 		refuseAccept(client)
 		req.AuthzType, req.AuthzValue, req.ChallengeType = "dns", "a.example", "http-01"
 		req.CSR = renewTestCSR(t, renewTestKey(t), "a.example")
@@ -1695,6 +1699,7 @@ func TestRequestCertificate_CleanupOnAcceptFailure(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "failed to accept challenge") {
 			t.Fatalf("err = %v, want the accept failure", err)
 		}
+		return responders
 	}
 
 	t.Run("caller's challenge", func(t *testing.T) {
@@ -1709,8 +1714,11 @@ func TestRequestCertificate_CleanupOnAcceptFailure(t *testing.T) {
 	})
 
 	t.Run("client's responder", func(t *testing.T) {
-		addr := freeLoopbackAddr(t)
-		request(t, &CertificateRequest{HTTP01Addr: addr})
-		assertNotListening(t, addr)
+		select {
+		case responder := <-request(t, &CertificateRequest{HTTP01Addr: "127.0.0.1:0"}):
+			assertStopped(t, responder)
+		default:
+			t.Fatal("the client started no http-01 responder")
+		}
 	})
 }
