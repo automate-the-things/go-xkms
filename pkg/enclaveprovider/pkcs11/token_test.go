@@ -2,6 +2,7 @@ package pkcs11
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -473,6 +474,48 @@ func TestClose_AgainAfterAnError(t *testing.T) {
 	require.Zero(t, m.users)
 	require.NoError(t, token.Close())
 	require.Equal(t, defaultSessions+1, m.calls[fnCloseSession])
+}
+
+// TestClose_ModuleWasFinalized: where another part of the program finalized
+// the module, the first Close answers so once and gives the module up, also
+// with a session from before that did not close, and another does nothing.
+func TestClose_ModuleWasFinalized(t *testing.T) {
+	for name, unclosed := range map[string]bool{"all sessions free": false, "one did not close before": true} {
+		t.Run(name, func(t *testing.T) {
+			m := newFake()
+			token := openFake(t, m, fakeConfig(t))
+			if unclosed {
+				m.once[fnCloseSession] = 0x30 // CKR_DEVICE_ERROR
+				failure := errors.New("the call failed")
+				require.ErrorIs(t, token.sessions.use(context.Background(), func(ulong) error { return failure }), failure)
+			}
+			m.answers[fnCloseSession] = ckrCryptokiNotInitialized
+			err := token.Close()
+			cause := &TokenError{Function: "C_CloseSession", Value: uint64(ckrCryptokiNotInitialized)}
+			require.EqualError(t, err, cause.Error())
+			require.True(t, failedWith(err, ckrCryptokiNotInitialized))
+			require.Zero(t, m.users, "the finalized module is still in use")
+
+			calls := m.calls
+			require.NoError(t, token.Close())
+			require.Equal(t, calls, m.calls)
+			require.Zero(t, m.users)
+		})
+	}
+}
+
+// TestClose_FinalizedAfterAnError: a session that did not close at the first
+// Close is given up when the module was finalized before the next one.
+func TestClose_FinalizedAfterAnError(t *testing.T) {
+	m := newFake()
+	token := openFake(t, m, fakeConfig(t))
+	m.once[fnCloseSession] = 0x30 // CKR_DEVICE_ERROR
+	require.True(t, failedWith(token.Close(), 0x30))
+	require.Equal(t, 1, m.users)
+	m.answers[fnCloseSession] = ckrCryptokiNotInitialized
+	require.True(t, failedWith(token.Close(), ckrCryptokiNotInitialized))
+	require.Zero(t, m.users)
+	require.NoError(t, token.Close())
 }
 
 // TestClose_TwoAtTheSameTime: both return, one of them reports the session
