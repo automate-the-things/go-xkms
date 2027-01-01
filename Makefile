@@ -485,7 +485,8 @@ XKMS_PKCS11_BACKENDS ?= software
 
 # Test configuration - include codec build tags for go-codec support
 # Include frost tag for threshold signature scheme unit tests (issue #703)
-# Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes, #3073)
+# Include kubernetes tag for the Kubernetes token signer (pkg/kubernetes,
+# cmd/xkms-kubernetes-signer, #3073)
 # and the KMS v2 plugin (pkg/kubernetes/kmsplugin, cmd/xkms-kubernetes-kms, #3452)
 # Include qrdb_vlog for go-qrdb's verifiable-log service, the CA's issuance log (#2661)
 TEST_TAGS := codec_cbor codec_json codec_msgpack tpm_simulator frost qrdb_vlog kubernetes
@@ -650,6 +651,14 @@ build-kubernetes-kms:
 	@mkdir -p $(BIN_DIR)
 	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes gms_pure_go)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-kms ./cmd/xkms-kubernetes-kms
 	@echo "$(GREEN)✓ Plugin binary built: $(BIN_DIR)/xkms-kubernetes-kms$(RESET)"
+
+.PHONY: build-kubernetes-signer
+## build-kubernetes-signer: Build the Kubernetes service-account token signer xkms-kubernetes-signer (pure Go, tag kubernetes)
+build-kubernetes-signer:
+	@echo "$(CYAN)$(BOLD)→ Building xkms-kubernetes-signer...$(RESET)"
+	@mkdir -p $(BIN_DIR)
+	@CGO_ENABLED=0 $(GO) build -buildvcs=false -tags "$(call go_tags,kubernetes)" -ldflags "$(LDFLAGS)" -o $(BIN_DIR)/xkms-kubernetes-signer ./cmd/xkms-kubernetes-signer
+	@echo "$(GREEN)✓ Signer binary built: $(BIN_DIR)/xkms-kubernetes-signer$(RESET)"
 
 .PHONY: build-server
 ## build-server: Build the unified xkmsd server binary with the embedded web console (uses Docker for CGO deps)
@@ -1968,6 +1977,29 @@ test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm6
 	@GOOS=linux GOARCH=$* CGO_ENABLED=0 CC="$(ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_$*)" $(GO) test -count=1 \
 		-timeout $(ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT) -exec "$(ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_$*)" ./pkg/enclaveprovider/pkcs11/
 
+# pkg/enclaveprovider/pkcs11 on SoftHSM, once with CGO_ENABLED=0, as the
+# provider is built, and once with cgo, which the race detector needs. The
+# tests make their tokens through the loader. The module is the one of
+# scripts/softhsm-lib.sh; without one the target fails. The CI job
+# `hsm-device` calls it in the toolchain image, which carries it.
+#
+# asyncpreemptoff=1: SoftHSM decrypts inside the process, and a preemption
+# signal can have the kernel save its registers in memory the Go runtime owns.
+ENCLAVEPROVIDER_PKCS11_TIMEOUT ?= 10m
+
+.PHONY: test-enclaveprovider-pkcs11
+## test-enclaveprovider-pkcs11: Test the PKCS#11 enclave provider on SoftHSM, without cgo and under the race detector
+test-enclaveprovider-pkcs11:
+	@echo "$(CYAN)→ Testing enclaveprovider/pkcs11 on SoftHSM...$(RESET)"
+	@lib=$$(scripts/softhsm-lib.sh) || exit 1; \
+	[ -n "$$lib" ] || { echo "scripts/softhsm-lib.sh named no SoftHSM module" >&2; exit 1; }; \
+	export SOFTHSM2_LIB="$$lib" GODEBUG=asyncpreemptoff=1; \
+	CGO_ENABLED=0 $(GO) test -count=1 -timeout $(ENCLAVEPROVIDER_PKCS11_TIMEOUT) \
+		-tags="$(call go_tags,softhsm)" ./pkg/enclaveprovider/pkcs11/ && \
+	CGO_ENABLED=1 $(GO) test -race -count=1 -timeout $(ENCLAVEPROVIDER_PKCS11_TIMEOUT) \
+		-tags="$(call go_tags,softhsm)" ./pkg/enclaveprovider/pkcs11/
+	@echo "$(GREEN)✓ enclaveprovider/pkcs11 tests passed on SoftHSM$(RESET)"
+
 # Packages that only exist, or only compile their production code paths,
 # behind the `pkcs11` build tag (issue #703): pkg/backend/pkcs11,
 # pkg/factor/pkcs11 and pkg/pivcert/pkcs11 have no buildable files at all
@@ -2581,6 +2613,25 @@ integration-test-pkcs11-barrier: integration-gocache
 		go test -v -count=1 -tags='$(call go_tags,integration pkcs11 pkcs11_barrier codec_cbor codec_json codec_msgpack)' -timeout 15m \
 		./test/integration/pkcs11/barrier/...
 	@echo "$(GREEN)✓ TPM-sealed PKCS#11 barrier PIN integration tests complete$(RESET)"
+
+.PHONY: integration-test-pkcs11-optee
+## integration-test-pkcs11-optee: Run the PKCS#11 backend against OP-TEE's token on an emulated Armv8-A machine
+# SPEC row pkcs11-optee-token (#4147). The test program is built here for
+# linux/arm64 with cgo and runs in the guest, where it opens the guest's
+# libckteec. The machine comes built in OPTEE_FIXTURE_IMAGE (scripts/tool-pins.sh);
+# scripts/pkcs11-optee.sh runs in a container of it, needs no network and
+# exits with the guest's status. The image is 7 GB to pull, so the target is
+# not part of integration-test; the CI job pkcs11-optee runs it.
+PKCS11_OPTEE_CC ?= aarch64-linux-gnu-gcc
+PKCS11_OPTEE_DIR = $(BUILD_DIR)/pkcs11-optee
+integration-test-pkcs11-optee:
+	@command -v $(PKCS11_OPTEE_CC) >/dev/null 2>&1 || { echo "integration-test-pkcs11-optee: cross compiler $(PKCS11_OPTEE_CC) not found (install gcc-aarch64-linux-gnu or set PKCS11_OPTEE_CC)" >&2; exit 1; }
+	@mkdir -p $(PKCS11_OPTEE_DIR)
+	GOOS=linux GOARCH=arm64 CGO_ENABLED=1 CC=$(PKCS11_OPTEE_CC) $(GO) test -c -tags='$(call go_tags,integration pkcs11 optee)' -o $(PKCS11_OPTEE_DIR)/pkcs11-optee.test ./test/integration/pkcs11/optee
+	docker run --rm --init --network none \
+		-v "$(CURDIR)/$(PKCS11_OPTEE_DIR)":/pkcs11-optee:ro -v "$(CURDIR)/scripts/pkcs11-optee.sh":/pkcs11-optee.sh:ro \
+		$(OPTEE_FIXTURE_IMAGE) /pkcs11-optee.sh /pkcs11-optee/pkcs11-optee.test -test.timeout=20m
+	@echo "$(GREEN)✓ PKCS#11 on OP-TEE integration tests complete$(RESET)"
 
 CACONTINUITY_COMPOSE := $(call compose,cacontinuity) -f test/integration/cacontinuity/docker-compose.yml
 
@@ -6006,7 +6057,7 @@ integration-test-threshold-ca:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/threshold-ca/... -timeout 10m,integration-test-threshold-ca)
 
 .PHONY: integration-test-dispersal-key-provider
-## integration-test-dispersal-key-provider: Run the dispersal key provider suite over a PKCS#11 token: shred leaves an object unreadable, wraps use the configured suite, the manifest key never leaves the token (runs in devcontainer)
+## integration-test-dispersal-key-provider: Run the dispersal key provider suite over a PKCS#11 token: a manifest key without verified custody claims is refused, and the private key never leaves the token (runs in devcontainer)
 integration-test-dispersal-key-provider:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration pkcs11 $(BUILD_TAGS))' ./test/integration/dispersal-key-provider/... -timeout 10m,integration-test-dispersal-key-provider)
 

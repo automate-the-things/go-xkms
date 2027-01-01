@@ -707,7 +707,9 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   ACME router for exactly this reason — it trusts a client-supplied
   `X-Tenant-ID` header (or host/path) with no authentication, so using it to
   key admission control would let a client opt out of its own tenant quota,
-  or consume another tenant's, by omitting or spoofing the header.
+  or consume another tenant's, by omitting or spoofing the header. A caller
+  that mounts it gets 401 for an unknown or inactive tenant and 500 when the
+  store cannot answer, and a host that is an IP address names no tenant.
 - **The per-tenant overall quota is one bucket shared across every account
   of a tenant, keyed only on the resolved tenant.** `buildACMERouterLimiters`
   (`cmd/xkmsd/acme.go`) mounts a `server.TenantRateLimiter` (operation type
@@ -747,10 +749,13 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   port, so `0.0.0.0:9443` advertises `https://localhost:9443` and
   `ca.example.com:8443` advertises itself. The standalone client's
   `serve.api_base_url` follows the same rule. Deriving from an address with no
-  port is an `AdvertisedURLError` (#140). A configured URL holds a scheme, a
-  host and at most a port and a path: `validateExternalURL` refuses a user, a
-  query and a fragment, because every resource URL is this URL with a path
-  added (#1667).
+  port is an `AdvertisedURLError` (#140). `TrustedCA.Serve` turns a service
+  name in the listen address into its port number, so `localhost:https`
+  advertises port 443, and refuses a name it cannot resolve. The URL holds a
+  scheme, a host and at most a port and a path, configured or derived:
+  `parseExternalURL` refuses a user, a query and a fragment, because every
+  resource URL is this URL with a path added. It also refuses an IPv6 zone, so
+  a listen address with one needs a configured URL (#1667).
 - **Every return of `TrustedCA.Serve` ends its run.** Whether its context
   ended, a listener failed or the start-up did, `Serve` stops both servers and
   the tenant rate limiter, closes the audit querier and then the audit trail,
@@ -759,23 +764,35 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   never stops a run that replaced it. It cancels the audit queries in progress
   before it waits for the requests, so a scan of a long trail does not hold
   it; from then on the run's querier refuses every query with
-  `audit.ErrQueryUnavailable` (#1667).
+  `audit.ErrQueryUnavailable`. An audit trail that fails to close is an error
+  of that run: `Serve` and every `Shutdown` that ended the run or waited for
+  its end return it, and a later run does not (#1667).
 - **A `TrustedCA` run lasts as long as its handlers.** The run counts the
-  requests on both listeners. A `Shutdown(ctx)` that reaches its deadline with
-  one in progress returns an error and leaves the run without listeners but
-  with its audit trail open, so that request can still record its outcome.
+  requests on both listeners, also one whose client has gone. `Shutdown`
+  closes both listeners at once, so a request in progress on one does not keep
+  the other open, and reports the errors of both. A `Shutdown(ctx)` that
+  reaches its deadline with one in progress returns an error and leaves the run
+  without listeners but with its audit trail open, so that request can still
+  record its outcome.
   `Serve` ends the run and returns once the last handler has returned, and
   until then another `Serve` returns `ErrAlreadyStarted` (#1667).
 - **`TrustedCA`'s listeners present the certificate the CA holds for the
   advertised host.** `Serve` asks the CA (`WithCA`) for the certificate whose
-  common name is the host of the external URL, builds the listener's key
-  attributes from it (its key algorithm, a TLS key, the store of the CA's own
-  identity) and passes them to the CA's `TLSConfig`. The CA must therefore
-  hold that certificate and its key before `Serve`: issue it with
+  common name is the host of the external URL and builds the listener's key
+  attributes from it: its key algorithm, a TLS key, and the tenant, partition
+  and store under which the CA's keystore lists the key that belongs to the
+  certificate. When the keystore lists no key under that name, the store is that
+  of the CA's own identity. The attributes go to the CA's `TLSConfig`. A password-protected
+  software key is opened with the software keystore password of the CA's
+  issuing identity, so it needs a CA whose configuration carries the keystore
+  settings. A CA from `ca.New` or `ca.NewFromMultiIdentityConfig` carries none,
+  and `Serve` then returns an error that names this password. The CA must
+  therefore hold that certificate and its key before `Serve`: issue it with
   `IssueCertificate` under that common name, with the host among its subject
   alternative names, and store it with `ImportCertificate`. `Serve` issues
-  none itself and returns an error that names the host when there is none
-  (#1667).
+  none itself and returns an error that names the host when there is none. A
+  store that cannot be read is a different error: `CA.Certificate` returns
+  `ErrCertificateNotFound` only when every store answered (#1667).
 - **`TrustedCA`'s admin listener verifies its clients in the handshake.** With
   no token client (`WithAuthClient`), `Serve` requires a client certificate
   and verifies it against the authority's own root (`TrustedRoot`), whatever
@@ -1196,15 +1213,19 @@ TCG permanent identifier, `ca.EKCertificatePermanentIdentifier`) and the IAK's
 public area, and `bindEnrollActivation` refuses a TCG-CSR built around any other
 (`ErrEnrollActivationMismatch`).
 
-`endorse-01` attests nothing about the device: an EK is decrypt-only and no
-exchange takes place. Its only control is the External Account Binding, so the
-identity it reports is the EK that binding names, derived by
+An `endorse-01` EK is decrypt-only and signs no evidence. The identity the
+challenge reports is the EK the External Account Binding names, derived by
 `EndorseEABValidator` and handed to `handlers.NewEndorseVerifier`; EAB is
-required unless waived, and a binding that names no EK is refused. There is
-no MakeCredential proof of possession because the exchange has no carrier:
-the order's identifier is the EK, not an address, so there is nothing for the
-server to dial, and a second request on the challenge would change the ACME
-protocol.
+required unless waived, and a binding that names no EK is refused. The answer
+completes an EK credential activation
+([api.md](api.md#endorse-01-credential-activation)), and it carries evidence
+from the device's hardware root ([api.md](api.md#endorse-01-hardware-evidence)).
+`checkEndorseEvidence` (`pkg/acme/server/handlers/endorse_evidence.go`)
+verifies the evidence before the activation is spent, through the node's
+`format.Registry`, and refuses an answer without any unless the account's
+tenant set `WaiveEndorseEvidence`. The verified format is kept on the
+challenge (`DeviceAttestation.EvidenceFormat`) for the certificate's audit
+record.
 Separating the `enroll-01` order identifier from the dial address remains an
 open design question.
 
@@ -1755,7 +1776,9 @@ the same breaker as CABundleHandler would let cheap, always-succeeding
 directory requests consume the breaker's half-open probe budget instead of
 CABundleHandler's real recovery test. Both endpoints share one cache entry
 each (`Resilience.Degradation.MaxCacheSize`, default 32, is generous for a
-one-entry-per-endpoint cache).
+one-entry-per-endpoint cache). A cache never holds more than that maximum: a
+new key that finds it full evicts the expired entries, and if there are none,
+the entry written longest ago.
 
 `GET /acme/health` (`RestService.HealthHandler`, `HealthStatus`) reports four
 things:
@@ -2528,13 +2551,17 @@ the key is there and stays empty for now. The spec's name is the natural key.
   section, `CheckAndRenew` takes a record with no deploy time for unfinished:
   it deploys again while the process holds the key. When the key is gone, it
   compares the files at the spec's paths with the record. If they are the
-  recorded certificate and its key, it writes them again, runs the post hook and
-  records the deployment. Otherwise it orders a replacement, also when the key
-  file is open to group or others.
-- One process at a time orders or deploys the certificate of a spec with a
-  `deploy` section. It holds a claim, a record under `acme:deployment-claims`
-  or `acme/tenants/<tenant>/deployment-claims`, from before the order until the
-  deployment has ended. `CheckAndRenew` reads the certificate's record again
+  recorded certificate and its key, it leaves them as they are, runs the post
+  hook and records the deployment. Otherwise it orders a replacement, also when
+  the key file is open to group or others, and always on Windows, where the
+  access to the key file is not checked. Files that could not be inspected are
+  an error, and nothing is ordered.
+- One process at a time changes the record of a spec or deploys its certificate.
+  It holds a claim, a record under `acme:deployment-claims` or
+  `acme/tenants/<tenant>/deployment-claims`: `Request` from before the order
+  until the deployment has ended, `Deploy` and `Revoke` from the read of the
+  record to its last change. Each write of the record or of a file, and the post
+  hook, first checks that the claim is still held. `CheckAndRenew` reads the certificate's record again
   once it holds the claim, and leaves a spec that is claimed elsewhere alone.
   Each holder writes a claim of its own and then looks for others, since the
   store's guarded writes do not exclude another process. The holder renews its
@@ -2542,16 +2569,20 @@ the key is there and stays empty for now. The spec's name is the natural key.
   a process that died, and the next one deletes it. A holder that cannot renew
   its claim cancels its own work after 40 seconds. The clocks of hosts that share
   a store must therefore agree within 20 seconds.
+- `Revoke` notes in the record that a revocation is pending before it asks the
+  server. Only the server's refusal of that request takes the note back. A
+  certificate with a pending revocation is not deployed. The next `Revoke`,
+  `Deploy` or order asks the server again, and an order fails while the server
+  gives no answer.
 - `Revoke` deletes the record after the server has revoked the certificate. A
   failed deletion is an error that says the certificate is revoked, and the
   record is marked with the time of the revocation. `CheckAndRenew` orders a
   replacement for a marked record, and `Deploy` refuses it. Another call of
   `Revoke` deletes a marked record and sends no request to the server.
-- When the store refuses the mark too, the error says so. The process that
-  revoked the certificate still does not deploy it. For any other process the
-  record reads as issued. Another call by a manager with an authorized account
-  then deletes it, since the ACME client takes the server's `alreadyRevoked`
-  answer for success.
+- When the store refuses the mark too, the error says so. The revocation is then
+  still pending. Another call by a manager with an authorized account deletes the
+  record, since the ACME client takes the server's `alreadyRevoked` answer for
+  success.
 - A revocation by name acts on the current certificate. The mark belongs to the
   certificate that was revoked: once a replacement was issued, there is nothing
   left to clean up, and another `Revoke` revokes the replacement.
