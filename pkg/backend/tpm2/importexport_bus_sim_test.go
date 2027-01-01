@@ -26,6 +26,7 @@ import (
 
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/tpm2test/tpmbus"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // busTPM routes the commands the backend sends on Transport() -- the raw
@@ -37,6 +38,13 @@ type busTPM struct {
 
 // Transport returns the capture in place of the TPM's own transport.
 func (b busTPM) Transport() transport.TPM { return b.bus }
+
+// UnderParent hands the capture to use in place of the TPM's own transport.
+func (b busTPM) UnderParent(keyAttrs *types.KeyAttributes, use func(t transport.TPM, session gotpm2.Session) error) error {
+	return b.TrustedPlatformModule.UnderParent(keyAttrs, func(_ transport.TPM, session gotpm2.Session) error {
+		return use(b.bus, session)
+	})
+}
 
 // TestUnwrapKey_KeyMaterialNeverCrossesTheBus unwraps key material through
 // TPM2_Import, TPM2_Load and TPM2_Unseal, recording the TPM bus. The

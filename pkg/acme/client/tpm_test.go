@@ -614,6 +614,20 @@ func (m *mockXKMSTPM) CreateSession(keyAttrs *xkmssdk.KeyAttributes) (tpm2.Sessi
 	return nil, func() error { return nil }, nil
 }
 
+// UnderParent runs use with the session CreateSession returns.
+func (m *mockXKMSTPM) UnderParent(keyAttrs *xkmssdk.KeyAttributes, use func(t transport.TPM, session tpm2.Session) error) error {
+	session, closer, err := m.CreateSession(keyAttrs)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closer != nil {
+			_ = closer()
+		}
+	}()
+	return use(m.Transport(), session)
+}
+
 func (m *mockXKMSTPM) CreateSRK(keyAttrs *xkmssdk.KeyAttributes) error {
 	return nil
 }

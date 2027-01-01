@@ -821,6 +821,32 @@ func (tpm *TPM2) nonceSessionLocked(auth []byte) (tpm2.Session, func() error, er
 	return session, closer, nil
 }
 
+// UnderParent runs use as one operation of the TPM, with a session that proves
+// the authorization of keyAttrs' parent. The commands use sends on t are
+// covered by the operation lock: Close waits for them, and no other operation
+// takes the session and object slots they need.
+//
+// use flushes every object it loads and closes every session it starts. It must
+// not call a method of this TPM that takes the operation lock, CreateSession
+// for one. session is flushed when use returns. An error of use is returned
+// unchanged.
+func (tpm *TPM2) UnderParent(
+	keyAttrs *types.KeyAttributes,
+	use func(t transport.TPM, session tpm2.Session) error) error {
+
+	attrs, end, err := tpm.lockForAuth(keyAttrs)
+	if err != nil {
+		return err
+	}
+	defer end()
+	session, closer, err := tpm.createSessionLocked(attrs)
+	if err != nil {
+		return err
+	}
+	defer tpm.closeSession(closer, "parent authorization")
+	return use(tpm.transport, session)
+}
+
 // Returns an authorization session for a key based on the provided parent
 // key attributes and platform configuration file.
 //

@@ -185,6 +185,20 @@ func (m *mockTPM) CreateKeySession(keyAttrs *types.KeyAttributes) (tpm2.Session,
 func (m *mockTPM) CreateSession(keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
 	return nil, func() error { return nil }, nil
 }
+
+// UnderParent runs use with the session CreateSession returns.
+func (m *mockTPM) UnderParent(keyAttrs *types.KeyAttributes, use func(t transport.TPM, session tpm2.Session) error) error {
+	session, closer, err := m.CreateSession(keyAttrs)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if closer != nil {
+			_ = closer()
+		}
+	}()
+	return use(m.Transport(), session)
+}
 func (m *mockTPM) CreateSRK(keyAttrs *types.KeyAttributes) error { return nil }
 func (m *mockTPM) CreateTCG_CSR_IDEVID(ekCert *x509.Certificate, akAttrs *types.KeyAttributes, idevidAttrs *types.KeyAttributes) (pkgtpm2.TCG_CSR_IDEVID, error) {
 	return pkgtpm2.TCG_CSR_IDEVID{}, nil

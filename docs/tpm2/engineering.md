@@ -617,7 +617,7 @@ touch the EK or any SRK:
 | Caller | Command | Secret | Protection | Site |
 |---|---|---|---|---|
 | `pkg/storage/hardware` `TPM2CertStorage` | `TPM2_NV_DefineSpace`, `TPM2_NV_Write`, `TPM2_NV_Read`, `TPM2_NV_UndefineSpace` | owner auth (SO PIN) | salted bound session | `ownerAuthSession`, `pkg/storage/hardware/tpm2_cert_storage.go:681` |
-| `pkg/backend/tpm2` `UnwrapKey` | `TPM2_Unseal` of the imported object | unwrapped key material | extra session, encrypt out | `pkg/backend/tpm2/importexport.go:465` |
+| `pkg/backend/tpm2` `UnwrapKey` | `TPM2_Unseal` of the imported object | unwrapped key material | extra session, encrypt out | `pkg/backend/tpm2/importexport.go:492` |
 
 `pkg/luks` is not one of them: `TPMSealer.SealPassphrase` and
 `UnsealPassphrase` (`pkg/luks/tpm.go:172`, `:331`) seal and unseal through

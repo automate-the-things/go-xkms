@@ -230,6 +230,9 @@ type TrustedPlatformModule interface {
 	SupportedCommands() ([]string, error)
 	SupportedECCCurves() ([]string, error)
 	Transport() transport.TPM
+	UnderParent(
+		keyAttrs *types.KeyAttributes,
+		use func(t transport.TPM, session tpm2.Session) error) error
 	// Unseal implements types.Sealer - unseals data from the TPM
 	Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error)
 	// UnsealKey unseals a keyed hash key (legacy API)

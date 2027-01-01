@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -358,38 +359,48 @@ func (b *Backend) importDuplicate(encoded []byte) (*tpm2.TPMTPublic, tpm2.TPM2BP
 		return nil, tpm2.TPM2BPrivate{}, err
 	}
 
-	// Authorize the SRK parent for Import. The imported object's parent is the
-	// SRK, so a session built from the SRK attributes satisfies its policy.
-	importAttrs := &types.KeyAttributes{
+	var outPrivate tpm2.TPM2BPrivate
+	err = b.underSRK(func(t transport.TPM, session tpm2.Session) error {
+		imp, err := tpm2.Import{
+			ParentHandle: tpm2.AuthHandle{
+				Handle: b.srkAttrs.TPMAttributes.Handle,
+				Name:   srkName,
+				Auth:   session,
+			},
+			ObjectPublic: tpm2.New2B(*public),
+			Duplicate:    tpm2.TPM2BPrivate{Buffer: blob.Duplicate},
+			InSymSeed:    tpm2.TPM2BEncryptedSecret{Buffer: blob.EncSecret},
+		}.Execute(t)
+		if err != nil {
+			return &errs.Joined{Lead: ErrUnsupportedOperation, Detail: "TPM2_Import failed", Cause: err}
+		}
+		outPrivate = imp.OutPrivate
+		return nil
+	})
+	if err != nil {
+		return nil, tpm2.TPM2BPrivate{}, err
+	}
+
+	return public, outPrivate, nil
+}
+
+// underSRK runs use as one operation of the TPM with a session that authorizes
+// the SRK. The imported object's parent is the SRK, so a session built from the
+// SRK attributes satisfies its policy.
+func (b *Backend) underSRK(use func(t transport.TPM, session tpm2.Session) error) error {
+	authorized := false
+	err := b.tpm.UnderParent(&types.KeyAttributes{
 		CN:        "tpm2-import",
 		StoreType: types.StoreTPM2,
 		Parent:    b.srkAttrs,
+	}, func(t transport.TPM, session tpm2.Session) error {
+		authorized = true
+		return use(t, session)
+	})
+	if err != nil && !authorized {
+		return &errs.Joined{Lead: ErrSessionCreationFailed, Detail: "SRK authorization", Cause: err}
 	}
-	session, closer, err := b.tpm.CreateSession(importAttrs)
-	if err != nil {
-		return nil, tpm2.TPM2BPrivate{}, &errs.Detail{Err: ErrSessionCreationFailed, Detail: fmt.Sprintf("%v", err)}
-	}
-	defer func() {
-		if closeErr := closer(); closeErr != nil {
-			b.logger.Error("failed to close import session", slog.String("error", closeErr.Error()))
-		}
-	}()
-
-	imp, err := tpm2.Import{
-		ParentHandle: tpm2.AuthHandle{
-			Handle: b.srkAttrs.TPMAttributes.Handle,
-			Name:   srkName,
-			Auth:   session,
-		},
-		ObjectPublic: tpm2.New2B(*public),
-		Duplicate:    tpm2.TPM2BPrivate{Buffer: blob.Duplicate},
-		InSymSeed:    tpm2.TPM2BEncryptedSecret{Buffer: blob.EncSecret},
-	}.Execute(b.tpm.Transport())
-	if err != nil {
-		return nil, tpm2.TPM2BPrivate{}, &errs.Detail{Err: ErrUnsupportedOperation, Detail: fmt.Sprintf("TPM2_Import failed: %v", err)}
-	}
-
-	return public, imp.OutPrivate, nil
+	return err
 }
 
 // checkDuplicateRSAKeySize refuses a duplicated RSA object whose modulus is
@@ -425,44 +436,50 @@ func checkDuplicateRSAKeySize(public *tpm2.TPMTPublic) error {
 }
 
 // loadAndUnseal loads an imported keyedhash object under the SRK and unseals it,
-// returning the recovered key material. All transient handles are flushed.
+// returning the recovered key material. It is one operation of the TPM, from the
+// load to the flush of the object, so Close waits for it. All transient handles
+// are flushed.
 func (b *Backend) loadAndUnseal(public *tpm2.TPMTPublic, outPrivate tpm2.TPM2BPrivate) ([]byte, error) {
 	srkName, _, err := b.srkPublicContents()
 	if err != nil {
 		return nil, err
 	}
 
-	loadAttrs := &types.KeyAttributes{
-		CN:        "tpm2-import",
-		StoreType: types.StoreTPM2,
-		Parent:    b.srkAttrs,
-	}
-	loadSession, loadCloser, err := b.tpm.CreateSession(loadAttrs)
+	var keyMaterial []byte
+	err = b.underSRK(func(t transport.TPM, session tpm2.Session) error {
+		loadResp, err := tpm2.Load{
+			ParentHandle: tpm2.AuthHandle{
+				Handle: b.srkAttrs.TPMAttributes.Handle,
+				Name:   srkName,
+				Auth:   session,
+			},
+			InPublic:  tpm2.New2B(*public),
+			InPrivate: outPrivate,
+		}.Execute(t)
+		if err != nil {
+			return &errs.Joined{Lead: ErrUnsupportedOperation, Detail: "failed to load imported object", Cause: err}
+		}
+		defer func() {
+			if _, flushErr := (tpm2.FlushContext{FlushHandle: loadResp.ObjectHandle}).Execute(t); flushErr != nil {
+				b.logger.Error("failed to flush imported object", slog.String("error", flushErr.Error()))
+			}
+		}()
+		keyMaterial, err = b.unsealImported(t, loadResp)
+		return err
+	})
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrSessionCreationFailed, Detail: fmt.Sprintf("%v", err)}
+		return nil, err
 	}
+	return keyMaterial, nil
+}
 
-	loadResp, err := tpm2.Load{
-		ParentHandle: tpm2.AuthHandle{
-			Handle: b.srkAttrs.TPMAttributes.Handle,
-			Name:   srkName,
-			Auth:   loadSession,
-		},
-		InPublic:  tpm2.New2B(*public),
-		InPrivate: outPrivate,
-	}.Execute(b.tpm.Transport())
-	if closeErr := loadCloser(); closeErr != nil {
-		b.logger.Error("failed to close load session", slog.String("error", closeErr.Error()))
-	}
-	if err != nil {
-		return nil, &errs.Detail{Err: ErrUnsupportedOperation, Detail: fmt.Sprintf("failed to load imported object: %v", err)}
-	}
-	defer b.tpm.Flush(loadResp.ObjectHandle)
-
+// unsealImported unseals the loaded keyedhash object. The caller holds the TPM
+// (see underSRK).
+func (b *Backend) unsealImported(t transport.TPM, object *tpm2.LoadResponse) ([]byte, error) {
 	// The key material leaves the TPM in TPM2_Unseal's first response
 	// parameter. The imported object's empty password authorization cannot
 	// encrypt it, so a salted session of its own encrypts it on the way out.
-	encSession, closeEncSession, err := pkgtpm2.ResponseEncryptionSession(b.tpm.Transport())
+	encSession, closeEncSession, err := pkgtpm2.ResponseEncryptionSession(t)
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrSessionCreationFailed, Detail: "unseal encryption session", Cause: err}
 	}
@@ -474,12 +491,12 @@ func (b *Backend) loadAndUnseal(public *tpm2.TPMTPublic, outPrivate tpm2.TPM2BPr
 
 	unseal, err := tpm2.Unseal{
 		ItemHandle: tpm2.NamedHandle{
-			Handle: loadResp.ObjectHandle,
-			Name:   loadResp.Name,
+			Handle: object.ObjectHandle,
+			Name:   object.Name,
 		},
-	}.Execute(b.tpm.Transport(), encSession)
+	}.Execute(t, encSession)
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrUnsupportedOperation, Detail: fmt.Sprintf("failed to unseal imported object: %v", err)}
+		return nil, &errs.Joined{Lead: ErrUnsupportedOperation, Detail: "failed to unseal imported object", Cause: err}
 	}
 
 	return unseal.OutData.Buffer, nil
