@@ -21,9 +21,12 @@
 // Basic usage with all components. The caller supplies ctx, the CA parameters
 // caParams (*ca.Params), the go-xkms configuration cfg (*config.Config of
 // pkg/config), a logger (*slog.Logger) and the ACME server's configuration
-// config (*client.TrustedCAConfig):
+// config (*client.TrustedCAConfig), which holds the advertised URL
+// https://acme.example.com:
 //
 //	import (
+//	    "crypto/elliptic"
+//	    "crypto/x509"
 //	    "errors"
 //	    "net"
 //
@@ -33,11 +36,13 @@
 //	    "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 //	    "github.com/jeremyhahn/go-xkms/pkg/ca"
 //	    "github.com/jeremyhahn/go-xkms/pkg/datastore"
+//	    "github.com/jeremyhahn/go-xkms/pkg/types"
 //	    acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 //	)
 //
-//	// Load the CA. ca.New returns a ca.TrustedCA; the ACME server needs the
-//	// TCG certificate profiles too, which ca.TCGCA adds.
+//	// Load the CA; a new one is created once, with Init in place of Load.
+//	// ca.New, like ca.NewHierarchicalCA, returns a ca.TrustedCA; the ACME
+//	// server needs the TCG certificate profiles too, which ca.TCGCA adds.
 //	loadedCA, err := ca.New(caParams)
 //	if err != nil {
 //	    return err
@@ -48,6 +53,30 @@
 //	myCA, ok := loadedCA.(ca.TCGCA)
 //	if !ok {
 //	    return errors.New("the CA does not issue TCG certificates")
+//	}
+//
+//	// Provision the listener certificate, once: its common name and a
+//	// subject alternative name are the host of the advertised URL. The CA
+//	// generates the key in its keystore, and Serve finds both there.
+//	const host = "acme.example.com"
+//	issued, err := myCA.IssueCertificate(ctx, &ca.CertificateRequest{
+//	    TenantID: "acme", // the tenant the certificate is recorded for
+//	    KeyAttributes: &types.KeyAttributes{
+//	        CN:            host,
+//	        KeyType:       types.KeyTypeTLS,
+//	        StoreType:     types.StoreSoftware,
+//	        KeyAlgorithm:  x509.ECDSA,
+//	        ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+//	    },
+//	    Subject: ca.Subject{CommonName: host},
+//	    SANS:    &ca.SubjectAlternativeNames{DNS: []string{host}},
+//	    Valid:   90,
+//	})
+//	if err != nil {
+//	    return err
+//	}
+//	if err := myCA.ImportCertificate(ctx, issued.Certificate); err != nil {
+//	    return err
 //	}
 //
 //	// Open the datastore and create the ACME storage on it
@@ -83,7 +112,8 @@
 //	    return err
 //	}
 //
-//	// Serve until ctx is cancelled
+//	// Serve until ctx ends. It returns an error when the CA holds no
+//	// certificate for the advertised host or cannot open its key.
 //	return tca.Serve(ctx)
 //
 // # Multi-Tenant Mode with go-qrdb
