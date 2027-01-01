@@ -68,7 +68,7 @@ docker run -d --name xkms-server \
 ```
 
 Each image is tagged `go-xkms-<profile>:<VERSION>` and
-`go-xkms-<profile>:latest` (`Makefile:4420-4507`).
+`go-xkms-<profile>:latest` (`Makefile:4598-4685`).
 
 ## Docker Compose
 

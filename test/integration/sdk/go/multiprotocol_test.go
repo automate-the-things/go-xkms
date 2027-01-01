@@ -20,7 +20,6 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -58,6 +57,8 @@ const (
 	EnvMCPAddr    = "KEYSTORE_MCP_ADDR"
 	EnvUnixSocket = "KEYSTORE_UNIX_SOCKET"
 	EnvTLSCA      = "KEYSTORE_TLS_CA"
+	EnvTLSCert    = "KEYSTORE_TLS_CERT"
+	EnvTLSKey     = "KEYSTORE_TLS_KEY"
 )
 
 // Default server addresses (used when not in container environment)
@@ -123,12 +124,17 @@ func (p *embeddedProtocol) Teardown(t *testing.T) {
 
 // remoteProtocol implements SDKProtocol for remote protocol modes (REST, gRPC, QUIC, MCP, Unix).
 type remoteProtocol struct {
-	name       ProtocolType
-	protocol   xkms.Protocol
-	address    string
-	client     xkms.Client
-	tlsEnabled bool
-	tlsCA      string
+	name     ProtocolType
+	protocol xkms.Protocol
+	address  string
+	client   xkms.Client
+	tls      clientTLSFiles
+}
+
+// clientTLSFiles names the CA bundle the client trusts and the certificate
+// and key it presents.
+type clientTLSFiles struct {
+	ca, cert, key string
 }
 
 func getEnvOrDefault(envVar, defaultValue string) string {
@@ -138,52 +144,31 @@ func getEnvOrDefault(envVar, defaultValue string) string {
 	return defaultValue
 }
 
-func newRESTProtocol() *remoteProtocol {
+// newRemoteProtocol reads the protocol's address and the TLS files from the
+// environment. Every listener of the server speaks TLS, the unix socket and
+// MCP included, and authenticates the caller by its client certificate, so
+// the files are the same for all of them.
+func newRemoteProtocol(name ProtocolType, protocol xkms.Protocol, addrEnv, defaultAddr string) *remoteProtocol {
 	return &remoteProtocol{
-		name:       ProtocolREST,
-		protocol:   xkms.ProtocolREST,
-		address:    getEnvOrDefault(EnvRESTAddr, DefaultRESTAddr),
-		tlsEnabled: true,
-		tlsCA:      os.Getenv(EnvTLSCA),
+		name:     name,
+		protocol: protocol,
+		address:  getEnvOrDefault(addrEnv, defaultAddr),
+		tls: clientTLSFiles{
+			ca:   os.Getenv(EnvTLSCA),
+			cert: os.Getenv(EnvTLSCert),
+			key:  os.Getenv(EnvTLSKey),
+		},
 	}
 }
 
-func newGRPCProtocol() *remoteProtocol {
-	return &remoteProtocol{
-		name:       ProtocolGRPC,
-		protocol:   xkms.ProtocolGRPC,
-		address:    getEnvOrDefault(EnvGRPCAddr, DefaultGRPCAddr),
-		tlsEnabled: true,
-		tlsCA:      os.Getenv(EnvTLSCA),
-	}
-}
-
-func newQUICProtocol() *remoteProtocol {
-	return &remoteProtocol{
-		name:       ProtocolQUIC,
-		protocol:   xkms.ProtocolQUIC,
-		address:    getEnvOrDefault(EnvQUICAddr, DefaultQUICAddr),
-		tlsEnabled: true, // QUIC always uses TLS
-		tlsCA:      os.Getenv(EnvTLSCA),
-	}
-}
-
-func newMCPProtocol() *remoteProtocol {
-	return &remoteProtocol{
-		name:       ProtocolMCP,
-		protocol:   xkms.ProtocolMCP,
-		address:    getEnvOrDefault(EnvMCPAddr, DefaultMCPAddr),
-		tlsEnabled: false,
-		tlsCA:      os.Getenv(EnvTLSCA),
-	}
-}
-
-func newUnixProtocol() *remoteProtocol {
-	return &remoteProtocol{
-		name:       ProtocolUnix,
-		protocol:   xkms.ProtocolUnix,
-		address:    getEnvOrDefault(EnvUnixSocket, DefaultUnixSocket),
-		tlsEnabled: false,
+// remoteProtocols lists every protocol TestSDKMultiProtocolRemote drives.
+func remoteProtocols() []*remoteProtocol {
+	return []*remoteProtocol{
+		newRemoteProtocol(ProtocolREST, xkms.ProtocolREST, EnvRESTAddr, DefaultRESTAddr),
+		newRemoteProtocol(ProtocolGRPC, xkms.ProtocolGRPC, EnvGRPCAddr, DefaultGRPCAddr),
+		newRemoteProtocol(ProtocolQUIC, xkms.ProtocolQUIC, EnvQUICAddr, DefaultQUICAddr),
+		newRemoteProtocol(ProtocolMCP, xkms.ProtocolMCP, EnvMCPAddr, DefaultMCPAddr),
+		newRemoteProtocol(ProtocolUnix, xkms.ProtocolUnix, EnvUnixSocket, DefaultUnixSocket),
 	}
 }
 
@@ -195,14 +180,14 @@ func (p *remoteProtocol) IsAvailable(t *testing.T) bool {
 
 	switch p.name {
 	case ProtocolREST:
-		return isRESTServerAvailable(p.address, p.tlsCA)
+		return isRESTServerAvailable(p.address, p.tls)
 	case ProtocolGRPC:
 		return isTCPServerAvailable(p.address)
 	case ProtocolQUIC:
 		// QUIC uses UDP, but we can check the server via REST health endpoint
 		// since they usually share the same server process
 		restAddr := getEnvOrDefault(EnvRESTAddr, DefaultRESTAddr)
-		return isRESTServerAvailable(restAddr, p.tlsCA)
+		return isRESTServerAvailable(restAddr, p.tls)
 	case ProtocolMCP:
 		return isTCPServerAvailable(p.address)
 	case ProtocolUnix:
@@ -212,15 +197,20 @@ func (p *remoteProtocol) IsAvailable(t *testing.T) bool {
 	}
 }
 
-func (p *remoteProtocol) Setup(t *testing.T, ctx context.Context) error {
-	cfg := &xkms.BackendConfig{
-		Protocol:   p.protocol,
-		Address:    p.address,
-		TLSEnabled: p.tlsEnabled,
-		TLSCAFile:  p.tlsCA,
+// backendConfig is the client configuration Setup dials with.
+func (p *remoteProtocol) backendConfig() *xkms.BackendConfig {
+	return &xkms.BackendConfig{
+		Protocol:    p.protocol,
+		Address:     p.address,
+		TLSEnabled:  true,
+		TLSCAFile:   p.tls.ca,
+		TLSCertFile: p.tls.cert,
+		TLSKeyFile:  p.tls.key,
 	}
+}
 
-	client, err := xkms.New(cfg)
+func (p *remoteProtocol) Setup(t *testing.T, ctx context.Context) error {
+	client, err := xkms.New(p.backendConfig())
 	if err != nil {
 		return err
 	}
@@ -248,20 +238,16 @@ func (p *remoteProtocol) Teardown(t *testing.T) {
 
 // Helper functions for server availability checks
 
-func isRESTServerAvailable(address string, caFile string) bool {
-	tlsConfig := &tls.Config{
-		MinVersion: tls.VersionTLS12,
-	}
-	if caFile != "" {
-		caCert, err := os.ReadFile(caFile)
-		if err != nil {
-			return false
-		}
-		caCertPool := x509.NewCertPool()
-		if !caCertPool.AppendCertsFromPEM(caCert) {
-			return false
-		}
-		tlsConfig.RootCAs = caCertPool
+// isRESTServerAvailable asks the server for /health with the trust and the
+// client certificate the suite's own client uses.
+func isRESTServerAvailable(address string, files clientTLSFiles) bool {
+	tlsConfig, err := sdktransport.BuildTLSConfig(sdktransport.TLSOptions{
+		CAFile:   files.ca,
+		CertFile: files.cert,
+		KeyFile:  files.key,
+	})
+	if err != nil {
+		return false
 	}
 	client := &http.Client{
 		Timeout: 3 * time.Second,
@@ -298,6 +284,53 @@ func isUnixSocketAvailable(socketPath string) bool {
 	return true
 }
 
+// caseLimit bounds the connection of a protocol, and each of its cases. Every
+// one starts with the whole limit, however long those before it took. A key
+// round trip of eight calls has taken over 30 seconds on a busy host.
+const caseLimit = 2 * time.Minute
+
+// setupWithin connects proto within limit.
+func setupWithin(t *testing.T, proto SDKProtocol, limit time.Duration) error {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	return proto.Setup(t, ctx)
+}
+
+// runCase runs fn as the subtest name, with a context of its own that ends
+// after limit.
+func runCase(t *testing.T, proto SDKProtocol, limit time.Duration, name string, fn func(*testing.T, context.Context, SDKProtocol)) {
+	t.Helper()
+	t.Run(name, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), limit)
+		defer cancel()
+		fn(t, ctx, proto)
+	})
+}
+
+// TestSDKMultiProtocolRemoteCaseLimit holds that a case which hangs is ended
+// by its limit, and that the case after it still has the whole limit.
+func TestSDKMultiProtocolRemoteCaseLimit(t *testing.T) {
+	const limit = 50 * time.Millisecond
+	for _, name := range []string{"hangs", "next"} {
+		start := time.Now()
+		runCase(t, newEmbeddedProtocol(), limit, name, func(t *testing.T, ctx context.Context, _ SDKProtocol) {
+			deadline, ok := ctx.Deadline()
+			if !ok {
+				t.Fatal("the case runs without a limit")
+			}
+			if deadline.Before(start.Add(limit)) {
+				t.Errorf("the case has %v of its %v left at its start", deadline.Sub(start), limit)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(caseLimit):
+				t.Error("the limit did not end the case")
+			}
+		})
+	}
+}
+
 // TestSDKMultiProtocol tests the SDK using the embedded protocol.
 // This test runs in the devcontainer where no remote servers are available.
 // Remote protocol tests are covered by TestSDKMultiProtocolRemote which
@@ -305,67 +338,52 @@ func isUnixSocketAvailable(socketPath string) bool {
 func TestSDKMultiProtocol(t *testing.T) {
 	proto := newEmbeddedProtocol()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-
 	if !proto.IsAvailable(t) {
 		t.Fatalf("Embedded protocol must always be available")
 	}
 
-	if err := proto.Setup(t, ctx); err != nil {
+	if err := setupWithin(t, proto, caseLimit); err != nil {
 		t.Fatalf("Embedded protocol setup failed: %v", err)
 	}
 	defer proto.Teardown(t)
 
 	// Run test groups
-	t.Run("health", func(t *testing.T) { testHealth(t, ctx, proto) })
-	t.Run("backends", func(t *testing.T) { testBackends(t, ctx, proto) })
-	t.Run("key_lifecycle", func(t *testing.T) { testKeyLifecycle(t, ctx, proto) })
-	t.Run("sign_verify", func(t *testing.T) { testSignVerify(t, ctx, proto) })
-	t.Run("encrypt_decrypt", func(t *testing.T) { testEncryptDecrypt(t, ctx, proto) })
-	t.Run("seal_unseal", func(t *testing.T) { testSealUnseal(t, ctx, proto) })
-	t.Run("certificates", func(t *testing.T) { testCertificates(t, ctx, proto) })
-	t.Run("error_handling", func(t *testing.T) { testErrorHandling(t, ctx, proto) })
+	runCase(t, proto, caseLimit, "health", testHealth)
+	runCase(t, proto, caseLimit, "backends", testBackends)
+	runCase(t, proto, caseLimit, "key_lifecycle", testKeyLifecycle)
+	runCase(t, proto, caseLimit, "sign_verify", testSignVerify)
+	runCase(t, proto, caseLimit, "encrypt_decrypt", testEncryptDecrypt)
+	runCase(t, proto, caseLimit, "seal_unseal", testSealUnseal)
+	runCase(t, proto, caseLimit, "certificates", testCertificates)
+	runCase(t, proto, caseLimit, "error_handling", testErrorHandling)
 }
 
 // TestSDKMultiProtocolRemote runs the full test suite against all remote protocols.
 // This test expects real servers to be running (via docker-compose). If a server
 // is not available or setup fails, the test fails rather than skipping.
 func TestSDKMultiProtocolRemote(t *testing.T) {
-	protocols := []SDKProtocol{
-		newRESTProtocol(),
-		newGRPCProtocol(),
-		newQUICProtocol(),
-		newMCPProtocol(),
-		newUnixProtocol(),
-	}
-
-	for _, proto := range protocols {
-		proto := proto
+	for _, proto := range remoteProtocols() {
 		t.Run(proto.Name(), func(t *testing.T) {
 			if !proto.IsAvailable(t) {
-				t.Fatalf("%s server not available at %s", proto.Name(), proto.(*remoteProtocol).address)
+				t.Fatalf("%s server not available at %s", proto.Name(), proto.address)
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-
-			if err := proto.Setup(t, ctx); err != nil {
+			if err := setupWithin(t, proto, caseLimit); err != nil {
 				t.Fatalf("%s setup failed: %v", proto.Name(), err)
 			}
 			defer proto.Teardown(t)
 
 			// Run comprehensive test suite
-			t.Run("health", func(t *testing.T) { testHealth(t, ctx, proto) })
-			t.Run("backends", func(t *testing.T) { testBackends(t, ctx, proto) })
-			t.Run("key_lifecycle", func(t *testing.T) { testKeyLifecycle(t, ctx, proto) })
-			t.Run("sign_verify", func(t *testing.T) { testSignVerify(t, ctx, proto) })
-			t.Run("encrypt_decrypt", func(t *testing.T) { testEncryptDecrypt(t, ctx, proto) })
-			t.Run("seal_unseal", func(t *testing.T) { testSealUnseal(t, ctx, proto) })
-			t.Run("certificates", func(t *testing.T) { testCertificates(t, ctx, proto) })
-			t.Run("key_rotation", func(t *testing.T) { testKeyRotation(t, ctx, proto) })
-			t.Run("import_export", func(t *testing.T) { testImportExport(t, ctx, proto) })
-			t.Run("error_handling", func(t *testing.T) { testErrorHandling(t, ctx, proto) })
+			runCase(t, proto, caseLimit, "health", testHealth)
+			runCase(t, proto, caseLimit, "backends", testBackends)
+			runCase(t, proto, caseLimit, "key_lifecycle", testKeyLifecycle)
+			runCase(t, proto, caseLimit, "sign_verify", testSignVerify)
+			runCase(t, proto, caseLimit, "encrypt_decrypt", testEncryptDecrypt)
+			runCase(t, proto, caseLimit, "seal_unseal", testSealUnseal)
+			runCase(t, proto, caseLimit, "certificates", testCertificates)
+			runCase(t, proto, caseLimit, "key_rotation", testKeyRotation)
+			runCase(t, proto, caseLimit, "import_export", testImportExport)
+			runCase(t, proto, caseLimit, "error_handling", testErrorHandling)
 		})
 	}
 }
@@ -377,10 +395,20 @@ func testHealth(t *testing.T, ctx context.Context, proto SDKProtocol) {
 	if err != nil {
 		t.Fatalf("Health check failed: %v", err)
 	}
-	if resp.Status != "healthy" {
-		t.Errorf("Expected healthy status, got: %s", resp.Status)
+	// gRPC, Unix and embedded answer with the version. MCP answers with a status
+	// alone, and the host of the REST and QUIC listener answers /health itself,
+	// with its node status "ok" and no version field.
+	wantStatus, hasVersion := "healthy", true
+	switch proto.Name() {
+	case string(ProtocolREST), string(ProtocolQUIC):
+		wantStatus, hasVersion = "ok", false
+	case string(ProtocolMCP):
+		hasVersion = false
 	}
-	if resp.Version == "" {
+	if resp.Status != wantStatus {
+		t.Errorf("Expected status %q, got: %q", wantStatus, resp.Status)
+	}
+	if hasVersion && resp.Version == "" {
 		t.Error("Expected non-empty version")
 	}
 	t.Logf("[%s] Health: status=%s, version=%s", proto.Name(), resp.Status, resp.Version)
@@ -864,11 +892,63 @@ func testImportExport(t *testing.T, ctx context.Context, proto SDKProtocol) {
 		Algorithm: "RSAES_OAEP_SHA_256",
 	})
 	if err != nil {
-		// Export might not be supported - log and continue
-		t.Logf("[%s] ExportKey not supported or failed: %v", proto.Name(), err)
-		return
+		t.Fatalf("ExportKey failed: %v", err)
 	}
-	t.Logf("[%s] ExportKey successful: keyID=%s", proto.Name(), exportResp.KeyID)
+	if len(exportResp.WrappedKeyMaterial) == 0 {
+		t.Fatal("ExportKey returned no wrapped key material")
+	}
+
+	// Import the exported material as a second key
+	importedID := keyID + "-imported"
+	importResp, err := proto.Client().ImportKey(ctx, &xkms.ImportKeyRequest{
+		Backend:            "software",
+		KeyID:              importedID,
+		KeyType:            "ecdsa",
+		Curve:              "P-256",
+		WrappedKeyMaterial: exportResp.WrappedKeyMaterial,
+		Algorithm:          exportResp.Algorithm,
+		ImportToken:        exportResp.ImportToken,
+		Metadata:           exportResp.Metadata,
+	})
+	if err != nil {
+		t.Fatalf("ImportKey failed: %v", err)
+	}
+	defer func() {
+		if _, delErr := proto.Client().DeleteKey(ctx, "software", importedID); delErr != nil {
+			t.Logf("Warning: failed to delete key %s: %v", importedID, delErr)
+		}
+	}()
+	if !importResp.Success {
+		t.Fatalf("ImportKey reported no success: %s", importResp.Message)
+	}
+
+	// The imported key signs, and the exported key verifies
+	testData := []byte("test data to sign with an imported key")
+	signResp, err := proto.Client().Sign(ctx, &xkms.SignRequest{
+		Backend: "software",
+		KeyID:   importedID,
+		Data:    testData,
+		Hash:    "SHA256",
+	})
+	if err != nil {
+		t.Fatalf("Sign with the imported key failed: %v", err)
+	}
+	for data, want := range map[string]bool{string(testData): true, "other data": false} {
+		verifyResp, err := proto.Client().Verify(ctx, &xkms.VerifyRequest{
+			Backend:   "software",
+			KeyID:     keyID,
+			Data:      []byte(data),
+			Signature: signResp.Signature,
+			Hash:      "SHA256",
+		})
+		if err != nil {
+			t.Fatalf("Verify with the exported key failed: %v", err)
+		}
+		if verifyResp.Valid != want {
+			t.Errorf("Verify(%q) with the exported key = %v, want %v", data, verifyResp.Valid, want)
+		}
+	}
+	t.Logf("[%s] Exported, imported and used key %s", proto.Name(), importedID)
 }
 
 func testErrorHandling(t *testing.T, ctx context.Context, proto SDKProtocol) {

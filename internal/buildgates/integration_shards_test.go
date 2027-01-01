@@ -47,8 +47,9 @@ func handsImagesOver(run string) bool {
 
 // wantShards is the integration matrix, balanced by measured suite time
 // (#2525); nine groups since #3012, none over 10 min with its setup; group
-// 10 runs the Kubernetes API server acceptance alone (#3488).
-var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
+// 10 runs the Kubernetes API server acceptance alone (#3488); group 11 holds
+// three suites no gate ran before #3987.
+var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}
 
 // gatedSuites pins the integration-test shard of each suite a SPEC row names
 // as its gate: the generic checks hold every suite of integration-test in a
@@ -973,7 +974,7 @@ var (
 // composeEvents returns the compose runs and full teardowns recipe performs,
 // in order. A trap's body runs at exit, not where it stands, so it is dropped;
 // a $(call <define>) is read in place.
-func composeEvents(mk, recipe string) []composeEvent {
+func composeEvents(mk, target, recipe string) []composeEvent {
 	recipe = composeTrap.ReplaceAllString(recipe, "")
 	recipe = composeDefCall.ReplaceAllStringFunc(recipe, func(m string) string {
 		if body, ok := makeDefine(mk, composeDefCall.FindStringSubmatch(m)[1]); ok {
@@ -986,11 +987,12 @@ func composeEvents(mk, recipe string) []composeEvent {
 		out = append(out, composeEvent{pos: m[0], project: recipe[m[2]:m[3]], down: recipe[m[4]:m[5]] != "run"})
 	}
 	for _, m := range composeVarUse.FindAllStringSubmatchIndex(recipe, -1) {
-		def := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(recipe[m[2]:m[3]]) + `[ \t]*:?=(.*)$`).FindStringSubmatch(mk)
-		if def == nil {
-			continue
+		name := recipe[m[2]:m[3]]
+		def, ok := makeDefs(mk)[target][name]
+		if !ok {
+			def = makeDefs(mk)[""][name]
 		}
-		p := composeCallDef.FindStringSubmatch(def[1])
+		p := composeCallDef.FindStringSubmatch(def)
 		if p == nil {
 			continue
 		}
@@ -1016,7 +1018,7 @@ func composeSuiteProblems(mk string, shards []string) []string {
 			if !ok {
 				continue
 			}
-			for _, e := range composeEvents(mk, recipe) {
+			for _, e := range composeEvents(mk, suite, recipe) {
 				if e.down {
 					delete(up, e.project)
 					continue
@@ -1034,6 +1036,89 @@ func composeSuiteProblems(mk string, shards []string) []string {
 func TestIntegrationShardSuitesStartOwnComposeProject(t *testing.T) {
 	for _, p := range composeSuiteProblems(readMakefile(t), wantShards) {
 		t.Error(p)
+	}
+}
+
+// sharedProject is the one compose project suites may share: they exec in its
+// running devcontainer, and none of them takes it down.
+const sharedProject = "devcontainer"
+
+// parallelProjectProblems reports each compose project that two suites of
+// aggregate use. make -j runs them side by side, and one takes the other's
+// stack down. A suite counts with the suites it has as prerequisites: this
+// compares one suite of aggregate with another, not the parts of one.
+func parallelProjectProblems(mk, aggregate string) []string {
+	after := map[string]map[string]bool{} // suite -> the suites make runs before it
+	var walk func(s string) map[string]bool
+	walk = func(s string) map[string]bool {
+		if before, ok := after[s]; ok {
+			return before
+		}
+		before := map[string]bool{}
+		after[s] = before
+		sub, _ := integrationSuites(mk, s)
+		for _, x := range sub {
+			before[x] = true
+			maps.Copy(before, walk(x))
+		}
+		return before
+	}
+	suites := slices.Sorted(maps.Keys(walk(aggregate)))
+	top, _ := integrationSuites(mk, aggregate)
+	oneSuite := func(a, b string) bool {
+		return slices.ContainsFunc(top, func(s string) bool {
+			return (s == a || after[s][a]) && (s == b || after[s][b])
+		})
+	}
+	users := map[string][]string{}
+	var problems []string
+	for _, suite := range suites {
+		projects := map[string]bool{}
+		for _, m := range composeCallDef.FindAllStringSubmatch(recipeText(mk, suite), -1) {
+			projects[m[1]] = true
+		}
+		for _, p := range slices.Sorted(maps.Keys(projects)) {
+			for _, other := range users[p] {
+				if p != sharedProject && !oneSuite(suite, other) {
+					problems = append(problems, fmt.Sprintf("%s: %s and %s share compose project %q; give one its own", aggregate, other, suite, p))
+				}
+			}
+			users[p] = append(users[p], suite)
+		}
+	}
+	return problems
+}
+
+func TestIntegrationSuitesShareNoComposeProject(t *testing.T) {
+	for _, p := range parallelProjectProblems(readMakefile(t), "integration-test") {
+		t.Error(p)
+	}
+}
+
+func TestParallelProjectProblems_CanFail(t *testing.T) {
+	const mk = "API_COMPOSE := cd x && $(call compose,api)\n" +
+		"DEV := $(call compose,devcontainer)\n" +
+		"TEARDOWN = $(API_COMPOSE) down -v\n" +
+		"define kill_api\n\t@$(API_COMPOSE) down -v || true\nendef\n" +
+		"integration-test: integration-test-a integration-test-b\n" +
+		"integration-test-a:\n\t$(call kill_api)\n\t@trap '$(TEARDOWN)' EXIT; $(API_COMPOSE) run --rm t\n"
+	const shared = `integration-test: integration-test-a and integration-test-b share compose project "api"; give one its own`
+	for name, c := range map[string]struct {
+		rules string
+		want  []string
+	}{
+		"same variable":        {"integration-test-b:\n\t@$(API_COMPOSE) run --rm t\n", []string{shared}},
+		"teardown alone":       {"integration-test-b:\n\t@trap '$(TEARDOWN)' EXIT; $(call compose,b) run --rm t\n", []string{shared}},
+		"define alone":         {"integration-test-b:\n\t$(call kill_api)\n\t@$(call compose,b) run --rm t\n", []string{shared}},
+		"nested suite":         {"integration-test-b: integration-test-c\nintegration-test-c:\n\t@$(API_COMPOSE) run --rm t\n", []string{strings.ReplaceAll(shared, "test-b", "test-c")}},
+		"own project":          {"integration-test-b: API_COMPOSE := cd x && $(call compose,b)\nintegration-test-b:\n\t$(call kill_api)\n\t@trap '$(TEARDOWN)' EXIT; $(API_COMPOSE) run --rm t\n", nil},
+		"parts of one suite":   {"integration-test-a: integration-test-c\nintegration-test-c:\n\t@$(API_COMPOSE) run --rm t\nintegration-test-b:\n\t@$(call compose,b) run --rm t\n", nil},
+		"runs after the other": {"integration-test-b: integration-test-a\n\t@$(API_COMPOSE) run --rm t\n", nil},
+		"devcontainer":         {"integration-test-a:\nintegration-test-b:\n\t@$(DEV) exec t\n", nil},
+	} {
+		if got := parallelProjectProblems(mk+c.rules, "integration-test"); !slices.Equal(got, c.want) {
+			t.Errorf("%s: problems %q, want %q", name, got, c.want)
+		}
 	}
 }
 
