@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
@@ -41,6 +42,7 @@ func newCryptoPolicyMCP(t *testing.T) *Server {
 	store, err := policystore.New(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	server.xkmsService.SetCryptoPolicyStore(store)
+	server.xkmsService.SetAuditLogger(audittest.Discard{})
 	return server
 }
 

@@ -27,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -69,6 +70,7 @@ func newCryptoPolicyRESTService(t *testing.T) *xkms.XKMSService {
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetCryptoPolicyStore(store)
+	svc.SetAuditLogger(audittest.Discard{})
 	return svc
 }
 
