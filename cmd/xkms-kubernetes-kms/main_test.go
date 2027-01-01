@@ -318,8 +318,13 @@ type slowLink struct {
 	// gate is read-locked to pass bytes and write-locked to hold them.
 	gate sync.RWMutex
 
-	// waiting receives a value when bytes meet a held link.
-	waiting chan struct{}
+	// mu guards missing and reached.
+	mu sync.Mutex
+
+	// missing is how many more bytes from the plugin the held link must meet
+	// before it closes reached, which is nil when nobody waits.
+	missing int
+	reached chan struct{}
 }
 
 func newSlowLink(t *testing.T, target string) *slowLink {
@@ -329,10 +334,7 @@ func newSlowLink(t *testing.T, target string) *slowLink {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	s := &slowLink{
-		addr:    fmt.Sprintf("localhost:%d", l.Addr().(*net.TCPAddr).Port),
-		waiting: make(chan struct{}, 1),
-	}
+	s := &slowLink{addr: fmt.Sprintf("localhost:%d", l.Addr().(*net.TCPAddr).Port)}
 	go func() {
 		for {
 			near, err := l.Accept()
@@ -344,45 +346,72 @@ func newSlowLink(t *testing.T, target string) *slowLink {
 				_ = near.Close()
 				continue
 			}
-			go s.pass(far, near)
-			go s.pass(near, far)
+			go s.pass(far, near, s.count)
+			go s.pass(near, far, func(int) {})
 		}
 	}()
 	return s
 }
 
-// pass copies src to dst until either closes, waiting while the link is held.
-func (s *slowLink) pass(dst, src net.Conn) {
-	defer func() { _ = dst.Close(); _ = src.Close() }()
-	buf := make([]byte, 32<<10)
-	for {
-		n, err := src.Read(buf)
-		if err != nil {
-			return
-		}
-		if !s.gate.TryRLock() {
-			select {
-			case s.waiting <- struct{}{}:
-			default:
+// pass copies src to dst until either closes. It reads on while the link is
+// held, so read is called for all bytes that src sent, passed or not.
+func (s *slowLink) pass(dst, src net.Conn, read func(n int)) {
+	chunks := make(chan []byte, 64)
+	go func() {
+		defer close(chunks)
+		for {
+			buf := make([]byte, 32<<10)
+			n, err := src.Read(buf)
+			if err != nil {
+				return
 			}
-			s.gate.RLock()
+			read(n)
+			chunks <- buf[:n]
 		}
-		_, err = dst.Write(buf[:n])
+	}()
+	for chunk := range chunks {
+		s.gate.RLock()
+		_, err := dst.Write(chunk)
 		s.gate.RUnlock()
 		if err != nil {
-			return
+			break
 		}
+	}
+	_ = dst.Close()
+	_ = src.Close()
+	// Let the reader end if it still has a chunk to hand over.
+	for range chunks {
 	}
 }
 
-// hold stops the link and returns the function that lets it pass again,
-// which the end of the test calls too.
-func (s *slowLink) hold(t *testing.T) (release func()) {
+// count notes n bytes from the plugin.
+func (s *slowLink) count(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reached == nil {
+		return
+	}
+	if s.missing -= n; s.missing <= 0 {
+		close(s.reached)
+		s.reached = nil
+	}
+}
+
+// hold stops the link. reached is closed when the held link has met size
+// bytes from the plugin. The connection has traffic of its own, such as
+// window updates and ping answers of earlier calls, so size must be more than
+// that traffic: the plaintext of a call is. release lets the link pass again;
+// the end of the test calls it too.
+func (s *slowLink) hold(t *testing.T, size int) (reached <-chan struct{}, release func()) {
 	t.Helper()
 	s.gate.Lock()
 	release = sync.OnceFunc(s.gate.Unlock)
 	t.Cleanup(release)
-	return release
+	met := make(chan struct{})
+	s.mu.Lock()
+	s.missing, s.reached = size, met
+	s.mu.Unlock()
+	return met, release
 }
 
 func rpcContext(t *testing.T) context.Context {
@@ -534,17 +563,22 @@ socket: "/run/xkms/kms.sock"
 	if err != nil || cfg.timeout != 3*time.Second {
 		t.Fatalf("a file with a timeout = %+v, %v; want 3s", cfg, err)
 	}
+	if _, err = load(t, valid+"...\n"); err != nil {
+		t.Fatalf("a file with a document end mark: %v; want it loaded", err)
+	}
 
 	for name, c := range map[string]struct{ content, want string }{
 		"unknown field":          {valid + "encrypt_keys: x\n", "encrypt_keys"},
 		"unknown nested field":   {strings.Replace(valid, "  ca:", "  insecure: true\n  ca:", 1), "insecure"},
 		"second document":        {valid + "---\ndecrypt_keys: [old-kek]\n", "more than one YAML document"},
-		"broken second document": {valid + "---\\n\\t{", "yaml:"},
+		"broken second document": {valid + "---\n{\n", "after the first YAML document: yaml:"},
 		"zero timeout":           {valid + "timeout: 0s\n", "timeout"},
 		"negative timeout":       {valid + "timeout: -1s\n", "timeout"},
 		"timeout without unit":   {valid + "timeout: 10\n", "timeout"},
 		"no key":                 {strings.Replace(valid, "encrypt_key: \"cluster-kek\"\n", "", 1), "encrypt_key is required"},
 		"empty key":              {strings.Replace(valid, "\"cluster-kek\"", "\"\"", 1), "encrypt_key is required"},
+		"empty second document":  {valid + "---\n", "more than one YAML document"},
+		"empty file":             {"", "EOF"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := load(t, c.content); err == nil || !strings.Contains(err.Error(), c.want) {
@@ -572,7 +606,9 @@ socket: "/run/xkms/kms.sock"
 func TestRun_StopWaitsForCall(t *testing.T) {
 	x := startXkmsd(t)
 	newKey(t, x.client(t, tenantA), "cluster-kek")
-	seed := []byte("0123456789abcdef0123456789abcdef")
+	// Far more bytes than the connection sends without a call, so a held link
+	// that met as many has met the call.
+	plaintext := bytes.Repeat([]byte("0123456789abcdef"), 32)
 
 	// start runs a plugin behind a link and holds one Encrypt on it.
 	start := func(t *testing.T, timeout string) (p *runningPlugin, socket string, release func(), result chan error) {
@@ -586,20 +622,15 @@ func TestRun_StopWaitsForCall(t *testing.T) {
 		if st, err := p.kms.Status(rpcContext(t), &kmsapi.StatusRequest{}); err != nil || st.Healthz != kmsplugin.Healthy {
 			t.Fatalf("Status before the link is held: %v %v", st, err)
 		}
-		release = link.hold(t)
-		// Drop a mark from before, so the next one is of the held call.
-		select {
-		case <-link.waiting:
-		default:
-		}
+		reached, release := link.hold(t, len(plaintext))
 		result = make(chan error, 1)
 		ctx := rpcContext(t)
 		go func() {
-			_, err := p.kms.Encrypt(ctx, &kmsapi.EncryptRequest{Uid: "1", Plaintext: seed})
+			_, err := p.kms.Encrypt(ctx, &kmsapi.EncryptRequest{Uid: "1", Plaintext: plaintext})
 			result <- err
 		}()
 		select {
-		case <-link.waiting:
+		case <-reached:
 		case <-time.After(5 * time.Second):
 			t.Fatal("the call did not reach the held link")
 		}
@@ -650,6 +681,81 @@ func TestRun_StopWaitsForCall(t *testing.T) {
 		}
 		wantExit(t, p, socket)
 	})
+}
+
+// The configured timeout ends a call go-xkms does not answer while the plugin
+// keeps running: no stop closes the connection for it.
+func TestRun_TimeoutBoundsACall(t *testing.T) {
+	x := startXkmsd(t)
+	newKey(t, x.client(t, tenantA), "cluster-kek")
+	link := newSlowLink(t, x.addr)
+	behind := *x
+	behind.addr = link.addr
+	config, socket := writeConfig(t, &behind, tenantA, "cluster-kek")
+	addToConfig(t, config, "timeout: 2s\n")
+	p := runPlugin(t, config, socket)
+	if st, err := p.kms.Status(rpcContext(t), &kmsapi.StatusRequest{}); err != nil || st.Healthz != kmsplugin.Healthy {
+		t.Fatalf("Status before the link is held: %v %v", st, err)
+	}
+
+	plaintext := []byte("seed")
+	link.hold(t, len(plaintext))
+	_, err := p.kms.Encrypt(rpcContext(t), &kmsapi.EncryptRequest{Uid: "1", Plaintext: plaintext})
+	if err == nil {
+		t.Fatal("a call over a held link succeeded")
+	}
+	// The caller's own deadline would end the call without the plugin's text.
+	if !strings.Contains(err.Error(), "kmsplugin: encrypt under") {
+		t.Fatalf("Encrypt = %v, want the plugin's timeout, not the caller's", err)
+	}
+}
+
+// A policy set while the plugins run makes the plugin of that tenant
+// unhealthy, although its key version was proven before, and leaves the
+// plugin of another tenant healthy.
+func TestRun_StatusFollowsThePolicyOfTheCertificatesTenant(t *testing.T) {
+	x := startXkmsd(t)
+	newKey(t, x.client(t, tenantA), "a-kek")
+	newKey(t, x.client(t, tenantB), "b-kek")
+	pluginA := startPlugin(t, x, tenantA, "a-kek")
+	pluginB := startPlugin(t, x, tenantB, "b-kek")
+	ctx := rpcContext(t)
+	healthz := func(kms kmsapi.KeyManagementServiceClient) string {
+		t.Helper()
+		st, err := kms.Status(ctx, &kmsapi.StatusRequest{})
+		if err != nil {
+			t.Fatalf("Status: %v", err)
+		}
+		return st.Healthz
+	}
+	if a, b := healthz(pluginA), healthz(pluginB); a != kmsplugin.Healthy || b != kmsplugin.Healthy {
+		t.Fatalf("Status with no policy = %q and %q, want both healthy", a, b)
+	}
+
+	// Set through the service: a write to its store alone leaves the policies
+	// it has cached for key calls in force.
+	svc, err := xkms.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "admin@" + tenantA, TenantID: tenantA, Roles: []string{"admin"}})
+	if _, err := svc.CryptoPolicySet(admin, &transport.CryptoPolicySetRequest{
+		Scope: transport.CryptoPolicyScopeTenant,
+		Policy: &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{
+			{Use: string(cryptoagility.UseStoredSecret), Allowed: []string{string(types.AEADChaCha20Poly1305)}},
+		}},
+	}); err != nil {
+		t.Fatalf("set the policy of %s: %v", tenantA, err)
+	}
+	if got := healthz(pluginA); !strings.Contains(got, "crypto policy does not allow") {
+		t.Fatalf("Status outside the policy = %q, want it to name the policy", got)
+	}
+	if _, err := pluginA.Encrypt(ctx, &kmsapi.EncryptRequest{Uid: "1", Plaintext: []byte("seed")}); err == nil {
+		t.Fatal("Encrypt succeeded outside the policy")
+	}
+	if got := healthz(pluginB); got != kmsplugin.Healthy {
+		t.Fatalf("tenant B's Status under tenant A's policy = %q, want healthy", got)
+	}
 }
 
 // The discovery verb gives the plugin's client certificate the allowed set

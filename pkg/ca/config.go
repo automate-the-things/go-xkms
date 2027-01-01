@@ -115,7 +115,7 @@ type Identity struct {
 	// intermediate: a direct child of the root (an empty ParentCA means the
 	// root here, never the previous identity), pathLen 0, carrying the
 	// tcg-kp-EKCertificate extended key usage (TCG EK Credential Profile
-	// v2.6 §3.2.16), and issuing EK certificates only. It is the default
+	// v2.7 §3.2.16), and issuing EK certificates only. It is the default
 	// issuer of every platform EK certificate and is never the selected
 	// issuing CA.
 	Purpose string `yaml:"purpose,omitempty" json:"purpose,omitempty" mapstructure:"purpose"`
@@ -568,7 +568,7 @@ func DefaultMultiIdentityCAConfigWithIntermediate() *MultiIdentityCAConfig {
 				// The TPM endorsement intermediate, a sibling of the
 				// issuing intermediate under the root (Purpose makes an
 				// empty ParentCA mean the root). It issues EK
-				// certificates only (TCG EK Credential Profile v2.6
+				// certificates only (TCG EK Credential Profile v2.7
 				// §2.2, §3.2.16).
 				Subject: Subject{
 					CommonName:   "TPM Endorsement CA",
