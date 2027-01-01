@@ -85,6 +85,40 @@ func TestKeysPut_Refusals(t *testing.T) {
 	}
 }
 
+// A key list holds JSON objects alone (RFC 7517, section 5). Any other element
+// makes the set malformed, which is no withdrawal: the held keys stay.
+func TestKeysPut_RefusesAnElementThatIsNoObject(t *testing.T) {
+	held, next := newRSAKey(t, 2048), newRSAKey(t, 2048)
+	usable, err := json.Marshal(rs256JWK("next", next))
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	doc := Document{Provider: ProviderGCP, Document: signToken(t, jose.RS256, testKeyID, held, marshalPayload(t, gcpPayload()))}
+	for _, element := range []struct{ name, json string }{
+		{"null", `null`},
+		{"string", `"text"`},
+		{"number", `1`},
+		{"array", `[{}]`},
+	} {
+		for _, list := range []struct{ name, json string }{
+			{"alone", element.json},
+			{"before a usable key", element.json + ", " + string(usable)},
+			{"after a usable key", string(usable) + ", " + element.json},
+		} {
+			t.Run(element.name+" "+list.name, func(t *testing.T) {
+				keys := gcpKeys(t, held)
+				err := keys.Put(ProviderGCP, []byte(`{"keys": [ `+list.json+` ]}`), testNow.Add(time.Hour))
+				if !errors.Is(err, ErrMalformed) || errors.Is(err, ErrKeysUnavailable) {
+					t.Errorf("Put = %v, want %v alone", err, ErrMalformed)
+				}
+				if _, err := Verify(doc, testNonce, keys, testNow); err != nil {
+					t.Errorf("token under the held key: %v", err)
+				}
+			})
+		}
+	}
+}
+
 // A key set that can be read replaces the held one also when it leaves no key
 // to verify with, so a key the provider withdrew is not used until it expires.
 func TestKeysPut_WithdrawsTheLastKey(t *testing.T) {

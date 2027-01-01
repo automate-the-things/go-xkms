@@ -14,6 +14,7 @@
 package placement
 
 import (
+	"bytes"
 	"crypto/rsa"
 	"encoding/json"
 	"errors"
@@ -108,8 +109,10 @@ func (k *Keys) current(provider Provider, now time.Time) (keySet, error) {
 
 // parseRSAKeySet reads a JSON Web Key Set and keeps its RS256 signing keys. A
 // key of another kind is left out, so a provider that adds one does not end
-// verification under the others. A set with two usable keys for one identifier
-// is ErrMalformed, and a set with no usable key is ErrKeysUnavailable.
+// verification under the others. A list with an element that is not a JSON
+// object is no list of keys (RFC 7517, section 5) and is ErrMalformed, and so
+// is a set with two usable keys for one identifier. A set with no usable key is
+// ErrKeysUnavailable.
 func parseRSAKeySet(published []byte) (keySet, error) {
 	// A map, because a struct field would also match a name in other case.
 	var members map[string]json.RawMessage
@@ -126,6 +129,11 @@ func parseRSAKeySet(published []byte) (keySet, error) {
 	}
 	if listed == nil {
 		return keySet{}, fmt.Errorf("%w: the keys member is null", ErrMalformed)
+	}
+	for i, r := range listed {
+		if !bytes.HasPrefix(r, []byte("{")) {
+			return keySet{}, fmt.Errorf("%w: element %d of the keys member is not a JSON object", ErrMalformed, i)
+		}
 	}
 	set := keySet{rsa: make(map[string]*rsa.PublicKey, len(listed))}
 	for _, r := range listed {
