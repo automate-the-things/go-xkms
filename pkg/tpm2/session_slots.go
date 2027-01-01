@@ -69,7 +69,28 @@ func (tpm *TPM2) lockSessions() func() {
 // filled in back to keyAttrs, flushes the parent, frees the slots and wipes
 // the resolved passwords. On an error nothing is reserved.
 func (tpm *TPM2) lockForKey(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
-	resolved, release, err := resolveSealAuth(keyAttrs)
+	return tpm.lockResolved(keyAttrs, resolveSealAuth)
+}
+
+// lockForLoad is lockForKey for an operation that only loads the key. TPM2_Load
+// proves the parent's password and never the key's own, so the key's is not
+// resolved; with a session of the caller's the parent's is not used either.
+func (tpm *TPM2) lockForLoad(keyAttrs *types.KeyAttributes, session *tpm2.Session) (*types.KeyAttributes, func(), error) {
+	if session != nil {
+		return tpm.lockResolved(keyAttrs, func(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+			return keyAttrs, func() {}, nil
+		})
+	}
+	return tpm.lockResolved(keyAttrs, resolveParentAuth)
+}
+
+// lockResolved is lockForKey with resolve choosing the passwords the operation
+// needs.
+func (tpm *TPM2) lockResolved(
+	keyAttrs *types.KeyAttributes,
+	resolve func(*types.KeyAttributes) (*types.KeyAttributes, func(), error)) (*types.KeyAttributes, func(), error) {
+
+	resolved, release, err := resolve(keyAttrs)
 	if err != nil {
 		return keyAttrs, func() {}, err
 	}
@@ -134,7 +155,7 @@ func unloadedParent(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func()
 		parent.TPMAttributes.Handle != 0 || len(parent.TPMAttributes.PrivateKeyBlob) == 0 {
 		return nil, func() {}, nil
 	}
-	return resolveSealAuth(parent)
+	return resolveParentAuth(parent)
 }
 
 // loadParentLocked loads the parent unloadedParent returned. It returns a copy
@@ -177,6 +198,24 @@ func resolveOwnAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func()
 	}
 	resolved.Parent = keyAttrs.Parent
 	return resolved, release, nil
+}
+
+// resolveParentAuth is resolveSealAuth for an operation that proves only the
+// parent's password: the key's own is left as it is, because the operation
+// never reads it and must not fail when it is unavailable.
+func resolveParentAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+	if keyAttrs == nil || keyAttrs.Parent == nil {
+		return keyAttrs, func() {}, nil
+	}
+	auth, err := resolvedPassword(keyAttrs.Parent.Password)
+	if err != nil || auth == nil {
+		return keyAttrs, func() {}, err
+	}
+	resolved := *keyAttrs
+	parent := *keyAttrs.Parent
+	parent.Password = auth
+	resolved.Parent = &parent
+	return &resolved, auth.Clear, nil
 }
 
 // resolveHierarchyAuth returns keyAttrs with a TPM-backed hierarchy auth
