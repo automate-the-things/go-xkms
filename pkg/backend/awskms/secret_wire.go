@@ -66,6 +66,25 @@ func withoutPooledSecrets(o *kms.Options) {
 }
 
 // requestBodyKey is the context key of the requestBody of an operation.
+// protectedClient returns client with withoutPooledSecrets, which it adds only
+// to a client of the SDK that does not have it yet. Every other option stays as
+// the caller's client has it. Any other KMSClient is returned as it is.
+func protectedClient(client KMSClient) KMSClient {
+	c, ok := client.(*kms.Client)
+	if !ok || c == nil {
+		return client
+	}
+	options := c.Options()
+	if _, ok := options.Protocol.(*secretProtocol); ok {
+		return client
+	}
+	return kms.New(options, func(o *kms.Options) {
+		// New has replaced the protocol and changed the HTTP client.
+		*o = options
+		withoutPooledSecrets(o)
+	})
+}
+
 type requestBodyKey struct{}
 
 // wipeRequestBody clears the request body when the operation is over, which is

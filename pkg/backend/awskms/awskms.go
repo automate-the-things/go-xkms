@@ -129,8 +129,8 @@ func NewBackend(config *Config) (*Backend, error) {
 	return b, nil
 }
 
-// NewBackendWithClient creates a new AWS KMS backend with a custom client.
-// This is primarily used for testing with mock clients.
+// NewBackendWithClient creates an AWS KMS backend with a custom client, such as
+// a mock. Of a *kms.Client it uses a copy that gives the SDK's pools no plaintext.
 func NewBackendWithClient(config *Config, client KMSClient) (*Backend, error) {
 	if err := config.Validate(); err != nil {
 		return nil, &errs.Wrapped{Msg: "config validation failed", Err: err}
@@ -144,7 +144,7 @@ func NewBackendWithClient(config *Config, client KMSClient) (*Backend, error) {
 
 	b := &Backend{
 		config:  config,
-		client:  client,
+		client:  protectedClient(client),
 		tracker: tracker,
 	}
 	if config.Leases != nil {

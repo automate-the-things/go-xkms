@@ -31,8 +31,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/smithy-go"
@@ -211,51 +213,73 @@ func (b *sdkBuffers) assertBodyCleared(t *testing.T) {
 	assert.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
-// TestClient_LeavesNoKeyInPooledBuffers sends a key through the client the
-// backend builds and the SDK's real serialization, and looks for the key in
+// newBackends are the constructors of a backend whose client uses the server at
+// endpoint.
+var newBackends = map[string]func(endpoint string) (*Backend, error){
+	"NewBackend": func(endpoint string) (*Backend, error) {
+		return NewBackend(localConfig(endpoint))
+	},
+	"NewBackendWithClient": func(endpoint string) (*Backend, error) {
+		config := localConfig(endpoint)
+		return NewBackendWithClient(config, kms.New(kms.Options{
+			Region:       config.Region,
+			Credentials:  credentials.NewStaticCredentialsProvider(config.AccessKeyID, config.SecretAccessKey, ""),
+			BaseEndpoint: aws.String(config.Endpoint),
+		}))
+	},
+}
+
+func localConfig(endpoint string) *Config {
+	return &Config{
+		Region:          "us-east-1",
+		AccessKeyID:     "AKIASTATIC",
+		SecretAccessKey: "static-secret",
+		Endpoint:        endpoint,
+		KeyStorage:      storage.New(),
+		CertStorage:     storage.New(),
+	}
+}
+
+// TestClient_LeavesNoKeyInPooledBuffers sends a key through the client of each
+// constructor and the SDK's real serialization, and looks for the key in
 // the buffers the SDK then gives back to its pools.
 func TestClient_LeavesNoKeyInPooledBuffers(t *testing.T) {
-	for _, size := range []int{1, 32, 4096} {
-		for _, mode := range []struct {
-			name           string
-			retry, chunked bool
-		}{{name: "plain"}, {name: "retried", retry: true}, {name: "chunked", chunked: true}} {
-			t.Run(fmt.Sprintf("%d bytes %s", size, mode.name), func(t *testing.T) {
-				b, err := NewBackend(&Config{
-					Region:          "us-east-1",
-					AccessKeyID:     "AKIASTATIC",
-					SecretAccessKey: "static-secret",
-					Endpoint:        echoKMS(t, mode.retry, mode.chunked),
-					KeyStorage:      storage.New(),
-					CertStorage:     storage.New(),
+	for name, newBackend := range newBackends {
+		for _, size := range []int{1, 32, 4096} {
+			for _, mode := range []struct {
+				name           string
+				retry, chunked bool
+			}{{name: "plain"}, {name: "retried", retry: true}, {name: "chunked", chunked: true}} {
+				t.Run(fmt.Sprintf("%s %d bytes %s", name, size, mode.name), func(t *testing.T) {
+					b, err := newBackend(echoKMS(t, mode.retry, mode.chunked))
+					require.NoError(t, err)
+					t.Cleanup(func() { assert.NoError(t, b.Close()) })
+					ctx := context.Background()
+					require.NoError(t, b.initClient(ctx))
+
+					key := make([]byte, size)
+					_, err = rand.Read(key)
+					require.NoError(t, err)
+
+					sealing := &sdkBuffers{}
+					sealed, err := b.client.Encrypt(ctx,
+						&kms.EncryptInput{KeyId: aws.String("sealing-key"), Plaintext: key}, sealing.watch)
+					require.NoError(t, err)
+					assert.Equal(t, key, sealed.CiphertextBlob, "the server got the key")
+					// Before Decrypt, which may use the same buffers again.
+					sealing.assertNoKey(t, key)
+					sealing.assertBodyCleared(t)
+
+					unsealing := &sdkBuffers{}
+					opened, err := b.client.Decrypt(ctx,
+						&kms.DecryptInput{KeyId: aws.String("sealing-key"), CiphertextBlob: key}, unsealing.watch)
+					require.NoError(t, err)
+					assert.Equal(t, key, opened.Plaintext)
+					assert.Equal(t, "sealing-key", aws.ToString(opened.KeyId))
+					unsealing.assertNoKey(t, key)
+					unsealing.assertBodyCleared(t)
 				})
-				require.NoError(t, err)
-				t.Cleanup(func() { assert.NoError(t, b.Close()) })
-				ctx := context.Background()
-				require.NoError(t, b.initClient(ctx))
-
-				key := make([]byte, size)
-				_, err = rand.Read(key)
-				require.NoError(t, err)
-
-				sealing := &sdkBuffers{}
-				sealed, err := b.client.Encrypt(ctx,
-					&kms.EncryptInput{KeyId: aws.String("sealing-key"), Plaintext: key}, sealing.watch)
-				require.NoError(t, err)
-				assert.Equal(t, key, sealed.CiphertextBlob, "the server got the key")
-				// Before Decrypt, which may use the same buffers again.
-				sealing.assertNoKey(t, key)
-				sealing.assertBodyCleared(t)
-
-				unsealing := &sdkBuffers{}
-				opened, err := b.client.Decrypt(ctx,
-					&kms.DecryptInput{KeyId: aws.String("sealing-key"), CiphertextBlob: key}, unsealing.watch)
-				require.NoError(t, err)
-				assert.Equal(t, key, opened.Plaintext)
-				assert.Equal(t, "sealing-key", aws.ToString(opened.KeyId))
-				unsealing.assertNoKey(t, key)
-				unsealing.assertBodyCleared(t)
-			})
+			}
 		}
 	}
 }
@@ -413,4 +437,65 @@ func TestClient_LimitsTheResponse(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestNewBackendWithClient_KeepsTheClient checks what the constructor changes
+// at the client it gets, and that it does so once.
+func TestNewBackendWithClient_KeepsTheClient(t *testing.T) {
+	newBackend := func(client KMSClient) *Backend {
+		b, err := NewBackendWithClient(localConfig("http://127.0.0.1:1"), client)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, b.Close()) })
+		return b
+	}
+
+	t.Run("client of the SDK", func(t *testing.T) {
+		var calls atomic.Int32
+		protocol := &reusedBuffer{buf: make([]byte, 1024)}
+		transport := awshttp.NewBuildableClient().WithTimeout(time.Minute)
+		own := staticKMS(t, `{"Plaintext":"c2VjcmV0"}`).Options()
+		client := kms.New(own, func(o *kms.Options) {
+			protocol.ClientProtocol = o.Protocol
+			o.Protocol = protocol
+			o.HTTPClient = transport
+			o.AppID = "caller"
+			o.RetryMaxAttempts = 7
+			o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
+				return stack.Initialize.Add(middleware.InitializeMiddlewareFunc("callerCount", func(
+					ctx context.Context, in middleware.InitializeInput, next middleware.InitializeHandler,
+				) (middleware.InitializeOutput, middleware.Metadata, error) {
+					calls.Add(1)
+					return next.HandleInitialize(ctx, in)
+				}), middleware.After)
+			})
+		})
+
+		b := newBackend(client)
+		protected, ok := b.client.(*kms.Client)
+		require.True(t, ok)
+		got, want := protected.Options(), client.Options()
+		secret, ok := got.Protocol.(*secretProtocol)
+		require.True(t, ok, "the client is protected")
+		assert.Same(t, protocol, secret.ClientProtocol, "the protocol of the caller is kept")
+		assert.Same(t, protocol, want.Protocol, "the client of the caller is not changed")
+		assert.Same(t, transport, got.HTTPClient)
+		assert.Equal(t, want.Region, got.Region)
+		assert.Equal(t, want.BaseEndpoint, got.BaseEndpoint)
+		assert.Equal(t, want.Credentials, got.Credentials)
+		assert.Equal(t, "caller", got.AppID)
+		assert.Equal(t, 7, got.Retryer.MaxAttempts())
+		assert.Len(t, got.APIOptions, len(want.APIOptions)+1)
+
+		out, err := b.client.Decrypt(context.Background(), &kms.DecryptInput{CiphertextBlob: []byte("sealed")})
+		require.NoError(t, err)
+		assert.Equal(t, "secret", string(out.Plaintext))
+		assert.Equal(t, int32(1), calls.Load(), "the middleware of the caller ran")
+
+		assert.Same(t, b.client, newBackend(b.client).client, "a protected client is used as it is")
+	})
+
+	t.Run("mock", func(t *testing.T) {
+		mock := &MockKMSClient{}
+		assert.Same(t, mock, newBackend(mock).client)
+	})
 }
