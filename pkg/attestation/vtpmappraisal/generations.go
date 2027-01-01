@@ -248,10 +248,11 @@ func (r *GenerationRecords) Record(ctx context.Context, vm VMRef, generation uin
 			return err
 		}
 		current, err := r.read(ctx, key)
-		if err != nil {
+		// A read that failed because ctx ended may carry only the store's error.
+		if err := ended(); err != nil {
 			return err
 		}
-		if err := ended(); err != nil {
+		if err != nil {
 			return err
 		}
 		next := &generationEntity{FormatVersion: generationFormatVersion, Key: key, Generation: generation}
