@@ -122,7 +122,9 @@ before this layout must be regenerated.
 - **`Close` waits for the running operation.** It flushes every transient
   object, those of an operation included, so it takes the operation lock before
   the flush and keeps it until the transport is gone. Code that holds the lock
-  must not call `Close`. A closed TPM2 has no transport, also when the caller
+  must not call `Close`. `Open` and `Close` replace and end the transport one at
+  a time (`TPM2.transportChange`, taken after the operation lock and before the
+  lock of the transport). A closed TPM2 has no transport, also when the caller
   supplied it and it stays open: every command fails with
   `ErrTransportNotInitialized` and nothing is sent.
 - **RSA-PSS is measured, not read from the algorithm list.** TLS 1.3 needs a
