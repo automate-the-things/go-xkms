@@ -75,7 +75,9 @@ type UsePolicy struct {
 	Class Class `json:"class,omitempty"`
 	// Default is the name that is the use's default within the class that
 	// applies, before the use's own (Use.Defaults, Use.FormatDefault);
-	// empty means none is set. It allows nothing the policy does not.
+	// empty means none is set. It allows nothing the policy does not: one
+	// outside the allowed set gives way to the strongest allowed name
+	// (Choose).
 	Default Name `json:"default,omitempty"`
 	// Retired names are out of new use, even when Allowed lists them.
 	Retired []Retirement `json:"retired,omitempty"`
@@ -553,7 +555,9 @@ func Allowed(use Use, supported Set, operator, tenant *Policy, key *Key) (Set, e
 // hybrid. Within that class it is the default a policy sets for the use
 // (UsePolicy.Default, the tenant's before the operator's), else the first
 // default of the use, else the strongest allowed name, ties broken by the
-// lower name. A use with no allowed name of that class (the build
+// lower name. Where policies set a default and none they set is allowed,
+// the strongest allowed name takes its place, not the use's own default.
+// A use with no allowed name of that class (the build
 // implements it in one class, the key is classical, or its names have no
 // class) keeps the names it has, taken in the same order; the class is a
 // preference, and only a required class refuses.
@@ -604,11 +608,16 @@ func Choose(use Use, allowed Set, operator, tenant *Policy, key *Key) (Name, err
 	if formatPermitted(use, allowed, op, tn, key, keyBits) {
 		defaults = append(defaults, Name(use.FormatDefault()))
 	}
-	for _, up := range []*UsePolicy{op, tn} {
+	var set []Name
+	for _, up := range []*UsePolicy{tn, op} {
 		if up != nil && up.Default != "" {
-			defaults = slices.Insert(defaults, 0, up.Default)
+			set = append(set, up.Default)
 		}
 	}
+	if len(set) > 0 && !slices.ContainsFunc(set, func(d Name) bool { _, ok := admitted[d]; return ok }) {
+		defaults = nil
+	}
+	defaults = slices.Concat(set, defaults)
 	for _, names := range []map[Name]Kind{inClass, admitted} {
 		name, ok := preferred(names, defaults, key, keyBits)
 		if !ok {

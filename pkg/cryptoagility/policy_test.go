@@ -791,6 +791,41 @@ func TestChoose_ClassAndDefaultOfOneUse(t *testing.T) {
 	}
 }
 
+// TestChoose_ExcludedDefaultGivesTheStrongest: a default a policy sets that
+// is outside the allowed set gives way to the strongest allowed name, not to
+// the default the use has without a policy.
+func TestChoose_ExcludedDefaultGivesTheStrongest(t *testing.T) {
+	sha256, sha384, sha512 := Name(types.HashSHA256), Name(types.HashSHA384), Name(types.HashSHA512)
+	digest := func(def Name, allowed ...Name) *Policy {
+		return &Policy{Uses: []UsePolicy{{Use: UseMeasurementLogDigest, Allowed: allowed, Default: def}}}
+	}
+	runChooseCases(t, []chooseCase{
+		{"no default set", UseMeasurementLogDigest, supportedAll(), digest("", sha384, sha512), nil, sha384},
+		{"outside the allow-list", UseMeasurementLogDigest, supportedAll(), digest(sha256, sha384, sha512), nil, sha512},
+		{"not supported", UseMeasurementLogDigest, NewSet(sha384, sha512), digest(sha256), nil, sha512},
+		{"excluded by the other policy", UseMeasurementLogDigest, supportedAll(), digest("", sha384, sha512), digest(sha256), sha512},
+		{"the operator's stands in for the tenant's", UseMeasurementLogDigest, supportedAll(), digest(sha384, sha384, sha512), digest(sha256), sha384},
+		{"within the class that applies", UseSignedDocument, NewSet(sigClassical, sigPostQuantum, sigPQStrongest),
+			&Policy{DefaultClass: ClassPostQuantum, Uses: []UsePolicy{{Use: UseSignedDocument, Default: sigClassical2}}}, nil, sigPQStrongest},
+	})
+	// The identifiers of every kind a use names are rated, so an excluded
+	// default never leaves a use with allowed names and no choice.
+	for _, tc := range []struct {
+		use  Use
+		def  Name
+		left Name
+	}{
+		{UseLUKS2KDF, "pbkdf2", "argon2i"},
+		{UseLUKS2Integrity, "hmac(sha256)", "hmac(sha512)"},
+		{UseLUKS2Cipher, "aes-gcm-random", "aes-cbc-essiv:sha256"},
+	} {
+		policy := &Policy{Uses: []UsePolicy{{Use: tc.use, Default: tc.def}}}
+		if got, err := Choose(tc.use, NewSet(tc.left), policy, nil, nil); err != nil || got != tc.left {
+			t.Errorf("%s: Choose = %q, %v; want %q", tc.use, got, err, tc.left)
+		}
+	}
+}
+
 func TestPolicyValidate_ClassAndDefault(t *testing.T) {
 	use := func(up UsePolicy) *Policy {
 		up.Use = UseSignedDocument
