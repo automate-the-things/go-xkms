@@ -230,33 +230,51 @@ func (s *overtakenStore) CompareAndSwap(ctx context.Context, key string, expecte
 	return s.MemoryStore.CompareAndSwap(ctx, key, expected, next)
 }
 
-// TestResults_LostSwapKeepsNewer: a newer failure stored during the swap of
-// an older success stays the latest: the lost swap is not tried again over it.
+// TestResults_LostSwapKeepsNewer: after a swap lost to another writer the
+// result of the newer quote is the latest, whichever of the two it is: an
+// older one is not tried again over a newer one, and a newer one is tried
+// again over an older one.
 func TestResults_LostSwapKeepsNewer(t *testing.T) {
 	ctx := context.Background()
-	memory := appraisaltest.NewMemoryStore()
-	record := func(store appraisal.ResultStore, r appraisal.AttestationResult, clock uint64) {
-		t.Helper()
-		r.FormatVersion = appraisal.ResultFormatVersion
-		if err := newResults(t, store).Record(ctx, "acme", akPEM, &r, appraisal.QuoteClock{Clock: clock}); err != nil {
-			t.Fatalf("Record at clock %d: %v", clock, err)
-		}
-	}
-	record(memory, appraisal.AttestationResult{Verified: true}, 100)
-	store := &overtakenStore{MemoryStore: memory, overtake: func() {
-		record(memory, appraisal.AttestationResult{CryptographicFailure: true}, 300)
-	}}
-	record(store, appraisal.AttestationResult{Verified: true}, 200)
+	success := appraisal.AttestationResult{Verified: true}
+	failure := appraisal.AttestationResult{CryptographicFailure: true}
+	for _, tc := range []struct {
+		name         string
+		between      appraisal.AttestationResult
+		betweenClock uint64
+		caller       appraisal.AttestationResult
+		callerClock  uint64
+		swaps        int
+	}{
+		{"newer failure stored between", failure, 300, success, 200, 1},
+		{"older success stored between", success, 200, failure, 300, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memory := appraisaltest.NewMemoryStore()
+			record := func(store appraisal.ResultStore, r appraisal.AttestationResult, clock uint64) {
+				t.Helper()
+				r.FormatVersion = appraisal.ResultFormatVersion
+				if err := newResults(t, store).Record(ctx, "acme", akPEM, &r, appraisal.QuoteClock{Clock: clock}); err != nil {
+					t.Fatalf("Record at clock %d: %v", clock, err)
+				}
+			}
+			record(memory, success, 100)
+			store := &overtakenStore{MemoryStore: memory, overtake: func() {
+				record(memory, tc.between, tc.betweenClock)
+			}}
+			record(store, tc.caller, tc.callerClock)
 
-	if store.swaps != 1 {
-		t.Fatalf("%d swaps, want the one that was lost", store.swaps)
-	}
-	rec, found, err := newResults(t, memory).Latest(ctx, "acme", akPEM)
-	if err != nil || !found {
-		t.Fatalf("Latest: found=%v err=%v", found, err)
-	}
-	if rec.Result.Verified || !rec.Result.CryptographicFailure || rec.QuoteClock.Clock != 300 {
-		t.Fatalf("the older success replaced the newer failure: clock=%+v %+v", rec.QuoteClock, rec.Result)
+			if store.swaps != tc.swaps {
+				t.Errorf("%d swaps, want %d", store.swaps, tc.swaps)
+			}
+			rec, found, err := newResults(t, memory).Latest(ctx, "acme", akPEM)
+			if err != nil || !found {
+				t.Fatalf("Latest: found=%v err=%v", found, err)
+			}
+			if rec.Result.Verified || !rec.Result.CryptographicFailure || rec.QuoteClock.Clock != 300 {
+				t.Errorf("latest is not the newer failure: clock=%+v %+v", rec.QuoteClock, rec.Result)
+			}
+		})
 	}
 }
 
@@ -314,28 +332,36 @@ func TestAttestationSubject_DERFirst(t *testing.T) {
 }
 
 // TestResults_GetLayerRefusesAmbiguous: a kept token answers for a layer
-// only when its ID names the record it is kept in.
+// only when its ID names the record it is kept in, and it answers alone.
 func TestResults_GetLayerRefusesAmbiguous(t *testing.T) {
 	ctx := context.Background()
 	const id = "0102030405060708090a0b0c0d0e0f10"
+	own := signedLayerToken(appraisal.LayerResultID(id, "boot"), "boot")
+	foreign := signedLayerToken(appraisal.LayerResultID("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "boot"), "boot")
+	otherForeign := signedLayerToken(appraisal.LayerResultID("c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3", "boot"), "boot")
 	for _, tc := range []struct {
-		name  string
-		token string
-		found bool
+		name   string
+		tokens []string
+		found  bool
 	}{
-		{"token of this record", signedLayerToken(appraisal.LayerResultID(id, "boot"), "boot"), true},
-		{"token of another record", signedLayerToken(appraisal.LayerResultID("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "boot"), "boot"), false},
+		{"token of this record", []string{own}, true},
+		{"token of another record", []string{foreign}, false},
+		{"two tokens of other records", []string{foreign, otherForeign}, false},
+		{"token of this record after a foreign one", []string{foreign, own}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			results := newResults(t, appraisaltest.NewMemoryStore())
 			kept := currentResult(id)
-			kept.Results = []string{tc.token}
+			kept.Results = tc.tokens
 			if err := results.Keep(ctx, formatTenant, kept); err != nil {
 				t.Fatalf("Keep: %v", err)
 			}
 			got, found, err := results.GetLayer(ctx, formatTenant, id, "boot")
 			if err != nil || found != tc.found || (got != nil) != tc.found {
 				t.Fatalf("GetLayer = %+v, %v, %v; want found=%v", got, found, err, tc.found)
+			}
+			if tc.found && (len(got.Results) != 1 || got.Results[0] != own) {
+				t.Fatalf("GetLayer results = %q, want only the requested token %q", got.Results, own)
 			}
 		})
 	}
