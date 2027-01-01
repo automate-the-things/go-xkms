@@ -1,0 +1,1 @@
+- **CI: the CLI integration suite has a time limit that fits its running time (#4021).** `go test` on `./test/integration/api/...` in `test/integration/api/docker-compose.yml` now stops after 30 minutes instead of 15. The package takes about 10 minutes on a normal run and reached the old limit on a slower runner with no test hung.

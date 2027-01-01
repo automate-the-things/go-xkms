@@ -1,6 +1,6 @@
 # Password Vault — CLI
 
-> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`, group `password` (`cmd/xkmsctl/password.go`). Global flags:
 [`../key-management/cli.md`](../key-management/cli.md).
@@ -102,8 +102,8 @@ xkmsctl password unlock --key --tpm-data-dir ~/.xkmsctl/tpm
 | `--url` | string | `""` | associated URL |
 | `--notes` | string | `""` | free-form notes |
 | `--folder` | string | `""` | folder path |
-| `--expires-at` | string | `""` | RFC 3339 |
-| `--tenant-id` | string | `""` | tenant scope |
+| `--expires-at` | string | `""` | RFC 3339; stored over gRPC and the Unix socket, dropped over REST and QUIC |
+| `--tenant-id` | string | `""` | ignored by the server, which uses your own tenant |
 | `--shared` | bool | `false` | share with the tenant |
 
 ```
@@ -121,15 +121,16 @@ password"; do not.
 
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
-| `--tenant-id` | string | `""` | tenant scope |
+| `--tenant-id` | string | `""` | ignored by the server, which uses your own tenant |
 
 ```
 xkmsctl password get pw-123 -o json
 ```
 
-The store must be unlocked first (`password unlock`); the entry, including the
+A personal entry needs your session unlocked first (`password unlock`), a
+shared one does not; the entry, including the
 password field, comes back exactly as stored
-(`pkg/xkms/servicer_password.go:168`). There is no per-request decrypt option:
+(`pkg/xkms/servicer_password.go:226`). There is no per-request decrypt option:
 confidentiality at rest is provided by the tenant barrier, not by a decryption
 step on `get`, and every store reachable through this servicer
 (`staticpw.DAOStore`, `staticpw.ScopedStore`) returns
@@ -141,20 +142,27 @@ never implemented it (removed in #1061).
 
 | Flag | Type | Default | Purpose |
 |---|---|---|---|
-| `--folder` | string | `""` | filter by folder |
-| `--tenant-id` | string | `""` | tenant scope |
-| `--scope` | string | `""` | `own`, `shared`, or `all` |
+| `--folder` | string | `""` | filter by folder; not applied when `--scope` is given |
+| `--tenant-id` | string | `""` | ignored by the server, which uses your own tenant |
+| `--scope` | string | `""` | `personal`, `shared`, or `all` |
 
 ```
-xkmsctl password list --folder infra --scope all -o json
+xkmsctl password list --folder infra -o json
+xkmsctl password list --scope personal
 ```
+
+The service refuses any other scope. The flag's help text names `own`, which
+is not accepted: use `personal`. While your session is locked,
+`--scope personal` fails with "locked" and `--scope all` lists the shared
+entries only.
 
 Listing never returns plaintext.
 
 ## `password update <id>`
 
 `--name`, `--username`, `--password` (`-` for stdin; empty prompts), `--url`,
-`--notes`, `--folder`, `--expires-at`, `--tenant-id`.
+`--notes`, `--folder`, `--expires-at`, `--tenant-id`. The last two behave as
+on `password add`.
 
 ```
 xkmsctl password update pw-123 --password - --expires-at 2027-01-01T00:00:00Z
@@ -172,7 +180,7 @@ xkmsctl password access-mode session_based
 
 `session_based` is the only mode that can actually take effect: the mode is
 fixed by how the store was set up when the server started
-(`pkg/staticpw/access.go:17`-`26`). Requesting the mode already in force
+(`pkg/staticpw/access.go:16`-`28`). Requesting the mode already in force
 succeeds; requesting `pin_per_operation` against a `session_based` store
 fails rather than silently doing nothing.
 
@@ -184,11 +192,16 @@ fails rather than silently doing nothing.
 
 | Flag | Type | Default |
 |---|---|---|
-| `--length` | int | `0` — server default |
+| `--length` | int | `0` — server default, 32; otherwise 8 to 128 |
+| `--upper`, `--lower`, `--digits`, `--symbols` | bool | `true` — include that class |
 
 ```
 xkmsctl password generate --length 32
+xkmsctl password generate --symbols=false
 ```
+
+The four class flags take effect over gRPC and the Unix socket. The REST and
+QUIC servers take the length only and always draw from every class.
 
 ## `password status`
 
@@ -204,8 +217,6 @@ forbidden — so a 404 here is not proof the entry does not exist somewhere.
 
 ## Parity coverage
 
-**Defect: no `password` verb has a `CommandDefinition` in
-`test/integration/api/commands/commands.go`**, despite all ten operations having
-routes on REST, gRPC, QUIC, Unix **and** MCP — the password surface is one of
-only three features with complete MCP coverage, and none of it is in the parity
-runner.
+The password and password vault verbs are in the CLI parity runner:
+`PasswordCommands` in `test/integration/api/commands/secrets.go`. They need a
+server, so the runner leaves them out of the embedded mode.

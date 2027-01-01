@@ -43,6 +43,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"strings"
 	"sync"
@@ -225,40 +226,19 @@ type Module struct {
 	// invisible to the operator, so it is recorded the same way
 	// lastStorageError is.
 	lastInitWarning atomic.Value
-
-	// lastInitError holds the failure that made the most recent Initialize
-	// refuse, or nil when it succeeded. C_Initialize answers with a bare CK_RV,
-	// so without this the operator cannot tell a sealed server from a wrong
-	// certificate.
-	lastInitError atomic.Pointer[InitError]
 }
 
-// InitError is the failure that made Initialize refuse to bring the module up.
-type InitError struct {
-	// Operation is the step that failed.
-	Operation string
-	// Err is the step's failure.
-	Err error
-}
-
-// Error implements the error interface.
-func (e *InitError) Error() string { return e.Operation + ": " + e.Err.Error() }
-
-// Unwrap exposes the underlying error for errors.Is and errors.As.
-func (e *InitError) Unwrap() error { return e.Err }
-
-// LastInitError returns the failure that made the most recent Initialize
-// refuse, or nil when it succeeded.
-func (m *Module) LastInitError() error {
-	if failure := m.lastInitError.Load(); failure != nil {
-		return failure
-	}
-	return nil
-}
-
-// failInit records why Initialize refuses and returns rv, the code it answers.
+// failInit logs why Initialize refuses and returns rv, the code it answers.
+// C_Initialize answers with a bare CK_RV, so without the log the operator
+// cannot tell a sealed server from a wrong certificate. Initialize holds the
+// lock here, so the logged cause is always the one of this call.
+// The transports repeat the address they dialed, so the credentials of the
+// target are removed from err here.
 func (m *Module) failInit(rv CK_RV, operation string, err error) CK_RV {
-	m.lastInitError.Store(&InitError{Operation: operation, Err: err})
+	if m.config != nil {
+		err = hideTarget(m.config.Target, err)
+	}
+	slog.Error("pkcs11: cannot initialize the module", "operation", operation, "error", err)
 	return rv
 }
 
@@ -545,9 +525,10 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	}
 
 	// Initialize transport client if not already set
-	if m.client == nil {
+	ownClient := m.client == nil
+	if ownClient {
 		if err := m.initializeClient(); err != nil {
-			return m.failInit(CKR_DEVICE_ERROR, "create the client for "+m.config.Target, err)
+			return m.failInit(CKR_DEVICE_ERROR, "create the client for "+safeTarget(m.config.Target), err)
 		}
 	}
 
@@ -556,10 +537,16 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	defer cancel()
 
 	if err := m.client.Connect(ctx); err != nil {
+		// The next call may name another target, so it makes a client of its
+		// own. A client that was handed in stays with its owner.
+		if ownClient {
+			m.logInitWarning("close the client after a refused connect", m.client.Close())
+			m.client = nil
+		}
 		// A sealed xkmsd serves only its sealed window, so to this client it
 		// looks the same as one that is down: name both.
 		return m.failInit(CKR_DEVICE_ERROR,
-			"connect to xkmsd at "+m.config.Target+" (is it running, and is its barrier unsealed?)", err)
+			"connect to xkmsd at "+safeTarget(m.config.Target)+" (is it running, and is its barrier unsealed?)", err)
 	}
 
 	// Determine the default backend from config
@@ -600,12 +587,11 @@ func (m *Module) Initialize(config *Config) CK_RV {
 		m.sessionManagers[slotID] = sm
 	}
 
-	// Load persisted state. Persistence failure shouldn't prevent operation,
-	// and the non-OK rv here is not silently discarded: loadPersistedState
-	// already records the underlying cause via logStorageError/
-	// LastStorageError on every path that can return non-CKR_OK, so there is
-	// nothing further to capture at this call site.
-	m.loadPersistedState()
+	// A token record that cannot be read refuses C_Initialize: a token without
+	// its PIN verifiers looks like one whose PINs were never set.
+	if rv, refused := m.loadPersistedState(); refused {
+		return rv
+	}
 
 	// Initialize v3.0 interfaces
 	m.interfaces = []CK_INTERFACE{
@@ -620,7 +606,6 @@ func (m *Module) Initialize(config *Config) CK_RV {
 	m.quantumCrypto = getQuantumCryptoManager()
 
 	m.initialized.Store(true)
-	m.lastInitError.Store(nil)
 
 	// Perform auto-initialization if configured
 	if m.config.AutoInitToken && m.config.SOPIN != "" {
@@ -776,7 +761,7 @@ func (m *Module) initializeStorage() error {
 		// PKCS#11-state RPCs — gRPC and Unix do.
 		stateClient, ok := m.client.(PKCS11StateClient)
 		if !ok {
-			return &errs.Detail{Err: ErrRemoteClientUnsupported, Detail: m.config.Target}
+			return &errs.Detail{Err: ErrRemoteClientUnsupported, Detail: safeTarget(m.config.Target)}
 		}
 		backend, err = newRemoteBackend(stateClient, m.config.TenantID, m.config.TokenLabel)
 		if err != nil {
@@ -790,15 +775,17 @@ func (m *Module) initializeStorage() error {
 	return nil
 }
 
-// loadPersistedState loads token and object state from storage.
-func (m *Module) loadPersistedState() CK_RV {
+// loadPersistedState loads token and object state from storage. refused reports
+// that a token record cannot be read, which Initialize answers with rv; the
+// cause is logged. Any other failure is kept in LastStorageError only.
+func (m *Module) loadPersistedState() (rv CK_RV, refused bool) {
 	if m.storage == nil {
-		return CKR_OK
+		return CKR_OK, false
 	}
 
 	// Load token state for each slot
 	for _, slotID := range m.slotManager.GetSlotList(false) {
-		state, err := m.storage.LoadTokenState(slotID)
+		state, err := loadTokenPINState(m.storage, slotID)
 		if err != nil {
 			// A genuinely-absent record is (nil, nil); an error here means the
 			// record exists but is unreadable or corrupt. That record holds the
@@ -807,7 +794,7 @@ func (m *Module) loadPersistedState() CK_RV {
 			// exactly what an attacker who could corrupt the file would want.
 			// Fail closed with CKR_DEVICE_ERROR (§5.1.6) instead.
 			m.logStorageError("load persisted token state", err)
-			return CKR_DEVICE_ERROR
+			return m.failInit(CKR_DEVICE_ERROR, "load persisted token state", err), true
 		}
 		if state == nil {
 			continue // No persisted state for this slot
@@ -840,7 +827,7 @@ func (m *Module) loadPersistedState() CK_RV {
 			failedUser, failedSO, err := m.storage.LoadFailedAttempts(slotID)
 			if err != nil {
 				m.logStorageError("load persisted lockout counters", err)
-				return CKR_DEVICE_ERROR
+				return CKR_DEVICE_ERROR, false
 			}
 			sm.RestorePINAttempts(failedUser, failedSO)
 		}
@@ -852,7 +839,7 @@ func (m *Module) loadPersistedState() CK_RV {
 		objects, err := m.storage.LoadObjects(slotID)
 		if err != nil {
 			m.logStorageError("load persisted objects", err)
-			return CKR_DEVICE_ERROR
+			return CKR_DEVICE_ERROR, false
 		}
 
 		// Find the maximum handle to set the next handle counter
@@ -878,7 +865,7 @@ func (m *Module) loadPersistedState() CK_RV {
 		}
 	}
 
-	return CKR_OK
+	return CKR_OK, false
 }
 
 // saveTokenState persists the token state to storage.
@@ -1017,7 +1004,7 @@ func (m *Module) initializeClient() error {
 	// injected via module.WithClient — which skips this path entirely. Reaching
 	// here means a rest:// target was set without injecting a client.
 	if strings.HasPrefix(target, "rest://") {
-		return &errs.Detail{Err: ErrRESTClientMustBeInjected, Detail: target}
+		return &errs.Detail{Err: ErrRESTClientMustBeInjected, Detail: safeTarget(target)}
 	}
 
 	// QUIC format: quic://host:port
@@ -1036,7 +1023,7 @@ func (m *Module) initializeClient() error {
 	// validateTarget rejects it earlier; this is defense in depth so an
 	// mcp:// target can never fall through to the unix-path default below.
 	if strings.HasPrefix(target, "mcp://") {
-		return &errs.Detail{Err: ErrMCPTargetNotSupported, Detail: target}
+		return &errs.Detail{Err: ErrMCPTargetNotSupported, Detail: safeTarget(target)}
 	}
 
 	// Direct host:port format - use gRPC transport

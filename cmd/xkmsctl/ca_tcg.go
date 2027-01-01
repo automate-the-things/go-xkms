@@ -29,7 +29,6 @@ var (
 	tcgCommonName string
 	tcgOrg        string
 	tcgOutputFile string
-	tcgEKPubFile  string
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// tcgPubFile    string
 	tcgCSRFile   string
@@ -64,96 +63,6 @@ var caTCGCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, _ []string) error {
 		return cmd.Help()
 	},
-}
-
-// caTCGIssueEKCmd issues an Endorsement Key certificate
-var caTCGIssueEKCmd = &cobra.Command{
-	Use:   "issue-ek",
-	Short: "Issue an EK certificate",
-	Long: `Issue a Trusted Computing Group (TCG) Endorsement Key (EK) certificate.
-
-The EK certificate attests to the identity and authenticity of a TPM's
-Endorsement Key, establishing a hardware root of trust.
-
-Examples:
-  xkmsctl ca tcg issue-ek --cn "Device-001" --ek-pub ek_pub.der
-  xkmsctl ca tcg issue-ek --cn "Device-001" --ek-pub ek_pub.der --org "Acme Corp" --output ek_cert.pem`,
-	Run: func(cmd *cobra.Command, args []string) {
-		cfg := getConfig()
-		printer := NewPrinter(cfg.OutputFormat, os.Stdout)
-
-		printVerbose("Issuing EK certificate for CN: %s", tcgCommonName)
-
-		issueEKCertificate(cfg, printer)
-	},
-}
-
-// issueEKCertificate issues an EK certificate using the SDK client
-func issueEKCertificate(cfg *Config, printer *Printer) {
-	// Read EK public key file
-	// #nosec G304 - EK public key file path from CLI argument
-	ekPubDER, err := os.ReadFile(tcgEKPubFile)
-	if err != nil {
-		handleError(&WrappedError{Sentinel: ErrReadEKPublicKeyFileFailed, Err: err})
-		return
-	}
-
-	cl, err := cfg.CreateClient()
-	if err != nil {
-		handleError(&WrappedError{Sentinel: ErrCreateClientFailed, Err: err})
-		return
-	}
-	defer closeQuietly(cl)
-
-	ctx := context.Background()
-	if err := cl.Connect(ctx); err != nil {
-		handleError(&WrappedError{Sentinel: ErrConnectFailed, Err: err})
-		return
-	}
-
-	printVerbose("Connected to xkms service")
-
-	resp, err := cl.IssueEKCertificate(ctx, &client.IssueEKCertificateRequest{
-		CommonName:   tcgCommonName,
-		Organization: tcgOrg,
-		EKPublicKey:  ekPubDER,
-	})
-	if err != nil {
-		handleError(&WrappedError{Sentinel: ErrIssueEKCertificateFailed, Err: err})
-		return
-	}
-
-	// Write to file if output flag is set
-	if tcgOutputFile != "" {
-		// #nosec G306 - Certificate files need to be readable
-		if err := os.WriteFile(tcgOutputFile, resp.CertificatePEM, 0644); err != nil {
-			handleError(&WrappedError{Sentinel: ErrWriteEKCertificateFailed, Err: err})
-			return
-		}
-		printVerbose("EK certificate written to: %s", tcgOutputFile)
-	}
-
-	if cfg.OutputFormat == "json" {
-		result := map[string]interface{}{
-			"serial_number": resp.SerialNumber,
-		}
-		if tcgOutputFile != "" {
-			result["cert_file"] = tcgOutputFile
-		} else {
-			result["certificate_pem"] = string(resp.CertificatePEM)
-		}
-		if err := printer.PrintJSON(result); err != nil {
-			handleError(err)
-		}
-	} else {
-		fmt.Printf("EK Certificate Issued:\n")
-		fmt.Printf("  Serial Number: %s\n", resp.SerialNumber)
-		if tcgOutputFile == "" {
-			fmt.Printf("\n%s", resp.CertificatePEM)
-		} else {
-			fmt.Printf("  Certificate:   %s\n", tcgOutputFile)
-		}
-	}
 }
 
 // Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
@@ -732,14 +641,6 @@ func issueLAKCertificate(cfg *Config, printer *Printer) {
 }
 
 func init() {
-	// ca tcg issue-ek flags
-	caTCGIssueEKCmd.Flags().StringVar(&tcgCommonName, "cn", "", "common name for the EK certificate (required)")
-	markFlagRequired(caTCGIssueEKCmd, "cn")
-	caTCGIssueEKCmd.Flags().StringVar(&tcgEKPubFile, "ek-pub", "", "path to DER-encoded EK public key file (required)")
-	markFlagRequired(caTCGIssueEKCmd, "ek-pub")
-	caTCGIssueEKCmd.Flags().StringVar(&tcgOrg, "org", "", "organization name")
-	caTCGIssueEKCmd.Flags().StringVar(&tcgOutputFile, "output", "", "output file for certificate (PEM)")
-
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// // ca tcg issue-ak flags
 	// caTCGIssueAKCmd.Flags().StringVar(&tcgCommonName, "cn", "", "common name for the AK certificate (required)")
@@ -793,7 +694,6 @@ func init() {
 	caTCGIssueLAKCmd.Flags().StringVar(&tcgOutputFile, "output", "", "output file for certificate (PEM)")
 
 	// Add subcommands to caTCGCmd
-	caTCGCmd.AddCommand(caTCGIssueEKCmd)
 	// Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 	// caTCGCmd.AddCommand(caTCGIssueAKCmd)
 	caTCGCmd.AddCommand(caTCGSignCSRCmd)

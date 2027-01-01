@@ -103,10 +103,13 @@ var strengthTable = map[Kind]map[Name]int{
 	// discovery pairs the cipher default with a key size that reaches
 	// the cipher's minimum. A keyslot KDF does not bound the volume key (the
 	// passphrase does; SP 800-57 Table 3 rates KDFs at 256 or more), and
-	// integrity "none" protects nothing.
+	// integrity "none" protects nothing. An HMAC integrity mode is rated as
+	// the ocicrypt cipher's HMAC-SHA256 is, at 256 bits or more by its key
+	// and output (SP 800-57 Table 3), and "aead" as the AES-256-GCM it is.
 	KindLUKS2Cipher: {
 		"aes-xts-plain64":      256,
 		"aes-cbc-essiv:sha256": 256,
+		"aes-gcm-random":       256,
 	},
 	KindLUKS2KeySize: {
 		"256": 128,
@@ -118,12 +121,27 @@ var strengthTable = map[Kind]map[Name]int{
 		"pbkdf2":   256,
 	},
 	KindLUKS2Integrity: {
-		"none": 0,
+		"none":         0,
+		"hmac(sha256)": 256,
+		"hmac(sha512)": 256,
+		"aead":         256,
 	},
 	// The ocicrypt default is AES-256-CTR with HMAC-SHA256: a 256-bit
 	// AES key and a 256-bit HMAC output.
 	KindOCICryptCipher: {
 		ocicryptDefaultCipher: 256,
+	},
+	// A hybrid group is rated by its stronger half, as a hybrid KEM is
+	// (Strength).
+	KindKeyExchangeGroup: {
+		groupX25519MLKEM768:     192,
+		groupSecP256r1MLKEM768:  192,
+		groupSecP384r1MLKEM1024: 256,
+		groupMLKEM1024:          256,
+		Name(types.CurveX25519): 128,
+		Name(types.CurveP256):   128,
+		Name(types.CurveP384):   192,
+		Name(types.CurveP521):   256,
 	},
 }
 
@@ -204,6 +222,10 @@ var hashOutputTable = map[Kind]map[Name]int{
 	// aes-cbc-essiv:sha256 derives its IVs with SHA-256 (ESSIV).
 	KindLUKS2Cipher: {
 		"aes-cbc-essiv:sha256": 256,
+	},
+	KindLUKS2Integrity: {
+		"hmac(sha256)": 256,
+		"hmac(sha512)": 512,
 	},
 }
 

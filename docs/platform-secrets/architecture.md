@@ -1,6 +1,6 @@
 # Platform Secrets — Architecture
 
-> **Status: NORMATIVE** · Feature: `platform-secrets` · Repo: `go-xkms` · Last verified: 2026-10-11
+> **Status: NORMATIVE** · Feature: `platform-secrets` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -37,7 +37,7 @@ ordinary map in a test, with no branching.
 `Reseal(name)` exists because sealing to platform state has a lifecycle: after a
 firmware or boot change the old sealed copy no longer opens. `Reseal` reads the
 current plaintext, deletes the old copy, and writes it back sealed against the
-*current* state.
+*current* state. It needs a copy that still opens; see Trust boundaries.
 
 Rejected alternatives:
 
@@ -62,39 +62,44 @@ Rejected alternatives:
 | Wire surface | `pkg/api/rest/seal_store_handlers.go`, `transport.SealStoreService` | go-xkms |
 | CLI | `cmd/xkmsctl/platform.go` | go-xkms |
 
-xkmsd's own platform store is sealed by whichever strategy
-`credentials.seal_strategy` names (`tpm2`, `pkcs11`, `awskms`, `gcpkms`,
-`azurekv`, `vault`, `passphrase`) — a `seal.PlatformSealer` built around a
+xkmsd's own platform store is sealed by the strategy
+`credentials.seal_strategy` names. `tpm2`, `awskms`, `gcpkms` and `azurekv`
+can build it; `pkcs11`, `vault` and `passphrase` are accepted names that fail
+startup (below). The store is a `seal.PlatformSealer` built around a
 single-strategy `types.Sealer`, independent of and parallel to the barrier.
 `credentials.seal_strategy: barrier` is the one value that does NOT go
-through the platform store at all: for `barrier` and `manual`,
-`credentials.Service` delegates to go-qrdb's versioned credential service
-(`qrdbsdk.NewVersionedCredentialService`), which stores a `barrier`
-credential directly in the barrier and holds a `manual` one in memory only.
+through the platform store at all. A `barrier` credential is kept by the
+embedded go-qrdb node's own credential service (`credentials.NewNodeBacked`),
+and a `manual` one is held in memory only
+(`qrdbsdk.NewVersionedCredentialService`). With `manual` (the default) or
+`barrier` xkmsd builds no platform store, and every platform-secrets call
+answers "not configured".
 The platform strategies are the part xkms adds; go-qrdb has no hardware
 credential strategy. See
 [`platform_store.go`'s `initializePlatformStore`](../../pkg/server/platform_store.go)
 for the per-strategy sealer resolution:
 
 - **`tpm2`** seals under the Platform SRK only — go-xkms never seals under
-  the TCG Shared SRK (owner ruling; PR #681 removes every Shared-SRK
-  fallback in `pkg/tpm2`/`pkg/backend/tpm2`). It reuses a single TPM open
-  with the node-seal flip and the general tpm2 backend rather than opening
-  the simulator/device a second time, and fails closed with a typed error
+  the TCG Shared SRK. It reuses the TPM the node seal opened, or opens the
+  configured one through `seal.OpenTPM2Strategy`; the general tpm2 backend
+  then reuses that open. Every sealed value is bound to the built-in
+  `platform` TPM policy (`seal.PlatformPolicySealer`): PCRs 7 and 11 in the
+  SHA-256 bank unless `backends.tpm2` selects others. It fails closed with a typed error
   naming `PlatformKeyStore.EnrollPlatformSRK` when the Platform SRK is not
   yet enrolled — enrollment is a deliberate, separate operator/ceremony
   step this call never performs implicitly.
-- **`awskms`/`gcpkms`/`azurekv`** authenticate with each cloud SDK's ambient
-  credential chain (IAM role, Application Default Credentials,
-  `DefaultAzureCredential`) and resolve their symmetric wrapping key through
+- **`awskms`/`gcpkms`/`azurekv`** authenticate with the source that
+  `backends.<strategy>.credential_source` names, the machine's own identity
+  (`instance`) or a credential in the pre-barrier store (`preseal`), and with
+  no other; without that setting the server does not start. They resolve their symmetric wrapping key through
   `seal_strategies.go` (`sealKeyAttributesFor`, `ensureSealKey`), over the
   same `seal.EnsureSealKey` the node seal's cloud-KMS strategy provisions
   through — the same fixed key name, not a second scheme.
 - **`pkcs11`/`vault`** fail closed today (go-xkms#677): the PIN/token is
   only resolvable through the credential service this call itself builds
   storage for.
-- **`passphrase`** fails closed pending an owner ruling on where the
-  operator passphrase comes from — see Trust boundaries.
+- **`passphrase`** fails closed: no configuration field supplies the operator
+  passphrase — see Trust boundaries.
 
 ## Data flow
 
@@ -118,8 +123,7 @@ reseal: PlatformStore.Reseal(name)
   the secrets are **not sealed**. That is correct for tests and a serious
   misconfiguration in production. Know which backend a deployment has.
 - **`Get` on a TPM-sealed backend fails after a state change.** That is the
-  mechanism working, and `Reseal` is the deliberate remedy — which is why it is
-  an explicit operation.
+  mechanism working. `Reseal` cannot undo it (below).
 - **`Reseal` re-binds to whatever state the machine is in now.** Running it on a
   machine you have not verified rebinds the secret to that machine's state.
 - **`Reseal` refreshes a seal that still opens; it does not restore one that no
@@ -128,20 +132,21 @@ reseal: PlatformStore.Reseal(name)
   drifted far enough that `Get` fails — the exact TPM-PCR-mismatch case this
   feature exists to detect — `Reseal` fails identically: there is no plaintext
   left to re-seal, for any strategy, because the secret's only copy was sealed
-  under the state that no longer holds. Call `Reseal` proactively, while the
-  old state (and therefore `Get`) is still valid — e.g. ahead of a planned
-  firmware/PCR change — not as a post-hoc recovery from one that already
-  broke access. Verified empirically against the tpm2 strategy
-  (`pkg/server/platform_store_test.go`,
+  under the state that no longer holds. A `Reseal` ahead of a planned firmware
+  or PCR change does not help either: it seals to the state of that moment,
+  which is the old one. Read the value out before the change and `Put` it
+  back after. Verified against the tpm2 strategy
+  (`pkg/server/platform_store_simulator_test.go`,
   `TestInitializePlatformStore_TPM2PlatformPolicy_PCRExtendBreaksGet`).
+- **`Reseal` is three steps, not one.** It deletes the old copy before it writes
+  the new one. If that write fails, the secret is gone from the store.
 - **`Put` overwrites with a fresh seal.** There is no versioning and no
   previous-value recovery.
 - **The `passphrase` strategy has no working seal today; it fails closed.**
   `CredentialsConfig` has no field for an operator passphrase, and a
   literal/inline secret in a protected `*types.SecretValue` field is refused
   by the qrdb secret-value contract, so this strategy cannot derive a real
-  seal key without either new config surface or a design the owner has not
-  yet chosen. An earlier version generated a random secret and persisted it
+  seal key. An earlier version generated a random secret and persisted it
   **unsealed** next to the data as a stand-in; that is not sealing, and it
   was removed — `credentials.seal_strategy: passphrase` now fails
   `Server.New` with a typed error rather than silently protecting nothing.
@@ -152,13 +157,12 @@ reseal: PlatformStore.Reseal(name)
   (go-xkms#1465). Rejected alternative: a second platform store for
   credentials — two stores to seal, compose and reseal for one namespace check.
 - **`SealedPlatformStore` is concurrency-safe** — all operations take a
-  read-write mutex — but concurrency safety is not access control; that is the
-  route's session gate.
+  read-write mutex — but concurrency safety is not access control. That is the
+  `keys:*` permission on each route and the service's platform-scope check.
 
 ## What this feature deliberately does not do
 
-- **It does not seal anything itself.** The backend does; the barrier is
-  go-qrdb's.
+- **It does not seal anything itself.** The backend does.
 - **It is not the password vault.** User-facing credentials are
   `pkg/staticpw` and xkey.
 - **It is not a key store.** Keys are [`../key-management/`](../key-management/architecture.md).

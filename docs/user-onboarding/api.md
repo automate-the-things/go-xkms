@@ -1,15 +1,15 @@
 # User Onboarding (Enrollment Invitations) — API
 
-> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Transport coverage
 
 | Capability | REST | gRPC | Unix (gRPC) | QUIC | MCP | Embedded |
 |---|---|---|---|---|---|---|
 | `CreateUser` (mints the invitation) | yes | yes | yes | yes | yes | yes |
-| `GetInvite` (metadata lookup) | yes | yes | yes | yes | yes | yes |
+| `GetInvite` (metadata lookup) | yes | yes | yes | yes | excluded (see below) | yes |
 | `BeginInviteRegistration` / `FinishInviteRegistration` (FIDO2) | yes | yes | yes | yes | excluded (see below) | yes |
-| `ActivateInvitePIV` | yes | yes | yes | yes | yes | yes |
+| `ActivateInvitePIV` | yes | yes | yes | yes | excluded (see below) | yes |
 
 `CreateUser` is pre-existing shared surface (`transport.XKMSServicer`); its
 request/response were extended (`InviteTTLSeconds`, `Invite`) and that
@@ -19,17 +19,19 @@ extension reaches every transport — see `pkg/api/grpc/proto/xkmsv1/xkms.proto`
 Invite **redemption** (`GetInvite`, the FIDO2 ceremony pair,
 `ActivateInvitePIV`) is composed surface too: `InviteServicer` /
 `InviteService` in `pkg/api/transport/{servicer,client}.go`, embedded into
-`transport.XKMSServicer` / `transport.Client`. Every implementation is
-public/unauthenticated and carries the same opaque errors this doc
-describes for REST — there is no credential yet to authenticate a request
-with, the same reason the pre-existing FIDO2/WebAuthn ceremony RPCs
-(`BeginRegistration`/`FinishRegistration`/`BeginAuthentication`/
-`FinishAuthentication`) are ungated.
+`transport.XKMSServicer` / `transport.Client`. Every transport that serves it
+gives the same opaque errors this doc describes for REST.
+
+**Who may call it.** The REST routes, and QUIC which reuses them, are public:
+an invitee holds no credential yet. The gRPC and Unix RPCs are not. Each one
+names its own permission (see "gRPC / Unix"), so the caller must be
+authenticated and hold it. An invitee with no credential redeems over REST or
+QUIC.
 
 **MCP exclusion.** `BeginInviteRegistration`/`FinishInviteRegistration` are
 NOT exposed as MCP tools (`pkg/api/transport/mcp/transport.go` returns
 `ErrIdentityCeremonyExcluded` for both). This is the exact go-xkms#193
-ruling already applied to `BeginRegistration`/`FinishRegistration`: MCP
+decision already applied to `BeginRegistration`/`FinishRegistration`: MCP
 holds no state to correlate a Begin call with its matching Finish call, and
 an agent-facing tool surface must not mint sessions or enroll credentials.
 `GetInvite` and `ActivateInvitePIV` are single calls, but xkmsd does not
@@ -47,15 +49,11 @@ handlers directly over HTTP/3, so the REST section below is also the QUIC
 contract. See this feature's `cli.md` for `xkmsctl user invite redeem`, the
 CLI's redemption path over its default transport.
 
-The four RPCs' deliberate absence from `option (qrdb.v1.permission)` is
-pinned by `pkg/api/grpc/authz_proto_option_test.go`'s
-`TestRPCPermissions_UnannotatedRPCsAreTheUngatedOnes` — an unannotated RPC
-is DEFAULT-DENY on the unified server, so this golden is the explicit
-register of "deliberately public"; an RPC cannot join it silently. `GetInvite`,
-`BeginInviteRegistration`, `FinishInviteRegistration`, and
-`ActivateInvitePIV` are registered there alongside the pre-existing
-`BeginRegistration`/`FinishRegistration`/`BeginAuthentication`/
-`FinishAuthentication`.
+Every `KeystoreService` RPC carries an `option (qrdb.v1.permission)`, the four
+invitation RPCs included. `pkg/api/grpc/authz_proto_option_test.go` pins this:
+`TestRPCPermissions_NoRPCIsUnannotated` refuses an RPC without one, and
+`TestInterceptorOnlyRPCs_EachHoldsItsOwnPermission` checks that each invitation
+RPC holds a permission no other RPC uses.
 
 ## REST
 
@@ -104,14 +102,15 @@ token; 503 if WebAuthn is not configured on this server.
 attestation response JSON. On success:
 
 ```json
-{"user_id": "42", "message": "activation successful"}
+{"user_id": "42"}
 ```
 
 400 for a missing `session_id`/`attestation_json`; 404 `invite_unusable` for
-a bad or already-redeemed token; the underlying WebAuthn verification
-failure (wrong attestation, session expired) is also reported as
-`invite_unusable` — an invite redemption failure carries no more detail than
-a bad token, for the same opacity reason.
+a bad or already-redeemed token, for a session that belongs to another
+account, and for an account that is no longer pending. An attestation that
+cannot be parsed or verified, and a session that is unknown or expired, answer
+500 with a generic message. The invitation is not spent, so the invitee can
+begin the ceremony again.
 
 ### `POST /api/v1/invites/{tenant_id}/{token}/piv/activate`
 
@@ -119,8 +118,7 @@ a bad token, for the same opacity reason.
 {"cert_pem": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"}
 ```
 
-On success, the same `{"user_id":..., "message":"PIV activation successful"}`
-shape. 400 for a missing/malformed `cert_pem` (`ErrPIVCertDecode`); 422 for a
+On success, the same `{"user_id": "42"}` shape. 400 for a missing/malformed `cert_pem` (`ErrPIVCertDecode`); 422 for a
 certificate that does not chain to the CA's trust pool (`ErrPIVCertRejected`
 — reported with detail, since the caller's own certificate is not a secret);
 404 `invite_unusable` for a bad token; 503 if no CA is configured.
@@ -128,22 +126,22 @@ certificate that does not chain to the CA's trust pool (`ErrPIVCertRejected`
 ## gRPC / Unix
 
 `KeystoreService` (`pkg/api/grpc/proto/xkmsv1/xkms.proto`) carries the same
-four RPCs, deliberately with no `option (qrdb.v1.permission)` — its absence
-is this codebase's established marker for "ungated", the pattern the
-pre-existing FIDO2 ceremony RPCs use:
+four RPCs. Each needs the permission named beside it:
 
-- `GetInvite(GetInviteRequest{tenant_id, token}) → GetInviteResponse{email, display_name, expires_at, methods}`
-- `BeginInviteRegistration(BeginInviteRegistrationRequest{tenant_id, token}) → BeginInviteRegistrationResponse{session_id, options_json}`
-- `FinishInviteRegistration(FinishInviteRegistrationRequest{tenant_id, token, session_id, attestation_json}) → FinishInviteRegistrationResponse{user_id}`
-- `ActivateInvitePIV(ActivateInvitePIVRequest{tenant_id, token, cert_pem}) → ActivateInvitePIVResponse{user_id}`
+- `GetInvite(GetInviteRequest{tenant_id, token}) → GetInviteResponse{email, display_name, expires_at, methods}` — `keys:invite_get`
+- `BeginInviteRegistration(BeginInviteRegistrationRequest{tenant_id, token}) → BeginInviteRegistrationResponse{session_id, options_json}` — `keys:invite_begin_registration`
+- `FinishInviteRegistration(FinishInviteRegistrationRequest{tenant_id, token, session_id, attestation_json}) → FinishInviteRegistrationResponse{user_id}` — `keys:invite_finish_registration`
+- `ActivateInvitePIV(ActivateInvitePIVRequest{tenant_id, token, cert_pem}) → ActivateInvitePIVResponse{user_id}` — `keys:invite_activate_piv`
 
 Errors map to gRPC status codes the same way REST maps them to HTTP status:
 `ErrInviteUnusable` → `NotFound`; a PIV cert decode failure →
 `InvalidArgument`; a PIV cert the CA's trust pool rejects →
-`FailedPrecondition`; nothing configured → `Unavailable`
+`FailedPrecondition`; nothing configured → `Unavailable`; an empty token,
+session ID, attestation or certificate → `InvalidArgument`; anything else →
+`Internal`
 (`pkg/api/grpc/service_invite.go` `invitationErrorStatus`). The Unix
 transport dials the identical `KeystoreService` over a Unix-socket
-listener, so it gets these RPCs and this error mapping for free.
+listener, so it has the same RPCs, permissions and error mapping.
 
 ## MCP
 
@@ -157,8 +155,9 @@ transport. Errors map to JSON-RPC codes the same way: `ErrInviteUnusable` →
 not-found; a PIV cert error → invalid-params; nothing configured →
 internal-error (`pkg/api/mcp/handlers_invite.go` `mapInviteError`).
 
-`invite.beginRegistration` / `invite.finishRegistration` do not exist: the
-SDK client's `BeginInviteRegistration`/`FinishInviteRegistration` return
+`invite.beginRegistration` / `invite.finishRegistration` do not exist. The SDK
+client's `GetInvite` and `ActivateInvitePIV` return
+`ErrInviteRedemptionExcluded` when dialed over MCP, and the SDK client's `BeginInviteRegistration`/`FinishInviteRegistration` return
 `ErrIdentityCeremonyExcluded` when dialed over MCP
 (`pkg/api/transport/mcp/transport.go`), the same behavior
 `BeginRegistration`/`FinishRegistration` already have on this transport.
@@ -190,7 +189,7 @@ QUIC). `enabled` is `false` on this response for an invited account: it is
 
 `BeginInviteRegistration` and `FinishInviteRegistration` enrol through the
 relying party of the invitation's `tenant_id`, which `XKMSService.webauthnFor`
-resolves (`pkg/xkms/service.go:307`). The passkey therefore belongs to the
+resolves (`pkg/xkms/service.go:527`). The passkey therefore belongs to the
 tenant's account, and a login on that tenant (`tenant_id`, `X-Tenant-Id` or a
 `tenant_hosts` host; see [webauthn/api.md](../webauthn/api.md)) mints a token
 that carries the tenant.
