@@ -1,6 +1,6 @@
 # User Onboarding (Enrollment Invitations) — User Guide
 
-> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-09-29
+> **Status: NORMATIVE** · Feature: `user-onboarding` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Why an invitation
 
@@ -27,15 +27,22 @@ recreate the account to issue a new one.
 
 ## As an invitee: activating your account
 
-1. Open the link an administrator sent you.
-2. Register a FIDO2 security key (a hardware key, or your platform's
-   built-in passkey support) or present a PIV smart card certificate, as the
-   activation page prompts.
-3. Once the ceremony completes, your account is active and the invitation is
+The web console embedded in `xkmsd` has no activation page, so redeem the link
+with `xkmsctl` against an `https://` or `quic://` server:
+
+```
+xkmsctl --server https://kms.example.com:8443 user invite redeem "<link>"
+```
+
+1. Run the command with the link an administrator sent you.
+2. Touch your FIDO2 security key when the command asks. To activate with a PIV
+   certificate instead, add `--method piv --piv-cert-file <cert.pem>`.
+3. Once the command reports `Account activated.`, the invitation is
    spent — the same link cannot be used again.
 
-If the link has expired or was already used, the page reports it as not
-valid, without saying which; ask your administrator for a new one.
+If the link has expired or was already used, the command reports it as not
+valid, without saying which; ask your administrator for a new one. All flags:
+[cli.md](cli.md).
 
 ## Adding a second passkey later
 

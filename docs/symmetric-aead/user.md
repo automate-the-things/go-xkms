@@ -1,16 +1,17 @@
 # Symmetric Encryption & AEAD — User Guide
 
-> **Status: NORMATIVE** · Feature: `symmetric-aead` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `symmetric-aead` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Generate a symmetric key
 
 ```
-xkmsctl key generate my-secret --key-type symmetric --algorithm aes256-gcm
+xkmsctl key generate my-secret --key-type symmetric --algorithm aes-256-gcm
 ```
 
 AES-128/192/256-GCM, ChaCha20-Poly1305, and XChaCha20-Poly1305 are all
 supported; only the AES-GCM sizes appear in `--algorithm`'s own help text —
-see [`cli.md`](cli.md) for the exact wire strings the other two need.
+see [`cli.md`](cli.md) for the names of the other two. Name the cipher, or give
+`--key-size`: without either, the command's default size is refused.
 
 ## Encrypt and decrypt
 
@@ -52,9 +53,11 @@ protocol requirement, not as a general-purpose cipher mode.
 xkmsctl key rotate my-secret
 ```
 
-Rotation generates a fresh key under the same key ID and resets that key's
-byte counter. It does not reset the nonce record: a nonce used under the key
-ID stays used.
+Rotation adds a new version under the same key ID and makes it current. New
+encryptions use the new version, whose byte count starts at zero. Earlier
+versions stay enabled, so ciphertext they produced still decrypts. The nonce
+record is not cleared: a nonce used with an earlier version stays used for that
+version.
 
 ## Supplying your own nonce
 
@@ -88,8 +91,5 @@ Under `GODEBUG=fips140=only`:
 - A non-default (truncated) `tag_size` also fails under `fips140=only`
   encryption, for the same reason: the substitute FIPS-only construction
   only produces the full 128-bit tag.
-- ChaCha20-Poly1305 / XChaCha20-Poly1305 remain usable for
-  `symmetric.Backend`'s own AEAD path (this backend does not force AES the
-  way `pkg/crypto/aead.SelectOptimal` does elsewhere in the project) — but
-  confirm against your own FIPS validation scope before relying on that in
-  a certified deployment.
+- ChaCha20-Poly1305 and XChaCha20-Poly1305 are refused. Neither is a
+  FIPS-approved cipher. Use an AES-GCM key.

@@ -56,6 +56,8 @@ var (
 	_ xkms.ImageTimestamper             = (*xkms.RFC3161Client)(nil)
 	_ xkms.ImageCertificateIssuer       = (*xkms.CA)(nil)
 	_ xkms.ImageRootStore[purpose]      = rootStore{}
+	_ xkms.ImageRevocationSource        = (*xkms.CA)(nil)
+	_ *image.SignerRevokedError         = (*xkms.ImageSignerRevokedError)(nil)
 	_ image.KMSSigner                   = xkms.ImageKMSSigner(nil)
 	_ xkms.ImageKMSSigner               = image.KMSSigner(nil)
 )
@@ -72,16 +74,29 @@ func (s rootStore) CertificatesByPurpose(purpose) ([]*x509.Certificate, error) {
 	return s.roots, nil
 }
 
+// revocations is a revocation source that has revoked nothing.
+type revocations struct{}
+
+func (revocations) RevokedAt(context.Context, *x509.Certificate) (time.Time, bool, error) {
+	return time.Time{}, false, nil
+}
+
 func TestImageVerifierIsConstructableFromTheSDK(t *testing.T) {
 	registry, err := xkms.NewImageRegistryClient(nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, registry.Close()) })
 
-	verifier, err := xkms.NewImageVerifier(&xkms.ImageVerifierConfig[purpose]{
+	cfg := &xkms.ImageVerifierConfig[purpose]{
 		Registry: registry,
 		Roots:    rootStore{},
 		Purpose:  "image-signer",
-	})
+	}
+	verifier, err := xkms.NewImageVerifier(cfg)
+	assert.ErrorIs(t, err, xkms.ErrImageRevocationsRequired)
+	assert.Nil(t, verifier)
+
+	cfg.Revocations = revocations{}
+	verifier, err = xkms.NewImageVerifier(cfg)
 	require.NoError(t, err)
 	assert.NotNil(t, verifier)
 }
@@ -368,6 +383,8 @@ func TestImageErrorsAreTheCanonicalSentinels(t *testing.T) {
 		{"predicate type mismatch", xkms.ErrImagePredicateTypeMismatch, image.ErrPredicateTypeMismatch},
 		{"signature invalid", xkms.ErrImageSignatureInvalid, image.ErrSignatureInvalid},
 		{"untrusted signer", xkms.ErrImageUntrustedSigner, image.ErrUntrustedSigner},
+		{"revocations required", xkms.ErrImageRevocationsRequired, image.ErrRevocationsRequired},
+		{"signer revoked", xkms.ErrImageSignerRevoked, image.ErrSignerRevoked},
 		{"timestamp url invalid", xkms.ErrImageTimestampURLInvalid, image.ErrTimestampURLInvalid},
 		{"timestamp data required", xkms.ErrImageTimestampDataRequired, image.ErrTimestampDataRequired},
 		{"timestamp failed", xkms.ErrImageTimestampFailed, image.ErrTimestampFailed},

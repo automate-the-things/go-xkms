@@ -15,12 +15,16 @@ package mcptool
 
 import (
 	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	mcpclient "github.com/mark3labs/mcp-go/client"
 	mcptransport "github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
@@ -244,6 +248,78 @@ func TestStreamableHTTP_CloseInterruptsActiveRequests(t *testing.T) {
 			tr.mu.RLock()
 			defer tr.mu.RUnlock()
 			assert.Empty(t, tr.inflight, "the finished request is deregistered")
+		})
+	}
+}
+
+// recordingRoundTripper keeps the body of every POST and answers it with an
+// empty tool result for the request's ID.
+type recordingRoundTripper struct {
+	bodies [][]byte
+}
+
+func (r *recordingRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	r.bodies = append(r.bodies, body)
+	var msg struct {
+		ID json.RawMessage `json:"id"`
+	}
+	if err := json.Unmarshal(body, &msg); err != nil {
+		return nil, err
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {contentTypeJSON}},
+		Body:       io.NopCloser(strings.NewReader(`{"jsonrpc":"2.0","id":` + string(msg.ID) + `,"result":{"content":[]}}`)),
+		Request:    req,
+	}, nil
+}
+
+// TestClient_CallTool_AppraiseBodyLimit: an appraise call is measured as the
+// body that is sent, with the ID it has. A body of exactly the limit is sent
+// and one byte more makes no HTTP call, whatever the length of the ID. A call
+// of another tool has no limit.
+func TestClient_CallTool_AppraiseBodyLimit(t *testing.T) {
+	for _, id := range []string{"7", "1234567"} {
+		t.Run("request ID "+id, func(t *testing.T) {
+			rt := &recordingRoundTripper{}
+			session := mcpclient.NewClient(newStreamableHTTP("http://mcp.invalid"+endpointPath, rt, nil),
+				mcpclient.WithSession(), mcpclient.WithRequestIDGenerator(func() string { return id }))
+			client := NewClientWithSession(nil, session)
+			// call sends a request with an argument of n bytes and returns
+			// the bodies that reached the HTTP client.
+			call := func(tool string, n int) ([][]byte, error) {
+				rt.bodies = nil
+				args, err := json.Marshal(map[string]string{"imaLog": strings.Repeat("A", n)})
+				require.NoError(t, err)
+				err = client.CallTool(t.Context(), tool, args, nil)
+				return rt.bodies, err
+			}
+
+			bodies, err := call(appraiseToolName, 0)
+			require.NoError(t, err)
+			require.Len(t, bodies, 1)
+			require.Contains(t, string(bodies[0]), `"id":"`+id+`"`)
+			atLimit := maxAppraiseRequestBytes - len(bodies[0])
+
+			bodies, err = call(appraiseToolName, atLimit)
+			require.NoError(t, err)
+			require.Len(t, bodies, 1)
+			assert.Len(t, string(bodies[0]), maxAppraiseRequestBytes)
+
+			bodies, err = call(appraiseToolName, atLimit+1)
+			var tooLarge *http.MaxBytesError
+			require.ErrorAs(t, err, &tooLarge)
+			assert.Equal(t, int64(maxAppraiseRequestBytes), tooLarge.Limit)
+			assert.ErrorContains(t, err, "the request takes 4194305 bytes, the limit is 4194304 bytes")
+			assert.Empty(t, bodies, "a body over the limit was sent")
+
+			bodies, err = call("another_tool", 2*maxAppraiseRequestBytes)
+			require.NoError(t, err)
+			assert.Len(t, bodies, 1, "another tool's call has no limit")
 		})
 	}
 }

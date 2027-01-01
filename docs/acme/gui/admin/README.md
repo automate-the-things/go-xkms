@@ -1,14 +1,14 @@
 # CA Admin GUI
 
-> **Status: REFERENCE** · Last verified: 2026-10-21
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed notes on the admin SPA (`pkg/acme/web/packages/admin`) and its hosts.
 
 The admin SPA is a single Svelte bundle. Three hosts can serve it:
 
 | Host | Where | In a binary |
 |------|-------|-------------|
-| xkmsd admin module | `/admin-ui` (`cmd/xkmsd/admin.go:55`, `:92`, `:104`) | yes |
-| Wails desktop (`pkg/acme/gui/admin`) | native window | `xkmsctl acme gui`, `gui` tag only (`cmd/xkmsctl/acme_gui.go:99`; [cli.md](../../../acme-issuance/cli.md#xkmsctl-acme-gui)) |
+| xkmsd admin module | `/admin-ui` (`cmd/xkmsd/admin.go:53`, `:100`, `:112`) | yes |
+| Wails desktop (`pkg/acme/gui/admin`) | native window | `xkmsctl acme gui`, `gui` tag only (`cmd/xkmsctl/acme_gui.go:116`; [cli.md](../../../acme-issuance/cli.md#xkmsctl-acme-gui)) |
 | ACME API server (`pkg/acme/gui/webui`) | `/ui/admin/` | no: only tests build that server |
 
 The SPA's API calls (`src/lib/api/admin-api.ts`) target `/admin/*` and
@@ -34,24 +34,29 @@ has operations for them.
 The Linux `ProgramName` is `xkmsctl` (`pkg/acme/gui/admin/app.go:87`). The
 transport, address and TLS defaults above are overwritten by `xkmsctl acme gui`
 from `--acme-server`, `--acme-transport` and `--tls-*`
-(`cmd/xkmsctl/acme_gui.go:122`).
+(`acmeGUIConfig` in `cmd/xkmsctl/acme_gui.go`). A scheme in `--acme-server`
+selects the transport.
 
 ## Navigation
 
-`App.svelte` gates the UI on setup and seal state (loading, setup wizard,
-sealed, app). The sidebar then shows these entries, in this order:
+On load, `App.svelte` asks for the setup and seal state
+(`GET /admin/setup/status`, `GET /admin/barrier/status`) to choose between the
+setup wizard, the sealed screen and the app. No host serves the
+`/admin/setup/*` and `/admin/barrier/*` routes, so the calls fail and the app
+opens directly. The setup wizard and the Seal Manager have no working backend.
+The sidebar shows these entries, in this order:
 
 | View | Purpose |
 |------|---------|
 | Dashboard | CA status, statistics, certificates expiring in 30 days |
-| Seal Manager | Barrier seal/unseal status |
+| Seal Manager | Barrier seal/unseal status (no backend, see above) |
 | Certificates | Certificate list |
 | Accounts | ACME account list |
 | CA Manager | Root and per-tenant intermediate CAs |
 | Orders | Order list and order detail |
 | Tenants | Tenant list, create, tenant detail |
 | Audit Log | Audit entries |
-| Connection | Shows the API base URL and connection status |
+| Connection | Shows the API base URL |
 | Settings | Light / Dark / System theme |
 
 ## Related documentation

@@ -15,6 +15,11 @@ import (
 // devcontainer stack and the suites' own compose projects.
 var integrationRun = regexp.MustCompile(`\bmake integration-test\b`)
 
+// standaloneRun matches the one integration target that starts no stack: it
+// runs a single container that removes itself (#4147).
+// TestPKCS11OPTEE_ImageIsPinnedByDigest holds its recipe to that.
+var standaloneRun = regexp.MustCompile(`\bmake ` + opteeTarget + `(?:\s|$)`)
+
 // composeRunID captures the IT_PROJECT a make invocation names its compose
 // projects with (ci-template v1.25); the Makefile derives COMPOSE_RUN_ID
 // from it.
@@ -39,7 +44,7 @@ func teardownProblems(wf workflow) []string {
 		steps := wf.Jobs[name].Steps
 		start := -1
 		for i, step := range steps {
-			if integrationRun.MatchString(step.Run) {
+			if integrationRun.MatchString(standaloneRun.ReplaceAllString(step.Run, "")) {
 				start = i
 				break
 			}
@@ -108,6 +113,9 @@ func TestCITeardownCatchEachMissingTeardown(t *testing.T) {
 		{"teardown under another run id", `devcontainer-clean IT_PROJECT="$IT_PROJECT"`, `devcontainer-clean IT_PROJECT=go-xkms-local`, `running "make devcontainer-clean`},
 		{"teardown names COMPOSE_RUN_ID instead", `devcontainer-clean IT_PROJECT="$IT_PROJECT"`, `devcontainer-clean COMPOSE_RUN_ID="$IT_RUN_ID"`, `running "make devcontainer-clean`},
 		{"suites without a run id", `make integration-test MODULE_ENV_FILE="$RUNNER_TEMP/gomodauth.env" IT_PROJECT="$IT_PROJECT"`, "make integration-test", "without an IT_PROJECT"},
+		{"a target that starts no stack", "make test\n", "make " + opteeTarget + "\n", ""},
+		{"a stack beside the target that starts none", "make test\n", "make " + opteeTarget + " && make integration-test\n", "unit runs integration suites without an IT_PROJECT"},
+		{"a target named after the one that starts none", "make test\n", "make " + opteeTarget + "-all\n", "unit runs integration suites without an IT_PROJECT"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

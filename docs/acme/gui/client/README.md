@@ -1,6 +1,6 @@
 # ACME Client GUI
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed notes on the `trusted-acme-client` desktop GUI (`pkg/acme/gui/client`, `pkg/acme/web/packages/client`).
 
 The ACME client GUI is a Wails v2 desktop window over the client SPA. It
@@ -12,13 +12,29 @@ config; see [configuration.md](configuration.md).
 ## Launch
 
 ```bash
-go build -tags gui -o bin/trusted-acme-client ./cmd/acme-client
+CGO_ENABLED=1 go build -tags "gui production webkit2_41" -o bin/trusted-acme-client ./cmd/acme-client
 ./bin/trusted-acme-client       # no subcommand opens the window
 ```
 
-`cmd/acme-client/serve.go` is also `gui`-tagged. Its `serve` subcommand
-serves the same client router over TCP/TLS instead of in a window
-(`cmd/acme-client/serve.go:96`).
+## Browser mode: `serve`
+
+`cmd/acme-client/serve.go` is also `gui`-tagged. Its `serve` subcommand serves
+the same client router (`:99`) and the client SPA over TCP/TLS instead of in a
+window. The SPA is at `/ui/client/`, and `/` redirects to it.
+
+```bash
+trusted-acme-client serve --addr :8443 --tls-cert cert.pem --tls-key key.pem
+```
+
+| Flag | Config key | Default | Purpose |
+|------|------------|---------|---------|
+| `--addr` | `serve.addr` | `:8443` | Listen address |
+| `--tls-cert`, `--tls-key` | `serve.tls_cert`, `serve.tls_key` | none | Server certificate and key; required unless `--no-tls` is set |
+| `--no-tls` | `serve.no_tls` | false | Serve plain HTTP |
+| `--api-base-url` | `serve.api_base_url` | derived from the listen address | Absolute http(s) URL the browser uses to reach the API; it must not end in `/api/v1` |
+
+The minimum version is TLS 1.3. Each key can also be set through the
+environment, for example `ACME_CLIENT_SERVE_ADDR`.
 
 ## Window defaults (`pkg/acme/gui/client/config.go:17-21`)
 

@@ -1,6 +1,6 @@
 # Datastore — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `datastore` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `datastore` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface
 
@@ -56,14 +56,16 @@ is a `GuardedKVClient` or a `TransactionClient` (`pkg/storage/qrdb/backend.go:89
 `NilBackendError` for a nil backend, and an `AtomicKVStore`
 (`atomicKVStoreAdapter`, `atomic.go:40`) only when
 `storage.GuardedWritesUsable` holds; otherwise a plain `KVStore`, so a DAO
-takes its non-atomic path instead of failing on the first guarded write. The
-semantic translations:
+takes its non-atomic path instead of failing on the first guarded write. Over
+a backend that is also a `storage.GuardedBatcher` the adapter is in addition a
+`qrdbsdk.MultiGuardedBatchKVStore` (`guarded_batch.go:31`), which go-qrdb's
+`DAOUnitOfWork.Commit` needs. The semantic translations:
 
 | Operation | Adapter behaviour | Source |
 |---|---|---|
-| `Get` of a missing key | `storage.ErrNotFound` becomes `*qrdbsdk.QRDBError{Code: ErrNotFound}`, so the DAO's not-found check works | `adapter.go:96` |
-| `Delete` of a missing key | swallowed — `KVStore.Delete` is idempotent | `adapter.go:115` |
-| `Scan` | collects, sorts keys, then calls back in key order | `adapter.go:128` |
+| `Get` of a missing key | `storage.ErrNotFound` becomes `*qrdbsdk.QRDBError{Code: ErrNotFound}`, so the DAO's not-found check works | `adapter.go:100` |
+| `Delete` of a missing key | swallowed — `KVStore.Delete` is idempotent | `adapter.go:119` |
+| `Scan` | collects, sorts keys, then calls back in key order | `adapter.go:132` |
 | `CompareAndSwap` | delegates; the backend's observed `current` value is dropped | `atomic.go:87` |
 | index registration and queries | `*IndexingNotSupportedError`, which matches go-qrdb's `ErrIndexUnsupported` so the DAO plans full scans | `indexes.go:47`, `errors.go:154` |
 
@@ -79,17 +81,21 @@ wrapper claims `AtomicKVStore` only when its inner store does
 ```go
 func (s *Server) createStorage(subdir string) (storage.Backend, error)
 func (s *Server) createStorageAt(path string) (storage.Backend, error)
+func (s *Server) daoFactory(databases ...string) (*qrdbsdk.DAOFactory, error)
 func (s *Server) initializeQRDBStorage() error   // pkg/server/qrdb_storage.go
 ```
 
 (`pkg/server/storage_factory.go`.) Both `createStorage` and `createStorageAt`
-are now unconditional: they always return
-`storage.NewPrefixBackend(s.qrdbStorage, <namespace>+"/")` — a key-prefixed
+return `storage.NewPrefixBackend(s.sharedStorage(), <namespace>+"/")` — a key-prefixed
 view over the single shared datastore `initializeQRDBStorage` built. There is
-no switch on an engine or backend name at this layer, and **neither function
-can return an error anymore**; the two-value return is kept for interface
-stability with earlier revisions and because `storage.NewPrefixBackend`'s own
-signature returns one, not because either call has a failure mode today.
+no switch on an engine or backend name at this layer. The one failure is a
+call without a shared datastore: before `initializeQRDBStorage` has built it,
+or after `closeQRDBStorage`, `storage.NewPrefixBackend` gets a nil backend and
+returns `storage.ErrInvalidData`.
+
+`daoFactory` opens each named database with `Datastore.DatabaseKVStore`,
+creating a missing one, and returns the DAO factory that serves them. It
+returns `ErrNoDatastore` when the server has no open datastore.
 
 `createStorage` derives the key namespace from `subdir` directly;
 `createStorageAt` derives it from `filepath.Base(path)` — used for backend
@@ -105,10 +111,10 @@ Switches on `config.Datastore.Mode` (defaulted by `config.Validate`):
 
 - `"standalone"` → `initEmbeddedQRDBNode()` hosts the qrdb engine in this
   process (identity, bootstrap, barrier, optional Raft clustering), and
-  `s.datastore = datastore.New(s.qrdbClient, s.config.Datastore, datastore.WithCallContext(s.qrdbNode.ServiceContext))`
+  `datastore.New(s.qrdbClient, s.config.Datastore, datastore.WithCallContext(s.systemServiceContext()))`
   borrows the node's client, and runs the datastore's own calls as the
-  node's service principal.
-- `"remote"` → `s.datastore = datastore.Open(s.ctx, s.config, s.logger)`,
+  node's service principal in the system tenant.
+- `"remote"` → `datastore.Open(s.ctx, s.config, s.logger)`,
   which dials `Datastore.Remote.Address` over `Datastore.Remote.Transport`
   (`rest` or `grpc`) with `Datastore.Remote.TLS` (`datastore.DialRemote`,
   `pkg/datastore/remote.go`) and owns the dialed client. An unrecognized
@@ -118,15 +124,19 @@ Switches on `config.Datastore.Mode` (defaulted by `config.Validate`):
   unreachable through `config.Validate`, defense-in-depth for an embedded
   caller that constructs a `*config.Config` without validating it.
 
-Either way `s.qrdbStorage = qrdbstorage.NewBackend(s.datastore.Client().KV(), s.storageCallContext()...)`:
+Either way the shared backend is
+`qrdbstorage.NewBackend(s.datastore.Load().Client().KV(), s.storageCallContext()...)`:
 the shared `storage.Backend` sits on the client's KV, not on the DAO
 factory, because the seal barrier's views need fenced creates
 (`storage.FencedCreator`) and the SDK's `KVStore` does not carry them.
 `storageCallContext` (`pkg/server/qrdb_storage.go`) is
-`qrdbstorage.WithCallContext(s.qrdbNode.ServiceContext)` in standalone mode
+`qrdbstorage.WithCallContext(s.systemServiceContext())` in standalone mode
 and nothing in remote mode: see *The service principal* below.
-`closeQRDBStorage` closes the backend, then the datastore (which closes a
-dialed client), then the embedded node.
+`closeQRDBStorage` closes the embedded node first, which drains the requests
+in flight, then the backend, then the datastore (which closes a dialed client).
+A start that fails before the server owns its backends goes through
+`closeFailedStart` (`pkg/server/server.go`): `closeQRDBStorage`, then the
+PKCS#11 provider opened before the node for the Raft key, if there is one.
 
 ### `pkg/embeddednode` — mapping the datastore onto go-qrdb's own config
 
@@ -139,9 +149,9 @@ The single place `Datastore.Engine`/`Datastore.Path` become go-qrdb's own
 `qrdbsdk.DaemonDatabaseConfig`:
 
 ```go
-qcfg.Raft.DataDir = cfg.Datastore.Path
+qcfg.Raft.DataDir = absDatastorePath(cfg.Datastore.Path) // a relative path is made absolute
 qcfg.Databases = []qrdbsdk.DaemonDatabaseConfig{
-	{Name: "default", Engine: "mvcc", Backend: cfg.Datastore.Engine}, // memory | file | pebble
+	{Name: "default", Backend: cfg.Datastore.Engine}, // memory | file | pebble
 }
 ```
 
@@ -168,10 +178,12 @@ the node's service principal:
 const Name = "xkms"                       // audited as "qrdb-service:xkms", system tenant
 func Grant() []qrdbsdk.Permission         // copy of the grant below
 func Option() qrdbnode.NodeOption         // registers the grant once, then WithServicePrincipal(Name)
+func ClusterGrant() []qrdbsdk.Permission  // what a cluster member's principal holds besides
+func ClusteredOption() qrdbnode.NodeOption // a member's principal: a role of its own with Grant and ClusterGrant
 ```
 
-`embeddednode.NewNode` appends `serviceprincipal.Option()` to every node it
-builds, standalone and clustered. The grant, registered process-wide with
+`embeddednode.NewNode` appends `serviceprincipal.Option()` to every
+standalone node it builds, and `ClusteredOption()` to every clustered one. The grant, registered process-wide with
 `qrdbsdk.RegisterPermissionRoleGrant`, is exactly what those calls exercise
 and holds no wildcard:
 
@@ -183,8 +195,29 @@ and holds no wildcard:
 | `databases:create` | `pkg/datastore.DatabaseKVStore` ensures a feature's named database exists |
 | `index:create`, `index:query` | a feature DAO registers its entity's indexes and looks entities up through them |
 | `kv:range` | a feature DAO's paged listing (`ForEachPage`), such as `pkcs11state.Store.List` |
+| `admin:shard_state` | a clustered `xkmsd` waits for its shard's leader at start |
+| `admin:peers` | a follower names the leader's API address in a not-leader response |
+| `users:create`, `users:read`, `users:update` | the WebAuthn relying party's ceremonies |
+| `vlog:list`, `vlog:create`, `vlog:append`, `vlog:get` | the CA's issuance log and transparency log |
 
-A call outside it is refused with `*qrdbsdk.PermissionDeniedError`.
+`xkmsd init` also registers `CeremonyGrant()` with `RegisterCeremonyGrant()`:
+`users:get_by_cert_thumbprint` and `user_authfactors:add`, for the first-boot
+ceremony. A running `xkmsd` does not register it.
+
+A clustered node's principal is `xkms-cluster-member`, audited as
+`qrdb-service:xkms-cluster-member`. It holds `Grant()` and `ClusterGrant()`:
+`databases:create_raft`, to create a named database on Raft,
+`databases:read`, to read the backend a database is recorded on, and
+`databases:list`, to read every record at start. go-qrdb asks for
+`databases:create` and `databases:create_raft` on a create on Raft, so the
+principal holds both, and they do not keep it from a create on a local
+backend: `pkg/datastore` refuses that one before the call. Code that calls
+`Client().Database().CreateDatabase` itself goes past this check; the
+member's next start then refuses the record. go-qrdb keeps grants
+process-wide by the principal's name, so the name of its own is what keeps
+`ClusterGrant()` from a standalone node in the same process.
+
+A call outside the grant is refused with `*qrdbsdk.PermissionDeniedError`.
 
 The call sites that bind it, each through an injected
 `func(context.Context) (context.Context, error)` so neither package knows
@@ -206,8 +239,10 @@ about nodes:
   AEAD nonces, PKCS#11 state, TPM policies, the CA) and the default one
   (ACME) -- so a feature store takes no binding of its own.
 
-All three are wired from `s.qrdbNode.ServiceContext` and only in standalone
-mode; `datastore.Open` binds its own embedded node's `ServiceContext` the
+The storage and datastore bindings are `s.systemServiceContext()`, which is
+`s.qrdbNode.ServiceContext` on a context set to the system tenant, whatever
+tenant the request carries. The lease binding is `s.qrdbNode.ServiceContext`.
+All three are wired only in standalone mode; `datastore.Open` binds its own embedded node's `ServiceContext` the
 same way. In remote mode the dialed client already runs as xkms's own mTLS
 identity.
 
@@ -241,10 +276,12 @@ func Open(ctx context.Context, cfg *config.Config, logger *slog.Logger) (*Datast
 func New(client *qrdbsdk.Client, cfg config.DatastoreConfig, opts ...Option) (*Datastore, error)
 func WithCallContext(bind qrdbstorage.CallContext) Option
 func DialRemote(ctx context.Context, cfg config.DatastoreRemoteConfig) (*qrdbsdk.Client, error)
+func TransportOptions(cfg config.DatastoreRemoteConfig) []transport.Option
 
 func (d *Datastore) Client() *qrdbsdk.Client
 func (d *Datastore) DAOFactory() *qrdbsdk.DAOFactory
 func (d *Datastore) DatabaseKVStore(ctx context.Context, name string) (qrdbsdk.KVStore, error)
+func (d *Datastore) HealthCheck(ctx context.Context) qrdbsdk.HealthCheckResult
 func (d *Datastore) Close() error
 ```
 
@@ -263,6 +300,8 @@ func (d *Datastore) Close() error
   With `WithCallContext`, each store is the SDK's
   `qrdbsdk.NewKVStoreAdapter` over the client's KV and index clients bound
   to the call context.
+- **`HealthCheck`** is a readiness check over the datastore. Its result is
+  named `datastore` (`HealthCheckName`).
 - **`DatabaseKVStore(ctx, name)`**:
   1. returns the cached store when `name` is already open;
   2. scopes: `client.DatabaseScoped(name)`. A transport with no database
@@ -271,17 +310,25 @@ func (d *Datastore) Close() error
      the plane it lacks;
   3. ensures `name` exists, on the call context:
      `client.Database().GetDatabase(ctx, name)`; on
-     any error, creates it with `client.Database().CreateDatabase` using
-     `EngineKV` and `resolveDatabaseBackend`'s resolved backend. A
+     any error, creates it with `client.Database().CreateDatabase` on
+     `resolveDatabaseBackend`'s resolved backend. Under
+     `WithClustered(true)`, `createDatabase` refuses any backend but `raft`
+     before that call, so no record is left. A
      `*qrdbsdk.DBAlreadyExistsError` from `CreateDatabase` (a concurrent
      composition root ensuring the same database) is treated as success —
-     the postcondition is "the database exists", not "this call created it";
+     the postcondition is "the database exists", not "this call created it".
+     Under `WithClustered(true)` the recorded backend must be `raft`, the
+     record of a lost create race included, which is read back; any other is
+     `*ErrDatabaseNotClustered`. A cluster member also holds every recorded
+     database to this at start (`Server.checkClusteredDatabases`,
+     `pkg/server/qrdb_storage.go`), whether or not a feature opens it;
   4. caches the scoped client's `.KVStore()`, after which the DAO factory
      serves it.
 
-`resolveDatabaseBackend(cfg, name)` returns `cfg.Databases`' matching
-entry's `Backend` when one is configured non-empty, and `cfg.Engine`
-(already defaulted by `config.Validate`) otherwise.
+`resolveDatabaseBackend(cfg, clustered, name)` returns `raft` on a clustered
+node. Otherwise it returns `cfg.Databases`' matching entry's `Backend` when
+one is configured non-empty, and `cfg.Engine` (already defaulted by
+`config.Validate`) when none is.
 
 Only a composition root calls `DatabaseKVStore` — never a feature package,
 which declares its database name as a constant (e.g. `oidc.DatabaseName`).
@@ -318,7 +365,7 @@ optional `index:` tags — `pkg/oidc/entity.go:20` (`index:"unique,ci"`) and
 `:31`. Feature stores derive the ID from the natural key so a lookup needs no
 scan: `qrdbsdk.NewCryptoFieldHashGenerator(<field>)` (for example
 `pkg/signing/store/store.go:74`, `pkg/pivcert/file/file.go:91`) or
-`NewFieldHashGenerator` (`pkg/tpm2/store/blob.go:69`).
+`NewFieldHashGenerator` (`pkg/attestation/truststore/dao_store.go:93`).
 
 ### `pkg/compose` — the databases a root opens
 
@@ -327,9 +374,10 @@ func Databases(d Deps) []string
 ```
 
 (`pkg/compose/compose.go`.) The go-qrdb databases the DAO-backed features
-`Build` would compose from `d` persist in: always `keyversion.DatabaseName`,
-`certstore.DatabaseName` when `d.CA` is set, and `tpmpolicy.DatabaseName`
-when `d.TPMBackend` is set. A root opens each
+`Build` would compose from `d` persist in: always `keyversion`, `keypolicy`,
+`ssh`, `staticpw`, `trust_roots`, `cryptopolicy`, `devices` and `attestation`;
+`ca` when `d.CA` is set; `tpmpolicy` and `tpm2` when `d.TPMBackend` is set.
+Each name is the feature package's `DatabaseName` constant. A root opens each
 (`pkg/server` `daoFactory`; the API-module host's `hostStorage`) and passes
 the factory as `Deps.DAOs`; over an embedded node the datastore's
 `WithCallContext` runs the stores' calls as the service principal. A host whose client cannot open them leaves `Deps.DAOs` nil, so only those
@@ -353,7 +401,7 @@ func FactoryStorage(daos *qrdbsdk.DAOFactory, prefix string) (StorageFactory, er
 ### `pkg/storage/qrdb` — the shared datastore's `storage.Backend` wrapper
 
 ```go
-func NewBackend(client transport.KVClient) *Backend
+func NewBackend(client transport.KVClient, opts ...Option) *Backend
 ```
 
 (`pkg/storage/qrdb/backend.go`.) Reads use follower-read consistency
@@ -380,72 +428,76 @@ fenced create.
 func OpenEngine(cfg EngineConfig) (Backend, error)
 ```
 
-(`pkg/storage/engine.go:397-436`.) Opens one go-qrdb storage engine directly,
+(`pkg/storage/engine.go:407-450`.) Opens one go-qrdb storage engine directly,
 with no node, barrier or Raft above it. This is a library seam (the file
 engine below wraps it); `xkmsd` never selects an engine through it.
-`EngineConfig.Kind` (`pkg/storage/engine.go:354-369`) is one of:
+`EngineConfig.Kind` (`pkg/storage/engine.go:350-371`) is one of:
 
 | Kind | Opens | Needs |
 |---|---|---|
-| `file` (also the empty kind) | `qrdbsdk.NewFileStorage(Path)` | `Path` |
-| `pebble` | `qrdbsdk.NewPebbleStorage(DefaultPebbleConfig(Path))` | `Path` |
-| `memory` | `qrdbsdk.NewMemoryStorage()` | nothing |
-| `objstore` | `qrdbsdk.NewObjStoreStorage(Provider, Options)` | `Provider` (empty = `"local"`); `Options` go verbatim to go-objstore (`pkg/storage/engine.go:375-388`) |
+| `file` (also the empty kind) | `qrdbstorage.NewFileStorage(Path)` | `Path` |
+| `pebble` | `qrdbstorage.NewPebbleStorage(DefaultPebbleConfig(Path))` | `Path` |
+| `memory` | `qrdbstorage.NewMemoryStorage()` | nothing |
+| `objstore` | `qrdbstorage.NewObjStoreStorage(Provider, Options)` | `Provider` (empty = `"local"`); `Options` go verbatim to go-objstore; an explicit credential is named by file in `CredentialFiles`, never in `Options`, and without one the provider's default credential chain applies (`pkg/storage/engine.go:374-395`) |
+
+`qrdbstorage` is the go-qrdb SDK's storage package
+(`github.com/jeremyhahn/go-qrdb/sdk/go/storage`).
 
 A missing `Path` is `ErrEnginePathRequired`, an unknown kind wraps
 `ErrUnknownEngine` (`pkg/storage/errors.go:49-54`), and an open failure is
 `*EngineError`, rendered `storage: engine <op> "<path or provider>": <cause>`
-(`pkg/storage/engine.go:39-41`).
+(`pkg/storage/engine.go:40-45`).
 
 ### CA blob storage
 
 `pkg/ca` keeps its non-certificate blobs in a go-qrdb storage engine, the
-`qrdbsdk.Storage` the embedder passes as `ca.Params.ObjectStore` or builds
-per CA with `ca.Params.ObjectStoreFactory` (`pkg/ca/ca.go:144,172`,
-`pkg/ca/constructors.go:82`). go-xkms imports go-objstore nowhere: the
+`qrdbstorage.Storage` the embedder passes as `ca.Params.ObjectStore` or builds
+per CA with `ca.Params.ObjectStoreFactory` (`pkg/ca/ca.go:158,186`,
+`pkg/ca/constructors.go:83`). go-xkms imports go-objstore nowhere: the
 backend is chosen by configuration through go-qrdb. `sdk/go` exposes the
 engine as `ObjectStorage`, opened by `NewObjectStorage(provider, settings)`
-(`qrdbsdk.NewObjStoreStorage`; `"local"` needs no build tag, cloud providers
+(`qrdbstorage.NewObjStoreStorage`; `"local"` needs no build tag, cloud providers
 need go-objstore's tag) or `NewObjectStorageMemory()`
-(`sdk/go/storage.go:70,131,135`). The engine is optional; a CA without one
+(`sdk/go/storage.go:71,132,136`). The engine is optional; a CA without one
 refuses only the blob operations, with `ca.ErrObjectStoreRequired`
-(`pkg/ca/errors.go:163`).
+(`pkg/ca/errors.go:214`).
 
 | Blob | Key |
 |---|---|
 | Cross-signed certificates (PEM) | `cross-signed/<issuer CN>/<subject CN>.pem` (`pkg/ca/cross_signing.go:41`) |
-| Distribution-point CRLs | `crls/distribution/<sha256(url)>.crl` (`pkg/ca/crl_import.go:55`) |
-| Attestation evidence | `attestation/<AK key>/{data,signature,digest}` and `attestation/<AK CN>/ak-cert.{der,digest,sig}` (`pkg/ca/attestation.go:56,109-111,146-166`) |
+| Distribution-point CRLs | `crls/distribution/<sha256(url)>.crl` (`pkg/ca/crl_import.go:56`) |
+| Attestation evidence | `attestation/<AK key>/{data,signature,digest}` and `attestation/<AK CN>/ak-cert.{der,digest,sig}` (`pkg/ca/attestation.go:57,110-112,147-167`) |
 
 A missing key is `ca.ErrObjectNotFound` and any engine failure wraps
-`ca.ErrStorageError` (`pkg/ca/object_store.go:24-47`,
-`pkg/ca/errors.go:167`). Certificates, chains, serials and revocations are
+`ca.ErrStorageError` (`pkg/ca/object_store.go:25-55`,
+`pkg/ca/errors.go:218`). Certificates, chains, serials and revocations are
 not blobs: they live in the CA's go-qrdb database (see
 `docs/certificate-authority/engineering.md`).
 
-### `pkg/storage/file` — the file engine's validation and permission wrapper
+### `pkg/storage/file` — the file engine's validation and locking wrapper
 
 ```go
 func New(rootDir string) (storage.Backend, error)
 ```
 
 (`pkg/storage/file/storage.go`.) Wraps `OpenEngine(EngineConfig{Kind: EngineFile})`
-with storage-key validation (blocks path traversal and null bytes) and
-prefix-based file permissions (`keys/*` = 0600, `certs/*` = 0644, default
-0600). It is the constructor the PKCS#11 module's `StorageTypeFile` opens
+with storage-key validation (blocks path traversal and null bytes) and a
+cross-process write lock. The engine stores each key as an owner-only (0600)
+file in hashed shard directories; the root directory is created 0700. It is the constructor the PKCS#11 module's `StorageTypeFile` opens
 directly (`pkg/pkcs11/module/module.go:initializeStorage`), rather than going
 through `storage.NewFile` (which builds the embedded qrdb stack instead — see
 `pkg/storage/qrdb` above).
 
 **Every write this type performs — `Put`, `Delete`, `PutIfAbsent`,
-`PutIfAllAbsent`, `CompareAndSwap`, `CompareAndDelete` — and the engine open
+`PutIfAllAbsent`, `PutAllIfAllUnchanged`, `CompareAndSwap`, `CompareAndDelete` — and the engine open
 in `New` hold an advisory `flock` on the store root directory itself for the
 whole call** (`pkg/storage/file/lock.go`, #1157). The open is locked because
 go-qrdb's file engine initialises a fresh directory and sweeps its own temp
 files when it opens, which would otherwise delete another process's in-flight
 temp file. The lock targets the directory rather than a lock file inside it
 because the engine refuses to initialise a directory holding anything but its
-format marker. `OpenEngine`'s `engineBackend` (`pkg/storage/engine.go`) already
+format marker. On Windows the lock is on the file `<root>.lock` beside the
+root (`lock_windows.go`). `OpenEngine`'s `engineBackend` (`pkg/storage/engine.go`) already
 guards every write with its own `writeMu`, but that guard is genuine only
 within one process: it is a Go `sync.Mutex`, invisible to a second process
 holding a second `*os.File` over the same directory. Two processes sharing
@@ -502,16 +554,20 @@ read/write linearizability.
 |---|---|---|
 | `*config.ErrUnknownDatastoreEngine{Engine}` | `pkg/config/datastore.go:24`, from `config.Validate` and `embeddednode.OpenEmbeddedNode` | `datastore.engine` not one of memory/file/pebble |
 | `*config.ErrUnknownDatastoreMode{Mode}` | `pkg/config/datastore.go:36`, from `config.Validate` | `datastore.mode` not one of standalone/remote |
-| `*errs.Message` from `config.Validate` | `pkg/config/config.go` | `datastore.path` unset for `mode: standalone` (every engine, `memory` included -- go-qrdb roots the node's on-disk state under it regardless of the primary KV engine, so there is no engine choice that waives this), or a `mode: remote` requirement (address, transport) unmet |
+| `*errs.Message` from `config.Validate` | `pkg/config/config.go` | `datastore.path` unset for `mode: standalone` (every engine, `memory` included -- go-qrdb roots the node's on-disk state under it regardless of the primary KV engine, so there is no engine choice that waives this), or a `mode: remote` requirement (address, transport, no `ca` section) unmet |
 | `*datastore.ErrUnsupportedStorageBackend{Backend: "qrdb:" + transport}` | `pkg/datastore/remote.go`, used by both `pkg/server/qrdb_storage.go` and `pkg/datastore.Open` | `datastore.remote.transport` names a transport `DialRemote` does not implement (only reachable by bypassing `config.Validate`) |
 | `*datastore.ErrUnsupportedDatastoreMode{Mode}` | `pkg/datastore/errors.go` | `datastore.mode` is neither `standalone` nor `remote` (only reachable by bypassing `config.Validate`) |
-| `*datastore.ErrOpenDatastore{Mode, Err}` | `pkg/datastore/datastore.go` | `Open` failed to build the standalone datastore; `Err` is the underlying cause |
+| `*datastore.ErrOpenDatastore{Mode, Err}` | `pkg/datastore/datastore.go` | `Open` failed to build the standalone datastore, or was given `cluster.enabled`, which it refuses because it never builds a clustered node (`embeddednode.NewNode` does); `Err` is the underlying cause |
 | `*datastore.ErrDialRemote{Transport, Address, Err}` | `pkg/datastore/remote.go` | `DialRemote` could not build or connect the remote client; nothing is left open |
 | `datastore.ErrNilConfig` / `ErrNilClient` / `ErrDatabaseNameRequired` | `pkg/datastore/errors.go` | `Open` got a nil config, `New` a nil client, or `DatabaseKVStore` an empty name |
 | `dao.ErrNilFactory` / `*dao.DatabaseUnavailableError{Database}` / `*dao.NewDAOError{EntityType, Err}` | `pkg/dao/dao.go` | `dao.New` got no factory, a named database the factory does not serve, or go-qrdb refused the DAO |
 | `compose.ErrNilDAOFactory` / `qrdbstorage.ErrNilKVStore` | `pkg/compose/errors.go`, `pkg/storage/qrdb/kvstore_backend.go` | `FactoryBackend` got no factory, or the factory serves no default store |
 | `*datastore.ErrEnsureDatabase{Name, Err}` | `pkg/datastore/database.go` | `DatabaseKVStore` could not confirm or create the named database; `Err` is go-qrdb's underlying cause (not `*qrdbsdk.DBAlreadyExistsError`, which is treated as success) |
-| `*datastore.ErrDatabaseScope{Name, Err}` | `pkg/datastore/database.go` | the database exists but `Client.DatabaseScoped(name)` failed |
+| `*datastore.ErrDatabaseNotClustered{Name, Backend}` | `pkg/datastore/database.go`, `pkg/server/qrdb_storage.go` | the node is clustered and the database is recorded, or was to be created, on a backend other than `raft`; a member's start reports one for each such database |
+| `*config.ErrClusteredDatabaseBackend{Name, Backend}` | `pkg/config/datastore.go`, from `config.Validate` | `cluster.enabled` with a `datastore.databases` entry whose backend is not `raft` |
+| `*datastore.ErrDatabaseScope{Name, Err}` | `pkg/datastore/database.go` | the client could not be scoped to the database, which `DatabaseKVStore` does before it looks the database up; the transport has no database plane, for instance |
+| `*datastore.ErrCallContext{Err}` | `pkg/datastore/errors.go` | the bind function of `WithCallContext` failed; the call never reached go-qrdb |
+| `server.ErrNoDatastore` | `pkg/server/errors.go` | `daoFactory` ran without an open datastore |
 | `*embeddednode.NodeSealError{Reason, Err}` | `pkg/embeddednode/errors.go` | the node barrier is configured to encrypt the data plane but the required auto-unseal material cannot be resolved |
 | `*embeddednode.ErrDatastorePathRequired{Reason}` | `pkg/embeddednode/errors.go` | `Datastore.Path` is unset for a standalone datastore -- either generally (`Open`'s own check, `Reason: "the standalone datastore"`) or specifically to derive the TPM2 node-barrier seal strategy's key directory (`Reason: "the TPM2 seal key directory"`) |
 | go-qrdb's `lifecycle.EmptyVectorDataDirError` | go-qrdb `pkg/server/lifecycle` (not an xkms type; this repository never constructs or catches it directly) | the underlying go-qrdb failure `datastore.path` being required prevents: go-qrdb's node builder unconditionally roots its vector-storage subsystem under the node's data directory regardless of the primary KV engine, so an empty directory fails the node build outright. `config.Validate` and `pkg/datastore.Open` both refuse an empty `Datastore.Path` for `mode: standalone` before this can be reached, adopting the constraint rather than working around it -- see "Configuration" below |
@@ -528,6 +584,7 @@ read/write linearizability.
 type DatastoreConfig struct {
 	Engine    string                     `yaml:"engine"` // "memory" | "file" | "pebble" (default)
 	Path      string                     `yaml:"path"`
+	MaxOpenHomes int                     `yaml:"max_open_homes"` // tenant homes kept open at once; 0 (default) = go-qrdb's default
 	Mode      string                     `yaml:"mode"`   // "standalone" (default) | "remote"
 	Remote    DatastoreRemoteConfig      `yaml:"remote"`
 	Databases []qrdbsdk.DaemonDatabaseConfig `yaml:"databases"` // go-qrdb's own per-database config; per-feature backend overrides
@@ -555,10 +612,17 @@ check reads an already-defaulted `Datastore`):
   (a temp directory it owns and cleans up itself, or `t.TempDir()` in
   tests) with `engine: memory`, which still leaves the primary KV data
   non-durable.
+- `MaxOpenHomes` must not be negative, and must be 0 with `Mode ==
+  "remote"`: it limits the node this process hosts, and a remote datastore
+  hosts none. See "The limit on open tenant homes" below.
 - `Mode == "remote"`: `Remote.Address` is required, and `Remote.Transport`
-  must be `"rest"` or `"grpc"`.
+  must be `"rest"` or `"grpc"`. `CA` must be unset: the CA's transparency log
+  is kept on the embedded qrdb node, and a remote datastore hosts none.
+  `cmd/xkmsd` refuses to start or reload without a CA
+  (`Config.ComplianceGaps`), so only a program embedding `pkg/server` can use
+  this mode.
 - `Engine` and `Mode` are trimmed and lowercased before the check, and
-  `Validate` stores the normalised values (`pkg/config/config.go:1482-1496`).
+  `Validate` stores the normalised values (`pkg/config/config.go:1563-1578`).
   Any other value is a hard error, `*config.ErrUnknownDatastoreEngine` or
   `*config.ErrUnknownDatastoreMode`, naming the value and the accepted ones
   (`pkg/config/datastore.go:24-45`). The accepted engines are go-qrdb's SDK
@@ -566,25 +630,30 @@ check reads an already-defaulted `Datastore`):
   SDK has no list of them, so `config.DatastoreEngines`
   (`pkg/config/datastore.go:13`) is that one list.
 - `embeddednode.OpenEmbeddedNode` repeats the engine check
-  (`pkg/embeddednode/embedded_node.go:429`), so a caller that skips
+  (`pkg/embeddednode/embedded_node.go:477`), so a caller that skips
   `Validate`, such as `datastore.Open`, cannot hand go-qrdb an unknown
   engine.
 - `Databases`: each entry needs a non-empty `Name`, names must not repeat,
   and a non-empty `Backend` must be `memory`, `file`, `pebble`, `raft`, or
-  `objstore` (`pkg/config/config.go:1537-1539`). An empty `Backend` is valid
+  `objstore` (`pkg/config/config.go:1625-1629`). An empty `Backend` is valid
   — it defers to `Engine`.
 
-Two other `Validate` rules key off `Datastore.Mode` and matter for this
+Four other `Validate` rules key off `Datastore.Mode` and matter for this
 feature's neighbors:
 
-- Network protocols (REST/gRPC/QUIC/MCP) require `Datastore.Mode ==
-  "standalone"` — "the embedded qrdb node is the unified API server".
+- The API protocols (Unix socket, REST, gRPC, QUIC, MCP) require
+  `Datastore.Mode == "standalone"` — "the embedded qrdb node is the unified
+  API server" — and `tls.enabled`.
 - `Cluster.Enabled` requires `Datastore.Mode == "standalone"` — see
   [`../clustering/architecture.md`](../clustering/architecture.md).
+- `attestation.peer_gate` other than off requires `Datastore.Mode ==
+  "standalone"`: the gate is installed on the embedded node.
+- `credentials.seal_strategy: "barrier"` requires `Datastore.Mode ==
+  "standalone"` and `barrier.enabled`.
 
 Environment variables follow the general `XKMS_<PATH>` rule (nesting joined
 by underscores — `pkg/config/load.go`): `XKMS_DATASTORE_ENGINE`,
-`XKMS_DATASTORE_PATH`, `XKMS_DATASTORE_MODE`,
+`XKMS_DATASTORE_PATH`, `XKMS_DATASTORE_MAX_OPEN_HOMES`, `XKMS_DATASTORE_MODE`,
 `XKMS_DATASTORE_REMOTE_TRANSPORT`, `XKMS_DATASTORE_REMOTE_ADDRESS`.
 
 Real examples from this repository:
@@ -609,7 +678,32 @@ There is **no built-in default for `Datastore.Path`** (`Defaults()` in
 `pkg/config/load.go` does not set it); every `"standalone"` deployment, for
 every `Engine` including `"memory"`, requires it explicitly, from the file,
 `XKMS_DATASTORE_PATH`, or (for `xkmsd init` specifically) the `--data-dir`
-flag (`cmd/xkmsd/init_node.go`).
+flag (`cmd/xkmsd/init.go`).
+
+### The limit on open tenant homes
+
+A tenant home is a tenant's own store on a standalone node.
+`datastore.max_open_homes` limits how many the node keeps open at once:
+
+```yaml
+datastore:
+  engine: "pebble"
+  path: "/var/lib/xkms/data"
+  max_open_homes: 512
+```
+
+`EmbeddedNodeStorageConfig` hands the value to go-qrdb as
+`storage.max_open_homes`, and go-qrdb applies it:
+
+- `0`, the default, keeps go-qrdb's default, 128 at the version `go.mod`
+  requires.
+- A home that no request, lease or watch uses is closed, and opened again on
+  its next use, so a node can hold more tenants than the limit.
+- When every open home is in use, a request to another tenant fails until one
+  is free.
+- The open homes share one block cache and one limit on open files, so a
+  higher value does not raise either.
+- The limit does not apply to `engine: memory`.
 
 ## Genuinely pre-datastore material
 
@@ -624,7 +718,7 @@ to open, and stays outside it by construction, not by omission:
 | First-boot administrator credential | `pkg/server/firstboot.go`, under `Datastore.Path` | Persisted by `xkmsd init`, a one-shot ceremony that runs before `xkmsd run` ever opens the datastore for API traffic |
 | TPM2 node-barrier seal strategy's own key | `embeddednode.KeyDirSubdir` ("tpm2-keys"), under `Datastore.Path` (`embeddednode.ResolveTPM2KeyDir`); also `pkg/seal/autodetect.go`'s `TPM2ProbeConfig.KeyDir` for the same strategy's autodetect probe (xkey, cluster CA key protection, quicbaas) | This key seals (and can unseal) the datastore's own barrier; it cannot itself live inside the store it protects |
 
-All four resolve their root from `cfg.Datastore.Path`, not a separate
+All five resolve their root from `cfg.Datastore.Path`, not a separate
 configuration knob — there is still exactly one path an operator names.
 
 ## Secrets that intentionally leave the server, not a datastore gap
@@ -673,10 +767,13 @@ type AutoConfig struct {
 	Datastore      storage.Backend // nil = in-memory for every backend
 	DefaultBackend string
 	BackendConfigs map[BackendType]map[string]interface{}
+	KeyUseAudit    qrdbsdk.NodeAuditLogger // nil = every key use is refused
+	Authorizer     *auth.Authorizer        // nil = RBAC off
 }
 ```
 
-(`pkg/xkms/auto.go`.) `AutoInitialize` derives each backend's storage as a
+(`pkg/xkms/auto.go`.) A service built without `KeyUseAudit` refuses every key
+use with `ErrKeyUseAuditNotConfigured`. `AutoInitialize` derives each backend's storage as a
 key-prefixed view over `Datastore` (`storage.NewPrefixBackend(config.Datastore,
 "<backend>/")`, mirroring `createStorage`) and passes it to the backend's
 factory as `config["key_storage"]` (a `storage.Backend`) — the SDK-facing
@@ -797,7 +894,7 @@ in-memory `storage.Backend` for the non-barrier cases, independent of
   `pkg/storage/file/crosslock_test.go` (re-exec'd processes race
   CompareAndSwap on one directory, #1157); `pkg/xkms/auto_test.go` (`TestAutoInitialize_WithDatastore`,
   `TestResolveBackendConfig_WithDatastore`); `pkg/tpm2/store/store_test.go`
-  (`TestStorageFactory_NewFactory`); `sdk/go/datastore_test.go`.
+  and `factory_test.go` (`TestNewStorageFactory`); `sdk/go/datastore_test.go`.
 - **Integration** (`test/integration/storage/`) — `file_storage_integration_test.go`,
   `memory_storage_integration_test.go`, and the hardware-adapter suites that
   exercise `pkg/storage/hardware` — a distinct certificate-storage adapter,

@@ -1,6 +1,6 @@
 # Trust Bootstrap — User Guide
 
-> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-09-22 (go-xkms#632: `bootstrap show-keys`)
+> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What this is for
 
@@ -37,8 +37,8 @@ xkmsctl bootstrap auto \
 
 `auto` tries what you configured and stops at the first success. Anything you
 did not configure is skipped silently — which means a typo in a flag name
-degrades you to the next anchor without saying so. Check the output for which
-mode actually succeeded.
+degrades you to the next anchor without saying so. Run it with `--verbose` to see
+on stderr which mode actually succeeded; without it only failed modes are logged.
 
 Then use the bundle:
 
@@ -48,7 +48,8 @@ xkmsctl --tls-ca ca-bundle.pem --server https://kms.example.com:8443 backends li
 
 ## If you get 401 from `bootstrap auto`
 
-Pass the unauthenticated route explicitly:
+The command asked the authenticated route. Leave `--bundle-path` out, or pass the
+unauthenticated route:
 
 ```
 xkmsctl bootstrap auto --server-url https://kms.example.com:8443 \
@@ -57,8 +58,7 @@ xkmsctl bootstrap auto --server-url https://kms.example.com:8443 \
 
 The two candidate paths behave differently: `/v1/ca/bootstrap` is public and
 answers before you have credentials; `/api/v1/ca/bundle` requires a session. The
-flag help and the library default currently disagree about which is the default,
-so being explicit is the reliable route.
+default is `/v1/ca/bootstrap`, although the flag's help text names the other one.
 
 ## Setting it up as the server operator
 
@@ -90,18 +90,29 @@ xkmsctl bootstrap dane verify-tlsa --cert-file kms.crt --hostname kms.example.co
 
 **Run a Noise bootstrap channel:**
 
+```yaml
+server:
+  noise_port: 8445
+protocols:
+  noise: true
+```
+
+The server makes its own keys and keeps them (see below). Read the **public**
+keys with `xkmsctl bootstrap show-keys` and publish them to clients.
+
+**Keys for a listener you build with the SDK** come from the `noise` verbs:
+
 ```
 xkmsctl bootstrap noise generate-key --output noise.key
 xkmsctl bootstrap noise show-key --key-file noise.key
 ```
 
-Configure the private key on the server, publish the **public** key to clients.
 `--output` is required: `generate-key` writes the private key to that file and
 prints only the public key, because a private key on stdout survives in
 scrollback, pipes and CI logs. Keep it in a file on the way back in too —
 `--key-hex` exists but puts a private key into your shell history.
 
-**On a FIPS server, generate a P-256 key instead:**
+**For a FIPS build of such a listener, generate a P-256 key instead:**
 
 ```
 xkmsctl bootstrap noise generate-p256-key --output p256.key
@@ -110,8 +121,8 @@ xkmsctl bootstrap noise show-p256-key --key-file p256.key
 
 A FIPS build cannot run Noise_NK — it mandates X25519, which SP 800-56A Rev. 3
 does not approve — so the P-256 key is the only one such a server can serve.
-The server persists and serves its own key (see below); distribute the public
-point `show-p256-key` prints to clients. A non-FIPS server serves both suites
+Distribute the public point to clients: `show-p256-key` prints it for a key file,
+`bootstrap show-keys` for a running `xkmsd`. A non-FIPS server serves both suites
 at once, selecting per connection from what the client offers.
 
 **On a FIPS client, pass the P-256 public point:**
@@ -125,8 +136,8 @@ xkmsctl bootstrap auto \
 
 A FIPS-built client cannot run Noise_NK either, so `--noise-key` alone fails
 before it connects with `no bootstrap suite can be offered`, naming the build
-as the reason. Give it `--p256-key` — the output of `show-p256-key` on the
-server — and it completes the approved handshake. A client may carry both keys;
+as the reason. Give it `--p256-key` — the P-256 key `bootstrap show-keys`
+prints — and it completes the approved handshake. A client may carry both keys;
 it offers whichever its build can run, so one configuration serves a mixed
 fleet. In the resolver's config file the same pair is `server-static-key` and
 `server-p256-static-key` under the scope's `noise:` block.
@@ -155,9 +166,10 @@ first-contact client (there is no separate pin; the raw key IS what pins the
 listener), without SSHing to the server to inspect its sealed storage or key
 file by hand. See [`cli.md`](cli.md) §`xkmsctl bootstrap show-keys`.
 
-If the server can run **no** suite at all it refuses at startup with
-`bootstrap is enabled but this build can run no handshake suite`, naming why
-each was rejected — rather than binding the port and failing every handshake.
+If the server can run **no** suite at all it logs
+`bootstrap is enabled but this build can run no handshake suite` at startup,
+naming why each was rejected, and does not bind the port. The rest of the server
+keeps running.
 
 The Noise port defaults to 8445 in the library; MCP is on 9444, so the two do
 not collide. `configs/xkmsd-local.yaml` sets `noise_port: 8447`. When the server
@@ -176,7 +188,8 @@ falling back to TOFU would turn a detected attack into a silently accepted one.
 Enabling it under `auto` takes two explicit steps in configuration, and that is
 by design.
 
-TOFU works on two paths. Fetching a CA bundle (`bootstrap tofu`) pins the
+TOFU works on two paths. Fetching a CA bundle (`ModeTOFU` of the library; `xkmsctl` has no
+verb for it) pins the
 bundle server. Verifying an endpoint directly — a BMC or any device that
 presents a self-signed certificate and serves no bundle — uses the same pin
 store through the resolver's TLS path (`tofu` in a scope's strategies with
@@ -190,19 +203,20 @@ you get a pin-mismatch error and should investigate before clearing the pin
 | What you see | What it means | What to do |
 |---|---|---|
 | `trust bootstrap: mode not configured` | you named a mode but gave it no config | supply that mode's flags, or use `auto` |
-| `trust bootstrap: server URL required` | `--server-url` missing | every mode but pure Noise needs it |
-| auto fails with nothing tried | no mode was configured | a flag typo silently disables a mode; check spelling |
+| `trust bootstrap: server URL required` | the library got no server URL | every mode but pure Noise needs it |
+| `--server-url is required for auto bootstrap` | `--server-url` missing | `bootstrap auto` always needs it, also for Noise alone |
+| `no bootstrap method configured` | no mode was configured | a flag typo silently disables a mode; check spelling |
 | DANE fails but the record looks right | no DNSSEC validation, or the resolver does not validate | pass `--dane-dns-server` pointing at a validating resolver |
 | DANE breaks after certificate renewal | you published selector 0 | republish with `--selector 1` |
 | SPKI pin mismatch | the certificate changed, or something is in the middle | do not "fix" it by re-pinning without finding out which |
 | Noise connection refused | the client dials a different Noise port than the server's `noise_port` | pass `--noise-addr` with the server's `noise_port` |
-| `no bootstrap suite can be offered … suite unavailable in this build` | a FIPS client was given only `--noise-key` | pass `--p256-key` (from `show-p256-key` on the server) |
-| `auto` with only `--p256-key` fails at the handshake | the server has not persisted/sealed a P-256 key yet, or the point is not the one `show-p256-key` prints | start the server so it persists its key (#435) and copy the point verbatim |
+| `no bootstrap suite can be offered … suite unavailable in this build` | a FIPS client was given only `--noise-key` | pass `--p256-key` (from `bootstrap show-keys`) |
+| `auto` with only `--p256-key` fails at the handshake | the server has not persisted/sealed a P-256 key yet, or the point is not the one `bootstrap show-keys` prints | start the server so it persists its key (#435) and copy the point verbatim |
 | `suite Noise_NK_25519_ChaChaPoly_SHA256: … suite unavailable` | Noise_NK was pinned on a FIPS client | unpin it, or pin `SuiteP256AESGCM` |
 | `server static key invalid for suite` | the key is not hex or the wrong length for its suite (64 chars Noise, 130 chars P-256) | check which key went into which flag |
 | TOFU pin changed | either a legitimate rotation or an attack | investigate before clearing the pin |
-| 401 from `bootstrap auto` | it used the authenticated bundle route | `--bundle-path /v1/ca/bootstrap` |
-| `bootstrap show-keys` returns 503 / "bootstrap listener not enabled" | the listener has not finished starting yet, or is not configured | wait for startup to complete, or check `bootstrap.noise.enabled` |
+| 401 from `bootstrap auto` | it used the authenticated bundle route | leave `--bundle-path` out, or pass `/v1/ca/bootstrap` |
+| `bootstrap show-keys` returns 503 / "bootstrap listener not enabled" | the listener has not finished starting yet, or is not configured | wait for startup to complete, or check `protocols.noise` |
 | `bootstrap show-keys` returns 401/403 | not authenticated, or lacking `bootstrap:read` | authenticate as an Admin/Owner identity |
 
 A pin mismatch or a TOFU pin change is the one failure in this list you should

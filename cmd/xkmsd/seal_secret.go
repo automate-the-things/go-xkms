@@ -32,7 +32,7 @@ import (
 var (
 	// ErrSealSecretConfigRequired is returned when --config is not given:
 	// the TPM and the pre-barrier store both come from the configuration
-	// `xkmsd run` loads.
+	// `xkmsd` loads.
 	ErrSealSecretConfigRequired = errors.New("seal secret: --config is required")
 
 	// ErrSealSecretReadFailed is returned when standard input cannot be read.
@@ -43,7 +43,7 @@ var (
 )
 
 // presealSecret is a node seal credential that an `xkmsd seal-*` verb seals
-// into the pre-barrier secret store, so that `xkmsd run` can release it
+// into the pre-barrier secret store, so that `xkmsd` can release it
 // before any server or node exists.
 type presealSecret struct {
 	// verb is the subcommand name.
@@ -149,7 +149,7 @@ func (s presealSecret) parseFlags(args []string) (*sealSecretFlags, error) {
 	fs.Usage = func() {
 		_, _ = fmt.Fprintf(fs.Output(), "Usage: xkmsd %s --config <path> < secret.txt\n", s.verb)
 		_, _ = fmt.Fprintln(fs.Output(), "")
-		_, _ = fmt.Fprintf(fs.Output(), "Seal the %s under the TPM's platform policy, so `xkmsd run`\n", s.label)
+		_, _ = fmt.Fprintf(fs.Output(), "Seal the %s under the TPM's platform policy, so `xkmsd`\n", s.label)
 		_, _ = fmt.Fprintf(fs.Output(), "with barrier.strategy %s unseals the node unattended.\n", s.strategy)
 		_, _ = fmt.Fprintf(fs.Output(), "The %s is read from standard input, never a flag.\n", s.label)
 		_, _ = fmt.Fprintln(fs.Output(), "")

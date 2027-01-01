@@ -25,6 +25,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { hex, unhex } from './testutil.js';
 
 interface Vectors {
   vectors: { salt: string; prf_input: string }[];
@@ -32,16 +33,6 @@ interface Vectors {
 
 const here = dirname(fileURLToPath(import.meta.url));
 const vectorFile = resolve(here, '../../../pkg/fido2/testdata/webauthn_prf_salt_vectors.json');
-
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-}
-
-function unhex(s: string): Uint8Array {
-  const out = new Uint8Array(s.length / 2);
-  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.slice(2 * i, 2 * i + 2), 16);
-  return out;
-}
 
 // browserPrfInput is the browser's prf salt transform, written from the
 // WebAuthn definition with the platform's WebCrypto.

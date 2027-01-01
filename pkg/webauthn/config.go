@@ -43,8 +43,8 @@ type Config struct {
 	// RPIcon is an optional URL to the Relying Party's icon (deprecated in WebAuthn L2).
 	RPIcon string `yaml:"icon,omitempty" json:"icon,omitempty" mapstructure:"icon"`
 
-	// Timeout is the timeout for WebAuthn ceremonies in milliseconds.
-	// Default: 60000 (60 seconds)
+	// Timeout is the timeout for WebAuthn ceremonies, a time.Duration.
+	// Default: 60s
 	Timeout time.Duration `yaml:"timeout" json:"timeout" mapstructure:"timeout"`
 
 	// UserVerification specifies the user verification requirement.
@@ -255,7 +255,7 @@ func (c *Config) ToWebAuthnConfig() *webauthn.Config {
 		Debug:         c.Debug,
 	}
 
-	// Set timeout in milliseconds
+	// Set the ceremony timeout
 	if c.Timeout > 0 {
 		cfg.Timeouts = webauthn.TimeoutsConfig{
 			Login: webauthn.TimeoutConfig{

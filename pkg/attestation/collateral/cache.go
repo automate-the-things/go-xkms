@@ -11,10 +11,12 @@
 package collateral
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 )
 
@@ -86,7 +88,8 @@ func NewCache(fetcher Fetcher) *Cache {
 // Put parses b and adds it to tenant's collateral. A list or document
 // replaces an older one of the same issuer, FMSPC or enclave, never a
 // newer one. A bundle with any malformed item is refused whole, leaving
-// the tenant's collateral as it was.
+// the tenant's collateral as it was. The cache keeps its own copy of b's
+// bytes, so the caller may reuse its buffers.
 func (c *Cache) Put(tenant string, b Bundle) error {
 	if tenant == "" {
 		return fmt.Errorf("%w: no tenant", ErrMalformed)
@@ -137,17 +140,19 @@ type parsed struct {
 	qeIdentity []*signedDoc[qeIdentity]
 }
 
+// parseBundle parses copies of b's bytes: the x509 parsers return values
+// that share memory with their input.
 func parseBundle(b Bundle) (*parsed, error) {
 	p := &parsed{}
 	for i, der := range b.Certificates {
-		cert, err := x509.ParseCertificate(der)
+		cert, err := x509.ParseCertificate(bytes.Clone(der))
 		if err != nil {
 			return nil, fmt.Errorf("%w: certificate %d: %w", ErrMalformed, i, err)
 		}
 		p.certs = append(p.certs, cert)
 	}
 	for i, der := range b.RevocationLists {
-		crl, err := x509.ParseRevocationList(der)
+		crl, err := x509.ParseRevocationList(bytes.Clone(der))
 		if err != nil {
 			return nil, fmt.Errorf("%w: revocation list %d: %w", ErrMalformed, i, err)
 		}
@@ -221,15 +226,34 @@ func (v *View) read(f func(e *entries) error) error {
 	return f(v.cache.tenants[v.tenant])
 }
 
-// Certificates returns the tenant's cached AMD certificates.
+// Certificates returns copies of the tenant's cached AMD certificates, so a
+// caller that changes one does not change the cache.
 func (v *View) Certificates() []*x509.Certificate {
 	var out []*x509.Certificate
 	_ = v.read(func(e *entries) error {
 		if e != nil {
-			out = append(out, e.certs...)
+			out = copyCerts(e.certs)
 		}
 		return nil
 	})
+	return out
+}
+
+// copyCerts parses each certificate again from a copy of its DER, which
+// shares nothing with the original, its public key included. That DER parsed
+// at Put and never leaves the cache, so an error here is a defect. The
+// certificate is then left out, so a chain that needs it does not verify,
+// and the error is logged.
+func copyCerts(certs []*x509.Certificate) []*x509.Certificate {
+	out := make([]*x509.Certificate, 0, len(certs))
+	for _, cert := range certs {
+		own, err := x509.ParseCertificate(bytes.Clone(cert.Raw))
+		if err != nil {
+			slog.Error("collateral: a cached certificate no longer parses", "subject", cert.Subject.String(), "error", err)
+			continue
+		}
+		out = append(out, own)
+	}
 	return out
 }
 

@@ -295,10 +295,10 @@ func TestCompatibilityDoc_SpanNamesPrefixAtSegmentBoundary(t *testing.T) {
 }
 
 // TestCompatibilityDoc_GoAPIGuard holds the Go API entry to what
-// scripts/release-alpha.sh enforces: a patch-only refusal of added exported
-// names. While the script checks neither removals nor other bump levels, the
-// inventory states the check and the breaking-change gap; when the script
-// gains that guard this test fails, so the entry is rewritten with it.
+// scripts/release-alpha.sh enforces: a patch-only refusal of added, removed and
+// changed exported names. The inventory states the check, what it does not see
+// and the gap a minor release leaves; when the script's gate changes this test
+// fails, so the entry is rewritten with it.
 func TestCompatibilityDoc_GoAPIGuard(t *testing.T) {
 	doc := readCompatibilityDoc(t)
 	b, err := os.ReadFile("../../scripts/release-alpha.sh")
@@ -306,23 +306,32 @@ func TestCompatibilityDoc_GoAPIGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := string(b)
-	for _, want := range []string{`[ "$LEVEL" = patch ]`, `scripts/exportsurface`, `grep '^+ '`} {
+	for _, want := range []string{`[ "$LEVEL" = patch ]`, `scripts/exportsurface`, `grep '^+ '`, `grep '^- '`, `grep '^~ '`} {
 		if !strings.Contains(script, want) {
 			t.Errorf("release-alpha.sh no longer has %q: rewrite the Go API guard section of %s", want, compatibilityDoc)
 		}
 	}
-	if strings.Contains(script, `'^- '`) {
-		t.Errorf("release-alpha.sh now checks removed exported names: rewrite the Go API guard section of %s", compatibilityDoc)
+	if want := `[ -n "$ADDED$REMOVED$CHANGED" ]`; !strings.Contains(script, want) {
+		t.Errorf("release-alpha.sh no longer refuses on %q: rewrite the Go API guard section of %s", want, compatibilityDoc)
 	}
 	requireDocSays(t, doc,
-		"patch-growth check",
-		"a **removed** exported name (`-` lines) passes the gate",
-		"`exportsurface` records names only",
-		"struct fields and interface methods among them",
-		"a changed type, function signature or field type passes",
-		"**Gap:** there is no Go API breaking-change guard yet")
-	if strings.Contains(doc, "signatures, so a changed function signature, struct field or method set\n  passes") {
-		t.Error("the doc says a changed struct field or method set passes, though exportsurface records field and method names")
+		"**patch check**",
+		"- **added** (`+` lines)",
+		"- **removed** (`-` lines)",
+		"- **changed** (`~` lines, with the old and the new form)",
+		"`exportsurface` records each exported name with its declaration, struct fields\nand interface methods among them",
+		"A changed function signature, field type,\ninterface method, type parameter, variable type or constant value is a change",
+		"a minor or major bump, or a release with no baseline tag, skips the\n  comparison entirely",
+		"`exportsurface` reads source and resolves no types",
+		"**Gap:** no Go API guard covers a minor release yet")
+	for _, stale := range []string{
+		"signatures, so a changed function signature, struct field or method set\n  passes",
+		"passes the gate",
+		"records names only",
+	} {
+		if strings.Contains(doc, stale) {
+			t.Errorf("%s says %q, though the gate refuses a removed or changed name", compatibilityDoc, stale)
+		}
 	}
 }
 

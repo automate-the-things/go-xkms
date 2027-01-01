@@ -22,11 +22,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/go-jose/go-jose/v4"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -913,4 +917,652 @@ func TestNewOrderHandler_AcceptsIdentifierLimit(t *testing.T) {
 	var order entities.ACMEOrder
 	require.NoError(t, json.NewDecoder(resp.Body).Decode(&order))
 	assert.Len(t, order.Authorizations, maxOrderIdentifiers)
+}
+
+func TestNewOrderHandler_AuthzDAOCreationError90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
+		return nil
+	}
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryWithFailingAuthzDAO{
+		Factory:      service.storageFactory,
+		failAuthzDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	payload := NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{
+			{Type: common.AuthzTypeDNS, Value: "example.com"},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestNewOrderHandler_OrderDAOCreationError90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
+		return nil
+	}
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryWithFailingAuthzDAO{
+		Factory:      service.storageFactory,
+		failOrderDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	payload := NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{
+			{Type: common.AuthzTypeDNS, Value: "example.com"},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestNewOrderHandler_NoChallengesConfigured90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	// Empty challenge map - no challenges configured
+	service.challengeMap = make(map[string]common.ChallengeVerifierFunc)
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	payload := NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{
+			{Type: common.AuthzTypeDNS, Value: "example.com"},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	// Should fail because no challenges are configured for DNS type
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+// MockAuthzDAOSaveFailure90 fails on Save
+type MockAuthzDAOSaveFailure90 struct {
+	qrdbsdk.GenericDAO[*entities.ACMEAuthorization]
+	saveError error
+}
+
+func (m *MockAuthzDAOSaveFailure90) Save(ctx context.Context, authz *entities.ACMEAuthorization) error {
+	return m.saveError
+}
+
+func (m *MockAuthzDAOSaveFailure90) Get(ctx context.Context, id uint64) (*entities.ACMEAuthorization, error) {
+	return nil, errNotFound
+}
+
+func (m *MockAuthzDAOSaveFailure90) List(ctx context.Context, prefix string) ([]*entities.ACMEAuthorization, error) {
+	return nil, nil
+}
+
+func (m *MockAuthzDAOSaveFailure90) Exists(ctx context.Context, id uint64) (bool, error) {
+	return false, nil
+}
+
+func (m *MockAuthzDAOSaveFailure90) Delete(ctx context.Context, entity *entities.ACMEAuthorization) error {
+	return nil
+}
+
+// MockStorageFactoryAuthzSaveFailure90 returns mock authz DAO
+type MockStorageFactoryAuthzSaveFailure90 struct {
+	storage.Factory
+	authzSaveError error
+}
+
+func (m *MockStorageFactoryAuthzSaveFailure90) AuthorizationDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEAuthorization], error) {
+	return &MockAuthzDAOSaveFailure90{saveError: m.authzSaveError}, nil
+}
+
+func TestNewOrderHandler_AuthzSaveError90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
+		return nil
+	}
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryAuthzSaveFailure90{
+		Factory:        service.storageFactory,
+		authzSaveError: caerrors.StorageFailureError("mock authorization save error"),
+	}
+	service.storageFactory = mockFactory
+
+	payload := NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{
+			{Type: common.AuthzTypeDNS, Value: "example.com"},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestCreateChallenges_UnsupportedIdentifierType90(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	// Add a challenge for unknown type
+	service.challengeMap["unknown-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
+		return nil
+	}
+
+	challenges, err := service.createChallenges(1, 1, entities.ACMEIdentifier{
+		Type:  "unknown-type",
+		Value: "test",
+	}, false)
+
+	assert.Error(t, err)
+	assert.Empty(t, challenges)
+}
+
+func TestNewOrderHandlerInvalidPayload(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Send invalid JSON payload
+	url := "https://acme.test.example.com/acme/new-order"
+	req := createJWSRequest(t, service, key, url, []byte("not json"), true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.NewOrderHandler(rr, req)
+
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestNewOrderHandlerEmptyIdentifiers(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Send order request with empty identifiers
+	orderReq := map[string]interface{}{
+		"identifiers": []interface{}{},
+	}
+	reqBody, _ := json.Marshal(orderReq)
+
+	url := "https://acme.test.example.com/acme/new-order"
+	req := createJWSRequest(t, service, key, url, reqBody, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.NewOrderHandler(rr, req)
+
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestNewOrderHandlerInvalidDomain(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Send order request with invalid domain
+	orderReq := map[string]interface{}{
+		"identifiers": []map[string]string{
+			{"type": "dns", "value": "-invalid-domain"},
+		},
+	}
+	reqBody, _ := json.Marshal(orderReq)
+
+	url := "https://acme.test.example.com/acme/new-order"
+	req := createJWSRequest(t, service, key, url, reqBody, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.NewOrderHandler(rr, req)
+
+	// Should reject invalid domain name
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestNewOrderHandlerDeactivatedAccount(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Deactivate account
+	ctx := context.Background()
+	accountDAO, _ := service.storageFactory.AccountDAO()
+	account.Status = common.StatusDeactivated
+	accountDAO.Save(ctx, account)
+
+	// Try to create new order with deactivated account
+	orderReq := map[string]interface{}{
+		"identifiers": []map[string]string{
+			{"type": "dns", "value": "example.com"},
+		},
+	}
+	reqBody, _ := json.Marshal(orderReq)
+
+	url := "https://acme.test.example.com/acme/new-order"
+	req := createJWSRequest(t, service, key, url, reqBody, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.NewOrderHandler(rr, req)
+
+	// Should return error due to deactivated account
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestNewOrderHandlerUnsupportedIdentifierType(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Send order request with unsupported identifier type
+	orderReq := map[string]interface{}{
+		"identifiers": []map[string]string{
+			{"type": "unsupported-type", "value": "example.com"},
+		},
+	}
+	reqBody, _ := json.Marshal(orderReq)
+
+	url := "https://acme.test.example.com/acme/new-order"
+	req := createJWSRequest(t, service, key, url, reqBody, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.NewOrderHandler(rr, req)
+
+	// Should reject unsupported identifier type
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+// TestNewOrderHandler_UnsupportedIdentifierType tests NewOrderHandler with unsupported identifier type
+func TestNewOrderHandler_UnsupportedIdentifierType(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	orderRequest := struct {
+		Identifiers []entities.ACMEIdentifier `json:"identifiers"`
+	}{
+		Identifiers: []entities.ACMEIdentifier{
+			{
+				Type:  "unsupported-type",
+				Value: "test.example.com",
+			},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, orderRequest, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	// Should return unsupported identifier error
+	assert.Equal(t, http.StatusBadRequest, resp.Code)
+}
+
+// TestNewOrderHandler_InvalidDomainName tests NewOrderHandler with invalid domain name
+func TestNewOrderHandler_InvalidDomainName(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	orderRequest := struct {
+		Identifiers []entities.ACMEIdentifier `json:"identifiers"`
+	}{
+		Identifiers: []entities.ACMEIdentifier{
+			{
+				Type:  "dns",
+				Value: "-invalid-domain.com",
+			},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, orderRequest, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	// Should return malformed error for invalid domain
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+// TestCov92_NewOrderHandler_OrderDAOCreationError tests the NewOrderHandler
+// path where OrderDAO creation fails.
+func TestCov92_NewOrderHandler_OrderDAOCreationError(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactory92{
+		realFactory:        service.storageFactory,
+		failOrderDAOCreate: true,
+	}
+	service.storageFactory = mockFactory
+
+	payload := NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{
+			{Type: common.AuthzTypeDNS, Value: "example.com"},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+// TestCov92_NewOrderHandler_AuthzDAOCreationError tests the NewOrderHandler
+// path where AuthorizationDAO creation fails.
+func TestCov92_NewOrderHandler_AuthzDAOCreationError(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactory92AuthzFail{
+		realFactory:  service.storageFactory,
+		failAuthzDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	payload := NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{
+			{Type: common.AuthzTypeDNS, Value: "example.com"},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+// TestCov92_NewOrderHandler_OrderSaveError tests the NewOrderHandler
+// path where saving the order fails.
+func TestCov92_NewOrderHandler_OrderSaveError(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	// Configure challenge map so createChallenges succeeds
+	service.challengeMap["http-01"] = func(_ *net.Resolver, _ common.CertificateAuthority, _, _, _, _ string) error {
+		return nil
+	}
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactory92OrderSaveFail{
+		realFactory: service.storageFactory,
+	}
+	service.storageFactory = mockFactory
+
+	payload := NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{
+			{Type: common.AuthzTypeDNS, Value: "example.com"},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+// MockStorageFactory92OrderSaveFail wraps factory with OrderDAO that always fails Save.
+type MockStorageFactory92OrderSaveFail struct {
+	realFactory storage.Factory
+}
+
+func (m *MockStorageFactory92OrderSaveFail) OrderDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEOrder], error) {
+	dao, err := m.realFactory.OrderDAO(accountID)
+	if err != nil {
+		return nil, err
+	}
+	return &MockOrderDAO92SaveFail{
+		GenericDAO: dao,
+	}, nil
+}
+
+func (m *MockStorageFactory92OrderSaveFail) CertificateDAO() (qrdbsdk.GenericDAO[*entities.ACMECertificate], error) {
+	return m.realFactory.CertificateDAO()
+}
+
+func (m *MockStorageFactory92OrderSaveFail) AccountDAO() (qrdbsdk.GenericDAO[*entities.ACMEAccount], error) {
+	return m.realFactory.AccountDAO()
+}
+
+func (m *MockStorageFactory92OrderSaveFail) NonceDAO() (qrdbsdk.GenericDAO[*entities.ACMENonce], error) {
+	return m.realFactory.NonceDAO()
+}
+
+func (m *MockStorageFactory92OrderSaveFail) AuthorizationDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEAuthorization], error) {
+	return m.realFactory.AuthorizationDAO(accountID)
+}
+
+func (m *MockStorageFactory92OrderSaveFail) ChallengeDAO(accountID uint64) (qrdbsdk.GenericDAO[*entities.ACMEChallenge], error) {
+	return m.realFactory.ChallengeDAO(accountID)
+}
+
+func (m *MockStorageFactory92OrderSaveFail) ExternalAccountBindingDAO() (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error) {
+	return m.realFactory.ExternalAccountBindingDAO()
+}
+
+// MockOrderDAO92SaveFail always fails on Save.
+type MockOrderDAO92SaveFail struct {
+	qrdbsdk.GenericDAO[*entities.ACMEOrder]
+}
+
+func (m *MockOrderDAO92SaveFail) Save(ctx context.Context, order *entities.ACMEOrder) error {
+	return caerrors.StorageFailureError("mock order save failure")
+}
+
+// TestCov92_NewOrderHandler_AuthzDAOCreationErrorWithChallenge tests the
+// NewOrderHandler path where AuthorizationDAO creation fails after setting
+// up challenge map.
+func TestCov92_NewOrderHandler_AuthzDAOCreationErrorWithChallenge(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	service.challengeMap["http-01"] = func(_ *net.Resolver, _ common.CertificateAuthority, _, _, _, _ string) error {
+		return nil
+	}
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactory92AuthzFail{
+		realFactory:  service.storageFactory,
+		failAuthzDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	payload := NewOrderRequest{
+		Identifiers: []entities.ACMEIdentifier{
+			{Type: common.AuthzTypeDNS, Value: "example.com"},
+		},
+	}
+
+	url := service.baseRESTURI + "/acme/new-order"
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.NewOrderHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestCoveragePush_NewOrderHandler_InvalidJWS(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	req := createInvalidJWSRequest(t, service.baseRESTURI+"/acme/new-order")
+	w := httptest.NewRecorder()
+
+	service.NewOrderHandler(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestCoveragePush_NewOrderHandler_InvalidJSON(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create a request with invalid JSON payload
+	nonce, err := service.GetNonceService().Generate()
+	require.NoError(t, err)
+
+	signerOpts := &jose.SignerOptions{
+		NonceSource: &staticNonceSource{nonce: nonce},
+		ExtraHeaders: map[jose.HeaderKey]interface{}{
+			"url": service.baseRESTURI + "/acme/new-order",
+			"kid": fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, account.ID),
+		},
+	}
+
+	signer, err := jose.NewSigner(jose.SigningKey{
+		Algorithm: jose.ES256,
+		Key:       key.PrivateKey,
+	}, signerOpts)
+	require.NoError(t, err)
+
+	jws, err := signer.Sign([]byte("not valid json"))
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(http.MethodPost, service.baseRESTURI+"/acme/new-order", strings.NewReader(jws.FullSerialize()))
+	w := httptest.NewRecorder()
+
+	service.NewOrderHandler(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestCoveragePush_NewOrderHandler_UnsupportedIdentifier(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	payload := map[string]interface{}{
+		"identifiers": []map[string]string{
+			{"type": "unsupported-type", "value": "example.com"},
+		},
+	}
+
+	req := createJWSRequest(t, service, key, service.baseRESTURI+"/acme/new-order", payload, true, account.ID)
+	w := httptest.NewRecorder()
+
+	service.NewOrderHandler(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assertErrorType(t, w, "unsupportedIdentifier", http.StatusBadRequest)
+}
+
+func TestCoveragePush_NewOrderHandler_InvalidDomainName(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	payload := map[string]interface{}{
+		"identifiers": []map[string]string{
+			{"type": "dns", "value": "-invalid.com"},
+		},
+	}
+
+	req := createJWSRequest(t, service, key, service.baseRESTURI+"/acme/new-order", payload, true, account.ID)
+	w := httptest.NewRecorder()
+
+	service.NewOrderHandler(w, req)
+
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestCoveragePush_NewOrderHandler_WildcardDomain(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	// Add DNS challenge verifier
+	service.challengeMap["dns-01"] = func(_ *net.Resolver, _ common.CertificateAuthority, _, _, _, _ string) error {
+		return nil
+	}
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	payload := map[string]interface{}{
+		"identifiers": []map[string]string{
+			{"type": "dns", "value": "*.example.com"},
+		},
+	}
+
+	req := createJWSRequest(t, service, key, service.baseRESTURI+"/acme/new-order", payload, true, account.ID)
+	w := httptest.NewRecorder()
+
+	service.NewOrderHandler(w, req)
+
+	assert.Equal(t, http.StatusCreated, w.Code)
 }
