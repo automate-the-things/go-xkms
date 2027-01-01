@@ -138,10 +138,9 @@ func TestState_OwnedTPM(t *testing.T) {
 // TestState_TransportError proves State returns ErrProvisioningStateRead,
 // not a bare transport error, when computing the live platform policy
 // digest (needed to answer PlatformSRKPolicyCurrent) fails at the
-// transport. FixedProperties itself never fails -- every property query it
-// makes degrades to a zero value on error -- so this is the one real
-// failure surface State has, and it is reached only once a Platform SRK is
-// present. createFaultyTransport (see
+// transport. A property the TPM does not read is a zero value and no error, so
+// with a transport this is the one failure State has, and it is reached only
+// once a Platform SRK is present. createFaultyTransport (see
 // auth_session_leak_transport_fault_simulator_test.go) lets every other
 // command through unmodified.
 func TestState_TransportError(t *testing.T) {

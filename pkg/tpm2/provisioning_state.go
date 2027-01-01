@@ -15,6 +15,7 @@ package tpm2
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -70,11 +71,12 @@ type ProvisioningState struct {
 // State classifies the TPM's current provisioning progress so a caller can
 // decide whether a fresh Install/Provision pass, a targeted repair, or no
 // action at all is appropriate, without re-deriving the same TPMA_PERMANENT
-// bit and persistent-handle checks itself (go-xkms#798).
+// bit and persistent-handle checks itself (go-xkms#798). Without a transport it
+// returns ErrProvisioningStateRead with ErrTransportNotInitialized.
 func (tpm *TPM2) State() (*ProvisioningState, error) {
 	fixed, err := tpm.FixedProperties()
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrProvisioningStateRead, Detail: fmt.Sprintf("fixed properties: %v", err)}
+		return nil, &errs.Joined{Lead: ErrProvisioningStateRead, Detail: "fixed properties", Cause: err}
 	}
 
 	state := &ProvisioningState{
@@ -84,27 +86,38 @@ func (tpm *TPM2) State() (*ProvisioningState, error) {
 	}
 
 	if tpm.config.EK != nil && tpm.config.EK.Handle != 0 {
-		state.EKPresent = tpm.handlePresent(tpm2.TPMHandle(tpm.config.EK.Handle))
+		if state.EKPresent, err = tpm.handlePresent(tpm2.TPMHandle(tpm.config.EK.Handle)); err != nil {
+			return nil, err
+		}
 	}
 	if tpm.config.SSRK != nil && tpm.config.SSRK.Handle != 0 {
-		state.SSRKPresent = tpm.handlePresent(tpm2.TPMHandle(tpm.config.SSRK.Handle))
+		if state.SSRKPresent, err = tpm.handlePresent(tpm2.TPMHandle(tpm.config.SSRK.Handle)); err != nil {
+			return nil, err
+		}
 	}
 	if tpm.config.IAK != nil && tpm.config.IAK.Handle != 0 {
-		state.IAKPresent = tpm.handlePresent(tpm2.TPMHandle(tpm.config.IAK.Handle))
+		if state.IAKPresent, err = tpm.handlePresent(tpm2.TPMHandle(tpm.config.IAK.Handle)); err != nil {
+			return nil, err
+		}
 	}
 	if tpm.config.IDevID != nil && tpm.config.IDevID.Handle != 0 {
-		state.IDevIDPresent = tpm.handlePresent(tpm2.TPMHandle(tpm.config.IDevID.Handle))
+		if state.IDevIDPresent, err = tpm.handlePresent(tpm2.TPMHandle(tpm.config.IDevID.Handle)); err != nil {
+			return nil, err
+		}
 	}
 
 	if tpm.config.PlatformSRK != nil && tpm.config.PlatformSRK.SRKHandle != 0 {
 		handle := tpm2.TPMHandle(tpm.config.PlatformSRK.SRKHandle)
 		_, pub, readErr := tpm.ReadHandle(handle)
+		if errors.Is(readErr, ErrTransportNotInitialized) {
+			return nil, handleReadError(handle, readErr)
+		}
 		if readErr == nil {
 			state.PlatformSRKPresent = true
 
 			current, digestErr := tpm.PlatformPolicyDigest()
 			if digestErr != nil {
-				return nil, &errs.Detail{Err: ErrProvisioningStateRead, Detail: fmt.Sprintf("platform policy digest: %v", digestErr)}
+				return nil, &errs.Joined{Lead: ErrProvisioningStateRead, Detail: "platform policy digest", Cause: digestErr}
 			}
 			state.PlatformSRKPolicyCurrent = bytes.Equal(pub.AuthPolicy.Buffer, current.Buffer)
 		}
@@ -114,10 +127,19 @@ func (tpm *TPM2) State() (*ProvisioningState, error) {
 }
 
 // handlePresent reports whether a persistent handle is occupied, by
-// attempting to read its public area. Any error -- TPM_RC_HANDLE for an
-// empty slot, or any other transport/response failure -- is treated as
-// absent; State surfaces only definite presence, never a guess.
-func (tpm *TPM2) handlePresent(handle tpm2.TPMHandle) bool {
+// attempting to read its public area. An answer that is an error --
+// TPM_RC_HANDLE for an empty slot, or any other failure -- is treated as
+// absent; State surfaces only definite presence, never a guess. A missing
+// transport says nothing about the handle and is returned.
+func (tpm *TPM2) handlePresent(handle tpm2.TPMHandle) (bool, error) {
 	_, _, err := tpm.ReadHandle(handle)
-	return err == nil
+	if errors.Is(err, ErrTransportNotInitialized) {
+		return false, handleReadError(handle, err)
+	}
+	return err == nil, nil
+}
+
+// handleReadError is the error of State for a handle it could not read.
+func handleReadError(handle tpm2.TPMHandle, err error) error {
+	return &errs.Joined{Lead: ErrProvisioningStateRead, Detail: fmt.Sprintf("read handle 0x%08X", uint32(handle)), Cause: err}
 }

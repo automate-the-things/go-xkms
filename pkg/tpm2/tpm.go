@@ -1125,7 +1125,7 @@ func (tpm *TPM2) capturePlatformPolicyPinOver(pcrs PCRSet) (*store.PlatformPolic
 
 	pcrDigest, err := tpm.platformPCRDigestOver(hashAlgID, pcrs)
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrPlatformPolicyDigestCompute, Detail: fmt.Sprintf("%v", err)}
+		return nil, &errs.Joined{Lead: ErrPlatformPolicyDigestCompute, Cause: err}
 	}
 
 	return &store.PlatformPolicyPin{
