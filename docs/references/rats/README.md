@@ -41,6 +41,18 @@ documents are in [../README.md](../README.md).
   it.
   go-quicbaas consumes the verifier as go-qrdb's attested-caller gate
   through `sdk/go` `WithAttestedCallerGate` (SPEC attested-caller-gate).
+- `draft-ietf-rats-ear-07.txt` — IETF draft-ietf-rats-ear, revision 07,
+  27 November 2026, "EAT Attestation Results". Pinned at this revision;
+  compliance means this revision until the RFC is published. The form of the
+  signed attestation results of `pkg/attestation/results` (SPEC row
+  `attestation-results`): the profile identifier, the status tiers and the
+  trustworthiness vector of each layer. Not followed yet: the results do not
+  state the profile ([plan 2820](../../plans/2820.md), slice 4).
+- `draft-ietf-rats-ar4si-11.txt` — IETF draft-ietf-rats-ar4si, revision 11,
+  31 October 2026, "Attestation Results for Secure Interactions". Pinned at
+  this revision; compliance means this revision until the RFC is published.
+  The claims of the trustworthiness vector and the values of its four tiers
+  (SPEC row `attestation-results`).
 - `draft-ietf-rats-corim-12.txt` — IETF draft-ietf-rats-corim, revision 12,
   1 November 2026, "Concise Reference Integrity Manifest". Pinned at this revision;
   compliance means this revision until the RFC is published. The signed
