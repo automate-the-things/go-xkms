@@ -1240,8 +1240,13 @@ jobs:
       #   - one waits there and no hosted job is queued: hosted;
       #   - both have queued jobs: the pool whose oldest job waited less, a
       #     tie self-hosted.
-      # HS, C1 and C2 no longer decide for a public repository: they are
-      # checked and printed. A repository that is not public goes hosted only
+      # A listing short of its total_count is read once more. If it stays
+      # short, a queue in which a queued job was seen is a queue, and one in
+      # which none was seen is unknown, not empty. Where the queues cannot be
+      # compared for that, the run falls back to the share: hosted below HS,
+      # self-hosted otherwise, and the ::notice says so and why.
+      # C1 and C2 no longer decide, and for a public repository HS decides
+      # in that fallback only: they are checked and printed. A repository that is not public goes hosted only
       # below HS, because its hosted minutes are paid. A merge_group run never
       # reaches this choice: it is hosted (v1.94.0). The step sees this
       # repository's jobs only, so runs that start together can make the same
@@ -1261,8 +1266,7 @@ jobs:
       # It outputs `runner` and `runner_docker` as runs-on JSON:
       # `"ubuntu-latest"`, or `["self-hosted","linux","x64","bigdisk"]` and
       # `["self-hosted","linux","x64","bigdisk-docker"]`. A count it cannot
-      # read (a reply that is not 200, a list short of its total_count, a
-      # field missing) picks nothing silently: a ::warning names why and the
+      # read (a reply that is not 200, no total_count, no list) picks nothing silently: a ::warning names why and the
       # run takes the hosted default. One decision per run: every job of the
       # run takes it, in every workflow that reads these outputs. Off
       # github.com it makes no call, and each job's runs-on keeps its forge
@@ -1504,21 +1508,28 @@ jobs:
           # one JSON object per line in <out>. 1, with WHY set, when a reply is
           # not 200, has no total_count or list, or passes 1000 entries. A list
           # short of its total_count (runs change state while it is read) is
-          # kept as a lower bound and named in SHORT (v1.59).
+          # read once more from its first page, and the second read stands. If
+          # that is short too, it is kept as a lower bound and named in SHORT
+          # (v1.59).
           pages() {
-            local p=1 got=0 total n
-            : > "$3"
-            while :; do
-              get "$1&per_page=100&page=$p" "$RUNNER_TEMP/sel-page.json" || { WHY="$1: $CODE"; return 1; }
-              total=$(jq -er '.total_count | numbers' "$RUNNER_TEMP/sel-page.json") || { WHY="$1: 200 with no total_count"; return 1; }
-              n=$(jq -er --arg k "$2" '.[$k] | arrays | length' "$RUNNER_TEMP/sel-page.json") || { WHY="$1: 200 with no $2 list"; return 1; }
-              jq -c --arg k "$2" '.[$k][]' "$RUNNER_TEMP/sel-page.json" >> "$3"
-              got=$((got + n))
-              { [ "$got" -lt "$total" ] && [ "$n" -gt 0 ]; } || break
-              [ "$p" -lt 10 ] || { WHY="$1: more than 1000 entries"; return 1; }
-              p=$((p + 1))
+            local p got total n try
+            for try in first second; do
+              p=1 got=0
+              : > "$3"
+              while :; do
+                get "$1&per_page=100&page=$p" "$RUNNER_TEMP/sel-page.json" || { WHY="$1: $CODE"; return 1; }
+                total=$(jq -er '.total_count | numbers' "$RUNNER_TEMP/sel-page.json") || { WHY="$1: 200 with no total_count"; return 1; }
+                n=$(jq -er --arg k "$2" '.[$k] | arrays | length' "$RUNNER_TEMP/sel-page.json") || { WHY="$1: 200 with no $2 list"; return 1; }
+                jq -c --arg k "$2" '.[$k][]' "$RUNNER_TEMP/sel-page.json" >> "$3"
+                got=$((got + n))
+                { [ "$got" -lt "$total" ] && [ "$n" -gt 0 ]; } || break
+                [ "$p" -lt 10 ] || { WHY="$1: more than 1000 entries"; return 1; }
+                p=$((p + 1))
+              done
+              [ "$got" -lt "$total" ] || return 0
+              [ "$try" = second ] || echo "runner selection: ${1#"$API"/}: $got of $total entries; reading the listing once more"
             done
-            [ "$got" -ge "$total" ] || SHORT="${SHORT:+$SHORT; }${1#"$API"/}: $got of $total entries"
+            SHORT="${SHORT:+$SHORT; }${1#"$API"/}: $got of $total entries"
             return 0
           }
           SHORT=
@@ -1565,9 +1576,22 @@ jobs:
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
           [ -n "${QW:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
-          # v1.59: a short listing is a lower bound; still choose.
-          [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
+          # v1.59: a listing that is short on both reads is a lower bound;
+          # still choose. UNSEEN names the queues in which it shows no queued
+          # job: each is unknown, not empty.
+          UNSEEN=
+          if [ -n "$SHORT" ]; then
+            [ "$SQ" -gt 0 ] || UNSEEN="self-hosted"
+            [ "$HQ" -gt 0 ] || UNSEEN="${UNSEEN:+$UNSEEN or }hosted"
+          fi
+          [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound, and a queue in which no queued job was seen is unknown, not empty (ci-template v1.59)"
           pick=hosted
+          # byshare <why the queues cannot be compared>: the one fallback, by
+          # the share: hosted while H is below HS, self-hosted otherwise.
+          byshare() {
+            [ "$H" -lt "$HS" ] || pick=self
+            why="fallback to the hosted share, the queues cannot be compared: $1 (hosted $H of CI_HOSTED_SHARE=$HS)"
+          }
           [[ "${OW:-}" =~ ^[0-9]{1,6}$ ]] || OW=90
           # OQ: the longest wait on the self-hosted units this run would use.
           OQ=$W1; [ "$W2" -le "$OQ" ] || OQ=$W2
@@ -1582,6 +1606,8 @@ jobs:
               pick=self
               why="merge queue units first (v1.89.0): the oldest queued job that asks for $QEXTRA waited ${QW}s (overflow past ${OW}s when hosted waits less), the oldest queued hosted job ${HW}s"
             fi
+          elif [ -n "$UNSEEN" ]; then
+            byshare "the listing is short and shows no queued $UNSEEN job"
           # v1.90.0: measured, not a fixed share. A queued job is the measure
           # of a full pool.
           elif [ "$SQ" -eq 0 ]; then

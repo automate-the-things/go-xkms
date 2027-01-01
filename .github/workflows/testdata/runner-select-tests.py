@@ -18,15 +18,19 @@ also fails a case whose curl command line carries the token.
      shares, RUN_D and the v1.79 and v1.86.1 overflows): own runners while no
      job of this repository waits for the units this run would use; then
      hosted while no hosted job is queued; then the pool with the shorter
-     wait, a tie own. A repository that is not public goes hosted only below
+     wait, a tie own. Where the queues cannot be compared, the hosted share
+     decides (part C). A repository that is not public goes hosted only below
      CI_HOSTED_SHARE.
   C. No silent pick: under `balanced`, C1, C2 or HS unset, 0 or not a whole
      number fails preflight with an ::error:: and no call (v1.86.1; before,
      hosted with a ::warning for C1 or C2, HS=150 for HS); a reply that is not 200, no total_count, more than 1000
      entries, or a job list that cannot be counted gives hosted with a
-     ::warning. A list short of its total is a lower bound (v1.59): it is
-     counted and the choice still made, with a ::notice naming the
-     shortfall (C8, C9, C12, C13).
+     ::warning. A list short of its total is read once more. If it stays
+     short it is a lower bound (v1.59), with a ::notice naming the
+     shortfall: a queue in which a queued job was seen is a queue, one in
+     which none was seen is unknown, and then the run is placed by the share,
+     hosted below CI_HOSTED_SHARE and on the own runners otherwise, with the
+     reason in the notice (C8, C9, C12 to C20).
   D. Off github.com: no call, the default output, the forge labels kept.
   E. ci-template v1.52 (kept): a pull request whose head repository is not
      this repository (a fork, or one since deleted) gets the hosted default
@@ -129,8 +133,9 @@ out = args[args.index("-o") + 1]
 url = args[-1]
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(url + "\n")
-for key, code, body in json.load(open(os.environ["FAKE_RESP"])):
-    if key in url:
+nth = open(os.environ["FAKE_LOG"]).read().splitlines().count(url)
+for key, code, body, *only in json.load(open(os.environ["FAKE_RESP"])):
+    if key in url and (not only or only[0] == nth):
         with open(out, "w") as f:
             f.write(body)
         sys.stdout.write(str(code))
@@ -347,31 +352,79 @@ case("C6 a 500 on a job list: hosted, with a warning",
      pool(h=1)[:2] + [["runs/101/jobs", 500, "{}"]], HOSTED, HOSTED, ["::warning::", "no complete job list", "500"])
 case("C7 a 200 with no total_count: hosted, with a warning",
      [["runs?status=queued", 200, '{"workflow_runs":[]}']], HOSTED, HOSTED, ["::warning::", "no total_count"])
-# C8, C9, C12, C13 (v1.59): a list short of its total_count is a lower
-# bound, counted and still chosen from, with a notice; never hosted for it.
-case("C8 a run list short of its total: a lower bound, still chosen (self-hosted), with a notice",
+# C8, C9, C12 to C20 (v1.59): a list short of its total_count on both reads
+# is a lower bound, with a notice. A queue in which it shows no queued job is
+# unknown, and then the hosted share decides (FB).
+FB = "fallback to the hosted share, the queues cannot be compared: the listing is short and shows no queued "
+AGAIN = "reading the listing once more"
+case("C8 a run list short of its total, no queued job seen, hosted at its share: self-hosted by the share, with a notice",
      [["runs?status=queued", 200, runs()],
       ["runs?status=in_progress&per_page=100&page=1", 200, runs(101, total=5)],
       ["runs?status=in_progress&per_page=100&page=2", 200, runs(total=5)],
       ["runs/101/jobs", 200, jobs(*[jobj(101, "in_progress", U) for _ in range(10)])]],
-     SELF, SELF_D, ["::notice::", "1 of 5 entries", "lower bound", "hosted 10 of CI_HOSTED_SHARE=10"], ["::warning::"])
-case("C9 a job list short of its total: a lower bound, still chosen (hosted), with a notice",
+     SELF, SELF_D, ["::notice::", "1 of 5 entries", "lower bound", "hosted 10 of CI_HOSTED_SHARE=10", FB + "self-hosted or hosted job"], ["::warning::", OWN])
+case("C9 a job list short of its total, an own job queued, no hosted one seen, hosted below its share: hosted by the share, with a notice",
      pool(h=1)[:2] + [["runs/101/jobs?filter=latest&per_page=100&page=1", 200, jobs(jobj(101, "queued", SH), total=4)],
                       ["runs/101/jobs?filter=latest&per_page=100&page=2", 200, jobs(total=4)]],
-     HOSTED, HOSTED, ["::notice::", "runs/101/jobs?filter=latest: 1 of 4 entries", "lower bound"], ["::warning::"])
-case("C12 go-qrdb #1680: runs?status=queued gives 1 of 2 entries, no own job queued: self-hosted",
+     HOSTED, HOSTED, ["::notice::", "runs/101/jobs?filter=latest: 1 of 4 entries", "lower bound", FB + "hosted job"], ["::warning::", HFREE])
+case("C12 go-qrdb #1680: runs?status=queued gives 1 of 2 entries, no own job seen queued, hosted at its share: self-hosted by the share",
      [["runs?status=queued&per_page=100&page=1", 200, runs(101, total=2)],
       ["runs?status=queued&per_page=100&page=2", 200, runs(total=2)],
       ["runs?status=in_progress", 200, runs(100)],
       ["runs/101/jobs", 200, jobs(*[jobj(101, "queued", U) for _ in range(10)])]],
-     SELF, SELF_D, ["::notice::", "runs?status=queued: 1 of 2 entries", OWN],
-     ["::warning::", "no complete run list"])
-case("C13 a short list with own jobs queued: hosted, with the notice and no warning",
+     SELF, SELF_D, ["::notice::", "runs?status=queued: 1 of 2 entries", FB + "self-hosted job"],
+     ["::warning::", "no complete run list", OWN])
+case("C13 a short list with own jobs queued, no hosted one seen, hosted below its share: hosted by the share, no warning",
      [["runs?status=queued&per_page=100&page=1", 200, runs(101, total=2)],
       ["runs?status=queued&per_page=100&page=2", 200, runs(total=2)],
       ["runs?status=in_progress", 200, runs(100)],
       ["runs/101/jobs", 200, jobs(jobj(101, "in_progress", U), *[jobj(101, "queued", B1) for _ in range(5)])]],
-     HOSTED, HOSTED, ["::notice::", "1 of 2 entries", "hosted 1 of CI_HOSTED_SHARE=10"], ["::warning::"])
+     HOSTED, HOSTED, ["::notice::", "1 of 2 entries", "hosted 1 of CI_HOSTED_SHARE=10", FB + "hosted job"], ["::warning::", HFREE])
+
+
+def short(*js, then=None):
+    """Run 101's job list holds js under a total_count one higher. Without
+    then, both reads are short; with it, the second read is complete and adds
+    those jobs."""
+    url, n = "runs/101/jobs?filter=latest&per_page=100&page=", len(js) + 1
+    second = [] if then is None else [[url + "1", 200, jobs(*js, *then), 2]]
+    return pool()[:2] + second + [[url + "1", 200, jobs(*js, total=n)], [url + "2", 200, jobs(total=n)]]
+
+
+def busy(n):
+    return [jobj(101, "in_progress", U) for _ in range(n)]
+
+
+case("C14 short, complete on the second read, which shows an own job queued: hosted free, no fallback",
+     short(*busy(2), then=[q(SH, 60)]), HOSTED, HOSTED, [AGAIN, HFREE, "hosted 2 of"], ["lower bound", FB, "::warning::"], calls=5)
+case("C14b the same at the hosted share, public: the queues decide, not the share",
+     short(*busy(10), then=[q(SH, 60)]), HOSTED, HOSTED, [AGAIN, HFREE, "hosted 10 of"], ["lower bound", FB], calls=5)
+case("C14c short, complete on the second read, no own job queued, hosted below its share: own runners free",
+     short(*busy(2), then=[q(U, 60)]), SELF, SELF_D, [AGAIN, OWN], ["lower bound", FB], calls=5)
+case("C14d a run list short, complete on the second read: the run it adds is counted",
+     [["runs?status=queued&per_page=100&page=1", 200, runs(total=1), 1], ["runs?status=queued&per_page=100&page=1", 200, runs(101), 2],
+      ["runs?status=in_progress", 200, runs(100)], ["runs/101/jobs", 200, jobs(q(SH, 60))]],
+     HOSTED, HOSTED, [AGAIN, HFREE], ["lower bound", FB], calls=4)
+case("C14e a listing complete on the first read is read once",
+     pool(s1q=1), HOSTED, HOSTED, [HFREE], [AGAIN], calls=3)
+case("C15 short twice, no own job seen, a hosted one queued, below the hosted share: hosted by the share",
+     short(*busy(2), q(U, 60)), HOSTED, HOSTED, [FB + "self-hosted job (hosted 3 of CI_HOSTED_SHARE=10)", "lower bound"], [OWN, "::warning::"], calls=6)
+case("C15b the same at the hosted share: own runners by the share",
+     short(*busy(9), q(U, 60)), SELF, SELF_D, [FB + "self-hosted job (hosted 10 of CI_HOSTED_SHARE=10)"], [OWN, "::warning::"])
+case("C16 short twice, no hosted job seen queued, an own one queued, below the hosted share: hosted by the share",
+     short(*busy(9), q(SH, 60)), HOSTED, HOSTED, [FB + "hosted job (hosted 9 of CI_HOSTED_SHARE=10)"], [HFREE, "::warning::"])
+case("C16b the same at the hosted share: own runners by the share",
+     short(*busy(10), q(SH, 60)), SELF, SELF_D, [FB + "hosted job (hosted 10 of CI_HOSTED_SHARE=10)"], [HFREE, "::warning::"])
+case("C17 short twice, no queued job seen, below the hosted share: hosted by the share",
+     short(*busy(2)), HOSTED, HOSTED, [FB + "self-hosted or hosted job"], [OWN, "::warning::"])
+case("C18 short twice, both queues seen, hosted waited less, above the hosted share: both are queues, the shorter wait",
+     short(*busy(10), q(SH, 300), q(U, 30)), HOSTED, HOSTED, [BOTHW, "lower bound"], [FB, "::warning::"])
+case("C18b short twice, both queues seen, own waited less, below the hosted share: own runners",
+     short(q(SH, 30), q(U, 300)), SELF, SELF_D, [BOTHW, "lower bound"], [FB, "::warning::"])
+case("C19 short twice, private, at the hosted share: own runners",
+     short(*busy(10), q(SH, 60)), SELF, SELF_D, [FB + "hosted job"], ["::warning::"], private="true")
+case("C20 short, the second read answers 500: an unreadable listing, hosted, with a warning",
+     pool()[:2] + [["runs/101/jobs?filter=latest&per_page=100&page=1", 500, "{}", 2]] + short(*busy(10))[2:], HOSTED, HOSTED, ["::warning::", "no complete job list", "500"], [FB])
 case("C10 a job list that is not a list of objects: hosted, with a warning",
      pool(h=1)[:2] + [["runs/101/jobs", 200, '{"total_count":1,"jobs":[7]}']],
      HOSTED, HOSTED, ["::warning::", "could not be counted"])
