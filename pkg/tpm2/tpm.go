@@ -589,6 +589,12 @@ var errCallerSuppliedTransport = errors.New("tpm2: the TPM transport was supplie
 // Config copies the system TPM's), so Open refuses with
 // errCallerSuppliedTransport rather than install that endpoint, and the
 // caller builds the TPM again on its replacement transport.
+//
+// Open on a TPM that has a platform key store binds the store to the SRK of
+// the TPM it reached. When that fails, the error wraps
+// ErrPlatformKeyStoreNotInitialized and the cause, and the open itself is
+// complete: every later command uses the new transport, the one it replaced
+// is closed, and the key store, which is not bound, binds on its next use.
 func (tpm *TPM2) Open() error {
 	if tpm.callerTransport {
 		return errCallerSuppliedTransport
@@ -651,10 +657,17 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	tpm.dropHierarchyCache()
 	tpm.reopenEKAuth = ekAuth
 	// An attached platform key store describes the old TPM's SRK and holds
-	// credentials confirmed against it: rebind it to the new TPM.
+	// credentials confirmed against it: rebind it to the new TPM. The new
+	// SRK cannot be read before the swap: a TPM that serves one connection
+	// at a time answers only once the old one is closed. So a failure here
+	// leaves the new transport in use (see Open).
 	if pks, ok := tpm.platformKeyStore.(*PlatformKeyStore); ok {
 		if err := pks.rebind(); err != nil {
-			return err
+			return &errs.Joined{
+				Lead:   ErrPlatformKeyStoreNotInitialized,
+				Detail: "the TPM transport was replaced, but the key store is not bound to it",
+				Cause:  err,
+			}
 		}
 	}
 	return nil
