@@ -175,6 +175,44 @@ func TestAppraiseSNP_ListOfAnotherProduct(t *testing.T) {
 	}
 }
 
+// A root of the store named "ARK-" names no product. It anchors nothing, so a
+// second path to it neither stops the path to ARK-Milan nor hides what a list
+// says of that one.
+func TestAppraiseSNP_SecondPathToARootWithoutProduct(t *testing.T) {
+	arkKey, _ := amdKeys(t)
+	milan := newSNPFixture(t, defaultLeaf())
+	spec := defaultLeaf()
+	spec.rootName = &pkix.Name{CommonName: "ARK-", Organization: []string{"Advanced Micro Devices"}}
+	unnamed := newSNPFixture(t, spec).ark
+	second := reissueASK(t, milan, caWithLists, unnamed, arkKey).ask
+	report := snpReportWith(t, milan, boundData(t), withHostData)
+	ofMilan := listOf(t, milan.ark, arkKey)
+	both := []*x509.Certificate{milan.ark, unnamed}
+
+	for _, tc := range []struct {
+		name  string
+		roots []*x509.Certificate
+		chain [][]byte
+		list  []byte
+		want  error
+	}{
+		{"the path to ARK-Milan passes", both, [][]byte{milan.leaf.Raw, milan.ask.Raw, second.Raw}, ofMilan, nil},
+		{"the path to ARK-Milan is revoked", both, [][]byte{milan.leaf.Raw, milan.ask.Raw, second.Raw}, listOf(t, milan.ark, arkKey, milan.ask), vmevidence.ErrRevoked},
+		{"no path to ARK-Milan", both, [][]byte{milan.leaf.Raw, second.Raw}, ofMilan, vmevidence.ErrChain},
+		{"no other root", []*x509.Certificate{unnamed}, [][]byte{milan.leaf.Raw, second.Raw}, ofMilan, vmevidence.ErrChain},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := rootsVerifier(t, listView(t, ofMilan), tc.roots...)
+			c := collateralFor(t, milan)
+			c.crls["Milan"] = [][]byte{tc.list}
+			got, err := v.AppraiseSNP(context.Background(), c, report, tc.chain, testBinding(), snpReference())
+			if !errors.Is(err, tc.want) || (got == nil) != (tc.want != nil) {
+				t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
 // Of two paths of one length the certificates' bytes decide, not the order in
 // which the certificates arrive.
 func TestSNP_PathsOfOneLength(t *testing.T) {
