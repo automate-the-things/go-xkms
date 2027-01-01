@@ -584,6 +584,58 @@ func TestPasswordVaultEnrollTellsAnOmittedCodeFromABadOne(t *testing.T) {
 	}
 }
 
+// TestPasswordVaultVerbsRefuseARepeatedRecoveryCode answers with a complete
+// success that names the recovery code twice: a well-formed one must not hide
+// one that holds none, whichever comes first and however the name is spelled.
+func TestPasswordVaultVerbsRefuseARepeatedRecoveryCode(t *testing.T) {
+	const number = "8675309"
+	good := `"` + vecNewRecoveryCode + `"`
+	verbs := map[string]func(tr *Transport) (*transport.PasswordVaultEnrollResponse, error){
+		"enroll": func(tr *Transport) (*transport.PasswordVaultEnrollResponse, error) {
+			return tr.PasswordVaultEnroll(context.Background(), &transport.PasswordVaultEnrollRequest{})
+		},
+		"rotate": func(tr *Transport) (*transport.PasswordVaultEnrollResponse, error) {
+			return tr.PasswordVaultRotate(context.Background(), &transport.PasswordVaultRotateRequest{})
+		},
+		"recover": func(tr *Transport) (*transport.PasswordVaultEnrollResponse, error) {
+			return tr.PasswordVaultRecover(context.Background(), &transport.PasswordVaultRecoverRequest{RecoveryCode: vecRecoveryCode})
+		},
+	}
+	pairs := map[string][2]string{
+		"empty first":  {`""`, good},
+		"empty last":   {good, `""`},
+		"null first":   {`null`, good},
+		"null last":    {good, `null`},
+		"number first": {number, good},
+		"number last":  {good, number},
+		"both good":    {good, good},
+	}
+	spellings := map[string][2]string{
+		"same name":         {"recovery_code", "recovery_code"},
+		"first other case":  {"Recovery_Code", "recovery_code"},
+		"second other case": {"recovery_code", "RECOVERY_CODE"},
+	}
+	for verb, call := range verbs {
+		for pair, values := range pairs {
+			for spelling, names := range spellings {
+				t.Run(verb+"/"+pair+"/"+spelling, func(t *testing.T) {
+					tr, _, ok := newVectorTransport(t, `{"jsonrpc":"2.0","id":1,"result":{"`+names[0]+`":`+values[0]+
+						`,"factor":{"id":"`+vecFactorPassphrase+`","factor":"passphrase"},"`+names[1]+`":`+values[1]+`}}`)
+					if !ok {
+						return
+					}
+					got, err := call(tr)
+					require.ErrorIs(t, err, transport.ErrInvalidResponse)
+					assert.Nil(t, got, "a result came with the error")
+					assert.ErrorContains(t, err, "names the recovery code twice")
+					assert.NotContains(t, err.Error(), vecNewRecoveryCode)
+					assert.NotContains(t, err.Error(), number)
+				})
+			}
+		}
+	}
+}
+
 // TestRequestRefusesAReplyWithAnotherID answers with the ID of another
 // request, or with none that can be read: neither the result nor the error of that reply reaches the caller,
 // and the transport, out of step with the phone, is disconnected.

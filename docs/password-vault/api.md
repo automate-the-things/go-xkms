@@ -174,7 +174,9 @@ new code is the spent one, and a recovery or enrollment whose code is not in
 [the format the vault issues](architecture.md#design-decisions-15-the-vault-over-usb):
 the user would be left with a code that opens nothing. An enrollment may omit
 `recovery_code`, as every one after the first does, but an empty or null one is
-refused like any other that is not in that format.
+refused like any other that is not in that format. A result of enroll, rotate
+or recover that names `recovery_code` twice, in any mix of upper and lower
+case, is refused whatever the values are.
 
 The params are the JSON shapes above: a `PasswordVaultCredential` embedded
 flat, with `factor_id` on rotate and remove and `recovery_code` on recover.
