@@ -178,7 +178,7 @@ func TestKeyManager_InitializeSOPIN(t *testing.T) {
 		require.NotNil(t, smk)
 
 		// Unwrap AK
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		ak, err := unwrapForTest(akWrapper, state.WrappedAK)
@@ -340,7 +340,7 @@ func TestKeyManager_UnlockWithSOPIN(t *testing.T) {
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
@@ -420,7 +420,7 @@ func TestKeyManager_UnlockWithSOPIN_DeferredPINSync(t *testing.T) {
 		ak := make([]byte, AESGCMKeySize)
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
 		require.NoError(t, err)
@@ -639,7 +639,7 @@ func TestKeyManager_WrapUnwrapCredentialKey(t *testing.T) {
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
@@ -677,7 +677,7 @@ func TestKeyManager_WrapUnwrapCredentialKey(t *testing.T) {
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
@@ -830,7 +830,7 @@ func TestKeyManager_AttestationSigner(t *testing.T) {
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
@@ -910,7 +910,7 @@ func TestKeyManager_AttestationSigner(t *testing.T) {
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
@@ -942,7 +942,7 @@ func TestKeyManager_AttestationSigner(t *testing.T) {
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
@@ -1308,7 +1308,7 @@ func TestKeyManager_ResetUserPIN(t *testing.T) {
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
@@ -1495,7 +1495,7 @@ func TestKeyManager_InitializeUserPIN(t *testing.T) {
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
@@ -1851,7 +1851,7 @@ func TestKeyManager_WrapAttestationKey(t *testing.T) {
 		_, err = rand.Read(ak)
 		require.NoError(t, err)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		state.WrappedAK, err = wrapForTest(akWrapper, ak)
@@ -2196,7 +2196,7 @@ func TestKeyManager_InitializeSOPIN_Comprehensive(t *testing.T) {
 		smk := state.SOPINManager.DeriveKey(testSOPIN)
 		require.NotNil(t, smk)
 
-		akWrapper, err := NewAESGCMKeyWrapper(smk)
+		akWrapper, err := newPINKeyWrapper(smk, state.SOPINManager.derivation)
 		require.NoError(t, err)
 
 		ak, err := unwrapForTest(akWrapper, state.WrappedAK)

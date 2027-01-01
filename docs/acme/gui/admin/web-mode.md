@@ -1,17 +1,17 @@
 # Admin Web Mode
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed notes on serving the admin SPA over HTTP.
 
 ## xkmsd (`/admin-ui`)
 
 `xkmsd` is the binary that serves the admin SPA:
 
-1. `newAdminModule` (`cmd/xkmsd/admin.go:91`) takes
-   `fs.Sub(adminweb.Assets, "dist")` (`:92`), where `adminweb` is
+1. `newAdminModule` (`cmd/xkmsd/admin.go:99`) takes
+   `fs.Sub(adminweb.Assets, "dist")` (`:100`), where `adminweb` is
    `pkg/acme/web/packages/admin`.
 2. It mounts that filesystem at `/admin-ui` with
-   `WithAdminWebUI(adminUIPrefix, uiFS, false)` (`:104`).
+   `WithAdminWebUI(adminUIPrefix, uiFS, false)` (`:112`).
 
 ```
 https://kms.example.com:<port>/admin-ui/
@@ -35,7 +35,7 @@ to xkmsd's `/admin/*` and `/api/v1/tenants/...` endpoints. See
    with no options.
 
 Only `pkg/acme/api/server` calls `RegisterRoutes`
-(`pkg/acme/api/server/server.go:670`), and only tests construct that server.
+(`pkg/acme/api/server/server.go:721`), and only tests construct that server.
 `test/integration/acmeserver/acmeserver_gui_test.go` covers it.
 
 ## Differences from desktop mode

@@ -250,6 +250,29 @@ const (
 	AttestationStageAbsent = appraisal.StageAbsent
 	// AttestationStageUnlisted reports an event no stage names.
 	AttestationStageUnlisted = appraisal.StageUnlisted
+	// AttestationStageUnclassified reports an event of a PC or UEFI log that
+	// nothing authenticated places in a stage.
+	AttestationStageUnclassified = appraisal.StageUnclassified
+)
+
+// Stage names of the claims a PC or UEFI platform's log makes.
+const (
+	AttestationUEFIStageFirstMeasurement    = appraisal.UEFIStageFirstMeasurement
+	AttestationUEFIStageFirmware            = appraisal.UEFIStageFirmware
+	AttestationUEFIStageOptionROM           = appraisal.UEFIStageOptionROM
+	AttestationUEFIStageSecureBoot          = appraisal.UEFIStageSecureBoot
+	AttestationUEFIStagePlatformKey         = appraisal.UEFIStagePlatformKey
+	AttestationUEFIStageKeyExchangeKey      = appraisal.UEFIStageKeyExchangeKey
+	AttestationUEFIStageSignatureDB         = appraisal.UEFIStageSignatureDB
+	AttestationUEFIStageForbiddenDB         = appraisal.UEFIStageForbiddenDB
+	AttestationUEFIStageSecureBootConfig    = appraisal.UEFIStageSecureBootConfig
+	AttestationUEFIStageSecureBootAuthority = appraisal.UEFIStageSecureBootAuthority
+	AttestationUEFIStageUnifiedKernelImage  = appraisal.UEFIStageUnifiedKernelImage
+	AttestationUEFIStageSectionPrefix       = appraisal.UEFIStageSectionPrefix
+	AttestationUEFIStagePCRPolicySigner     = appraisal.UEFIStagePCRPolicySigner
+	AttestationUEFIStageKernel              = appraisal.UEFIStageKernel
+	AttestationUEFIStageCommandLine         = appraisal.UEFIStageCommandLine
+	AttestationUEFIStageInitrd              = appraisal.UEFIStageInitrd
 )
 
 // Check names an AttestationAppraisalCheck carries.
@@ -407,11 +430,15 @@ type (
 )
 
 // The result format this code writes, the platform class of a TPM quote
-// appraisal and the policy exception of an allow-unsigned launch.
+// appraisal, the policy exception of an allow-unsigned launch and the
+// launch coverage of a result.
 const (
 	AttestationResultFormatVersion          = appraisal.ResultFormatVersion
 	AttestationPlatformClassTPM             = appraisal.PlatformClassTPM
 	AttestationPolicyExceptionAllowUnsigned = appraisal.PolicyExceptionAllowUnsigned
+	AttestationLaunchCoverageUnproven       = appraisal.LaunchCoverageUnproven
+	AttestationLaunchCoverageSinceReset     = appraisal.LaunchCoverageSinceReset
+	AttestationLaunchCoverageSinceBoot      = appraisal.LaunchCoverageSinceBoot
 )
 
 // Attestation results constructors and the appraiser option recording them.
@@ -434,4 +461,5 @@ var (
 	ErrAttestationMeasurementRegisterNotReset = appraisal.ErrMeasurementRegisterNotReset
 	ErrAttestationResultExists                = appraisal.ErrResultExists
 	ErrAttestationResultKeepNotAtomic         = appraisal.ErrResultKeepNotAtomic
+	ErrAttestationUnsupportedResultFormat     = appraisal.ErrUnsupportedResultFormat
 )

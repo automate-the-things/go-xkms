@@ -11,7 +11,8 @@
   import { formatDateTime } from '@trustedca/shared/utils/formatters';
   import { tenants, tenantsPagination, tenantsLoading, fetchTenants } from '../lib/stores/tenants';
   import { adminApi } from '../lib/api/admin-api';
-  import { notifySuccess, notifyError } from '@trustedca/shared/stores/notifications';
+  import { createTenantRequest } from '../lib/api/create-tenant';
+  import { notifySuccess } from '@trustedca/shared/stores/notifications';
 
   interface Props {
     onviewTenant?: (tenantId: string) => void;
@@ -25,6 +26,9 @@
   let showCreateModal = $state(false);
   let newTenantId = $state('');
   let newTenantName = $state('');
+  let newAdminUsername = $state('');
+  let newAdminKeyFingerprint = $state('');
+  let createError = $state('');
   let createSubmitting = $state(false);
 
   const columns = [
@@ -48,21 +52,30 @@
     });
   }
 
+  function closeCreateModal() {
+    showCreateModal = false;
+    newTenantId = '';
+    newTenantName = '';
+    newAdminUsername = '';
+    newAdminKeyFingerprint = '';
+    createError = '';
+  }
+
   async function handleCreateTenant() {
-    if (!newTenantId.trim() || !newTenantName.trim()) {
-      notifyError('Tenant ID and Name are required.');
-      return;
-    }
+    createError = '';
     createSubmitting = true;
     try {
-      await adminApi.createTenant({ id: newTenantId.trim(), name: newTenantName.trim() });
-      showCreateModal = false;
-      newTenantId = '';
-      newTenantName = '';
+      await adminApi.createTenant(createTenantRequest({
+        id: newTenantId,
+        name: newTenantName,
+        adminUsername: newAdminUsername,
+        adminKeyFingerprint: newAdminKeyFingerprint,
+      }));
+      closeCreateModal();
       notifySuccess('Tenant created successfully.');
       loadTenants();
     } catch (e) {
-      notifyError(`Failed to create tenant: ${(e as Error).message}`);
+      createError = (e as Error).message;
     } finally {
       createSubmitting = false;
     }
@@ -154,12 +167,45 @@
           bind:value={newTenantName}
         />
       </div>
+
+      <div class="form-control w-full">
+        <label class="label" for="tenant-admin-username">
+          <span class="label-text">First admin's username <span class="text-error">*</span></span>
+        </label>
+        <input
+          id="tenant-admin-username"
+          class="input input-bordered w-full"
+          type="text"
+          placeholder="e.g. alice"
+          bind:value={newAdminUsername}
+        />
+      </div>
+
+      <div class="form-control w-full">
+        <label class="label" for="tenant-admin-key">
+          <span class="label-text">First admin's key fingerprint <span class="text-error">*</span></span>
+        </label>
+        <input
+          id="tenant-admin-key"
+          class="input input-bordered w-full font-mono"
+          type="text"
+          placeholder="64 hex characters"
+          bind:value={newAdminKeyFingerprint}
+        />
+        <label class="label" for="tenant-admin-key">
+          <span class="label-text-alt text-slate-500">SHA-256 of the key's DER SubjectPublicKeyInfo, in hex.</span>
+        </label>
+      </div>
     </div>
+
+    {#if createError}
+      <div role="alert" class="alert alert-error mt-4">{createError}</div>
+    {/if}
 
     <div class="modal-action">
       <button
         class="btn"
-        onclick={() => { showCreateModal = false; newTenantId = ''; newTenantName = ''; }}
+        onclick={closeCreateModal}
       >
         Cancel
       </button>

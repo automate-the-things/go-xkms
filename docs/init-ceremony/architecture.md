@@ -1,6 +1,6 @@
 # Init Ceremony — Architecture
 
-> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-10-04
+> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -17,18 +17,20 @@ and the hardware-side concerns. The join is `Node.FirstBoot`, which honours
 interface (`CALifecycle`, `CAIssuer`, `CATrustChain`) wrapped by
 `pkg/init.CAAdapter`.
 
-`xkmsd init` does exactly this, in order (`cmd/xkmsd/init_ceremony.go`
-`executeBootstrap`, `bootstrapDurableAdmin`):
+`xkmsd init` first checks that every planned login factor can succeed
+(`preflightAdminFactors`), before anything changes. Then it does exactly this,
+in order (`cmd/xkmsd/init_ceremony.go` `executeBootstrap`,
+`bootstrapDurableAdmin`):
 
 1. Build a software-backed bootstrap CA and write its public artifacts
    (`ca-bundle.pem`, `spki-pin.txt`) to the data directory
-   (`persistCABundle`, `cmd/xkmsd/init_ceremony.go:376`).
+   (`persistCABundle`, `cmd/xkmsd/init_ceremony.go:395`).
 2. Open the durable qrdb node from the same storage and seal configuration
    `xkmsd run` resolves, and unseal it.
 3. Run `RunFirstBoot` (system tenant, built-in roles, the administrator and its
    CA-issued certificate, bound by SPKI thumbprint) and persist the
    administrator credential (`admin-cert.pem`, `admin-key.pem`).
-4. Preflight, then enroll, the administrator's login factors (`mtls`, `piv`,
+4. Enroll the administrator's login factors (`mtls`, `piv`,
    `pkcs11`, `fido2`), persisting each through the node's user auth-factor
    store.
 5. Close the node so `xkmsd run` can reopen the same Pebble directory.
@@ -40,14 +42,14 @@ adds `<datastore.path>/ca-bundle.pem` to the client CAs it advertises
 client with a static certificate list, as every SDK transport and `xkmsctl`
 use, withholds a certificate whose issuer the server does not list
 (go-xkms#794). The same pool is the listener config's static `ClientCAs`
-(`buildUnifiedTLSConfig`, `pkg/server/unified_tls.go:114`): go-qrdb's
+(`buildUnifiedTLSConfig`, `pkg/server/unified_tls.go:126`): go-qrdb's
 client-trust pool captures that set when the node wires the config and
 verifies every client chain against it, so the node's mTLS authenticator
 accepts the administrator on REST, gRPC, QUIC, MCP and unix alike. `/auth/me`
 reports that identity's method as `mtls` (`identityAuthMethod`,
 `pkg/api/rest/handlers_auth.go:579`). The root grants nothing: the
 administrator is still identified by the SPKI thumbprint enrolled on the
-account (`userIdentity`, `pkg/auth/mtls.go:226`). A missing bundle is
+account (`userIdentity`, `pkg/auth/mtls.go:238`). A missing bundle is
 skipped; a bundle that does not parse fails start-up with `*ErrCertParse`.
 
 Rejected alternatives:
@@ -65,12 +67,15 @@ Rejected alternatives:
 
 A certificate signed from a CSR (`CAAdapter.SignCSR`) follows go-qrdb's
 `SignCSROptions` contract: Subject exactly `CN=<registered username>`,
-`OU=<scope tenant>`, `OU=<profile>`, no SAN; the CSR contributes only its
-public key. `ca.SignOptions.RawSubject` writes it verbatim. This keeps a
+`OU=<scope tenant>`, `OU=<profile>`; the only SAN is the tenant's SPIFFE ID,
+which must agree with the first `OU`; the CSR contributes only its public key.
+`ca.SignOptions.RawSubject` and `RawSubjectURIs` write them verbatim. This keeps a
 registrant from obtaining `CN=admin, OU=system`.
 
 The bootstrap administrator certificate is always scoped to the `system`
-tenant, because no tenant barrier is unsealed when it is issued.
+tenant, because no tenant barrier is unsealed when it is issued. It carries a
+SPIFFE ID SAN, so an adapter built without a trust domain refuses to issue it
+with `ErrNoSPIFFETrustDomain`.
 
 ## Component boundaries
 

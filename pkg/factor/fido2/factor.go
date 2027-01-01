@@ -45,6 +45,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -74,14 +75,15 @@ const (
 	methodDataRPID = "rp_id"
 
 	// methodDataOrigins is the challenge MethodData key carrying the enrolled
-	// expected clientData origin(s) ([]string). Verify refuses a response
-	// whose clientDataJSON "origin" is not exactly one of these, per WebAuthn
-	// L2/L3 assertion verification step 9.
+	// expected clientData origin(s) as one comma-joined string: go-qrdb
+	// refuses a challenge whose MethodData holds anything but strings. Verify
+	// refuses a response whose clientDataJSON "origin" is not exactly one of
+	// these, per WebAuthn L2/L3 assertion verification step 9.
 	methodDataOrigins = "origins"
 
 	// methodDataRequireUV is the challenge MethodData key carrying whether
 	// the enrollment requires the assertion's user-verified flag, not just
-	// user-presence.
+	// user-presence: the string "true" or "false".
 	methodDataRequireUV = "require_uv"
 )
 
@@ -229,10 +231,12 @@ func (f *Factor) Enroll(_ context.Context, params *qrdbsdk.AuthFactorEnrollParam
 // (MethodData["rp_id"]), expected origin(s) (MethodData["origins"]) and the
 // user-verification requirement (MethodData["require_uv"]) travel with the
 // challenge so Verify checks the assertion against the server-held enrollment
-// rather than anything the response supplies.
+// rather than anything the response supplies. Every MethodData value is a
+// string, as go-qrdb requires: the origins are comma-joined and the
+// user-verification requirement is "true" or "false".
 //
-// An enrollment recorded before "origins" or "require_uv" existed (or with
-// either otherwise malformed) leaves the corresponding MethodData key unset;
+// An enrollment recorded before "origins" or "require_uv" existed, or with an
+// unparseable "require_uv", leaves the corresponding MethodData key unset;
 // Verify treats that the same as any other tampered or incomplete challenge
 // and refuses.
 func (f *Factor) Challenge(_ context.Context, enrollment *qrdbsdk.AuthFactorEnrollment) (*qrdbsdk.AuthFactorChallenge, error) {
@@ -259,10 +263,10 @@ func (f *Factor) Challenge(_ context.Context, enrollment *qrdbsdk.AuthFactorEnro
 		methodDataEnrolledKey: base64.StdEncoding.EncodeToString(enrollment.PublicKey),
 	}
 	if v := enrollment.Metadata["origins"]; v != "" {
-		methodData[methodDataOrigins] = strings.Split(v, ",")
+		methodData[methodDataOrigins] = v
 	}
 	if v, err := strconv.ParseBool(enrollment.Metadata["require_uv"]); err == nil {
-		methodData[methodDataRequireUV] = v
+		methodData[methodDataRequireUV] = strconv.FormatBool(v)
 	}
 	return &qrdbsdk.AuthFactorChallenge{
 		ChallengeID:  qrdbsdk.NewAuthFactorChallengeID(),
@@ -341,9 +345,9 @@ func (f *Factor) Verify(_ context.Context, challenge *qrdbsdk.AuthFactorChalleng
 	// factor used to unseal or authenticate. An enrollment recorded before
 	// this requirement existed carries no MethodData for it and is refused,
 	// same as any other missing enrollment field.
-	requireUV, ok := challenge.MethodData[methodDataRequireUV].(bool)
-	if !ok {
-		return verificationFailed(methodDataRequireUV + " missing from challenge MethodData")
+	requireUV, err := challengeRequireUV(challenge)
+	if err != nil {
+		return err
 	}
 	if requireUV && !parsed.Flags.UserVerified() {
 		return verificationFailed("authenticator_data user-verified flag is not set")
@@ -370,9 +374,9 @@ func (f *Factor) Verify(_ context.Context, challenge *qrdbsdk.AuthFactorChalleng
 	// assertion's origin must exactly match one of them (WebAuthn L2/L3 §7.2
 	// step 9), checked with the canonical go-webauthn origin comparator
 	// rather than a naive string equality.
-	origins, ok := challenge.MethodData[methodDataOrigins].([]string)
-	if !ok || len(origins) == 0 {
-		return verificationFailed(methodDataOrigins + " missing from challenge MethodData")
+	origins, err := challengeOrigins(challenge)
+	if err != nil {
+		return err
 	}
 	if !protocol.IsOriginInHaystack(collected.Origin, origins) {
 		return verificationFailed("clientDataJSON origin does not match an enrolled origin")
@@ -410,6 +414,31 @@ func enrolledKey(challenge *qrdbsdk.AuthFactorChallenge) (any, error) {
 		return nil, verificationFailed("parse COSE public key: " + err.Error())
 	}
 	return key, nil
+}
+
+// challengeRequireUV reads the user-verification requirement the challenge
+// carries. Only the exact strings Challenge writes are accepted: a missing or
+// malformed value is refused, never read as "not required".
+func challengeRequireUV(challenge *qrdbsdk.AuthFactorChallenge) (bool, error) {
+	switch challenge.MethodData[methodDataRequireUV] {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, verificationFailed(methodDataRequireUV + " missing or malformed in challenge MethodData")
+	}
+}
+
+// challengeOrigins reads the comma-joined expected origins the challenge
+// carries. A missing value, or a list with an empty entry, is refused.
+func challengeOrigins(challenge *qrdbsdk.AuthFactorChallenge) ([]string, error) {
+	joined, _ := challenge.MethodData[methodDataOrigins].(string)
+	origins := strings.Split(joined, ",")
+	if slices.Contains(origins, "") {
+		return nil, verificationFailed(methodDataOrigins + " missing or malformed in challenge MethodData")
+	}
+	return origins, nil
 }
 
 // verificationFailed builds the factor's verification refusal.
