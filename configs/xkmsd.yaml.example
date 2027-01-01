@@ -22,6 +22,10 @@ protocols:
   quic: false     # QUIC disabled by default
   mcp: false      # MCP (Model Context Protocol) disabled by default
 
+# REST port settings
+rest:
+  http3: true     # HTTP/3 beside TCP on rest_port; false = TCP only, no UDP socket, no Alt-Svc (protocols.quic does not decide this)
+
 # Unix domain socket configuration
 unix:
   socket_path: "/var/run/xkms/xkms.sock"
@@ -204,6 +208,7 @@ backends:
 # - XKMS_SERVER_GRPC_PORT: Override gRPC port
 # - XKMS_SERVER_QUIC_PORT: Override QUIC port
 # - XKMS_SERVER_MCP_PORT: Override MCP port
+# - XKMS_REST_HTTP3: Turn HTTP/3 on the REST port on or off (true/false)
 # - XKMS_UNIX_SOCKET_PATH: Override Unix socket path
 # - XKMS_LOGGING_LEVEL: Override log level
 # - XKMS_LOGGING_FORMAT: Override log format

@@ -92,7 +92,9 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 	// one Encrypt checks, judged again under the record's lock on the
 	// version admission settles on; a refused batch counts no use.
 	permit := s.storedSecretCheck(ctx, "")
-	if err := permit(k); err != nil {
+	// Only a policy refusal is final here: any other failure (a current
+	// version with no material) is decided, and audited, by admission.
+	if err := permit(k); isPolicyRefusal(err) {
 		return nil, err
 	}
 	if testHookEncryptBeforeAdmit != nil {
@@ -102,11 +104,45 @@ func (s *XKMSService) EncryptBatch(ctx context.Context, req *transport.EncryptBa
 	for i, item := range req.Items {
 		sizes[i] = uint64(len(item.Plaintext))
 	}
-	mode := meterNone
-	if keypolicy.CountsTowardSafety(keypolicy.OpEncrypt) && aeadKey(k) {
-		mode = meterFull
+	// Each item is a use of its own with its own allow event: the run
+	// writes every item's event but the last, which the gate writes, so
+	// the batch is charged after every event and encrypts only after both.
+	uses := []keyUse{{}}
+	run := func() (string, error) {
+		// The current version is resolved inside the decision: one that is
+		// unavailable is a denial of the whole batch.
+		version := keyUseVersions(k, uses)
+		if _, err := uses[0].version(k); err != nil {
+			// Every item is refused: the gate writes the first denial,
+			// the others are written here.
+			outcome, reason, _ := keyUseDecision(err)
+			for i := 1; i < len(req.Items); i++ {
+				if aerr := s.auditKeyUse(ctx, k, keypolicy.OpEncrypt, version, outcome, reason); aerr != nil {
+					return "", &keyUseAuditFailure{aerr}
+				}
+			}
+			return "", err
+		}
+		outcome, reason, _ := keyUseDecision(nil)
+		for i := 1; i < len(req.Items); i++ {
+			if err := s.auditKeyUse(ctx, k, keypolicy.OpEncrypt, version, outcome, reason); err != nil {
+				return "", &keyUseAuditFailure{err}
+			}
+		}
+		return version, nil
 	}
-	if err := s.meterKeyUseChecked(ctx, k, keypolicy.OpEncrypt, mode, 0, permit, sizes...); err != nil {
+	selected := func() string { return keyUseVersions(k, uses) }
+	items := func() []string {
+		versions := make([]string, len(req.Items))
+		for i := range versions {
+			versions[i] = selected()
+		}
+		return versions
+	}
+	// permit is judged again inside the decision, on the version admission
+	// settles on, before anything is charged: a refused batch counts no use.
+	known := &keyUse{inDecision: true, check: func(keyVersion) error { return permit(k) }}
+	if err := s.gateKeyItems(ctx, k, keypolicy.OpEncrypt, defaultMeter(k, keypolicy.OpEncrypt), selected, items, known, run, nil, sizes...); err != nil {
 		return nil, err
 	}
 	cur, err := k.current()
@@ -157,30 +193,129 @@ func (s *XKMSService) DecryptBatch(ctx context.Context, req *transport.DecryptBa
 	if err := s.permitSomeDecryptVersion(ctx, k, ""); err != nil {
 		return nil, err
 	}
-	// Each ciphertext is one decryption.
-	if err := s.admitKey(ctx, k, keypolicy.OpDecrypt, make([]uint64, len(req.Items))...); err != nil {
-		return nil, err
-	}
-
-	results := make([]transport.DecryptBatchResult, len(req.Items))
+	// Each ciphertext is one decryption, selecting its versions as decryptVersioned does.
+	uses := make([]keyUse, len(req.Items))
 	for i, item := range req.Items {
-		opened, err := decryptVersioned(ctx, k, &transport.DecryptRequest{
-			Backend:        req.Backend,
-			KeyID:          req.KeyID,
-			Ciphertext:     item.Ciphertext,
-			AdditionalData: item.AdditionalData,
-			Nonce:          item.Nonce,
-			Tag:            item.Tag,
-			GCMNonceMode:   item.GCMNonceMode,
-			KeyVersion:     item.KeyVersion,
-		}, s.permitDecryptVersion(ctx, ""))
-		if err != nil {
-			results[i].Error = err.Error()
-			continue
+		uses[i] = keyUse{requested: item.KeyVersion, trial: decryptionAuthenticated(k.representative(), &transport.DecryptRequest{})}
+	}
+	// The audit event names the versions the ciphertexts were decrypted with;
+	// an item no version opens records the versions it selected. An item
+	// refused for its version is a denial of its own: it gets a deny event
+	// and keeps its error in its result, even when every item is refused.
+	results := make([]transport.DecryptBatchResult, len(req.Items))
+	var firstDenial error
+	// charged marks the items the run admitted once any item is refused:
+	// only those are charged to the key's usage count.
+	var charged []bool
+	run := func() (string, error) {
+		denials := make([]error, len(req.Items))
+		recorded := make([]bool, len(req.Items))
+		// An item naming its version is known before it runs: its event
+		// is written before any item reaches the backend, so a sink that
+		// fails on its first write leaves every such item undecrypted.
+		for i, u := range uses {
+			if u.requested == 0 {
+				continue
+			}
+			_, verr := k.use(u.requested)
+			outcome, reason, decided := keyUseDecision(verr)
+			if !decided {
+				continue
+			}
+			if err := s.auditKeyUse(ctx, k, keypolicy.OpDecrypt, keyVersionList(u.requested), outcome, reason); err != nil {
+				return "", &keyUseAuditFailure{err}
+			}
+			recorded[i] = true
+			if verr != nil {
+				denials[i] = verr
+				results[i].Error = verr.Error()
+			}
 		}
-		results[i] = transport.DecryptBatchResult{Plaintext: opened.Plaintext, KeyVersion: opened.KeyVersion}
+		allDenied := len(req.Items) > 0
+		for i, item := range req.Items {
+			if denials[i] != nil {
+				continue
+			}
+			opened, err := decryptVersioned(ctx, k, &transport.DecryptRequest{
+				Backend:        req.Backend,
+				KeyID:          req.KeyID,
+				Ciphertext:     item.Ciphertext,
+				AdditionalData: item.AdditionalData,
+				Nonce:          item.Nonce,
+				Tag:            item.Tag,
+				GCMNonceMode:   item.GCMNonceMode,
+				KeyVersion:     item.KeyVersion,
+			}, s.permitDecryptVersion(ctx, ""))
+			if err != nil {
+				results[i].Error = err.Error()
+				// A recorded item keeps the event written before it ran.
+				if _, _, decided := keyUseDecision(err); decided && !recorded[i] {
+					denials[i] = err
+				} else {
+					allDenied = false
+				}
+				continue
+			}
+			allDenied = false
+			results[i] = transport.DecryptBatchResult{Plaintext: opened.Plaintext, KeyVersion: opened.KeyVersion}
+		}
+		// Each item is a use of its own with its own event, written here:
+		// an item refused for its version is a denial and keeps its error
+		// in its result, even when every item is refused. The gate writes
+		// none, and charges the admitted items after every event.
+		for i, r := range results {
+			if denials[i] != nil && charged == nil {
+				charged = make([]bool, len(results))
+				for j := range charged {
+					charged[j] = denials[j] == nil
+				}
+			}
+			if recorded[i] {
+				continue
+			}
+			outcome, reason, _ := keyUseDecision(denials[i])
+			if err := s.auditKeyUse(ctx, k, keypolicy.OpDecrypt, batchItemVersion(k, uses[i], r), outcome, reason); err != nil {
+				return "", &keyUseAuditFailure{err}
+			}
+		}
+		if allDenied {
+			firstDenial = denials[0]
+			return keyUseRunRecorded, firstDenial
+		}
+		return keyUseRunRecorded, nil
+	}
+	admitted := func() []bool { return charged }
+	items := func() []string {
+		versions := make([]string, len(uses))
+		for i := range uses {
+			versions[i] = keyVersionList(uses[i].selected(k)...)
+		}
+		return versions
+	}
+	if err := s.gateKeyItems(ctx, k, keypolicy.OpDecrypt, defaultMeter(k, keypolicy.OpDecrypt), func() string { return keyUseVersions(k, uses) }, items, nil, run, admitted, make([]uint64, len(req.Items))...); err != nil {
+		// Only the run's own denial, returned by the gate as is, is kept.
+		if firstDenial == nil || err != firstDenial {
+			// The batch fails as a whole: the plaintexts its earlier items
+			// opened are never returned, so none is left in memory.
+			for i := range results {
+				clear(results[i].Plaintext)
+				results[i].Plaintext = nil
+			}
+			return nil, err
+		}
+		// Every item was refused and audited: the refusals are the items'
+		// results, not a failure of the batch.
 	}
 	return &transport.DecryptBatchResponse{Results: results}, nil
+}
+
+// batchItemVersion is the version a batch item's event names: the version
+// that opened it, or the versions it selected when none did.
+func batchItemVersion(k *versionedKey, use keyUse, r transport.DecryptBatchResult) string {
+	if r.Error == "" {
+		return keyVersionList(r.KeyVersion)
+	}
+	return keyVersionList(use.selected(k)...)
 }
 
 // checkBatchSize refuses an empty batch and one over transport.MaxBatchItems.
@@ -318,24 +453,28 @@ func (s *XKMSService) VerifyHMAC(ctx context.Context, req *transport.VerifyHMACR
 	if err != nil {
 		return nil, err
 	}
-	if err := s.admitKey(ctx, k, keypolicy.OpVerifyMAC); err != nil {
-		return nil, err
-	}
-	versions, err := k.selectVersions(req.KeyVersion, true)
+	resp = &transport.VerifyHMACResponse{}
+	err = s.admitKeyRun(ctx, k, keypolicy.OpVerifyMAC, keyUse{requested: req.KeyVersion, trial: true}, func() (string, error) {
+		versions, err := k.selectVersions(req.KeyVersion, true)
+		if err != nil {
+			return "", err
+		}
+		for _, v := range versions {
+			mac, err := computeHMAC(ctx, k.backend, v.attrs, h, req.Data)
+			if err != nil {
+				return "", err
+			}
+			if hmac.Equal(mac, req.MAC) {
+				resp = &transport.VerifyHMACResponse{Valid: true, KeyVersion: v.number}
+				return keyVersionList(v.number), nil
+			}
+		}
+		return "", nil
+	})
 	if err != nil {
 		return nil, err
 	}
-
-	for _, v := range versions {
-		mac, err := computeHMAC(ctx, k.backend, v.attrs, h, req.Data)
-		if err != nil {
-			return nil, err
-		}
-		if hmac.Equal(mac, req.MAC) {
-			return &transport.VerifyHMACResponse{Valid: true, KeyVersion: v.number}, nil
-		}
-	}
-	return &transport.VerifyHMACResponse{}, nil
+	return resp, nil
 }
 
 // computeHMAC computes an HMAC with a symmetric key version's raw material,

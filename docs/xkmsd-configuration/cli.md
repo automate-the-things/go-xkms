@@ -12,6 +12,7 @@ or `--host`, both forms are accepted.
 |---|---|---|---|
 | `--config`, `-c` | path | `/etc/xkms/xkmsd.yaml` | configuration file. `XKMS_CONFIG` overrides it (a known divergence from the precedence order, tracked separately) |
 | `--host` | string | *(unset)* | bind host for every network listener. Sets `server.host`; wins over `XKMS_SERVER_HOST` and the file. Applied only when given, so `--host ""` explicitly selects every interface |
+| `--rest-http3` | bool | `true` | HTTP/3 (UDP, `Alt-Svc`) on the REST port. Sets `rest.http3`; wins over `XKMS_REST_HTTP3` and the file. Applied only when given; turn it off with `--rest-http3=false` |
 | `--daemon`, `-d` | bool | `false` | run as daemon |
 | `--pid-file` | path | `""` | write the PID file |
 | `--version` | bool | `false` | print version and exit |

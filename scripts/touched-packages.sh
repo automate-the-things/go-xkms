@@ -119,7 +119,7 @@ import_path() {
 	local d=$1 mod
 	while :; do
 		if [ -f "$d/go.mod" ]; then
-			mod=$(sed -n 's/^module[[:space:]]\{1,\}//p' "$d/go.mod" | head -1)
+			mod=$(sed -n '/^module[[:space:]]\{1,\}/{s///p;q;}' "$d/go.mod")
 			if [ "$d" = "$1" ]; then
 				printf '%s\n' "$mod"
 			elif [ "$d" = . ]; then
@@ -134,7 +134,9 @@ import_path() {
 	done
 }
 root_ip() { # root_ip <dir>: the import path of a root-module package dir
-	printf '%s\n' "$rel_pkgs" | d=$1 awk -F'\t' '$1 == ENVIRON["d"] { print $2; exit }'
+	# Not piped in: awk stops at the match, and under pipefail the writer's
+	# SIGPIPE would end the script (#3289).
+	d=$1 awk -F'\t' '$1 == ENVIRON["d"] { print $2; exit }' <<<"$rel_pkgs"
 }
 
 out=()

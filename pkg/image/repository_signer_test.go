@@ -46,6 +46,7 @@ func TestNewRepositorySigner_DefaultsToTheRepositoryKey(t *testing.T) {
 	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{
 		Certificate: f.pki.codeSigning(t, release.Public()),
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{"acme/app"}, source.asked)
@@ -63,6 +64,7 @@ func TestNewRepositorySigner_RefusesAnotherRepository(t *testing.T) {
 		Certificate: f.pki.codeSigning(t, release.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 	})
 	require.NoError(t, err)
 	_, err = signer.SignImage(t.Context(), other, nil)
@@ -73,7 +75,7 @@ func TestNewRepositorySigner_CallerSignerWins(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
 	own := kms(newECDSAKey(t))
 	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": kms(newECDSAKey(t))}}
-	cfg := &SignerConfig{Signer: own, Certificate: f.pki.codeSigning(t, own.Public()), Registry: f.client}
+	cfg := &SignerConfig{Signer: own, Certificate: f.pki.codeSigning(t, own.Public()), Registry: f.client, Log: &tlogRecorder{}}
 
 	signer, err := NewRepositorySigner(t.Context(), source, "acme/app", cfg)
 	require.NoError(t, err)
@@ -84,7 +86,7 @@ func TestNewRepositorySigner_CallerSignerWins(t *testing.T) {
 func TestNewRepositorySigner_Refusals(t *testing.T) {
 	f := newSignerFixture(t, registryConfig{})
 	key := newECDSAKey(t)
-	cfg := &SignerConfig{Certificate: f.pki.codeSigning(t, key.Public()), Registry: f.client}
+	cfg := &SignerConfig{Certificate: f.pki.codeSigning(t, key.Public()), Registry: f.client, Log: &tlogRecorder{}}
 
 	_, err := NewRepositorySigner(t.Context(), nil, "acme/app", cfg)
 	require.ErrorIs(t, err, ErrSignerRequired, "no source and no signer")
@@ -111,7 +113,7 @@ func TestNewRepositorySigner_Refusals(t *testing.T) {
 	_, err = NewRepositorySigner(t.Context(), software, "acme/app", cfg)
 	require.ErrorIs(t, err, ErrSoftwareKey, "a repository key resolved to a software key is refused")
 
-	own := &SignerConfig{Signer: key, Certificate: cfg.Certificate, Registry: f.client}
+	own := &SignerConfig{Signer: key, Certificate: cfg.Certificate, Registry: f.client, Log: &tlogRecorder{}}
 	_, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{}, "acme/app", own)
 	require.ErrorIs(t, err, ErrSoftwareKey, "a caller's software key is refused")
 }
@@ -134,13 +136,13 @@ func TestNewRepositorySigner_RefusesASoftwareBackedServiceKey(t *testing.T) {
 	assert.Equal(t, types.StoreSoftware, held.KMSKey().Store())
 	certificate := f.pki.codeSigning(t, resolved.Public())
 
-	signer, err := NewRepositorySigner(ctx, fx.Service, releasesigningtest.Repository, &SignerConfig{Certificate: certificate, Registry: f.client})
+	signer, err := NewRepositorySigner(ctx, fx.Service, releasesigningtest.Repository, &SignerConfig{Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 	require.ErrorIs(t, err, ErrSoftwareKey, "a repository key the software backend holds is refused")
 	assert.Nil(t, signer)
 
 	wrapped, err := signing.NewSigner(resolved)
 	require.NoError(t, err)
-	signer, err = NewSigner(&SignerConfig{Signer: wrapped, Certificate: certificate, Registry: f.client})
+	signer, err = NewSigner(&SignerConfig{Signer: wrapped, Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 	require.ErrorIs(t, err, ErrSoftwareKey, "a wrapper that names no store is refused")
 	assert.Nil(t, signer)
 }
@@ -196,6 +198,7 @@ func TestNewRepositorySigner_SignsImagesWithAStrictP384Key(t *testing.T) {
 				Certificate: f.pki.codeSigning(t, strict.Public()),
 				Chain:       []*x509.Certificate{f.pki.certificate},
 				Registry:    f.client,
+				Log:         &tlogRecorder{},
 			})
 			require.NoError(t, err)
 			_, err = signer.SignImage(t.Context(), f.ref, nil)
@@ -221,6 +224,7 @@ func TestNewSigner_SignsImagesWithAP224Key(t *testing.T) {
 		Certificate: f.pki.codeSigning(t, key.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 	})
 	require.NoError(t, err)
 	_, err = signer.SignImage(t.Context(), f.ref, nil)
@@ -254,6 +258,7 @@ func TestNewRepositorySigner_RefusesAFixedPSSKey(t *testing.T) {
 		Certificate: f.pki.codeSigning(t, pss.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 	})
 	require.ErrorIs(t, err, ErrUnsupportedKey, "an RSA key that cannot sign PKCS#1 v1.5 publishes no unverifiable image")
 }
@@ -294,6 +299,7 @@ func TestNewRepositorySigner_RefusesAFixedHashKeyOfAnotherHash(t *testing.T) {
 		Certificate: f.pki.codeSigning(t, sha512Key.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 	})
 	var unsupported *UnsupportedRSAKeyError
 	require.ErrorAs(t, err, &unsupported, "an RSA key fixed to another hash publishes no unverifiable image")
@@ -307,6 +313,7 @@ func TestNewRepositorySigner_RefusesAFixedHashKeyOfAnotherHash(t *testing.T) {
 		Certificate: f.pki.codeSigning(t, sha256Key.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 	})
 	require.NoError(t, err)
 }

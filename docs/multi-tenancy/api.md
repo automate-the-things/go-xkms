@@ -223,6 +223,12 @@ go-qrdb's tenant status (`active`, `suspended`, `disabled`); an empty one
 lists every tenant, and any other value answers **400**
 (`*xkms.TenantInvalidStatusError`).
 
+The create, get and list bodies carry that same go-qrdb status in `status`.
+The CA record a tenant may have beside it (its CAs and issuance settings) is
+inlined in the body too, but its own state is not shown: a record is written
+active, and no status change moves it. Deleting a tenant removes it, so no
+status says "deleted"; a tenant to be stopped and kept is `disabled`.
+
 ## Versioning and deprecation
 
 `/api/v1/tenants/*`, gRPC package `xkmsv1`. Nothing deprecated.

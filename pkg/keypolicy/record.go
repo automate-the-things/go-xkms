@@ -167,6 +167,15 @@ type Rotation struct {
 	// decrypt included, before the scheduler's next tick. A rotation clears
 	// it.
 	Deadline int64 `json:"deadline,omitempty"`
+
+	// ScheduledVersion is the key version NextRotation was set for: the
+	// current version when the policy was installed, or the version whose
+	// rotation last moved it on. A rotation's reconciliation moves the
+	// schedule on only for a version past it, so a policy installed after
+	// a rotation whose bookkeeping had nothing to do keeps its own first
+	// due date. 0 (a record stored before it) lets any reconciliation move
+	// it on.
+	ScheduledVersion uint32 `json:"scheduled_version,omitempty"`
 }
 
 // RequiredBy is the time after which rotation_required refuses the key:

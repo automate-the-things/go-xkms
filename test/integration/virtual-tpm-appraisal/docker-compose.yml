@@ -1,0 +1,35 @@
+# Used only with SUITE_BUILD empty (the CI shards, make integration-test),
+# where the suite image is prebuilt and the runner may have no Go. A plain
+# `make integration-test-virtual-tpm-appraisal` runs go test directly. The
+# suite reads recorded evidence: it needs no device, privilege or other service.
+services:
+  test:
+    build:
+      context: ../../..
+      dockerfile: test/integration/Dockerfile.suite
+      secrets:
+        - gomodauth
+        - apt_proxy
+    image: go-xkms-integration-suite:${XKMS_IMAGE_TAG:-latest}
+    working_dir: /app
+    volumes:
+      - gocache:/root/.cache/go-build
+    # The Makefile target passes the go test command, so both runs share it.
+    command: ["go", "version"]
+
+volumes:
+  gocache:
+    external: true
+    name: ${XKMS_GOCACHE_VOLUME:-go-xkms-gocache-latest}
+
+# Staged by `make stage-gomodauth` (dependency-resolution.md §6) into the
+# gitignored build/docker/devcontainer/gomodauth.env; empty when no Gitea credentials are
+# available, in which case the Dockerfile's optional secret mount falls back
+# to public module resolution.
+secrets:
+  gomodauth:
+    file: ../../../build/docker/devcontainer/gomodauth.env
+  # Ruling 888: the pool's LAN apt cache as a BuildKit secret, which no
+  # layer and no history entry keeps; unset on a hosted runner, it is empty.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY

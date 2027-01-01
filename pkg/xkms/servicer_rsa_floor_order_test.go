@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -76,6 +77,7 @@ func TestWrapKeyByIDRSASizeRefusalChargesNoUse(t *testing.T) {
 	weak.keyAttrs[weakAttrs.CN] = weakAttrs
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": sw, "pkcs11": weak},
 		DefaultBackend: "software",
 	}))
@@ -179,6 +181,7 @@ func TestWrapKeyByIDAppliesWrapPolicyBeforeReadingWrappingKey(t *testing.T) {
 	weak.keyAttrs[weakAttrs.CN] = weakAttrs
 
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": sw, "pkcs11": weak},
 		DefaultBackend: "software",
 	}))
@@ -260,6 +263,7 @@ func TestWrapKeyByIDFollowsWrappingKeyRotation(t *testing.T) {
 	}
 	kekStore := &rotateOnFirstRead{Backend: newSoftware(), fired: true}
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": newSoftware(), "kekstore": kekStore},
 		DefaultBackend: "software",
 	}))
@@ -313,6 +317,7 @@ func TestWrapKeyByIDExportsTargetVersionAdmitted(t *testing.T) {
 	}
 	kekStore := &rotateOnFirstRead{Backend: newSoftware(), fired: true}
 	require.NoError(t, Initialize(&ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]Backend{"software": newSoftware(), "kekstore": kekStore},
 		DefaultBackend: "software",
 	}))
@@ -371,7 +376,7 @@ func TestWrapKeyByIDPrecheckJudgesRotatedWrappingKey(t *testing.T) {
 	require.NoError(t, err)
 	b, err := New(&BackendConfig{Backend: provider, CertStorage: storage.New()})
 	require.NoError(t, err)
-	require.NoError(t, Initialize(&ServiceConfig{Backends: map[string]Backend{"software": b}, DefaultBackend: "software"}))
+	require.NoError(t, Initialize(&ServiceConfig{KeyUseAudit: audittest.Discard{}, Backends: map[string]Backend{"software": b}, DefaultBackend: "software"}))
 	svc, err := Get()
 	require.NoError(t, err)
 	wireKeyVersionStore(t)

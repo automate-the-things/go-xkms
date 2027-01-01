@@ -2,6 +2,7 @@ package image
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
@@ -71,6 +72,78 @@ func TestSignImage_FailedSignatureAppendsNothing(t *testing.T) {
 	_, err := signer.SignImage(t.Context(), f.ref, nil)
 	require.ErrorIs(t, err, ErrRegistryUnavailable)
 	require.Empty(t, rec.logs)
+}
+
+// TestNewSigner_RefusesMissingLog checks that a signer configured with no
+// transparency log is refused by both constructors, and that
+// NewRepositorySigner refuses it before the repository's key is asked for.
+func TestNewSigner_RefusesMissingLog(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{})
+	key := kms(newECDSAKey(t))
+	cert := f.pki.codeSigning(t, key.Public())
+
+	signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: cert, Registry: f.client})
+	require.ErrorIs(t, err, ErrLogRequired)
+	require.Nil(t, signer)
+
+	signer, err = NewRepositorySigner(t.Context(), &fakeRepositorySigners{}, "acme/app", &SignerConfig{Signer: key, Certificate: cert, Registry: f.client})
+	require.ErrorIs(t, err, ErrLogRequired, "a signer the caller sets still needs a log")
+	require.Nil(t, signer)
+
+	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"acme/app": key}}
+	signer, err = NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{Certificate: cert, Registry: f.client})
+	require.ErrorIs(t, err, ErrLogRequired, "the repository's key does not sign without a log")
+	require.Nil(t, signer)
+	require.Empty(t, source.asked, "the repository's key is not asked for")
+
+	signer, err = NewRepositorySigner(t.Context(), source, "acme/app", &SignerConfig{Certificate: cert, Registry: f.client, Log: &tlogRecorder{}})
+	require.NoError(t, err, "the same configuration with a log is accepted")
+	require.NotNil(t, signer)
+}
+
+// pushWatchingTlog records, at the moment of each append, what the
+// registry holds, so a test sees whether the attestation was already
+// published when its image-signed entry was logged.
+type pushWatchingTlog struct {
+	registry  *testRegistry
+	appended  int
+	manifests int
+	uploads   int
+	referring int
+}
+
+func (w *pushWatchingTlog) Append(context.Context, string, []byte) error {
+	w.registry.mu.Lock()
+	defer w.registry.mu.Unlock()
+	w.appended++
+	w.manifests, w.uploads, w.referring = len(w.registry.manifests), w.registry.uploads, len(w.registry.referring)
+	return nil
+}
+
+// TestSignImage_LoggedBeforePush checks that the image-signed entry is in
+// the log before the attestation reaches the registry: at the append, the
+// registry holds only what it held before SignImage, and afterwards it holds
+// the pushed attestation.
+func TestSignImage_LoggedBeforePush(t *testing.T) {
+	f := newSignerFixture(t, registryConfig{referrers: true})
+	watch := &pushWatchingTlog{registry: f.registry}
+	signer, _ := tlogSigner(t, f, watch)
+	f.registry.mu.Lock()
+	manifests, uploads := len(f.registry.manifests), f.registry.uploads
+	f.registry.mu.Unlock()
+
+	_, err := signer.SignImage(t.Context(), f.ref, nil)
+	require.NoError(t, err)
+
+	require.Equal(t, 1, watch.appended, "one image-signed entry per signature")
+	require.Equal(t, manifests, watch.manifests, "no attestation manifest or cosign tag before the append")
+	require.Equal(t, uploads, watch.uploads, "no attestation blob before the append")
+	require.Zero(t, watch.referring, "no referrer before the append")
+	f.registry.mu.Lock()
+	defer f.registry.mu.Unlock()
+	require.Greater(t, len(f.registry.manifests), manifests, "the attestation is pushed after the append")
+	require.Greater(t, f.registry.uploads, uploads, "the attestation blob is uploaded after the append")
+	require.NotZero(t, len(f.registry.referring), "the referrer is published after the append")
 }
 
 type failingTlog struct{}

@@ -22,6 +22,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strconv"
@@ -32,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -49,11 +51,8 @@ const deviceSharePolicyKeyID = devicepolicykey.KeyCN
 var deviceSharePolicyMu sync.Mutex
 
 // errDeviceSharePolicyUnaudited refuses a policy write when no audit sink
-// is wired: a policy is published only once its write is on the audit chain.
+// is wired to record its attempt and commit.
 var errDeviceSharePolicyUnaudited = fmt.Errorf("%w: no audit sink for device-share policy writes", ErrNotConfigured)
-
-// auditActionSetDeviceSharePolicy is the audit action of a policy write.
-const auditActionSetDeviceSharePolicy = "set_device_share_policy"
 
 // isDeviceSharePolicyKeyName reports whether name is the policy key's name.
 func isDeviceSharePolicyKeyName(name string) bool {
@@ -66,8 +65,9 @@ func isDeviceSharePolicyKeyName(name string) bool {
 // signed with the tenant's policy key, provisioned and recorded on the first
 // write and the only key a later write signs with. A write that lost a race
 // to another is refused with devicereg.ErrPolicyConflict. Each write's
-// attempt is audited before it commits and its commit after; without an
-// audit sink it is refused.
+// attempt is audited before it commits. A commit audit that fails is retried
+// on the next write, also when that write is then refused for its algorithm
+// or key. A write needs a configured audit sink.
 func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.SetDeviceSharePolicyRequest) (*transport.SignedDeviceSharePolicy, error) {
 	if req == nil {
 		return nil, ErrNilConfig
@@ -80,20 +80,48 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 	if err != nil {
 		return nil, err
 	}
-	if s.auditLogger == nil {
+	auditLogger := s.auditLogger
+	if auditLogger == nil {
 		return nil, errDeviceSharePolicyUnaudited
 	}
+	permit := func() error {
+		return s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, cryptoagility.Name(types.SigEd25519))
+	}
 	tenant := callerTenant(ctx)
-	// Only provisioning is serialised here: the read, signing and
-	// conditional write of the policy are not, so of competing writes the
-	// store's conditional put admits one and refuses the others.
-	deviceSharePolicyMu.Lock()
-	signer, err := s.deviceSharePolicySigner(ctx, reg, tenant)
-	deviceSharePolicyMu.Unlock()
-	if err != nil {
+	var signer crypto.Signer
+	provisioned, err := reg.ProvisionedPolicyKey(ctx, tenant)
+	switch {
+	case errors.Is(err, devicereg.ErrPolicyKeyNotProvisioned):
+		// No key is made for an algorithm that is refused.
+		if err := permit(); err != nil {
+			return nil, err
+		}
+		// Only provisioning is serialised here: the read, signing and
+		// conditional write of the policy are not, so of competing writes the
+		// store's conditional put admits one and refuses the others.
+		deviceSharePolicyMu.Lock()
+		signer, err = s.deviceSharePolicySigner(ctx, reg, tenant)
+		deviceSharePolicyMu.Unlock()
+		if err != nil {
+			return nil, err
+		}
+	case err != nil:
 		return nil, err
 	}
 	signed, err := reg.ReplacePolicy(ctx, tenant, func(prev uint64) (*devicereg.SignedPolicy, error) {
+		// A provisioned tenant's algorithm and key are checked here, after
+		// ReplacePolicy delivered the commit event of the write before, so
+		// their refusal does not hold that event back.
+		if signer == nil {
+			if err := permit(); err != nil {
+				return nil, err
+			}
+			recorded, err := s.recordedDeviceSharePolicySigner(ctx, provisioned)
+			if err != nil {
+				return nil, err
+			}
+			signer = recorded
+		}
 		st := &devicereg.Statement{
 			Tenant:    tenant,
 			Serial:    prev + 1,
@@ -109,22 +137,45 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 		if err != nil {
 			return nil, &ErrKeyOperation{Operation: "sign device-share policy", KeyID: deviceSharePolicyKeyID, Err: err}
 		}
-		// The attempt is audited before it commits: a write the audit chain
-		// did not take is not published, and the old policy stays.
-		if err := s.auditDeviceSharePolicyWrite(ctx, tenant, st.Serial, data, deviceSharePolicyPhaseAttempt); err != nil {
-			return nil, err
-		}
 		return &devicereg.SignedPolicy{Statement: data, Signature: sig}, nil
+	}, func(st *devicereg.Statement, statement []byte, phase string) ([]byte, error) {
+		return json.Marshal(deviceSharePolicyEvent(ctx, st, statement, phase))
+	}, func(ctx context.Context, data []byte) error {
+		var event audit.Event
+		if err := json.Unmarshal(data, &event); err != nil {
+			return fmt.Errorf("decode device-share policy audit event: %w", err)
+		}
+		return audit.Emit(ctx, auditLogger, &event)
 	})
 	if err != nil {
 		return nil, err
 	}
-	// Only a committed write is recorded as one, tied to the statement
-	// that won by its digest.
-	if err := s.auditDeviceSharePolicyWrite(ctx, tenant, 0, signed.Statement, deviceSharePolicyPhaseCommit); err != nil {
-		return nil, fmt.Errorf("device-share policy committed, its audit failed: %w", err)
-	}
 	return &transport.SignedDeviceSharePolicy{Statement: signed.Statement, Signature: signed.Signature}, nil
+}
+
+// deviceSharePolicyEvent is the audit event of phase of the caller's write of
+// st, whose signed bytes are statement. A commit event is stored with the
+// policy, so it names this caller also when another delivers it.
+func deviceSharePolicyEvent(ctx context.Context, st *devicereg.Statement, statement []byte, phase string) *audit.Event {
+	digest := sha256.Sum256(statement)
+	event := &audit.Event{
+		Timestamp: time.Now(),
+		TenantID:  st.Tenant,
+		Action:    "set_device_share_policy",
+		Resource:  auth.ResourceDevice,
+		Outcome:   audit.OutcomeAllow,
+		Details: map[string]string{
+			"layer":         "service",
+			"target_tenant": st.Tenant,
+			"serial":        strconv.FormatUint(st.Serial, 10),
+			"phase":         phase,
+			"statement":     hex.EncodeToString(digest[:]),
+		},
+	}
+	if identity := auth.GetIdentity(ctx); identity != nil {
+		event.Subject = identity.Subject
+	}
+	return event
 }
 
 // FetchDeviceSharePolicy returns the caller's tenant's current signed
@@ -183,6 +234,9 @@ func (s *XKMSService) deviceSharePolicySigner(ctx context.Context, reg *devicere
 // It fails closed with devicereg.ErrPolicyKeyMismatch when that key is gone
 // or its public key is not the one recorded; no other key is used.
 func (s *XKMSService) recordedDeviceSharePolicySigner(ctx context.Context, rec *devicereg.PolicyKey) (crypto.Signer, error) {
+	if !isDeviceSharePolicyKeyName(rec.KeyID) {
+		return nil, fmt.Errorf("%w: the recorded key %q is not the reserved policy key", devicereg.ErrPolicyKeyMismatch, rec.KeyID)
+	}
 	b, _, err := s.resolveTenantBackendWithName(rec.Backend, scopedTenantIDFromContext(ctx))
 	if err != nil {
 		return nil, err
@@ -258,7 +312,7 @@ func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *de
 	if !isCreatedKey(created, signer.Public()) {
 		return nil, fmt.Errorf("%w: key %q of backend %q is not the key just created", devicereg.ErrPolicyKeyMismatch, deviceSharePolicyKeyID, backendName)
 	}
-	if err := reg.RecordPolicyKey(ctx, tenant, &devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}); err != nil {
+	if err := reg.RecordPolicyKey(ctx, devicepolicykey.ProvisioningGrant(), tenant, &devicereg.PolicyKey{Backend: backendName, KeyID: deviceSharePolicyKeyID, PublicKey: der}); err != nil {
 		if delErr := b.DeleteKey(ctx, stored); delErr != nil {
 			return nil, errors.Join(err, &ErrKeyOperation{Operation: "delete unrecorded device-share policy key", KeyID: deviceSharePolicyKeyID, Err: delErr})
 		}
@@ -269,8 +323,11 @@ func (s *XKMSService) provisionDeviceSharePolicyKey(ctx context.Context, reg *de
 
 // deviceSharePolicySignerOf returns the signer of the policy key attrs names
 // in b and its public key, PKIX DER. A key that is not an Ed25519 key is
-// refused.
+// refused, and so is an exportable key: the policy key is never exported.
 func deviceSharePolicySignerOf(ctx context.Context, b Backend, attrs *types.KeyAttributes) (crypto.Signer, []byte, error) {
+	if attrs.Exportable {
+		return nil, nil, fmt.Errorf("%w: key %q is exportable", devicereg.ErrPolicyKeyMismatch, attrs.CN)
+	}
 	signer, err := b.Signer(ctx, attrs)
 	if err != nil {
 		return nil, nil, &ErrKeyOperation{Operation: "read device-share policy key", KeyID: deviceSharePolicyKeyID, Err: err}
@@ -295,47 +352,6 @@ func isCreatedKey(created crypto.PrivateKey, pub crypto.PublicKey) bool {
 	}
 	want, ok := k.Public().(interface{ Equal(crypto.PublicKey) bool })
 	return ok && want.Equal(pub)
-}
-
-// The phases of a policy write on the audit chain: the attempt, recorded
-// before the conditional write, and the commit, recorded once it won.
-const (
-	deviceSharePolicyPhaseAttempt = "attempt"
-	deviceSharePolicyPhaseCommit  = "commit"
-)
-
-// auditDeviceSharePolicyWrite records phase of a policy write of tenant on
-// the audit chain, with the serial and the SHA-256 digest of statement, the
-// bytes signed. A serial of 0 is read from statement.
-func (s *XKMSService) auditDeviceSharePolicyWrite(ctx context.Context, tenant string, serial uint64, statement []byte, phase string) error {
-	if s.auditLogger == nil {
-		return errDeviceSharePolicyUnaudited
-	}
-	if serial == 0 {
-		st, err := devicereg.DecodeStatement(statement)
-		if err != nil {
-			return err
-		}
-		serial = st.Serial
-	}
-	digest := sha256.Sum256(statement)
-	event := &audit.Event{
-		Timestamp: time.Now(),
-		Action:    auditActionSetDeviceSharePolicy,
-		Resource:  auth.ResourceDevice,
-		Outcome:   audit.OutcomeAllow,
-		Details: map[string]string{
-			"layer":         "service",
-			"target_tenant": tenant,
-			"serial":        strconv.FormatUint(serial, 10),
-			"phase":         phase,
-			"statement":     hex.EncodeToString(digest[:]),
-		},
-	}
-	if identity := auth.GetIdentity(ctx); identity != nil {
-		event.Subject = identity.Subject
-	}
-	return audit.Emit(ctx, s.auditLogger, event)
 }
 
 // policyFromTransport converts a transport policy to the registry's.

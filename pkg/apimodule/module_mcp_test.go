@@ -23,6 +23,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -42,6 +43,7 @@ func newMCPBackend(t *testing.T) *xkmsmcp.Server {
 	ks, err := xkms.New(&xkms.BackendConfig{Backend: backend, CertStorage: storage.New()})
 	require.NoError(t, err)
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"software": ks},
 		DefaultBackend: "software",
 	}))
@@ -54,6 +56,17 @@ func newMCPBackend(t *testing.T) *xkmsmcp.Server {
 	})
 	require.NoError(t, err)
 	return srv
+}
+
+// initializedService resolves the service an MCP backend fixture
+// initialized, nil before it did: the module serves no MCP call until it can
+// compose that service's stores.
+func initializedService() *xkms.XKMSService {
+	svc, err := xkms.Get()
+	if err != nil {
+		return nil
+	}
+	return svc
 }
 
 // toolCallRequest builds a CallToolRequest carrying the given params_json.
@@ -177,7 +190,7 @@ func moduleMethodSpec(method string) (xkmsmcp.MethodSpec, bool) {
 // rejects invalid params JSON.
 func TestMCPToolHandler_LazyAndDispatch(t *testing.T) {
 	var backend *xkmsmcp.Server
-	m, err := NewModule(func() *xkms.XKMSService { return nil },
+	m, err := NewModule(initializedService,
 		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 
@@ -213,7 +226,7 @@ func TestMCPToolHandler_LazyAndDispatch(t *testing.T) {
 // unconfigured).
 func TestMCPToolHandler_GapMethods_RoundTrip(t *testing.T) {
 	backend := newMCPBackend(t)
-	m, err := NewModule(func() *xkms.XKMSService { return nil },
+	m, err := NewModule(initializedService,
 		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 

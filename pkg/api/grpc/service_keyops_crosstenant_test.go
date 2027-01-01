@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -71,6 +72,7 @@ func crossTenantService(t *testing.T, holders ...string) (*Service, *xkms.XKMSSe
 		backends[name] = ks
 	}
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       backends,
 		DefaultBackend: crossTenantSource,
 	}))

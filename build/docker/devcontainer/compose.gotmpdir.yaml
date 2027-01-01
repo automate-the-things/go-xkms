@@ -1,0 +1,26 @@
+# CI-only overlay for build/docker/devcontainer/compose.yaml (go-xkms #3789):
+# Go's work directory on the runner's work disk.
+#
+# Without it the Go commands of the devcontainer service build and link in the
+# container's /tmp, which is on the Docker data disk, and fill that disk. A
+# self-hosted runner gives every job RUNNER_HOST_GOTMPDIR, a directory on the
+# Docker daemon's host, mode 1777, that it empties and removes with the job.
+#
+# The Makefile adds this file to DOCKER_COMPOSE only in a CI run that has the
+# variable. A GitHub-hosted runner does not set it, and a local run never
+# loads this file.
+#
+# The path in the container stays short: t.TempDir() makes its directories
+# under GOTMPDIR, tests serve unix sockets there, and a socket path is limited
+# to 108 bytes.
+services:
+  devcontainer:
+    volumes:
+      - type: bind
+        source: ${RUNNER_HOST_GOTMPDIR:?RUNNER_HOST_GOTMPDIR is unset; the Makefile adds this file only when the runner sets it}
+        target: /tmp/gotmp
+        bind:
+          # A wrong path fails instead of appearing, owned by root, on the host.
+          create_host_path: false
+    environment:
+      - GOTMPDIR=/tmp/gotmp

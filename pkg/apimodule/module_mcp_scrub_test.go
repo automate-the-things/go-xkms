@@ -30,6 +30,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	xkmsmcp "github.com/jeremyhahn/go-xkms/pkg/api/mcp"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -51,6 +52,7 @@ func newScrubMCPClientTool(t *testing.T, listErr error) (func() *mcpgo.CallToolR
 	ks := xkmsmocks.NewMockKeyStore()
 	ks.ListKeysFunc = func() ([]*types.KeyAttributes, error) { return nil, listErr }
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
+		KeyUseAudit:    audittest.Discard{},
 		Backends:       map[string]xkms.Backend{"mock": ks},
 		DefaultBackend: "mock",
 	}))
@@ -65,7 +67,7 @@ func newScrubMCPClientTool(t *testing.T, listErr error) (func() *mcpgo.CallToolR
 	})
 	require.NoError(t, err)
 
-	m, err := NewModule(func() *xkms.XKMSService { return nil },
+	m, err := NewModule(initializedService,
 		WithMCPServer(func() *xkmsmcp.Server { return backend }))
 	require.NoError(t, err)
 	srv := mcpserver.NewMCPServer("xkms-mcp-scrub-test", "0.0.0", mcpserver.WithToolCapabilities(true))

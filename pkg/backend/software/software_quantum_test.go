@@ -16,6 +16,7 @@ package software
 import (
 	"context"
 	"crypto"
+	"slices"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -427,6 +428,64 @@ func TestCapabilities_Quantum(t *testing.T) {
 	if !caps.KeyEncapsulation {
 		t.Error("expected KeyEncapsulation to be true")
 	}
+}
+
+// TestCapabilities_DeclaresQuantumSets proves the backend declares every
+// ML-DSA and ML-KEM parameter set it serves, and generates a key of each.
+func TestCapabilities_DeclaresQuantumSets(t *testing.T) {
+	be, _ := createTestBackend(t)
+	defer func() { _ = be.Close() }()
+
+	declared := be.Capabilities().KeyAlgorithms
+	wantMLDSA := []types.QuantumAlgorithm{
+		types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87,
+	}
+	wantMLKEM := []types.QuantumAlgorithm{
+		types.QuantumAlgorithmMLKEM768, types.QuantumAlgorithmMLKEM1024,
+	}
+	if !sameQuantumSets(declared.MLDSA, wantMLDSA) {
+		t.Errorf("KeyAlgorithms.MLDSA = %v, want %v", declared.MLDSA, wantMLDSA)
+	}
+	if !sameQuantumSets(declared.MLKEM, wantMLKEM) {
+		t.Errorf("KeyAlgorithms.MLKEM = %v, want %v", declared.MLKEM, wantMLKEM)
+	}
+
+	for _, set := range declared.MLDSA {
+		t.Run(string(set), func(t *testing.T) {
+			key, err := be.GenerateKey(context.Background(), createMLDSAAttrs("declared."+string(set), set))
+			if err != nil {
+				t.Fatalf("GenerateKey %s failed: %v", set, err)
+			}
+			mldsaKey, ok := key.(*quantum.MLDSAPrivateKey)
+			if !ok {
+				t.Fatalf("GenerateKey %s returned %T, want *quantum.MLDSAPrivateKey", set, key)
+			}
+			if mldsaKey.Algorithm != string(set) {
+				t.Errorf("generated algorithm = %s, want %s", mldsaKey.Algorithm, set)
+			}
+		})
+	}
+	for _, set := range declared.MLKEM {
+		t.Run(string(set), func(t *testing.T) {
+			key, err := be.GenerateKey(context.Background(), createMLKEMAttrs("declared."+string(set), set))
+			if err != nil {
+				t.Fatalf("GenerateKey %s failed: %v", set, err)
+			}
+			mlkemKey, ok := key.(*quantum.MLKEMPrivateKey)
+			if !ok {
+				t.Fatalf("GenerateKey %s returned %T, want *quantum.MLKEMPrivateKey", set, key)
+			}
+			if mlkemKey.Algorithm != string(set) {
+				t.Errorf("generated algorithm = %s, want %s", mlkemKey.Algorithm, set)
+			}
+		})
+	}
+}
+
+// sameQuantumSets reports whether got and want hold the same parameter
+// sets, in any order.
+func sameQuantumSets(got, want []types.QuantumAlgorithm) bool {
+	return slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want)))
 }
 
 func TestEncapsulateDecapsulate_MLKEM768(t *testing.T) {

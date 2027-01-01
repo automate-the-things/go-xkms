@@ -33,6 +33,31 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 REPO="$WORK/repo"
 
+# long_output <tool> <shell condition on "$*"> <line> [<first line>]: a <tool>
+# in $WORK/long-<tool> that runs the real one and, when the condition holds,
+# prints <first line> before its output and some 600 kB of <line>, numbered,
+# after it. That is far more than a pipe and a reader's buffer hold, so a
+# writer piped into a reader that stops at an early match always gets SIGPIPE
+# (#3289). @TOP@ in a line is the repository's top directory.
+long_output() {
+	local dir="$WORK/long-$1"
+	mkdir -p "$dir"
+	{
+		printf '#!/usr/bin/env bash\nreal=%q line=%q first=%q\n' "$(command -v "$1")" "$3" "${4-}"
+		printf 'if ! %s; then exec "$real" "$@"; fi\n' "$2"
+		cat <<'EOF'
+top=$(git rev-parse --show-toplevel)
+[ -z "$first" ] || printf '%s\n' "${first//@TOP@/$top}"
+"$real" "$@" || exit
+l=${line//@TOP@/$top} awk 'BEGIN {
+	pad = sprintf("%80s", ""); gsub(/ /, "z", pad)
+	for (i = 0; i < 6000; i++) { s = ENVIRON["l"]; sub(/@N@/, pad i, s); print s }
+}'
+EOF
+	} >"$dir/$1"
+	chmod +x "$dir/$1"
+}
+
 g() { git -C "$REPO" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false "$@"; }
 
 put() { # put <file> <content>

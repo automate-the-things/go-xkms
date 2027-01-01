@@ -10,7 +10,9 @@ Every `pkg/image` name is re-exported from `sdk/go/image.go` under an
 `xkms.ErrImageNoValidAttestation`. The exceptions are `RFC3161Client`,
 `PredicateTypeCosign`, `NewRFC3161Client` and `RequestCodeSigningCertificate`,
 which keep their names, and `VerifyTimestamp`, which becomes
-`VerifyRFC3161Timestamp`. Type aliases and `var` assignments keep the SDK
+`VerifyRFC3161Timestamp`. `pkg/ca/tlog`'s `Appender`, the type of
+`SignerConfig.Log`, is `xkms.ImageLogAppender`, and `image.ErrLogRequired`
+is `xkms.ErrImageLogRequired`. Type aliases and `var` assignments keep the SDK
 values identical to the package values, so `errors.Is` matches across the
 boundary.
 
@@ -23,6 +25,7 @@ type SignerConfig struct {
 	Chain           []*x509.Certificate // issuer chain up to and including the root
 	Registry        RegistryClient
 	Timestamper     Timestamper         // optional
+	Log             tlog.Appender       // required: receives the image-signed entry
 	TransparencyLog TransparencyLog     // optional; nil means no append
 }
 
@@ -78,9 +81,20 @@ with `ErrKeyStoreChanged` once the backend name resolves to another kind of
 store, so a retained signer admitted as a KMS key never signs in software
 after a software backend is registered under the name.
 
-`SignImage` resolves the image digest, signs the DSSE envelope, adds the RFC
-3161 timestamp when a `Timestamper` is set, and then, when
-`SignerConfig.TransparencyLog` is set, calls its `Append` once with the
+`SignerConfig.Log` is required: `NewSigner`, `NewRepositorySigner` and the
+SDK's `NewImageSigner` and `NewRepositoryImageSigner` refuse a nil `Log`
+with `ErrLogRequired`, and `NewRepositorySigner` refuses it before it asks
+for the repository's key. A signer therefore never signs an image without
+logging it.
+
+`SignImage` resolves the image digest, signs the DSSE envelope and adds the
+RFC 3161 timestamp when a `Timestamper` is set. It then appends an
+`image-signed` entry (image digest, SHA-256 of the envelope, SHA-256 of the
+signing certificate) to `SignerConfig.Log`'s `image-signing` log, before
+anything is pushed. A failed append fails the call with a
+`*tlog.AppendError` and nothing reaches the registry: no blob, manifest,
+cosign tag or referrer. After that, when
+`SignerConfig.TransparencyLog` is set, `SignImage` calls its `Append` once with the
 resolved digest and the finished `Attestation`, before the push. An `Append`
 error stops `SignImage` with `ErrTransparencyLogFailed`, joined with the
 cause, and nothing is pushed. A nil `TransparencyLog` means no append. No
@@ -245,6 +259,8 @@ prefix.
 | `ErrInvalidReference` (`:21`), `ErrInvalidDigest` (`:25`) | The reference does not parse, or the digest is malformed or not SHA-256 where a tag is derived |
 | `ErrKeyMismatch` (`:51`), `ErrNotCodeSigning` (`:55`), `ErrCertificateNotValid` (`:59`) | The signing certificate fails the code-signing check: `NewSigner` and the verifier both require the codeSigning EKU and digitalSignature usage |
 | `ErrSoftwareKey` | `NewSigner`, `NewRepositorySigner` or `RequestCodeSigningCertificate` is given a signer that is not a `KMSSigner` naming a TPM, PKCS#11 or cloud KMS store: an in-memory private key, a wrapper naming no store, or a key of the software backend |
+| `ErrLogRequired` | `NewSigner`, `NewRepositorySigner`, `NewImageSigner` or `NewRepositoryImageSigner` is given a configuration with no `Log` |
+| `*tlog.AppendError` | `SignerConfig.Log` refused the `image-signed` entry; the cause is wrapped and nothing was pushed |
 | `ErrTransparencyLogFailed` | `SignerConfig.TransparencyLog.Append` returned an error; the cause is joined and nothing was pushed |
 | `ca.ErrTenantRequired` | `RequestCodeSigningCertificate` is given a blank tenant |
 | `ErrUnsupportedKey` (`:62`) | The key is not RSA, ECDSA or Ed25519 |

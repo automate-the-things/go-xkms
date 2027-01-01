@@ -92,6 +92,9 @@ type policyEntity struct {
 
 	// RevokeEpoch stores Policy's revokeEpoch.
 	RevokeEpoch uint64 `json:"revoke_epoch,omitempty"`
+
+	// Definition stores Policy's definition.
+	Definition *definitionSignature `json:"definition,omitempty"`
 }
 
 // EntityID returns the entity's ID.
@@ -134,6 +137,7 @@ type storedPartialPolicy struct {
 func (e *policyEntity) MarshalJSON() ([]byte, error) {
 	plain := plainPolicyEntity(*e)
 	plain.RevokeEpoch = e.Policy.revokeEpoch
+	plain.Definition = e.Policy.definition
 	var partial *partialBranches
 	switch {
 	case e.Policy.partial():
@@ -172,6 +176,7 @@ func (e *policyEntity) UnmarshalJSON(data []byte) error {
 		return err
 	}
 	e.Policy.revokeEpoch = e.RevokeEpoch
+	e.Policy.definition = e.Definition
 	if policy := wire.Policy; policy != nil && len(policy.Partial) > 0 && string(policy.Partial) != "null" {
 		// The approvals are decoded apart, so a malformed one fails this
 		// policy alone: it reads as revoked.

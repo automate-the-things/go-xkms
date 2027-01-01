@@ -89,6 +89,32 @@ implements `ca.IssuanceLog` over go-qrdb's `VlogClient`:
   the node exists (the init ceremony, cluster ACME first-node provisioning)
   keep the internal `UnloggedIssuance` opt-out and log a warning.
 
+## Entry kinds of the layers above
+
+`pkg/ca/tlog` (`entry_caller.go`) defines the kinds the layers above go-xkms
+append, each under the caller's SPIFFE ID. Every entry carries the hex
+SHA-256 of its document, never the document:
+
+| Kind | Log | Fields after `kind` |
+|---|---|---|
+| `external` | `external` | `event`, `sha256`, `spiffe_id` |
+| `manifest-head` | `manifest` | `sha256`, `spiffe_id` |
+| `manifest-head-revoked` | `manifest` | `sha256`, `reason`, `spiffe_id` |
+| `manifest-declaration` | `manifest` | `sha256`, `spiffe_id` |
+| `manifest-declaration-revoked` | `manifest` | `sha256`, `reason`, `spiffe_id` |
+| `validation-registry-revision` | `validation-registry` | `sha256`, `spiffe_id` |
+
+An entry is encoded only when every field passes its check, and a refused
+entry is never appended: `sha256` is 64 lower-case hex characters,
+`spiffe_id` parses with `spiffe.ParseWorkloadID` and is in canonical form,
+`reason` is not blank, and `event` (such as go-quicbaas's `admission`,
+`deployment` or `policy-change`) is 1 to 64 lower-case letters, digits and
+`-`. A refusal is an `*InvalidEntryError` naming the kind and the field,
+wrapping `ErrDigestInvalid`, `ErrSPIFFEIDInvalid`, `ErrReasonEmpty` or
+`ErrEventInvalid`; `AppendEntry` returns it inside an `*AppendError`. The
+verbs that append these kinds, each behind its own permission, come with
+the row's verbs.
+
 ## Checkpoint body
 
 tlog-checkpoint §Note text. `ParseCheckpoint` (`checkpoint.go:69`) is strict:

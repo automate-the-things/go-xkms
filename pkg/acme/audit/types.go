@@ -106,6 +106,10 @@ const (
 	EventTPMAttestation      EventType = "TPM_ATTESTATION"
 	EventDeviceAttestation   EventType = "DEVICE_ATTESTATION"
 	EventEndorsementVerified EventType = "ENDORSEMENT_VERIFIED"
+
+	// EventEndorsementApproved records an admin's approval of a device's
+	// endorsement request. The actor is the approver.
+	EventEndorsementApproved EventType = "ENDORSEMENT_APPROVED"
 )
 
 // Result represents the outcome of an audited operation

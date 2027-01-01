@@ -27,18 +27,51 @@ import (
 )
 
 // recordingApprovals is an EndorsementApprovalStore that keeps what it is
-// given, or refuses every Put with err.
+// given, or refuses every Put with err. onPut, when set, runs first. Every
+// call needs a context that is not done and has a deadline.
 type recordingApprovals struct {
-	puts []endorsement.Approval
-	err  error
+	puts  []endorsement.Approval
+	err   error
+	onPut func()
+	// commits makes a Put that returns err keep the approval all the same.
+	commits bool
+	// readErr is what every ApprovalFor fails with; reads counts them.
+	readErr error
+	reads   int
 }
 
-func (s *recordingApprovals) Put(_ context.Context, a endorsement.Approval) error {
-	if s.err != nil {
-		return s.err
+func (s *recordingApprovals) Put(ctx context.Context, a endorsement.Approval) error {
+	if s.onPut != nil {
+		s.onPut()
 	}
-	s.puts = append(s.puts, a)
-	return nil
+	if err := liveAndBounded(ctx); err != nil {
+		return err
+	}
+	if s.err == nil || s.commits {
+		s.puts = append(s.puts, a)
+	}
+	return s.err
+}
+
+func (s *recordingApprovals) ApprovalFor(ctx context.Context, tenant string, ekSHA256 [sha256.Size]byte) (*endorsement.Approval, error) {
+	s.reads++
+	if err := errors.Join(liveAndBounded(ctx), s.readErr); err != nil {
+		return nil, err
+	}
+	for _, a := range s.puts {
+		if a.Tenant == tenant && a.EKSHA256 == ekSHA256 {
+			return &a, nil
+		}
+	}
+	return nil, endorsement.ErrNoApproval
+}
+
+// liveAndBounded is an error when ctx is done or has no deadline.
+func liveAndBounded(ctx context.Context) error {
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("store call without a deadline")
+	}
+	return ctx.Err()
 }
 
 var endorsementApprovedAt = time.Date(2026, 12, 11, 9, 30, 0, 0, time.UTC)

@@ -194,16 +194,115 @@ func TestAdminRPCPermissions_MatchesServiceDescriptorExactly(t *testing.T) {
 }
 
 // TestAdminRPCPermissions_DescriptorGatesEveryListener proves the standalone
-// ACME admin gRPC interceptor and MCP dispatcher authorize each AdminService
-// method with exactly the permission the unified xkmsd listener does: the
-// qrdb.v1.permission option of api/proto/admin.proto, which qrdb's chain
-// reads both for the unified gRPC service and for the MCP tools go-qrdb
-// derives from it. A method gated differently on one listener than on the
-// other would let a grant reach it on one and not the other.
+// ACME admin gRPC interceptor and MCP dispatcher declare for each
+// AdminService method exactly the permission the unified xkmsd listener
+// declares: the qrdb.v1.permission option of api/proto/admin.proto, which
+// qrdb's chain reads both for the unified gRPC service and for the MCP tools
+// go-qrdb derives from it. It proves descriptor agreement only, not the same
+// effective decision: a system-tenant caller of ListTenants is asked for
+// another permission than the declared one
+// (TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor,
+// TestListTenants_EffectivePermissionsPerListener).
 func TestAdminRPCPermissions_DescriptorGatesEveryListener(t *testing.T) {
 	declared := descriptorPermissions(adminv1.File_api_proto_admin_proto)
 	require.Len(t, declared, len(adminv1.AdminService_ServiceDesc.Methods))
 	assert.Equal(t, declared, adminRPCPermissions, "the standalone gate must be the descriptor option, as on the unified listener")
+}
+
+// TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor bounds the
+// descriptor agreement above to what it proves. callerPermission, which the
+// standalone gRPC interceptor and MCP dispatcher authorize with, asks every
+// caller for the declared permission, except a system-tenant caller of
+// ListTenants, which it asks for tenants:list:cross.
+func TestAdminRPCPermissions_OnlyListTenantsDepartsFromDescriptor(t *testing.T) {
+	require.NotEmpty(t, adminRPCPermissions)
+	system := listTenantsIdentity(qrdbsdk.SystemTenantID)
+	confined := listTenantsIdentity("tenant-a")
+	for full, declared := range adminRPCPermissions {
+		got, mapped := callerPermission(confined, full)
+		require.True(t, mapped, full)
+		assert.Equal(t, declared, got, "%s: a confined caller is gated by the descriptor", full)
+
+		want := declared
+		if full == adminv1.AdminService_ListTenants_FullMethodName {
+			want = qrdbsdk.PermissionTenantsListCross
+			require.NotEqual(t, declared, want, "ListTenants must depart from its descriptor for a system-tenant caller")
+		}
+		got, mapped = callerPermission(system, full)
+		require.True(t, mapped, full)
+		assert.Equal(t, want, got, "%s: a system-tenant caller", full)
+	}
+}
+
+// TestListTenants_EffectivePermissionsPerListener compares what ListTenants
+// effectively requires on each listener, not what it declares: the standalone
+// interceptor in front of the real service, against the descriptor's
+// permission in front of the same service, which is how the unified listener
+// reaches it. A confined caller needs tenants:list on both. A system-tenant
+// caller needs tenants:list:cross on both and, on the unified listener,
+// the declared tenants:list as well, so a role holding only
+// tenants:list:cross is admitted on the standalone listener alone. No role is
+// admitted on the unified listener and refused on the standalone one. The
+// difference is kept on purpose (docs/acme-issuance/api.md);
+// TestUnifiedAPIServer_E2E_ListTenantsGrants (pkg/server) runs the real
+// unified listeners.
+func TestListTenants_EffectivePermissionsPerListener(t *testing.T) {
+	full := adminv1.AdminService_ListTenants_FullMethodName
+	declared := adminRPCPermissions[full]
+	cross := qrdbsdk.PermissionTenantsListCross
+
+	service := func(gate *admin.PermissionGate) grpc.UnaryHandler {
+		srv := NewAdminServiceServer(&mockAdminService{}, &mockTenantService{pagination: &admin.Pagination{}},
+			newTestLogger(), WithPermissionGate(gate))
+		return func(ctx context.Context, _ any) (any, error) {
+			return srv.ListTenants(ctx, &adminv1.ListTenantsRequest{})
+		}
+	}
+	standalone := func(ctx context.Context, gate *admin.PermissionGate) error {
+		_, err := UnaryAuthorizationInterceptor(DefaultRoleMapping(), gate, testLogger())(
+			ctx, nil, &grpc.UnaryServerInfo{FullMethod: full}, service(gate))
+		return err
+	}
+	unified := func(ctx context.Context, gate *admin.PermissionGate) error {
+		if err := gate.Authorize(ctx, qrdbsdk.PermissionResource(declared), qrdbsdk.PermissionAction(declared)); err != nil {
+			return err
+		}
+		_, err := service(gate)(ctx, nil)
+		return err
+	}
+
+	for _, tc := range []struct {
+		name       string
+		tenant     string
+		grants     []qrdbsdk.Permission
+		standalone bool
+		unified    bool
+	}{
+		{"system tenant with both", qrdbsdk.SystemTenantID, []qrdbsdk.Permission{declared, cross}, true, true},
+		{"system tenant with the cross grant only", qrdbsdk.SystemTenantID, []qrdbsdk.Permission{cross}, true, false},
+		{"system tenant with the declared grant only", qrdbsdk.SystemTenantID, []qrdbsdk.Permission{declared}, false, false},
+		{"system tenant with neither", qrdbsdk.SystemTenantID, nil, false, false},
+		{"confined caller with the declared grant", "tenant-a", []qrdbsdk.Permission{declared}, true, true},
+		{"confined caller with the cross grant only", "tenant-a", []qrdbsdk.Permission{cross}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for listener, want := range map[string]struct {
+				call     func(context.Context, *admin.PermissionGate) error
+				admitted bool
+			}{
+				"standalone": {standalone, tc.standalone},
+				"unified":    {unified, tc.unified},
+			} {
+				gate, _ := grantsGate(tc.grants...)
+				err := want.call(listTenantsIdentity(tc.tenant), gate)
+				if want.admitted {
+					assert.NoError(t, err, "%s listener", listener)
+				} else {
+					assert.Error(t, err, "%s listener", listener)
+				}
+			}
+		})
+	}
 }
 
 // TestAdminRPCVocabulary_OptionsNameTheSDKConstant validates

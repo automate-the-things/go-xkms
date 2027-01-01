@@ -35,6 +35,7 @@ import (
 
 	apigrpc "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -76,6 +77,7 @@ func startXkmsd(t *testing.T) *xkmsd {
 	if err := xkms.Initialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.Backend{"software": ks},
 		DefaultBackend: "software",
+		KeyUseAudit:    audittest.Discard{},
 	}); err != nil {
 		t.Fatalf("initialize: %v", err)
 	}

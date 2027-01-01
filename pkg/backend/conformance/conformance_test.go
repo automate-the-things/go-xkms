@@ -20,6 +20,7 @@ import (
 	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
@@ -61,8 +62,18 @@ type lyingBackend struct {
 	mode string
 }
 
+// withoutExchange denies the capabilities whose methods a wrapper embedding
+// types.SymmetricKeyProvider does not promote.
+func withoutExchange(caps types.Capabilities) types.Capabilities {
+	caps.Import, caps.Export, caps.KeyAgreement = false, false, false
+	return caps
+}
+
 func (l *lyingBackend) Capabilities() types.Capabilities {
 	caps := l.SymmetricKeyProvider.Capabilities()
+	if l.mode != "exchange-claimed-not-implemented" {
+		caps = withoutExchange(caps)
+	}
 	switch l.mode {
 	case "signing-denied-but-works":
 		caps.Signing = false
@@ -74,6 +85,7 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.Keys = false
 	case "quantum-signing-denied-but-works":
 		caps.QuantumSigning = false
+		caps.KeyAlgorithms.MLDSA = nil
 	case "kem-denied-but-declared":
 		caps.KeyEncapsulation = false
 		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
@@ -133,7 +145,31 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 		}
 		return &reportsOther{Signer: other, public: own.Public()}, nil
 	}
-	return l.SymmetricKeyProvider.Signer(ctx, l.remap(attrs))
+	signer, err := l.SymmetricKeyProvider.Signer(ctx, l.remap(attrs))
+	if err != nil || (l.mode != "mldsa-context-dropped" && l.mode != "mldsa-hash-accepted") {
+		return signer, err
+	}
+	return &dropsOptions{Signer: signer, mode: l.mode}, nil
+}
+
+// dropsOptions signs with the backend's key but drops what the options of an
+// ML-DSA signature say: the context, or that the input is a digest.
+type dropsOptions struct {
+	crypto.Signer
+	mode string
+}
+
+func (d *dropsOptions) Sign(r io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if _, ok := d.Public().(interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	}); !ok {
+		return d.Signer.Sign(r, message, opts)
+	}
+	_, hasContext := opts.(*mldsa.Options)
+	if hasContext == (d.mode == "mldsa-context-dropped") {
+		return d.Signer.Sign(r, message, nil)
+	}
+	return d.Signer.Sign(r, message, opts)
 }
 
 // reportsOther signs with one key and reports another's public key.
@@ -199,6 +235,12 @@ func TestConformance_LyingHelper(t *testing.T) {
 	if mode == "" {
 		return
 	}
+	if _, ok := exchangeLies[mode]; ok {
+		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
+			return newExchange(t, mode)
+		}})
+		return
+	}
 	if mode == "signing-denied-other-error" {
 		// Deny Signing too, so the suite drives the denial path.
 		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
@@ -250,24 +292,56 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 		{"decrypter-wrong-key", []string{"reports a public key other than the requested key's"}},
 		{"sealing-denied-but-works", []string{"Sealing is denied but Seal returned <nil> (sealed true)"}},
 		{"mldsa-wrong-set", []string{"ML-DSA-44 public key: the key is ML-DSA-65, not the declared ML-DSA-44"}},
+		{"mldsa-hash-accepted", []string{"the ML-DSA-65 signer signs a SHA-256 digest"}},
+		{"exchange-claimed-not-implemented", []string{
+			"does not implement backend.ImportBackend",
+			"does not implement backend.ExportBackend",
+			"does not implement types.KeyAgreement",
+		}},
+	}
+	for mode, want := range exchangeLies {
+		cases = append(cases, struct {
+			mode string
+			want []string
+		}{mode, want})
 	}
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.mode, func(t *testing.T) {
-			cmd := exec.Command(os.Args[0], "-test.run=^TestConformance_LyingHelper$", "-test.count=1")
-			cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, tc.mode))
-			out, err := cmd.CombinedOutput()
-			var exitErr *exec.ExitError
-			if !errors.As(err, &exitErr) {
-				t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", tc.mode, err, out)
+			t.Parallel()
+			run := "^TestConformance_LyingHelper$"
+			if _, ok := exchangeLies[tc.mode]; ok {
+				// Only these sections see the lie; the others generate RSA keys.
+				run += "/^(Import|Export|KeyAgreement)$"
 			}
-			for _, want := range tc.want {
-				if !strings.Contains(string(out), want) {
-					t.Fatalf("suite against the %s backend: output lacks %q:\n%s", tc.mode, want, out)
-				}
-			}
+			requireSuiteFails(t, run, tc.mode, tc.want...)
 		})
 	}
+}
+
+// requireSuiteFails runs the suite, limited to the tests the -test.run filter
+// run matches, against the lying backend of mode in a child process and
+// requires that it fails with each of want in its output.
+func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
+	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, mode))
+	out, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) {
+		t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", mode, err, out)
+	}
+	for _, w := range want {
+		if !strings.Contains(string(out), w) {
+			t.Fatalf("suite against the %s backend: output lacks %q:\n%s", mode, w, out)
+		}
+	}
+}
+
+// TestConformance_FailsContextDroppingBackend proves the suite fails a
+// backend whose ML-DSA signer ignores the context its options carry.
+func TestConformance_FailsContextDroppingBackend(t *testing.T) {
+	requireSuiteFails(t, "^TestConformance_LyingHelper$", "mldsa-context-dropped", "the ML-DSA-65 signature does not verify under its context")
 }
 
 // strictBackend wraps the software backend with the stricter rules other
@@ -373,6 +447,10 @@ func (b *strictBackend) Unseal(ctx context.Context, sealed *types.SealedData, op
 }
 
 func (b *strictBackend) CanSeal() bool { return true }
+
+func (b *strictBackend) Capabilities() types.Capabilities {
+	return withoutExchange(b.SymmetricKeyProvider.Capabilities())
+}
 
 // TestConformance_StrictBackends proves the suite passes a conforming
 // backend that keeps a stricter rule than the software backend: a key used

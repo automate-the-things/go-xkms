@@ -837,8 +837,12 @@ because draft-ietf-acme-device-attest's attestation carries no authenticator
 data. For the SHA-256 algorithms it equals `DICENonce`. An unknown `alg` is
 refused, never defaulted.
 
-**`tpm` at finalization** — `BindCSRKey` (`binding.go:161`) checks the CSR
-self-signature, then `tpmCSREvidence` (`binding.go:228`) re-submits the
+**`tpm` at finalization** — `BindCSRKey` (`binding.go:148`) binds by the
+format's registry entry (`BindCSRKeyIn`, `formats.go:130`): the entry's
+verifier is the format's `CSRBinder`, and a format the registry does not hold,
+or holds without a verifier, is refused as `ErrKeyBindingUnavailable` with a
+`*format.Error` naming it. It checks the CSR
+self-signature, then `tpmCSREvidence` (`binding.go:182`) re-submits the
 recorded `certInfo`/`sig`/`pubArea`/`x5c[0]` to the gate with the CSR's
 SubjectPublicKeyInfo. `verifyTPMCertifyBinding` (`invariants.go:304`) repeats
 every certification check and then requires `pubArea`'s key to equal the CSR's
@@ -887,11 +891,11 @@ reference. There is no option to admit such a device. Tests:
 `TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:675`) and
 `TestApplicationReference` (`registry_test.go:73`).
 
-`BindCSRKey` (`binding.go:153`) then refuses, as `ErrKeyBindingUnavailable`
+`BindCSRKey` (`binding.go:148`) then refuses, as `ErrKeyBindingUnavailable`
 ("no attested SPKI"), a record without `AttestedSPKI`, the key the device
 registry vouched for at the challenge, and as `attestation.ErrKeyNotBound` a
 request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
-`binding.go:184`).
+`binding.go:158`).
 
 A request that passes is then **re-confirmed against the device registry**
 (`ConfirmRegistration`, `registry.go:389`, called from
@@ -937,8 +941,9 @@ enabled and no anchor (`config.ErrACMEDeviceAttestNoAnchors`,
 
 ## DICE device registry
 
-A DICE alias certificate is signed by the key it carries, so on its own it
-vouches only for itself: any host can mint one for a key it generated and name
+A DICE alias certificate is signed by the device's own DeviceID key, which is
+the key it carries or the key that certified it, so on its own it vouches only
+for itself: any host can mint one for a key it generated and name
 any device's UEID. What says which key belongs to a device is the device's
 **provisioning record**, written when the device is provisioned, outside any
 field host (`pkg/acme/challenges/device-attest-01/registry.go`).

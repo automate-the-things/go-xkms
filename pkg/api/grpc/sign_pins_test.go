@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -75,6 +76,7 @@ func TestSign_StalePinsSignNothing(t *testing.T) {
 	require.NoError(t, xkms.Initialize(&xkms.ServiceConfig{
 		Backends:       map[string]xkms.Backend{"software": signCountingBackend{Backend: ks, signs: &signs}},
 		DefaultBackend: "software",
+		KeyUseAudit:    audittest.Discard{},
 	}))
 	svc, err := xkms.Get()
 	require.NoError(t, err)
