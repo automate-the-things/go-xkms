@@ -403,7 +403,7 @@ parent_refused() {
 # With no driver reported the slice rule holds: both drivers take a slice name.
 for driver in systemd ""; do
 	for good in ci.slice ci-builds.slice; do parent_taken "$driver" "$good"; done
-	for bad in /ci/builds ci .slice a/b.slice ci-.slice a--b.slice; do
+	for bad in /ci/builds ci .slice a/b.slice ci-.slice a--b.slice :ci.slice ci:builds.slice ci-:builds.slice; do
 		for class in pr main; do parent_refused "$driver" "$bad" CI_CACHE_CLASS="$class"; done
 		parent_refused "$driver" "$bad" CI_GO_CACHE_DIR="$WORK/go-cache"
 		parent_refused "$driver" "$bad" CI_CACHE=off
