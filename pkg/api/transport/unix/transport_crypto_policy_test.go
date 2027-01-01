@@ -64,11 +64,15 @@ func (s *mockKeystoreServer) CryptoPolicyGet(_ context.Context, req *pb.CryptoPo
 }
 
 // TestCryptoPolicy_RoundTrip proves every field of a policy crosses the
-// Unix-socket transport unchanged, in a set request and in a policy read back.
+// Unix-socket transport unchanged, in a set request and in a policy read
+// back, between a connected client and a server on a real socket.
 func TestCryptoPolicy_RoundTrip(t *testing.T) {
-	tr, cleanup := newBufconnTransport(t)
-	defer cleanup()
-	ctx := context.Background()
+	tr, err := New(transport.WithAddress(unixSocketServer(t, &mockKeystoreServer{})))
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, tr.Connect(ctx))
+	t.Cleanup(func() { assert.NoError(t, tr.Close()) })
 	doc := fullCryptoPolicy()
 
 	set, err := tr.CryptoPolicySet(ctx, &transport.CryptoPolicySetRequest{Scope: "tenant", Tenant: "acme", Revision: 4, Policy: doc})
@@ -79,4 +83,8 @@ func TestCryptoPolicy_RoundTrip(t *testing.T) {
 	got, err := tr.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: "tenant", Tenant: "acme"})
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
+	require.Len(t, got.Policy.Uses, 1)
+	assert.Equal(t, "hybrid", got.Policy.DefaultClass)
+	assert.Equal(t, "classical", got.Policy.Uses[0].Class)
+	assert.Equal(t, "ECDSA-SHA384", got.Policy.Uses[0].Default)
 }

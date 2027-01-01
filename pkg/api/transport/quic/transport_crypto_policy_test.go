@@ -14,13 +14,15 @@ package quic
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"net"
 	"net/http"
-	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/quic-go/quic-go/http3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -83,12 +85,31 @@ func cryptoPolicyHandler() http.Handler {
 }
 
 // TestCryptoPolicy_RoundTrip proves every field of a policy crosses the
-// QUIC transport unchanged, in a set request and in a policy read back.
+// QUIC transport unchanged, in a set request and in a policy read back,
+// between a connected client and an HTTP/3 listener.
 func TestCryptoPolicy_RoundTrip(t *testing.T) {
-	srv := httptest.NewTLSServer(cryptoPolicyHandler())
-	defer srv.Close()
-	tr := &Transport{config: transport.DefaultConfig(), httpClient: srv.Client(), baseURL: srv.URL, connected: true}
-	ctx := context.Background()
+	ca := newTestCA(t)
+	udpConn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	require.NoError(t, err)
+	srv := &http3.Server{
+		TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{ca.issue(t, "server", true)}},
+		Handler:   cryptoPolicyHandler(),
+	}
+	go func() { _ = srv.Serve(udpConn) }()
+	t.Cleanup(func() {
+		_ = srv.Close()
+		_ = udpConn.Close()
+	})
+	cfg := transport.DefaultConfig()
+	cfg.Address = udpConn.LocalAddr().String()
+	cfg.TLSEnabled = true
+	cfg.TLSConfig = &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: ca.pool()}
+	tr, err := NewWithConfig(cfg)
+	require.NoError(t, err)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	require.NoError(t, tr.Connect(ctx))
+	t.Cleanup(func() { assert.NoError(t, tr.Close()) })
 	doc := fullCryptoPolicy()
 
 	set, err := tr.CryptoPolicySet(ctx, &transport.CryptoPolicySetRequest{Scope: "tenant", Tenant: "acme", Revision: 4, Policy: doc})
@@ -99,4 +120,8 @@ func TestCryptoPolicy_RoundTrip(t *testing.T) {
 	got, err := tr.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: "tenant", Tenant: "acme"})
 	require.NoError(t, err)
 	assert.Equal(t, want, got)
+	require.Len(t, got.Policy.Uses, 1)
+	assert.Equal(t, "hybrid", got.Policy.DefaultClass)
+	assert.Equal(t, "classical", got.Policy.Uses[0].Class)
+	assert.Equal(t, "ECDSA-SHA384", got.Policy.Uses[0].Default)
 }
