@@ -53,7 +53,7 @@ func TestHybridIntegration_DualSignature(t *testing.T) {
 	require.NoError(t, err)
 
 	// Quantum signature (Dilithium2)
-	dilithiumSig, err := dilithium.Sign(document)
+	dilithiumSig, err := dilithium.Sign(document, nil)
 	require.NoError(t, err)
 
 	// Verify classical signature
@@ -61,7 +61,7 @@ func TestHybridIntegration_DualSignature(t *testing.T) {
 	assert.True(t, classicalValid, "Classical ECDSA signature should be valid")
 
 	// Verify quantum signature
-	quantumValid, err := dilithium.Verify(document, dilithiumSig, dilithiumPub)
+	quantumValid, err := dilithium.Verify(document, dilithiumSig, dilithiumPub, nil)
 	require.NoError(t, err)
 	assert.True(t, quantumValid, "Quantum Dilithium2 signature should be valid")
 
@@ -157,7 +157,7 @@ func TestHybridIntegration_QuantumResistantTLSHandshake(t *testing.T) {
 
 	// Server signs its KEM public key
 	serverHello := serverKEMPubKey
-	serverHelloSig, err := serverSigner.Sign(serverHello)
+	serverHelloSig, err := serverSigner.Sign(serverHello, nil)
 	require.NoError(t, err)
 
 	// Client verifies server's identity
@@ -165,7 +165,7 @@ func TestHybridIntegration_QuantumResistantTLSHandshake(t *testing.T) {
 	require.NoError(t, err)
 	defer clientVerifier.Clean()
 
-	serverIdentityValid, err := clientVerifier.Verify(serverHello, serverHelloSig, serverSignPubKey)
+	serverIdentityValid, err := clientVerifier.Verify(serverHello, serverHelloSig, serverSignPubKey, nil)
 	require.NoError(t, err)
 	assert.True(t, serverIdentityValid, "Client should verify server's quantum-resistant identity")
 
@@ -211,7 +211,7 @@ func TestHybridIntegration_MultiLayerSecurity(t *testing.T) {
 	defer dilithium.Clean()
 	dilithiumPub, err := dilithium.GenerateKeyPair()
 	require.NoError(t, err)
-	dilithiumSig, err := dilithium.Sign(message)
+	dilithiumSig, err := dilithium.Sign(message, nil)
 	require.NoError(t, err)
 
 	// Layer 3: Quantum Kyber768 key encapsulation
@@ -272,7 +272,7 @@ func TestHybridIntegration_MultiLayerSecurity(t *testing.T) {
 	recoveredDilithiumSig := decryptedPackage[len(message)+len(ecdsaSig):]
 
 	// Verify Layer 2: Quantum signature
-	quantumValid, err := dilithium.Verify(recoveredMessage, recoveredDilithiumSig, dilithiumPub)
+	quantumValid, err := dilithium.Verify(recoveredMessage, recoveredDilithiumSig, dilithiumPub, nil)
 	require.NoError(t, err)
 	assert.True(t, quantumValid, "Quantum signature must be valid")
 
@@ -310,29 +310,29 @@ func TestHybridIntegration_KeyRotation(t *testing.T) {
 
 	// Old key signs new key (key rotation certificate)
 	rotationCert := append([]byte("KEY_ROTATION:"), newPubKey...)
-	rotationSig, err := oldSigner.Sign(rotationCert)
+	rotationSig, err := oldSigner.Sign(rotationCert, nil)
 	require.NoError(t, err)
 
 	// New key signs itself (self-attestation)
 	selfAttestation := append([]byte("SELF_ATTEST:"), newPubKey...)
-	selfAttestSig, err := newSigner.Sign(selfAttestation)
+	selfAttestSig, err := newSigner.Sign(selfAttestation, nil)
 	require.NoError(t, err)
 
 	// Verify rotation chain
-	rotationValid, err := oldSigner.Verify(rotationCert, rotationSig, oldPubKey)
+	rotationValid, err := oldSigner.Verify(rotationCert, rotationSig, oldPubKey, nil)
 	require.NoError(t, err)
 	assert.True(t, rotationValid, "Old key should certify new key")
 
-	selfAttestValid, err := newSigner.Verify(selfAttestation, selfAttestSig, newPubKey)
+	selfAttestValid, err := newSigner.Verify(selfAttestation, selfAttestSig, newPubKey, nil)
 	require.NoError(t, err)
 	assert.True(t, selfAttestValid, "New key should self-attest")
 
 	// After rotation, new messages signed with new key
 	message := []byte("Post-rotation message")
-	newSig, err := newSigner.Sign(message)
+	newSig, err := newSigner.Sign(message, nil)
 	require.NoError(t, err)
 
-	valid, err := newSigner.Verify(message, newSig, newPubKey)
+	valid, err := newSigner.Verify(message, newSig, newPubKey, nil)
 	require.NoError(t, err)
 	assert.True(t, valid, "New key should sign new messages")
 
@@ -372,7 +372,7 @@ func TestHybridIntegration_QuantumAlgorithmComparison(t *testing.T) {
 	require.NoError(t, err)
 
 	// Dilithium signature
-	dilithiumSig, err := dilithium.Sign(message)
+	dilithiumSig, err := dilithium.Sign(message, nil)
 	require.NoError(t, err)
 
 	t.Logf("=== Algorithm Size Comparison ===")

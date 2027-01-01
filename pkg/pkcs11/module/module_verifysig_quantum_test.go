@@ -268,8 +268,8 @@ func TestQuantumSignRejectsAKeyThatCarriesNoMaterial(t *testing.T) {
 	// The same answer is required through the v3.2 standard mechanism, which
 	// has a parameter set to resolve before it can dispatch. Resolving first
 	// reports CKR_MECHANISM_PARAM_INVALID for a key that has no material at
-	// all, sending the application to look at a mechanism parameter CKM_ML_DSA
-	// does not even have (§6.67.4). The missing material is the fault, so the
+	// all, sending the application to look at a mechanism parameter it did not
+	// give (§6.67.4). The missing material is the fault, so the
 	// material is checked first.
 	handled, rv = m.quantumSignInit(sess, &Mechanism{Type: CKM_ML_DSA}, ObjectHandle(1), stripped)
 	assert.True(t, handled)

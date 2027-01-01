@@ -152,23 +152,28 @@ func (d *Dilithium2) ExportSecretKey() []byte {
 	return out
 }
 
-// Sign creates an ML-DSA-44 signature for the given message.
+// Sign creates an ML-DSA-44 signature for the given message under the given
+// FIPS 204 context string. A nil or empty context is the empty context; one over
+// 255 bytes is refused with ErrSignatureFailed.
 // The private key must have been generated or loaded via Create before calling.
-func (d *Dilithium2) Sign(message []byte) ([]byte, error) {
+func (d *Dilithium2) Sign(message, context []byte) ([]byte, error) {
 	if d.privateKey == nil {
 		return nil, ErrNotInitialized
 	}
-	sig, err := d.privateKey.Sign(nil, message, nil)
+	sig, err := d.privateKey.Sign(nil, message, &mldsa.Options{Context: string(context)})
 	if err != nil {
 		return nil, ErrSignatureFailed
 	}
 	return sig, nil
 }
 
-// Verify verifies an ML-DSA-44 signature against a message and public key.
+// Verify verifies an ML-DSA-44 signature against a message, public key and
+// FIPS 204 context string. The context must be the one the signature was made
+// under; a nil or empty context is the empty context, and no signature verifies
+// under a context over 255 bytes.
 // The publicKey parameter is the serialized public key (1312 bytes). If nil,
 // the internally stored public key is used.
-func (d *Dilithium2) Verify(message, signature, publicKey []byte) (bool, error) {
+func (d *Dilithium2) Verify(message, signature, publicKey, context []byte) (bool, error) {
 	var pk *mldsa.PublicKey
 
 	switch {
@@ -184,7 +189,7 @@ func (d *Dilithium2) Verify(message, signature, publicKey []byte) (bool, error) 
 		return false, ErrNotInitialized
 	}
 
-	return mldsa.Verify(pk, message, signature, nil) == nil, nil
+	return mldsa.Verify(pk, message, signature, &mldsa.Options{Context: string(context)}) == nil, nil
 }
 
 // Details returns the algorithm parameters as constant values

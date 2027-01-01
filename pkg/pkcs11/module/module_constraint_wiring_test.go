@@ -243,7 +243,7 @@ func TestVerifySignatureInitEnforcesAllowedMechanisms(t *testing.T) {
 	restricted := verifyKey("verifysig-restricted", allowedMechanismsAttribute(CKM_ML_DSA))
 	unrestricted := verifyKey("verifysig-unrestricted")
 
-	signature, err := signer.Sign([]byte("verifysig allowed-mechanisms payload"))
+	signature, err := signer.Sign([]byte("verifysig allowed-mechanisms payload"), nil)
 	require.NoError(t, err)
 
 	mechanism := &Mechanism{Type: CKM_VENDOR_ML_DSA_44}

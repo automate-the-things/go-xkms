@@ -92,6 +92,8 @@ const (
 	CKM_AES_GCM                 = uint(C.CKM_AES_GCM)
 	CKM_EC_EDWARDS_KEY_PAIR_GEN = uint(C.CKM_EC_EDWARDS_KEY_PAIR_GEN)
 	CKM_EDDSA                   = uint(C.CKM_EDDSA)
+	CKM_ML_DSA                  = uint(C.CKM_ML_DSA)
+	CKM_ML_DSA_KEY_PAIR_GEN     = uint(C.CKM_ML_DSA_KEY_PAIR_GEN)
 	CKM_HKDF_DERIVE             = uint(C.CKM_HKDF_DERIVE)
 	CKM_HKDF_KEY_GEN            = uint(C.CKM_HKDF_KEY_GEN)
 	CKM_SHA256_HMAC             = uint(C.CKM_SHA256_HMAC)
@@ -177,6 +179,7 @@ const (
 	CKK_EC             = uint(C.CKK_EC)
 	CKK_EC_EDWARDS     = uint(C.CKK_EC_EDWARDS)
 	CKK_GENERIC_SECRET = uint(C.CKK_GENERIC_SECRET)
+	CKK_ML_DSA         = uint(C.CKK_ML_DSA)
 
 	CKA_CLASS           = uint(C.CKA_CLASS)
 	CKA_KEY_TYPE        = uint(C.CKA_KEY_TYPE)
@@ -191,15 +194,22 @@ const (
 	CKA_PUBLIC_EXPONENT = uint(C.CKA_PUBLIC_EXPONENT)
 	CKA_EC_POINT        = uint(C.CKA_EC_POINT)
 	CKA_EC_PARAMS       = uint(C.CKA_EC_PARAMS)
-	CKA_ENCRYPT         = uint(C.CKA_ENCRYPT)
-	CKA_DECRYPT         = uint(C.CKA_DECRYPT)
-	CKA_SIGN            = uint(C.CKA_SIGN)
-	CKA_VERIFY          = uint(C.CKA_VERIFY)
-	CKA_WRAP            = uint(C.CKA_WRAP)
-	CKA_UNWRAP          = uint(C.CKA_UNWRAP)
-	CKA_DERIVE          = uint(C.CKA_DERIVE)
-	CKA_SENSITIVE       = uint(C.CKA_SENSITIVE)
-	CKA_EXTRACTABLE     = uint(C.CKA_EXTRACTABLE)
+	CKA_PARAMETER_SET   = uint(C.CKA_PARAMETER_SET)
+
+	CKP_ML_DSA_65 = uint(C.CKP_ML_DSA_65)
+
+	CKH_HEDGE_PREFERRED        = uint(C.CKH_HEDGE_PREFERRED)
+	CKH_DETERMINISTIC_REQUIRED = uint(C.CKH_DETERMINISTIC_REQUIRED)
+
+	CKA_ENCRYPT     = uint(C.CKA_ENCRYPT)
+	CKA_DECRYPT     = uint(C.CKA_DECRYPT)
+	CKA_SIGN        = uint(C.CKA_SIGN)
+	CKA_VERIFY      = uint(C.CKA_VERIFY)
+	CKA_WRAP        = uint(C.CKA_WRAP)
+	CKA_UNWRAP      = uint(C.CKA_UNWRAP)
+	CKA_DERIVE      = uint(C.CKA_DERIVE)
+	CKA_SENSITIVE   = uint(C.CKA_SENSITIVE)
+	CKA_EXTRACTABLE = uint(C.CKA_EXTRACTABLE)
 
 	// CKA_TRUSTED and CKA_WRAP_WITH_TRUSTED are the pair PKCS#11 v3.2 section
 	// 4.9 uses to restrict which wrapping keys a key may be exported under.

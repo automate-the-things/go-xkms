@@ -377,7 +377,7 @@ func TestV3MessageSigning(t *testing.T) {
 		testutil.RequireOK(t, rv, "MessageSignInit failed")
 
 		// Begin multi-part signing
-		rv = env.Module.SignMessageBegin(session)
+		rv = env.Module.SignMessageBegin(session, nil)
 		testutil.RequireOK(t, rv, "SignMessageBegin failed")
 
 		// Sign first part (not final)
@@ -471,7 +471,7 @@ func TestV3MessageVerification(t *testing.T) {
 		rv = env.Module.MessageVerifyInit(session, &module.Mechanism{Type: module.CKM_SHA256_RSA_PKCS}, pubHandle)
 		testutil.RequireOK(t, rv, "MessageVerifyInit failed")
 
-		rv = env.Module.VerifyMessageBegin(session)
+		rv = env.Module.VerifyMessageBegin(session, nil)
 		testutil.RequireOK(t, rv, "VerifyMessageBegin failed")
 
 		// Verify with data and signature
