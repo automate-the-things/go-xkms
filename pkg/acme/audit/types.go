@@ -116,6 +116,11 @@ const (
 	// EventEndorsementApproved records an admin's approval of a device's
 	// endorsement request. The actor is the approver.
 	EventEndorsementApproved EventType = "ENDORSEMENT_APPROVED"
+
+	// EventEvidenceWaiverChanged records a change of a tenant's
+	// WaiveEndorseEvidence setting, with the old and the new value. The actor
+	// is the administrator who changed it.
+	EventEvidenceWaiverChanged EventType = "EVIDENCE_WAIVER_CHANGED"
 )
 
 // Result represents the outcome of an audited operation
