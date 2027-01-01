@@ -62,7 +62,7 @@ type profileDevice struct {
 	algorithms []tpm2.TPMAlgID
 	curves     []tpm2.TPMECCCurve
 	rsaKeyBits []int
-	saltLen    int // 0: as long as the digest
+	saltLen    int // 0: as long as the digest; a longer one is cut to what fits
 
 	// verdict, when set, answers TPM2_TestParms for a signature scheme with a
 	// hash and an RSA size or a curve.
@@ -79,6 +79,10 @@ type profileDevice struct {
 	// testKeyBits and testHash are those of the last test signature.
 	testKeyBits int
 	testHash    crypto.Hash
+	// signed has the key size of the last test signature made with a hash.
+	signed map[crypto.Hash]int
+	// saltLens, when it has the hash, overrides saltLen.
+	saltLens map[crypto.Hash]int
 }
 
 func (d *profileDevice) Send(cmd []byte) ([]byte, error) {
@@ -212,7 +216,12 @@ func (d *profileDevice) sign(cmd []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	signature := signPSS(key, d.testHash, digest, cmp.Or(d.saltLen, len(digest)))
+	if d.signed == nil {
+		d.signed = make(map[crypto.Hash]int)
+	}
+	d.signed[hash] = d.testKeyBits
+	saltLen := min(cmp.Or(d.saltLens[hash], d.saltLen, len(digest)), key.Size()-hash.Size()-2)
+	signature := signPSS(key, d.testHash, digest, saltLen)
 	if d.garbage {
 		signature[len(signature)-1] ^= 1
 	}
@@ -434,15 +443,14 @@ func TestSignatureProfile_StatesWhatTheDeviceSignsForTLS13(t *testing.T) {
 
 // TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts: a device that has
 // every algorithm and curve and refuses some of them together is listed without
-// the refused ones, and the test signature is made with an accepted one.
+// the refused ones, and each accepted RSA-PSS scheme gets a test signature with
+// its smallest key.
 func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 	const refused = profileRCValue
 	for name, tc := range map[string]struct {
 		verdict func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC
 		tls13   []tls.SignatureScheme
 		sizes   map[tls.SignatureScheme][]int
-		hash    crypto.Hash // of the test signature, 0 for none
-		keyBits int
 	}{
 		"one pair of each kind refused": {
 			verdict: func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
@@ -454,7 +462,6 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 			tls13: []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256, tls.ECDSAWithP521AndSHA512,
 				tls.PSSWithSHA384, tls.PSSWithSHA512},
 			sizes: map[tls.SignatureScheme][]int{tls.PSSWithSHA384: {2048, 3072}, tls.PSSWithSHA512: {2048, 3072}},
-			hash:  crypto.SHA384, keyBits: 2048,
 		},
 		"RSA-PSS with the larger key only": {
 			verdict: func(scheme, _ tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
@@ -466,7 +473,6 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 			tls13: []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512},
 			sizes: map[tls.SignatureScheme][]int{
 				tls.PSSWithSHA256: {3072}, tls.PSSWithSHA384: {3072}, tls.PSSWithSHA512: {3072}},
-			hash: crypto.SHA256, keyBits: 3072,
 		},
 		"RSA-PSS with the smaller key only": {
 			verdict: func(scheme, _ tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
@@ -478,7 +484,6 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 			tls13: []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512},
 			sizes: map[tls.SignatureScheme][]int{
 				tls.PSSWithSHA256: {2048}, tls.PSSWithSHA384: {2048}, tls.PSSWithSHA512: {2048}},
-			hash: crypto.SHA256, keyBits: 2048,
 		},
 		"RSA-PSS sizes that differ by hash": {
 			verdict: func(scheme, hash tpm2.TPMAlgID, param uint16) tpm2.TPMRC {
@@ -490,7 +495,6 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 			tls13: []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA384, tls.PSSWithSHA512},
 			sizes: map[tls.SignatureScheme][]int{
 				tls.PSSWithSHA256: {2048, 3072}, tls.PSSWithSHA384: {2048, 3072}, tls.PSSWithSHA512: {3072}},
-			hash: crypto.SHA256, keyBits: 2048,
 		},
 		"no RSA-PSS hash accepted": {
 			verdict: func(scheme, _ tpm2.TPMAlgID, _ uint16) tpm2.TPMRC {
@@ -509,51 +513,63 @@ func TestSignatureProfile_ListsTheCombinationsTheDeviceAccepts(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.tls13, profile.TLS13)
 			assert.Equal(t, tc.sizes, profile.RSAPSSKeyBits)
-			assert.Equal(t, tc.hash != 0, profile.RSAPSS)
-			assert.Equal(t, tc.hash, device.testHash, "hash of the test signature")
-			assert.Equal(t, tc.keyBits, device.testKeyBits, "size of the test key")
+			assert.Equal(t, len(tc.sizes) > 0, profile.RSAPSS)
+			assert.Len(t, device.signed, len(tc.sizes), "one test signature for each scheme")
+			for _, s := range tls13PSSSchemes {
+				if sizes := tc.sizes[s.scheme]; len(sizes) > 0 {
+					hash, err := s.hash.Hash()
+					require.NoError(t, err)
+					assert.Equal(t, sizes[0], device.signed[hash], "size of the test key for %v", hash)
+				}
+			}
 		})
 	}
 }
 
-// TestSignatureProfile_ARefusedHashEndsOnlyItsScheme: a TPM that refuses the
-// test signature with one hash is asked for the next, and only the refused
-// schemes are missing. A completed signature with another salt ends the search.
+// TestSignatureProfile_ARefusedHashEndsOnlyItsScheme: every accepted scheme gets
+// a test signature, and only the ones the TPM refuses or signs with another salt
+// are missing.
 func TestSignatureProfile_ARefusedHashEndsOnlyItsScheme(t *testing.T) {
 	for name, tc := range map[string]struct {
-		refused []tpm2.TPMAlgID
-		saltLen int
-		pss     []tls.SignatureScheme
-		signs   int
-		last    crypto.Hash // of the last test signature
+		refused  []tpm2.TPMAlgID
+		saltLen  int
+		saltLens map[crypto.Hash]int
+		pss      []tls.SignatureScheme
 	}{
 		"SHA-256 refused": {
 			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256},
 			pss:     []tls.SignatureScheme{tls.PSSWithSHA384, tls.PSSWithSHA512},
-			signs:   2, last: crypto.SHA384,
 		},
 		"SHA-256 and SHA-384 refused": {
 			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256, tpm2.TPMAlgSHA384},
 			pss:     []tls.SignatureScheme{tls.PSSWithSHA512},
-			signs:   3, last: crypto.SHA512,
+		},
+		"SHA-256 and SHA-512 refused": {
+			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256, tpm2.TPMAlgSHA512},
+			pss:     []tls.SignatureScheme{tls.PSSWithSHA384},
 		},
 		"every hash refused": {
 			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256, tpm2.TPMAlgSHA384, tpm2.TPMAlgSHA512},
-			signs:   3, last: crypto.SHA512,
 		},
-		"SHA-256 refused, then the long salt": {
-			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256}, saltLen: maxPSSSalt - 16,
-			signs: 2, last: crypto.SHA384,
+		"SHA-256 refused, the long salt with the others": {
+			refused: []tpm2.TPMAlgID{tpm2.TPMAlgSHA256}, saltLen: maxPSSSalt,
 		},
 		"the long salt": {
 			saltLen: maxPSSSalt,
-			signs:   1, last: crypto.SHA256,
+		},
+		"the long salt with SHA-256": {
+			saltLens: map[crypto.Hash]int{crypto.SHA256: maxPSSSalt},
+			pss:      []tls.SignatureScheme{tls.PSSWithSHA384, tls.PSSWithSHA512},
+		},
+		"the long salt with SHA-384": {
+			saltLens: map[crypto.Hash]int{crypto.SHA384: maxPSSSalt},
+			pss:      []tls.SignatureScheme{tls.PSSWithSHA256, tls.PSSWithSHA512},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			device := fullProfileDevice()
 			device.algorithms = slices.DeleteFunc(device.algorithms, func(a tpm2.TPMAlgID) bool { return a == tpm2.TPMAlgECDSA })
-			device.saltLen = tc.saltLen
+			device.saltLen, device.saltLens = tc.saltLen, tc.saltLens
 			device.signVerdict = func(hash tpm2.TPMAlgID) tpm2.TPMRC {
 				if slices.Contains(tc.refused, hash) {
 					return profileRCScheme
@@ -565,14 +581,13 @@ func TestSignatureProfile_ARefusedHashEndsOnlyItsScheme(t *testing.T) {
 			assert.Equal(t, tc.pss, profile.TLS13)
 			assert.Equal(t, len(tc.pss) > 0, profile.RSAPSS)
 			assert.ElementsMatch(t, tc.pss, slices.Collect(maps.Keys(profile.RSAPSSKeyBits)), "schemes with a key size")
-			assert.Equal(t, tc.last, device.testHash)
 			signs := 0
 			for _, cc := range device.sent {
 				if cc == tpm2.TPMCCSign {
 					signs++
 				}
 			}
-			assert.Equal(t, tc.signs, signs, "test signatures")
+			assert.Equal(t, len(tls13PSSSchemes), signs, "test signatures")
 			assert.Empty(t, device.loaded, "a test key was left in the TPM")
 		})
 	}
@@ -797,13 +812,13 @@ func TestClose_WaitsForARunningProfileRead(t *testing.T) {
 	device := fullProfileDevice()
 	keyLoaded, resume := make(chan struct{}), make(chan struct{})
 	duringPause := make(chan tpm2.TPMCC, 16)
-	var paused atomic.Bool
+	var held, paused atomic.Bool
 	tpm := bareTPM(device)
 	// The hook stands outside the serialised transport: a command Close sends
 	// during the pause is seen, not queued behind the paused one.
 	tpm.transport = &liveTransport{inner: &hookedDevice{TPM: serialise(device), before: func(cc tpm2.TPMCC) {
 		switch {
-		case cc == tpm2.TPMCCSign:
+		case cc == tpm2.TPMCCSign && !held.Swap(true):
 			paused.Store(true)
 			close(keyLoaded)
 			<-resume
@@ -978,9 +993,9 @@ func TestCapabilityReads_ConcurrentCallersShareOneRead(t *testing.T) {
 			for _, cc := range device.sent {
 				sent[cc]++
 			}
-			assert.Equal(t, 1, sent[tpm2.TPMCCCreatePrimary], "test keys made")
-			assert.Equal(t, 1, sent[tpm2.TPMCCSign], "test signatures")
-			assert.Equal(t, 1, sent[tpm2.TPMCCFlushContext], "test keys flushed")
+			assert.Equal(t, len(tls13PSSSchemes), sent[tpm2.TPMCCCreatePrimary], "test keys made")
+			assert.Equal(t, len(tls13PSSSchemes), sent[tpm2.TPMCCSign], "test signatures")
+			assert.Equal(t, len(tls13PSSSchemes), sent[tpm2.TPMCCFlushContext], "test keys flushed")
 			assert.Equal(t, 3, sent[tpm2.TPMCCGetCapability], "algorithms, curves and FIPS mode")
 			// The RSA sizes are cached by themselves; the schemes are part of
 			// the profile and are offered again after a profile read failed.

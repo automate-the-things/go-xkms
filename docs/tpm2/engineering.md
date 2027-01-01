@@ -131,9 +131,9 @@ before this layout must be regenerated.
   (`signature_profile.go`) states the hashes, curves, RSA sizes and TLS 1.3
   signature schemes of the TPM. On a TPM that accepts RSA-PSS with a TLS 1.3
   hash and an RSA key of 2048 bits or more it signs with a throwaway key and
-  verifies the salt length. The first signature the TPM completes settles it. The key is a transient primary of the NULL
-  hierarchy with no auth value, flushed on every path; no persistent handle is
-  touched.
+  verifies the salt length. Each accepted scheme gets a signature of its own.
+  The key is a transient primary of the NULL hierarchy with no auth value,
+  flushed on every path; no persistent handle is touched.
   - The hashes are the algorithms the TPM gives the hash attribute and no
     other, including those Go cannot compute (SM3-256).
   - Each TLS 1.3 scheme is offered to `TPM2_TestParms`: an ECDSA curve with its
@@ -145,11 +145,9 @@ before this layout must be regenerated.
     without running it; after any other error the handle may already belong to
     another object.
   - `TPM_RC_SCHEME` from `TPM2_Sign` refuses one hash: that scheme is left out
-    and the next accepted one is tried with a new key. Another salt is
-    recorded as "no RSA-PSS" for the device, and so is a refusal of every
-    hash. The schemes after the first completed signature are listed as
-    `TPM2_TestParms` accepted them. Any other error, a signature that verifies under no salt length
-    and a key that could not be flushed are returned and not cached.
+    and so is one whose signature has another salt. A device with no scheme
+    left is recorded as "no RSA-PSS". Every scheme is tried with a new key. Any
+    other error, a signature that verifies under no salt length and a key that could not be flushed are returned and not cached.
   - All TPM commands of the test signature are sent by `testRSAPSS`.
   - The profile does not replace the check of each signature: a PSS signature
     with a salt TLS 1.3 does not allow is still refused where it is made.

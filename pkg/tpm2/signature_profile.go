@@ -41,20 +41,21 @@ type SignatureProfile struct {
 	// order.
 	RSAKeyBits []int
 
-	// RSAPSS is the result of the test signature: the TPM makes RSA-PSS
-	// signatures with a salt as long as the digest, the only salt TLS 1.3
-	// allows (RFC 9846, section 4.3.3). It is false for a TPM that does not
-	// list RSA-PSS, for one that lists it and makes another salt, and for one
-	// that accepts it, or signs with it, with no TLS 1.3 hash on an RSA key of
-	// 2048 bits or more.
+	// RSAPSS is the result of the test signatures: with at least one TLS 1.3
+	// hash the TPM makes RSA-PSS signatures with a salt as long as the digest,
+	// the only salt TLS 1.3 allows (RFC 9846, section 4.3.3). TLS13 has the
+	// schemes of those hashes. It is false for a TPM that does not list
+	// RSA-PSS, for one that lists it and makes another salt with every hash,
+	// and for one that accepts it, or signs with it, with no TLS 1.3 hash on an
+	// RSA key of 2048 bits or more.
 	RSAPSS bool
 
 	// TLS13 are the TLS 1.3 signature schemes a key made on this TPM can
 	// serve: ECDSA with P-256, P-384 and P-521, then RSA-PSS with SHA-256,
 	// SHA-384 and SHA-512. The TPM accepted the curve and hash, or the RSA-PSS
-	// hash, of each one, and did not refuse it in the test signature. It is a
-	// list of what is possible, not an order of
-	// preference, and is empty for a TPM that cannot sign a handshake.
+	// hash, of each one, and made a test signature with each RSA-PSS scheme. It
+	// is a list of what is possible, not an order of preference, and is empty
+	// for a TPM that cannot sign a handshake.
 	TLS13 []tls.SignatureScheme
 
 	// RSAPSSKeyBits are the RSA modulus sizes of 2048 bits or more the TPM
@@ -107,8 +108,8 @@ var tls13PSSSchemes = []struct {
 
 // SignatureProfile reads what this TPM can sign with: its hash algorithms, its
 // curves, its RSA sizes, the TLS 1.3 schemes it accepts and, on a TPM that
-// accepts one with RSA-PSS, whether a test signature carries the salt TLS 1.3
-// requires. A device can accept RSA-PSS and still make a salt a TLS 1.3 peer
+// accepts one with RSA-PSS, whether a test signature with it carries the salt TLS
+// 1.3 requires. A device can accept RSA-PSS and still make a salt a TLS 1.3 peer
 // refuses, so only a signature tells.
 //
 // The profile is read once for each transport and cached with the capabilities
@@ -153,25 +154,22 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The first signature the TPM completes tells how it chooses its salt.
-		// A refusal says nothing about the salt and only ends that scheme.
-		for len(pss) > 0 {
-			result, err := testRSAPSS(t, pss[0].hash, pss[0].keyBits[0])
+		// The signature with one hash says nothing about another: the TPM may
+		// refuse that one, or choose its salt differently.
+		for _, s := range pss {
+			result, err := testRSAPSS(t, s.hash, s.keyBits[0])
 			if err != nil {
 				return nil, err
 			}
-			if result != pssRefused {
-				profile.RSAPSS = result == pssDigestSalt
-				break
+			if result != pssDigestSalt {
+				continue
 			}
-			pss = pss[1:]
-		}
-		if profile.RSAPSS {
-			profile.RSAPSSKeyBits = make(map[tls.SignatureScheme][]int, len(pss))
-			for _, s := range pss {
-				profile.TLS13 = append(profile.TLS13, s.scheme)
-				profile.RSAPSSKeyBits[s.scheme] = s.keyBits
+			if profile.RSAPSSKeyBits == nil {
+				profile.RSAPSSKeyBits = make(map[tls.SignatureScheme][]int, len(pss))
 			}
+			profile.RSAPSS = true
+			profile.TLS13 = append(profile.TLS13, s.scheme)
+			profile.RSAPSSKeyBits[s.scheme] = s.keyBits
 		}
 	}
 
@@ -302,7 +300,7 @@ const (
 	// with another one.
 	pssRefused
 	// pssOtherSalt: the TPM made a sound signature with a salt TLS 1.3 does
-	// not allow. It chooses the salt the same way for every hash.
+	// not allow.
 	pssOtherSalt
 	// pssDigestSalt: the TPM made a sound signature with a salt as long as the
 	// digest.
