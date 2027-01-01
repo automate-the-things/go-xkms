@@ -42,6 +42,18 @@ func loadBeside(t *testing.T, library string) *pkcs11.Ctx {
 	return ctx
 }
 
+// buildModule builds the PKCS#11 module of the source file in testdata and
+// returns its path.
+func buildModule(t *testing.T, source string) string {
+	t.Helper()
+	library := filepath.Join(t.TempDir(), "libmodule.so")
+	out, err := exec.Command("cc", "-shared", "-fPIC", "-o", library,
+		"-I", filepath.Join("..", "..", "..", "cmd", "pkcs11-module", "include"),
+		filepath.Join("testdata", source)).CombinedOutput()
+	require.NoError(t, err, "building the module: %s", out)
+	return library
+}
+
 // requireFinalized asserts that nothing in the process has the module
 // initialized any more.
 func requireFinalized(t *testing.T, library string) {
@@ -105,17 +117,13 @@ func TestManager_LeavesAForeignModuleInitialized(t *testing.T) {
 // TestManager_RegisterModule_GivesBackAModuleWithoutSlots: a module whose slots
 // cannot be listed is not registered, and its last user finalizes it.
 func TestManager_RegisterModule_GivesBackAModuleWithoutSlots(t *testing.T) {
-	library := filepath.Join(t.TempDir(), "libslotless.so")
-	out, err := exec.Command("cc", "-shared", "-fPIC", "-o", library,
-		"-I", filepath.Join("..", "..", "..", "cmd", "pkcs11-module", "include"),
-		filepath.Join("testdata", "slotless_module.c")).CombinedOutput()
-	require.NoError(t, err, "building the module: %s", out)
+	library := buildModule(t, "slotless_module.c")
 	// It keeps the module loaded, and with it whether it is initialized.
 	loadBeside(t, library)
 
 	mgr := quietManager(t)
 	for range 2 {
-		_, err = mgr.RegisterModule(library, "slotless")
+		_, err := mgr.RegisterModule(library, "slotless")
 		require.ErrorIs(t, err, ErrModuleLoadFailed)
 		require.Empty(t, mgr.ListModules())
 		requireFinalized(t, library)
