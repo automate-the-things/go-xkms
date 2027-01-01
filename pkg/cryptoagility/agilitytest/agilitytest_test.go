@@ -421,6 +421,62 @@ var mutants = []struct {
 		}),
 	},
 	{
+		"new use takes the tenant's minimum strength for the operator's", "a tenant policy only narrows",
+		"the operator's minimum strength is the higher: minimum strength 192: new use returned error <nil>",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			return next(t, tenantMinStrength(p), name)
+		}),
+	},
+	{
+		"new use takes the operator's minimum strength for the tenant's", "a tenant policy only narrows",
+		"the tenant's minimum strength is the higher: minimum strength 192: new use returned error <nil>",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			return next(t, operatorMinStrength(p), name)
+		}),
+	},
+	{
+		"new use takes the tenant's class for the operator's", "a tenant policy only narrows",
+		"the operator requires class classical, the tenant post-quantum: new use returned error <nil>",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			return next(t, tenantClass(p), name)
+		}),
+	},
+	{
+		"new use takes the operator's class for the tenant's", "a tenant policy only narrows",
+		"the operator requires class classical, the tenant post-quantum: new use returned error <nil>",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			return next(t, operatorClass(p), name)
+		}),
+	},
+	{
+		"verification takes the tenant's minimum strength for the operator's", "a tenant policy only narrows",
+		"the operator's minimum strength is the higher: minimum strength 192: verification returned error <nil>",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return next(t, tenantMinStrength(p), name, product)
+		}),
+	},
+	{
+		"verification takes the operator's minimum strength for the tenant's", "a tenant policy only narrows",
+		"the tenant's minimum strength is the higher: minimum strength 192: verification returned error <nil>",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return next(t, operatorMinStrength(p), name, product)
+		}),
+	},
+	{
+		"verification takes the tenant's class for the operator's", "a tenant policy only narrows",
+		"the operator requires class classical, the tenant post-quantum: verification returned error <nil>",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return next(t, tenantClass(p), name, product)
+		}),
+	},
+	{
+		"verification takes the operator's class for the tenant's", "a tenant policy only narrows",
+		"the operator requires class classical, the tenant post-quantum: verification returned error <nil>",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return next(t, operatorClass(p), name, product)
+		}),
+	},
+	{
 		"the default stays outside the policy", "the default gives way to the strongest allowed name",
 		`chose "ECDSA-SHA384" among 3 names`,
 		wrapChoose(func(chooseFunc, testing.TB, Policies) (cryptoagility.Name, error) { return ecdsa384, nil }),
@@ -618,6 +674,46 @@ func edited(p Policies, edit func(up *cryptoagility.UsePolicy)) Policies {
 	}
 	return p
 }
+
+// useOf is the use policy of one side, nil when it sets none.
+func useOf(p *cryptoagility.Policy) *cryptoagility.UsePolicy {
+	if p == nil {
+		return nil
+	}
+	return &p.Uses[0]
+}
+
+// oneLimit drops the limit, which drop takes out of a use policy, from the
+// operator's policy or the tenant's when both set it: the other's alone is
+// then in force.
+func oneLimit(p Policies, sets func(*cryptoagility.UsePolicy) bool, drop func(*cryptoagility.UsePolicy), fromOperator bool) Policies {
+	operator, tenant := useOf(p.Operator), useOf(p.Tenant)
+	if operator == nil || tenant == nil || !sets(operator) || !sets(tenant) {
+		return p
+	}
+	if fromOperator {
+		p.Operator = edited(Policies{Operator: p.Operator}, drop).Operator
+	} else {
+		p.Tenant = edited(Policies{Tenant: p.Tenant}, drop).Tenant
+	}
+	return p
+}
+
+func setsMinStrength(up *cryptoagility.UsePolicy) bool { return up.MinStrength > 0 }
+func setsClass(up *cryptoagility.UsePolicy) bool {
+	return up.RequiredClass != cryptoagility.ClassNone
+}
+
+func tenantMinStrength(p Policies) Policies {
+	return oneLimit(p, setsMinStrength, noMinStrength, true)
+}
+
+func operatorMinStrength(p Policies) Policies {
+	return oneLimit(p, setsMinStrength, noMinStrength, false)
+}
+
+func tenantClass(p Policies) Policies   { return oneLimit(p, setsClass, noRequiredClass, true) }
+func operatorClass(p Policies) Policies { return oneLimit(p, setsClass, noRequiredClass, false) }
 
 func withoutTenantRetirements(p Policies) Policies {
 	p.Tenant = edited(Policies{Tenant: p.Tenant}, func(up *cryptoagility.UsePolicy) { up.Retired = nil }).Tenant
