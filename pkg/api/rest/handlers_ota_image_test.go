@@ -396,3 +396,24 @@ func TestOTAImageKeyHandlers_PairRefused(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 	}
 }
+
+// TestOTAImageKeyHandlers_ExportMalformedQuery checks that a query parameter
+// that cannot be decoded is refused and not taken as left out, which would
+// export the ES256 key of a board that has one.
+func TestOTAImageKeyHandlers_ExportMalformedQuery(t *testing.T) {
+	h, _ := crossTenantHandlerContext(t)
+	router := otaImageRouter(h)
+	base := "/api/v1/ota-image-keys/" + otaTestBoard
+	w := serveOTA(t, router, base, OTAImageKeyRequest{Backend: crossTenantSource})
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+
+	for _, parameter := range []string{"algorithm=ECDSA%ZZ", "hss_levels=3%", "hss_levels=%zz"} {
+		t.Run(parameter, func(t *testing.T) {
+			r := tenantIdentityRequest(t, http.MethodGet, base+"/public-key", nil, crossTenantA)
+			r.URL.RawQuery = "backend=" + url.QueryEscape(crossTenantSource) + "&" + parameter
+			w := httptest.NewRecorder()
+			router.ServeHTTP(w, r)
+			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		})
+	}
+}
