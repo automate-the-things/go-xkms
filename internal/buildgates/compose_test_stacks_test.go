@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -17,17 +18,102 @@ import (
 var testStackFiles = []string{"docker-compose.yml", "test/docker/docker-compose.test.yml"}
 
 // rootSoftHSMBuild finds the root Dockerfile's SoftHSM build and the prefix it
-// passes to scripts/build-softhsm.sh.
-var rootSoftHSMBuild = regexp.MustCompile(`(?m)^RUN DESTDIR=\S+ sh /build/build-softhsm\.sh (\S+)$`)
+// passes to scripts/build-softhsm.sh, if any. softhsmDefaultPrefix finds the
+// prefix the script uses when it is given none.
+var (
+	rootSoftHSMBuild     = regexp.MustCompile(`(?m)^RUN DESTDIR=\S+ sh /build/build-softhsm\.sh(?: (\S+))?$`)
+	softhsmDefaultPrefix = regexp.MustCompile(`(?m)^prefix=\$\{1:-(/[^}\s]+)\}$`)
+)
 
 // installedSoftHSM is the PKCS#11 library the root Dockerfile installs.
 func installedSoftHSM(t *testing.T) string {
 	t.Helper()
 	m := rootSoftHSMBuild.FindStringSubmatch(readCacheFile(t, "Dockerfile"))
 	if m == nil {
-		t.Fatal("the root Dockerfile runs no build-softhsm.sh with a prefix: there is no installed library to compare with")
+		t.Fatal("the root Dockerfile runs no build-softhsm.sh: there is no installed library to compare with")
 	}
-	return m[1] + "/lib/softhsm/libsofthsm2.so"
+	prefix := m[1]
+	if prefix == "" {
+		d := softhsmDefaultPrefix.FindStringSubmatch(readCacheFile(t, softhsmScript))
+		if d == nil {
+			t.Fatalf("the root Dockerfile passes no prefix and %s names no default: there is no installed library to compare with", softhsmScript)
+		}
+		prefix = d[1]
+	}
+	return prefix + "/lib/softhsm/libsofthsm2.so"
+}
+
+// stackDocs parses the compose files and applies the tags !reset and !override
+// as compose does: both drop what the earlier files hold at the tagged key, and
+// a reset drops its own value too, whatever it is. What is left of the files
+// can be merged without a look at the tags.
+func stackDocs(files []string, content map[string]string) ([]*yaml.Node, error) {
+	var docs []*yaml.Node
+	for _, f := range files {
+		doc := &yaml.Node{}
+		if err := yaml.Unmarshal([]byte(content[f]), doc); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", f, err)
+		}
+		if doc.Kind == yaml.DocumentNode {
+			doc = doc.Content[0]
+		}
+		applyStackTags(doc, nil, docs)
+		docs = append(docs, doc)
+	}
+	return docs, nil
+}
+
+// applyStackTags applies the tags below n, whose keys from the root of its file
+// are at, to n and to the earlier files.
+func applyStackTags(n *yaml.Node, at []string, earlier []*yaml.Node) {
+	if n.Kind == yaml.SequenceNode {
+		n.Content = slices.DeleteFunc(n.Content, func(e *yaml.Node) bool { return e.Tag == "!reset" })
+		for _, e := range n.Content {
+			applyStackTags(e, nil, nil)
+		}
+		return
+	}
+	if n.Kind != yaml.MappingNode {
+		return
+	}
+	var kept []*yaml.Node
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		key, value := n.Content[i], n.Content[i+1]
+		tag := value.Tag
+		if value.Kind == yaml.AliasNode {
+			tag = value.Alias.Tag
+		}
+		below := append(slices.Clone(at), key.Value)
+		if tag == "!reset" || tag == "!override" {
+			for _, doc := range earlier {
+				dropStackKey(doc, below)
+			}
+		}
+		if tag == "!reset" {
+			continue
+		}
+		applyStackTags(value, below, earlier)
+		kept = append(kept, key, value)
+	}
+	n.Content = kept
+}
+
+// dropStackKey removes the value that the keys at lead to.
+func dropStackKey(n *yaml.Node, at []string) {
+	if n.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value != at[0] {
+			continue
+		}
+		if len(at) > 1 {
+			dropStackKey(n.Content[i+1], at[1:])
+			return
+		}
+		n.Content = slices.Delete(n.Content, i, i+2)
+		return
+	}
 }
 
 // stackPairs reads a compose value written as a list of key<sep>value entries
@@ -65,14 +151,18 @@ func testStackProblems(files []string, content map[string]string, lib string) ([
 		Volumes     []yaml.Node `yaml:"volumes"`
 		Environment yaml.Node   `yaml:"environment"`
 	}
+	docs, err := stackDocs(files, content)
+	if err != nil {
+		return nil, 0, err
+	}
 	var problems []string
 	rootImage := map[string]bool{}
 	env := map[string]map[string]string{}
-	for _, f := range files {
+	for i, f := range files {
 		var doc struct {
 			Services map[string]service `yaml:"services"`
 		}
-		if err := yaml.Unmarshal([]byte(content[f]), &doc); err != nil {
+		if err := docs[i].Decode(&doc); err != nil {
 			return nil, 0, fmt.Errorf("parse %s: %w", f, err)
 		}
 		for name, svc := range doc.Services {
@@ -145,23 +235,21 @@ func testStackProblems(files []string, content map[string]string, lib string) ([
 // them: a later file replaces the mount at a target, and the whole list only
 // with the tags !override and !reset.
 func stackMounts(files []string, content map[string]string, service string) (map[string]stackMount, error) {
+	docs, err := stackDocs(files, content)
+	if err != nil {
+		return nil, err
+	}
 	mounts := map[string]stackMount{}
-	for _, f := range files {
+	for i, f := range files {
 		var doc struct {
 			Services map[string]struct {
 				Volumes yaml.Node `yaml:"volumes"`
 			} `yaml:"services"`
 		}
-		if err := yaml.Unmarshal([]byte(content[f]), &doc); err != nil {
+		if err := docs[i].Decode(&doc); err != nil {
 			return nil, fmt.Errorf("parse %s: %w", f, err)
 		}
 		volumes := doc.Services[service].Volumes
-		if volumes.Tag == "!override" || volumes.Tag == "!reset" {
-			clear(mounts)
-		}
-		if volumes.Tag == "!reset" {
-			continue
-		}
 		for _, v := range volumes.Content {
 			var m stackMount
 			var short string
@@ -221,19 +309,24 @@ func checkoutMountProblem(files []string, content map[string]string, service str
 var stackSuites = []string{"./test/integration/pkcs8", "./test/integration/crypto", "./test/integration/pkcs11"}
 
 // suiteCommandProblem says what is wrong with the command of a service that
-// runs integration suites. The last file that sets one wins. It must be a plain
-// go test of exactly stackSuites with -count=1, because a cached result does
-// not reach the simulator. A flag that is not known here is refused: it could
-// leave tests out, or take the next word as its value.
+// runs integration suites. The last file that sets one wins, and a !reset leaves
+// none, whatever words it holds. It must be a plain go test of exactly
+// stackSuites with -count=1, because a cached result does not reach the
+// simulator. A flag that is not known here is refused: it could leave tests
+// out, or take the next word as its value.
 func suiteCommandProblem(files []string, content map[string]string, service string) (string, error) {
+	docs, err := stackDocs(files, content)
+	if err != nil {
+		return "", err
+	}
 	var words []string
-	for _, f := range files {
+	for i, f := range files {
 		var doc struct {
 			Services map[string]struct {
 				Command yaml.Node `yaml:"command"`
 			} `yaml:"services"`
 		}
-		if err := yaml.Unmarshal([]byte(content[f]), &doc); err != nil {
+		if err := docs[i].Decode(&doc); err != nil {
 			return "", fmt.Errorf("parse %s: %w", f, err)
 		}
 		command := doc.Services[service].Command
@@ -277,38 +370,129 @@ func suiteCommandProblem(files []string, content map[string]string, service stri
 	return "", nil
 }
 
-// finalStageInstalls reports whether an apt install in the last stage of a
-// Dockerfile, the one its image is made of, names the package.
-func finalStageInstalls(dockerfile, pkg string) bool {
-	installs := false
-	continued := false
+// shellCommands splits a shell line into its simple commands and those into
+// words. A quoted separator is text, and a comment ends the line.
+func shellCommands(script string) [][]string {
+	var commands [][]string
 	var words []string
-	for line := range strings.Lines(dockerfile) {
-		line = strings.TrimSpace(line)
-		if strings.HasPrefix(line, "#") {
-			continue
+	var word strings.Builder
+	endWord := func() {
+		if word.Len() > 0 {
+			words = append(words, word.String())
+			word.Reset()
 		}
-		if !continued {
+	}
+	endCommand := func() {
+		endWord()
+		if len(words) > 0 {
+			commands = append(commands, words)
 			words = nil
 		}
-		line, continued = strings.CutSuffix(line, "\\")
-		words = append(words, strings.Fields(line)...)
-		if continued || len(words) == 0 {
+	}
+	var quote rune
+	escaped := false
+scan:
+	for _, r := range script {
+		switch {
+		case escaped:
+			word.WriteRune(r)
+			escaped = false
+		case r == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0 && r == quote:
+			quote = 0
+		case quote != 0:
+			word.WriteRune(r)
+		case r == '\'' || r == '"':
+			quote = r
+		case r == '#' && word.Len() == 0:
+			break scan
+		case unicode.IsSpace(r):
+			endWord()
+		case strings.ContainsRune(";&|()", r):
+			endCommand()
+		default:
+			word.WriteRune(r)
+		}
+	}
+	endCommand()
+	return commands
+}
+
+var (
+	// aptCommands are the programs that install a package: aptx is the function
+	// the Dockerfiles call apt-get through (aptFallbackDef).
+	aptCommands = []string{"apt", "apt-get", "aptx"}
+	// aptValueOptions take the next word as their value.
+	aptValueOptions = []string{"-o", "--option", "-c", "--config-file", "-t", "--target-release", "--default-release", "-a", "--host-architecture"}
+	// aptDryOptions make an install that leaves the package out of the image.
+	aptDryOptions = []string{"-d", "--download-only", "-s", "--simulate", "--dry-run"}
+	// commandPrefix is a word that can stand before the program of a command: a
+	// flag of RUN, an assignment, a shell keyword or a wrapper.
+	commandPrefix = regexp.MustCompile(`^(--.*|\w+=.*|[{!]|if|then|elif|else|do|while|until|env|exec|sudo)$`)
+)
+
+// aptInstalls reports whether a command is an apt install with the package
+// among its package arguments.
+func aptInstalls(command []string, pkg string) bool {
+	for len(command) > 0 && commandPrefix.MatchString(command[0]) {
+		command = command[1:]
+	}
+	if len(command) > 2 && command[0] == "timeout" {
+		command = command[2:]
+	}
+	if len(command) == 0 || !slices.Contains(aptCommands, command[0]) {
+		return false
+	}
+	install, named, value := false, false, false
+	for _, w := range command[1:] {
+		switch {
+		case value:
+			value = false
+		case slices.Contains(aptValueOptions, w), strings.HasSuffix(w, ">"), strings.HasSuffix(w, "<"):
+			value = true
+		case slices.Contains(aptDryOptions, w):
+			return false
+		case strings.HasPrefix(w, "-"):
+		case install:
+			named = named || w == pkg
+		case strings.HasPrefix(w, "$"): // options in a variable
+		case w != "install":
+			return false
+		default:
+			install = true
+		}
+	}
+	return named
+}
+
+// finalStageInstalls reports whether a command in the last stage of a
+// Dockerfile, the one its image is made of, installs the package with apt.
+func finalStageInstalls(dockerfile, pkg string) bool {
+	installs := false
+	instruction := ""
+	for line := range strings.Lines(dockerfile) {
+		if strings.HasPrefix(strings.TrimSpace(line), "#") {
+			continue
+		}
+		line, continued := strings.CutSuffix(strings.TrimRightFunc(line, unicode.IsSpace), "\\")
+		instruction += line
+		if continued {
+			continue
+		}
+		words := strings.Fields(instruction)
+		script := strings.TrimPrefix(strings.TrimSpace(instruction), "RUN")
+		instruction = ""
+		if len(words) == 0 {
 			continue
 		}
 		switch words[0] {
 		case "FROM":
 			installs = false
 		case "RUN":
-			at := slices.Index(words, "install")
-			if at < 0 {
-				continue
+			for _, command := range shellCommands(script) {
+				installs = installs || aptInstalls(command, pkg)
 			}
-			args := words[at:]
-			if end := slices.Index(args, "&&"); end >= 0 {
-				args = args[:end]
-			}
-			installs = installs || slices.Contains(args, pkg)
 		}
 	}
 	return installs
@@ -368,6 +552,11 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 		{"a mount above the root", "{volumes: ['..:/workspace:cached']}", "{}", 1},
 		{"a long mount above the root", "{volumes: [{type: bind, source: ../x, target: /x}]}", "{}", 1},
 		{"a library that is not installed", "{build: ., environment: {PKCS11_LIBRARY: " + other + "}}", "{}", 1},
+		{"an overlay that resets the library", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{environment: !reset []}", 0},
+		{"an overlay that resets one variable", "{build: ., environment: {PKCS11_LIBRARY: " + other + "}}", "{environment: {PKCS11_LIBRARY: !reset null}}", 0},
+		{"an overlay that overrides the variables", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{environment: !override [X=y]}", 0},
+		{"an overlay that resets the build", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{image: x, build: !reset {context: .}}", 0},
+		{"an overlay that resets mounts above the root", "{volumes: ['..:/workspace']}", "{volumes: !reset ['../x:/x']}", 0},
 		{"an overlay's library that is not installed", "{build: {context: .}}", "{environment: [SOFTHSM2_LIB=" + other + "]}", 1},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -407,6 +596,9 @@ func TestComposeCheckoutMountCheckCatchesARegression(t *testing.T) {
 		{"an overlay with the wrong directory in the long form", "{volumes: ['.:/workspace']}", "{volumes: [{type: bind, source: ./test, target: /workspace}]}", false},
 		{"an overlay that overrides the list", "{volumes: ['.:/workspace']}", "{volumes: !override ['tokens:/tokens']}", false},
 		{"an overlay that resets the list", "{volumes: ['.:/workspace']}", "{volumes: !reset []}", false},
+		{"an overlay that resets the list and names the root", "{volumes: ['.:/workspace']}", "{volumes: !reset ['.:/workspace']}", false},
+		{"an overlay that resets the service", "{volumes: ['.:/workspace']}", "!reset {volumes: ['.:/workspace']}", false},
+		{"an entry that is reset", "{volumes: [!reset '.:/workspace']}", "{}", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			content := map[string]string{"base": "services: {s: " + c.base + "}", "overlay": "services: {s: " + c.overlay + "}"}
@@ -447,6 +639,12 @@ func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
 		{"a shell line", "{command: \"sh -c 'go test -count=1 ./test/integration/...'\"}", "{}", false},
 		{"another command", "{command: [make, integration-test]}", "{}", false},
 		{"no command", "{image: x}", "{}", false},
+		{"the supported packages in an override", "{command: [go, test, ./...]}", "{command: !override [go, test, -count=1, " + three + "]}", true},
+		{"an overlay that resets the command", good, "{command: !reset null}", false},
+		{"a reset that holds the supported packages", good, "{command: !reset [go, test, -count=1, " + three + "]}", false},
+		{"a reset that holds them in one line", good, "{command: !reset go test -count=1 ./test/integration/pkcs8 ./test/integration/crypto ./test/integration/pkcs11}", false},
+		{"a reset in the only file with a command", "{command: !reset [go, test, -count=1, " + three + "]}", "{}", false},
+		{"an overlay that resets the service", good, "!reset " + good, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			content := map[string]string{"base": "services: {s: " + c.base + "}", "overlay": "services: {s: " + c.overlay + "}"}
@@ -461,8 +659,8 @@ func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
 	}
 }
 
-// TestComposeRunnerImageCheckCatchesARegression: only an apt install in the
-// last stage counts.
+// TestComposeRunnerImageCheckCatchesARegression: only a package argument of an
+// apt install in the last stage counts.
 func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
 	for _, c := range []struct {
 		name, dockerfile string
@@ -473,6 +671,20 @@ func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
 		{"a comment", "FROM a\nRUN apt install -y \\\n    # jq\n    x\n", false},
 		{"a word after the install", "FROM a\nRUN apt install -y x && echo jq\n", false},
 		{"another package", "FROM a\nRUN apt install -y jq-doc\n", false},
+		{"apt-get with options before the install", "FROM a\nRUN DEBIAN_FRONTEND=noninteractive timeout 300 apt-get $p -y install jq\n", true},
+		{"aptx after its definition", "FROM a\nRUN --mount=type=secret,id=x \\\n    " + aptFallbackDef + "; \\\n    aptx update && aptx install -y jq\n", true},
+		{"a later command of the chain", "FROM a\nRUN install -d /x && apt install -y y; apt install -y jq\n", true},
+		{"a directory", "FROM a\nRUN install -d jq\n", false},
+		{"a directory later in the chain", "FROM a\nRUN cd /opt/tools && install -d jq\n", false},
+		{"a directory after an apt install", "FROM a\nRUN apt install -y x && install -d jq\n", false},
+		{"another program's install", "FROM a\nRUN npm install jq\n", false},
+		{"a word after a semicolon", "FROM a\nRUN apt install -y x; echo jq\n", false},
+		{"a quoted command", "FROM a\nRUN echo 'x && apt install jq'\n", false},
+		{"a printed command", "FROM a\nRUN echo apt install jq\n", false},
+		{"a comment after the install", "FROM a\nRUN apt install -y x # jq\n", false},
+		{"an option's value", "FROM a\nRUN apt install -y -t jq x\n", false},
+		{"a download only", "FROM a\nRUN apt-get install -d jq\n", false},
+		{"another apt command", "FROM a\nRUN apt-get remove install jq\n", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := finalStageInstalls(c.dockerfile, "jq"); got != c.want {

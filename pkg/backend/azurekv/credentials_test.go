@@ -279,6 +279,54 @@ func TestConfigValidate_SourceReplacesServicePrincipal(t *testing.T) {
 	}
 }
 
+// pointerSource is a cloudidentity.Source whose method needs its receiver.
+type pointerSource struct{ cred cloudidentity.Credential }
+
+func (p *pointerSource) Credential(context.Context, string) (*cloudidentity.Credential, error) {
+	return &p.cred, nil
+}
+
+// mapSource is a source whose type is a map, which can be nil.
+type mapSource map[string]*cloudidentity.Credential
+
+func (m mapSource) Credential(_ context.Context, audience string) (*cloudidentity.Credential, error) {
+	return m[audience], nil
+}
+
+// TestNewBackend_RefusesSourceThatHoldsNil proves a nil value of a source type,
+// of whatever kind, is refused at construction, whatever static credentials
+// stand beside it, instead of a failure at the first request.
+func TestNewBackend_RefusesSourceThatHoldsNil(t *testing.T) {
+	sources := map[string]cloudidentity.Source{
+		"nil function": sourceFunc(nil),
+		"nil pointer":  (*pointerSource)(nil),
+		"nil map":      mapSource(nil),
+	}
+	secret, err := types.NewLiteralSecretValue(t.Context(), []byte("static-secret"))
+	require.NoError(t, err)
+	for static, base := range map[string]Config{
+		"no service principal": {},
+		"tenant only":          {TenantID: "99999999-8888-7777-6666-555555555555"},
+		"client ID only":       {ClientID: "static-client"},
+		"secret only":          {ClientSecret: secret},
+	} {
+		for name, source := range sources {
+			t.Run(name+" with "+static, func(t *testing.T) {
+				cfg := base
+				cfg.VaultURL = "https://unit.vault.azure.net/"
+				cfg.Credentials = source
+				cfg.KeyStorage = storage.New()
+				cfg.CertStorage = storage.New()
+
+				b, err := NewBackend(&cfg)
+				require.ErrorIs(t, err, ErrInvalidConfig)
+				require.ErrorContains(t, err, "credential source must not be nil")
+				require.Nil(t, b)
+			})
+		}
+	}
+}
+
 func TestConfigString_StatesCredentialSource(t *testing.T) {
 	cfg := &Config{}
 	assert.Contains(t, cfg.String(), "CredentialSource: false")
