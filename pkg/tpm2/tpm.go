@@ -1,6 +1,7 @@
 package tpm2
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -1736,6 +1737,9 @@ func (tpm *TPM2) EKCertificateEC() (*x509.Certificate, error) {
 
 // Signs the requested data using the key attributes
 // provided by SignerOpts. Supports RSA and ECDSA.
+//
+// A key at a persistent handle whose TPMAttributes carry a Name signs only
+// while the object at the handle has that Name.
 func (tpm *TPM2) Sign(
 	rand io.Reader,
 	digest []byte,
@@ -1787,6 +1791,10 @@ func (tpm *TPM2) Sign(
 	// branch below answers it for the key shape it handles; a branch that
 	// leaves it nil gets the key session created for a stored key pair.
 	var signAuth tpm2.Session
+
+	// signedName is the Name the object at a persistent handle must have for
+	// it to sign. It is empty when the caller expects none.
+	var signedName tpm2.TPM2BName
 
 	validation := tpm2.TPMTTKHashCheck{
 		Tag: tpm2.TPMSTHashCheck,
@@ -1865,7 +1873,7 @@ func (tpm *TPM2) Sign(
 			Tag: tpm2.TPMSTHashCheck,
 		}
 
-		handle = keyAttrs.TPMAttributes.Handle
+		handle, signedName = keyAttrs.TPMAttributes.Handle, keyAttrs.TPMAttributes.Name
 
 		pub, err := tpm2.ReadPublic{
 			ObjectHandle: handle,
@@ -1915,6 +1923,12 @@ func (tpm *TPM2) Sign(
 			return nil, err
 		}
 
+		signSessions, closeSignSessions, err := tpm.nameSessions(handle, pub.Name, signedName)
+		if err != nil {
+			return nil, err
+		}
+		defer tpm.closeSession(closeSignSessions, "signing key name")
+
 		signResponse, err := tpm2.Sign{
 			KeyHandle: tpm2.AuthHandle{
 				Handle: handle,
@@ -1932,7 +1946,7 @@ func (tpm *TPM2) Sign(
 					}),
 			},
 			Validation: validation,
-		}.Execute(tpm.transport)
+		}.Execute(tpm.transport, signSessions...)
 		if err != nil {
 			return nil, err
 		}
@@ -1957,14 +1971,15 @@ func (tpm *TPM2) Sign(
 
 		// An IDevID (or LDevID) is a primary key made persistent by
 		// CreateIDevID, so there is no key pair to load: it is addressed by the
-		// persistent handle its configuration names. Everything after this
+		// persistent handle its configuration names, or by the one PersistKey
+		// kept it at, which wins as for any other key. Everything after this
 		// point -- the scheme resolution, the NULL hash-check ticket already in
 		// validation, the signature unpacking -- is the ordinary unrestricted
 		// signing path, which is exactly what an unrestricted key needs.
 		if keyAttrs.TPMAttributes == nil {
 			return nil, ErrInvalidKeyAttributes
 		}
-		handle = keyAttrs.TPMAttributes.Handle
+		handle, signedName = devidHandle(keyAttrs.TPMAttributes), keyAttrs.TPMAttributes.Name
 
 		// signAuth is left nil on purpose: the USER role of an IDevID is
 		// answered by createKeySession below, which presents the authValue
@@ -1980,6 +1995,7 @@ func (tpm *TPM2) Sign(
 		// and never flushed, so it still signs after its blobs are gone.
 		if keyAttrs.TPMAttributes != nil && keyAttrs.TPMAttributes.PersistentHandle != 0 {
 			handle = keyAttrs.TPMAttributes.PersistentHandle
+			signedName = keyAttrs.TPMAttributes.Name
 			break
 		}
 
@@ -2000,6 +2016,12 @@ func (tpm *TPM2) Sign(
 		tpm.logger.Error("failed to read public key", slog.String("error", err.Error()))
 		return nil, err
 	}
+
+	signSessions, closeSignSessions, err := tpm.nameSessions(handle, pub.Name, signedName)
+	if err != nil {
+		return nil, err
+	}
+	defer tpm.closeSession(closeSignSessions, "signing key name")
 
 	outPub, err := pub.OutPublic.Contents()
 	if err != nil {
@@ -2082,7 +2104,7 @@ func (tpm *TPM2) Sign(
 					}),
 			},
 			Validation: validation,
-		}.Execute(tpm.transport)
+		}.Execute(tpm.transport, signSessions...)
 		if err != nil {
 			tpm.logger.Error("failed to sign with RSA", slog.String("error", err.Error()))
 			return nil, err
@@ -2177,7 +2199,7 @@ func (tpm *TPM2) Sign(
 				),
 			},
 			Validation: validation,
-		}.Execute(tpm.Transport())
+		}.Execute(tpm.Transport(), signSessions...)
 		if err != nil {
 			return nil, err
 		}
@@ -2194,6 +2216,30 @@ func (tpm *TPM2) Sign(
 	}
 
 	return nil, store.ErrUnsupportedKeyAlgorithm
+}
+
+// nameSessions returns the extra sessions with which TPM2_Sign signs only with
+// the key named want, and their closer. held is the Name just read at handle;
+// another Name is ErrInvalidHandle. An empty want expects no Name and gets no
+// session.
+//
+// A persistent handle names a place, and another process can put another key
+// there at any time, also after held was read. The HMAC of the session covers
+// the Name of the key (TCG TPM 2.0 Part 1, cpHash), so the TPM refuses the
+// command when the object at the handle has another. The key's own
+// authorization does not do that when it is an empty password.
+func (tpm *TPM2) nameSessions(handle tpm2.TPMHandle, held, want tpm2.TPM2BName) ([]tpm2.Session, func() error, error) {
+	if len(want.Buffer) == 0 {
+		return nil, noopCloser, nil
+	}
+	if !bytes.Equal(held.Buffer, want.Buffer) {
+		return nil, noopCloser, &errs.Detail{Err: ErrInvalidHandle, Detail: fmt.Sprintf("0x%08x holds another object than the key asked for", uint32(handle))}
+	}
+	session, closer, err := tpm.encryptionSession(encryptIn)
+	if err != nil {
+		return nil, noopCloser, err
+	}
+	return []tpm2.Session{session}, closer, nil
 }
 
 // Performs a TPM2_Hash on the requested data. If the length is greater
