@@ -47,9 +47,7 @@ func (f *signerFixture) statement(t *testing.T, digest string) []byte {
 // certificate and f's root as its chain.
 func (f *signerFixture) attestation(t *testing.T, key crypto.Signer, certificate *x509.Certificate, payload []byte) *Attestation {
 	t.Helper()
-	env, err := signEnvelope(key, PayloadTypeInToto, payload)
-	require.NoError(t, err)
-	envelope, err := json.Marshal(env)
+	envelope, err := json.Marshal(signUnnamed(t, key, payload))
 	require.NoError(t, err)
 	certificatePEM, err := encoding.EncodeCertificatePEM(certificate)
 	require.NoError(t, err)

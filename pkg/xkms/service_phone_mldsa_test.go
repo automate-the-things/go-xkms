@@ -42,6 +42,8 @@ func (p *phoneServiceBackend) Type() types.StoreType { return types.StorePhone }
 
 func (p *phoneServiceBackend) Close() error { return p.phone.Close() }
 
+func (p *phoneServiceBackend) KeyProvider() types.KeyProvider { return p.phone }
+
 func (p *phoneServiceBackend) Capabilities() types.Capabilities { return p.phone.Capabilities() }
 
 func (p *phoneServiceBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
