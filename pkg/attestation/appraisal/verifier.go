@@ -1202,6 +1202,10 @@ func (a *Appraiser) Results() *Results {
 	return a.results
 }
 
+// ErrUnsupportedResultFormat reports a result whose format version is not
+// ResultFormatVersion: a stored one is not read and a new one is not stored.
+var ErrUnsupportedResultFormat = errors.New("attestation results: unsupported result format version")
+
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found
 // divergent, which a host appraiser reports in detail. host's launch
 // registers are extended at container launch, so the event-log replay leaves

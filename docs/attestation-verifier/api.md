@@ -328,7 +328,7 @@ TCG-CSR-IDEVID carrier and the generic `SignCSR` carrier above both answer to
 the same gate, by design (see [`architecture.md`](architecture.md)). It is
 reached by `POST /api/v1/ca/tcg/enroll/complete`
 (`pkg/ca/tcg_enrollment.go:208`) and by ACME order finalization
-(`pkg/acme/server/handlers/order_finalize.go:2087`). The one-step
+(`pkg/acme/server/handlers/order_finalize.go:2092`). The one-step
 `POST /api/v1/ca/tcg/sign-csr` never issues: it is refused with
 `ca.ErrTCGActivationRequired` (`pkg/ca/service_adapter.go:234`). Failures of
 the gate surface as `ca.ErrTCGCSRVerificationFailed`
