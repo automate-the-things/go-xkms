@@ -248,6 +248,18 @@ func keyServiceSignatureConformance(t *testing.T, f policyFault) agilitytest.Con
 	return agilitytest.Config{
 		Use:   use,
 		Names: conformanceNames(t, use, calls),
+		// The P-384 key bounds every hash, the 2048-bit modulus every RSA name.
+		Strengths: map[cryptoagility.Name]int{
+			cryptoagility.Name(types.SigECDSAWithSHA256):  128,
+			cryptoagility.Name(types.SigECDSAWithSHA384):  192,
+			cryptoagility.Name(types.SigECDSAWithSHA512):  192,
+			cryptoagility.Name(types.SigSHA256WithRSA):    112,
+			cryptoagility.Name(types.SigSHA384WithRSA):    112,
+			cryptoagility.Name(types.SigSHA512WithRSA):    112,
+			cryptoagility.Name(types.SigSHA256WithRSAPSS): 112,
+			cryptoagility.Name(types.SigSHA384WithRSAPSS): 112,
+			cryptoagility.Name(types.SigSHA512WithRSAPSS): 112,
+		},
 		Absent: map[cryptoagility.Class]string{
 			cryptoagility.ClassHybrid: "Sign makes one signature with one key; no key verb makes a hybrid pair",
 		},
@@ -358,6 +370,15 @@ func keyServiceWrapConformance(t *testing.T, f policyFault) agilitytest.Config {
 	return agilitytest.Config{
 		Use:   use,
 		Names: conformanceNames(t, use, keks),
+		// kek-aes has 256 bits, kek-rsa a 2048-bit modulus.
+		Strengths: map[cryptoagility.Name]int{
+			cryptoagility.Name(types.WrapAESKWP):        256,
+			cryptoagility.Name(types.WrapAES256KWP):     256,
+			cryptoagility.Name(types.WrapAESGCM):        256,
+			cryptoagility.Name(types.WrapRSAOAEPSHA256): 112,
+			cryptoagility.Name(types.WrapRSAOAEPSHA384): 112,
+			cryptoagility.Name(types.WrapRSAOAEPSHA512): 112,
+		},
 		Absent: map[cryptoagility.Class]string{
 			cryptoagility.ClassPostQuantum: "no ML-KEM key wrap is implemented",
 			cryptoagility.ClassHybrid:      "no hybrid key wrap is implemented",
