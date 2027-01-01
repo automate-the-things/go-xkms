@@ -242,12 +242,20 @@ func generateSystemTenantClientCert(t *testing.T, issuer *testAuthority) tls.Cer
 	return tls.Certificate{Certificate: [][]byte{certDER}, PrivateKey: priv}
 }
 
+// holdListenerCert makes mockCA hold a listener certificate for every host,
+// as Serve requires. The key behind it is the software store's.
+func holdListenerCert(mockCA *mocks.MockCertificateAuthority) {
+	mockCA.On("Config").Return(nil).Maybe()
+	mockCA.On("Certificate", mock.Anything, mock.Anything).Return(testRoot().cert, nil).Maybe()
+}
+
 // newMockCA creates a mock CA for testing with sensible defaults
 func newMockCA() *mocks.MockCertificateAuthority {
 	mockCA := &mocks.MockCertificateAuthority{}
 	mockCA.On("Identity").Return("test-ca").Maybe()
 	mockCA.On("IsInitialized").Return(true).Maybe()
 	mockCA.On("TrustedRoot").Return(testRoot().cert, nil).Maybe()
+	holdListenerCert(mockCA)
 
 	// Generate a self-signed cert for TLS tests
 	cert, _ := generateSelfSignedCert()
@@ -1502,6 +1510,7 @@ func TestTrustedCA_Serve_TLSConfigError(t *testing.T) {
 	mockCA := &mocks.MockCertificateAuthority{}
 	mockCA.On("Identity").Return("test-ca").Maybe()
 	mockCA.On("IsInitialized").Return(true).Maybe()
+	holdListenerCert(mockCA)
 	mockCA.On("TLSConfig", mock.Anything).Return(nil, tlsConfigErr)
 
 	tca, err := New(
@@ -1745,6 +1754,7 @@ func TestTrustedCA_Serve_ShutdownDuringStartupPublishesNothing(t *testing.T) {
 	blockingCA := &mocks.MockCertificateAuthority{}
 	blockingCA.On("Identity").Return("test-ca").Maybe()
 	blockingCA.On("IsInitialized").Return(true).Maybe()
+	holdListenerCert(blockingCA)
 	blockingCA.On("TLSConfig", mock.Anything).Run(func(mock.Arguments) {
 		close(entered)
 		<-release
@@ -2076,6 +2086,7 @@ func newMockCAWithTLSConfig(cfg *tls.Config) *mocks.MockCertificateAuthority {
 	mockCA := &mocks.MockCertificateAuthority{}
 	mockCA.On("Identity").Return("test-ca").Maybe()
 	mockCA.On("IsInitialized").Return(true).Maybe()
+	holdListenerCert(mockCA)
 	mockCA.On("TLSConfig", mock.Anything).Return(cfg, nil).Maybe()
 	mockCA.On("TrustedRoot").Return(testRoot().cert, nil).Maybe()
 	return mockCA
