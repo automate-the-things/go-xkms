@@ -50,8 +50,6 @@ func TestInitIMXEdgeLockBackend_RefusesNamedWithoutDriver(t *testing.T) {
 	}
 }
 
-// TestInitIMXEdgeLockBackend_IgnoresOthers proves only a configuration that
-// names the backend is refused.
 // TestNew_RefusesIMXEdgeLockBeforeStorage proves the tag alone does not make
 // the backend usable: the check New makes before it opens storage returns the
 // *xkms.FeatureNotCompiledError of the backend, and New fails with it.
@@ -77,6 +75,8 @@ func TestNew_RefusesIMXEdgeLockBeforeStorage(t *testing.T) {
 	}
 }
 
+// TestInitIMXEdgeLockBackend_IgnoresOthers proves only a configuration that
+// names the backend is refused.
 func TestInitIMXEdgeLockBackend_IgnoresOthers(t *testing.T) {
 	for _, name := range []string{"", "software", "pkcs11", "tpm2"} {
 		if err := newServerForIMXEdgeLock(name).initIMXEdgeLockBackend(); err != nil {
