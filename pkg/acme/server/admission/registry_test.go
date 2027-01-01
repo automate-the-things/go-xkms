@@ -15,11 +15,15 @@ package admission
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -80,6 +84,16 @@ func (m *memoryTrail) LogWithContext(ctx context.Context, eventType audit.EventT
 	m.events = append(m.events, trailEvent{eventType, actor, resource, action, result, details, ctx.Err()})
 	return nil
 }
+
+func (m *memoryTrail) LogAcknowledged(ctx context.Context, e *audit.AuditEvent) error {
+	return m.LogWithContext(ctx, e.EventType, e.Actor, e.Resource, e.Action, e.Result, e.Details)
+}
+
+// queueingTrail is an audit logger that takes every event and cannot say
+// whether it was written.
+type queueingTrail struct{ audit.NoOpLogger }
+
+func (*queueingTrail) Enabled() bool { return true }
 
 // only returns the one event the trail holds.
 func (m *memoryTrail) only(t *testing.T) trailEvent {
@@ -237,7 +251,7 @@ func TestDecide_TwoHostsDecideOnlyTheirOwn(t *testing.T) {
 	} {
 		req := requestAt(PointNewOrder)
 		req.Order.Identifiers[0].Value = device
-		outcome, err := r.Decide(context.Background(), nil, req)
+		outcome, err := r.Decide(context.Background(), &memoryTrail{}, req)
 		require.NoError(t, err, device)
 		assert.Equal(t, want, outcome, device)
 	}
@@ -245,15 +259,19 @@ func TestDecide_TwoHostsDecideOnlyTheirOwn(t *testing.T) {
 
 func TestDecide_FailedHookRefuses(t *testing.T) {
 	broken := errors.New("inventory unreachable")
+	var typedNil *os.PathError
 	tests := map[string]struct {
-		admit func(context.Context, Request) (Decision, error)
-		want  error
+		admit  func(context.Context, Request) (Decision, error)
+		want   error
+		reason string
 	}{
-		"error":             {func(context.Context, Request) (Decision, error) { return Decision{}, broken }, broken},
-		"error with allow":  {func(context.Context, Request) (Decision, error) { return Decision{Answer: Allow}, broken }, broken},
-		"panic":             {func(context.Context, Request) (Decision, error) { panic("boom") }, ErrHookPanicked},
-		"zero answer":       {func(context.Context, Request) (Decision, error) { return Decision{}, nil }, ErrInvalidAnswer},
-		"answer out of set": {func(context.Context, Request) (Decision, error) { return Decision{Answer: NoDecision + 1}, nil }, ErrInvalidAnswer},
+		"error":             {func(context.Context, Request) (Decision, error) { return Decision{}, broken }, broken, "hook-error"},
+		"error with allow":  {func(context.Context, Request) (Decision, error) { return Decision{Answer: Allow}, broken }, broken, "hook-error"},
+		"typed nil error":   {func(context.Context, Request) (Decision, error) { return Decision{Answer: Allow}, typedNil }, typedNil, "hook-error"},
+		"panic":             {func(context.Context, Request) (Decision, error) { panic("boom") }, ErrHookPanicked, "hook-panic"},
+		"panic, typed nil":  {func(context.Context, Request) (Decision, error) { panic(typedNil) }, ErrHookPanicked, "hook-panic"},
+		"zero answer":       {func(context.Context, Request) (Decision, error) { return Decision{}, nil }, ErrInvalidAnswer, "invalid-answer"},
+		"answer out of set": {func(context.Context, Request) (Decision, error) { return Decision{Answer: NoDecision + 1}, nil }, ErrInvalidAnswer, "invalid-answer"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -270,7 +288,8 @@ func TestDecide_FailedHookRefuses(t *testing.T) {
 			require.ErrorAs(t, err, &failed)
 			require.ErrorIs(t, err, tc.want)
 			assert.Equal(t, http.StatusInternalServerError, failed.Problem().Status)
-			assert.NotContains(t, failed.Problem().Detail, tc.want.Error())
+			assert.Equal(t, "The server cannot decide on this order", failed.Problem().Detail)
+			assert.Contains(t, err.Error(), fmt.Sprint(tc.want))
 			assert.Zero(t, secondAsked)
 
 			event := trail.only(t)
@@ -278,7 +297,7 @@ func TestDecide_FailedHookRefuses(t *testing.T) {
 			assert.Equal(t, "failed", event.details["answer"])
 			assert.Equal(t, "first", event.details["hook"])
 			assert.Equal(t, "v2", event.details["hook_version"])
-			assert.Contains(t, event.details["reason"], tc.want.Error())
+			assert.Equal(t, tc.reason, event.details["reason"])
 		})
 	}
 }
@@ -317,7 +336,23 @@ func TestDecide_CancelledContext(t *testing.T) {
 		})
 	}
 
-	t.Run("a decision made is still recorded", func(t *testing.T) {
+	for _, answer := range []Answer{Allow, Pending} {
+		t.Run("before the hook answers "+answer.String(), func(t *testing.T) {
+			trail := &memoryTrail{}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := registryOf(t, &testHook{name: "a", version: "v1", admit: func(context.Context, Request) (Decision, error) {
+				cancel()
+				return Decision{Answer: answer}, nil
+			}})
+			outcome, err := r.Decide(ctx, trail, requestAt(PointFinalize))
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Zero(t, outcome)
+			assert.Empty(t, trail.events)
+		})
+	}
+
+	t.Run("a refusal is still recorded", func(t *testing.T) {
 		trail := &memoryTrail{}
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -357,6 +392,79 @@ func TestDecide_AuditWriteFails(t *testing.T) {
 	}
 }
 
+// TestDecide_TrailCannotRecord: a trail that is absent, disabled or only
+// queues admits nothing.
+func TestDecide_TrailCannotRecord(t *testing.T) {
+	var nilFile *audit.FileAuditLogger
+	for name, tc := range map[string]struct {
+		trail audit.AuditLogger
+		want  error
+	}{
+		"nil":         {nil, audit.ErrNoTrail},
+		"nil pointer": {nilFile, audit.ErrNoTrail},
+		"disabled":    {audit.NewNoOpLogger(), audit.ErrNoTrail},
+		"only queues": {&queueingTrail{}, audit.ErrNotAcknowledged},
+	} {
+		for _, answer := range []Answer{Allow, Deny, Pending, NoDecision} {
+			t.Run(name+"/"+answer.String(), func(t *testing.T) {
+				outcome, err := registryOf(t, answering("a", Decision{Answer: answer}, nil)).
+					Decide(context.Background(), tc.trail, requestAt(PointFinalize))
+
+				var notWritten *audit.ErrAuditWriteFailed
+				require.ErrorAs(t, err, &notWritten)
+				require.ErrorIs(t, err, tc.want)
+				if answer != Deny {
+					assert.Zero(t, outcome.Answer)
+				}
+			})
+		}
+		t.Run(name+"/no hook registered", func(t *testing.T) {
+			outcome, err := NewRegistry().Decide(context.Background(), tc.trail, requestAt(PointFinalize))
+			require.NoError(t, err)
+			assert.Equal(t, Outcome{Answer: NoDecision}, outcome)
+		})
+	}
+}
+
+// TestDecide_FileTrail asks for a decision with the server's own file trail:
+// when Decide returns, the record is in the file or the order is refused.
+func TestDecide_FileTrail(t *testing.T) {
+	fileTrail := func(t *testing.T) (audit.AuditLogger, string) {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "logs", "audit.log")
+		trail, err := audit.NewFileAuditLogger(&audit.Config{Enabled: true, LogPath: path, FlushIntervalSeconds: 3600})
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, trail.Close()) })
+		return trail, path
+	}
+	r := registryOf(t, answering("a", Decision{Answer: Allow}, nil))
+
+	t.Run("written", func(t *testing.T) {
+		trail, path := fileTrail(t)
+		ctx := audit.ContextWithRequestID(context.Background(), "request-1")
+		outcome, err := r.Decide(ctx, trail, requestAt(PointFinalize))
+		require.NoError(t, err)
+		assert.Equal(t, Allow, outcome.Answer)
+
+		written, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.Contains(t, string(written), `"answer":"allow"`)
+		assert.Contains(t, string(written), `"request_id":"request-1"`)
+	})
+
+	t.Run("write fails", func(t *testing.T) {
+		trail, path := fileTrail(t)
+		// The logger opens the file at its first write; a file in place of
+		// the log directory makes that write fail.
+		require.NoError(t, os.RemoveAll(filepath.Dir(path)))
+		require.NoError(t, os.WriteFile(filepath.Dir(path), nil, 0o600))
+		outcome, err := r.Decide(context.Background(), trail, requestAt(PointFinalize))
+		var notWritten *audit.ErrAuditWriteFailed
+		require.ErrorAs(t, err, &notWritten)
+		assert.Zero(t, outcome.Answer)
+	})
+}
+
 func TestDecide_InvalidRequest(t *testing.T) {
 	noOrder, noAccount := requestAt(PointNewOrder), requestAt(PointNewOrder)
 	noOrder.Order = nil
@@ -380,6 +488,56 @@ func TestDecide_InvalidRequest(t *testing.T) {
 // TestDecide_HookCannotChangeTheOrder: what one hook changes reaches neither
 // the caller nor the next hook.
 func TestDecide_HookCannotChangeTheOrder(t *testing.T) {
+	for name, tc := range map[string]struct {
+		binding func() any
+		change  func(binding any)
+	}{
+		"decoded JSON": {
+			func() any {
+				return map[string]any{"kid": "k1", "none": nil, "nested": map[string]any{"list": []any{"a", 1.5}}}
+			},
+			func(binding any) {
+				m := binding.(map[string]any)
+				m["nested"].(map[string]any)["list"].([]any)[0] = "other"
+				m["kid"] = "other"
+			},
+		},
+		"raw JSON": {
+			func() any { return json.RawMessage(`{"kid":"k1"}`) },
+			func(binding any) { binding.(json.RawMessage)[0] = 'x' },
+		},
+		"JWS": {
+			func() any { return &entities.ExternalAccountBindingJWS{Protected: "p"} },
+			func(binding any) { binding.(*entities.ExternalAccountBindingJWS).Protected = "other" },
+		},
+		"stored binding": {
+			func() any {
+				return entities.ExternalAccountBinding{
+					ID: "k1", Contact: []string{"c"}, CreatedAt: time.Unix(1, 0).UTC(), Metadata: map[string]string{"a": "b"},
+					DeviceInfo: &entities.EABDeviceInfo{DeviceID: "d"},
+				}
+			},
+			func(binding any) {
+				b := binding.(entities.ExternalAccountBinding)
+				b.Contact[0] = "other"
+				b.Metadata["a"] = "other"
+				b.DeviceInfo.DeviceID = "other"
+			},
+		},
+		"array": {
+			func() any { return [1][]byte{{1}} },
+			func(binding any) { binding.([1][]byte)[0][0] = 0 },
+		},
+		"unbound": {func() any { return nil }, func(any) {}},
+	} {
+		t.Run(name, func(t *testing.T) { hookCannotChange(t, tc.binding, tc.change) })
+	}
+}
+
+// hookCannotChange has a first hook change every part of an order whose
+// account has binding, which change changes.
+func hookCannotChange(t *testing.T, binding func() any, change func(binding any)) {
+	t.Helper()
 	full := func() Request {
 		req := requestAt(PointFinalize)
 		req.Order.Error = &entities.Error{
@@ -389,6 +547,7 @@ func TestDecide_HookCannotChangeTheOrder(t *testing.T) {
 		req.Order.Authorizations = []string{"authz-1"}
 		req.Order.DeviceConfiguration = &entities.DeviceConfigurationMatch{MAC: "mac", EKDigest: []byte{9}}
 		req.Order.XSignedOrder = &entities.ACMEOrder{Status: "ready"}
+		req.Account.ExternalAccountBinding = binding()
 		return req
 	}
 	want := full()
@@ -406,6 +565,7 @@ func TestDecide_HookCannotChangeTheOrder(t *testing.T) {
 			req.Order.XSignedOrder.Status = "other"
 			req.Account.TenantID = "other"
 			req.Account.Contact[0] = "other"
+			change(req.Account.ExternalAccountBinding)
 			req.ValidatedChallenges[0].Type = "other"
 			req.ValidatedChallenges[0].Device.LeafDER[0] = 0
 			return Decision{Answer: NoDecision}, nil
@@ -416,7 +576,7 @@ func TestDecide_HookCannotChangeTheOrder(t *testing.T) {
 		}})
 
 	req := full()
-	_, err := r.Decide(context.Background(), nil, req)
+	_, err := r.Decide(context.Background(), &memoryTrail{}, req)
 	require.NoError(t, err)
 	assert.Equal(t, want, second)
 	assert.Equal(t, full(), req)
@@ -436,7 +596,7 @@ func TestDeniedError_ProblemIsSendable(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			_, err := registryOf(t, answering("a", Decision{Answer: Deny, Problem: tc.problem}, nil)).
-				Decide(context.Background(), nil, requestAt(PointNewOrder))
+				Decide(context.Background(), &memoryTrail{}, requestAt(PointNewOrder))
 			var denied *DeniedError
 			require.ErrorAs(t, err, &denied)
 			assert.Equal(t, tc.want, denied.Problem())
@@ -476,7 +636,7 @@ func TestRegister_Refusals(t *testing.T) {
 		require.ErrorAs(t, r.Register(second), &duplicate)
 		assert.Equal(t, DuplicateHookError{Name: "a", Registered: "v1", Refused: "v2"}, *duplicate)
 
-		outcome, err := r.Decide(context.Background(), nil, requestAt(PointNewOrder))
+		outcome, err := r.Decide(context.Background(), &memoryTrail{}, requestAt(PointNewOrder))
 		require.NoError(t, err)
 		assert.Equal(t, Outcome{Answer: Allow, Hook: "a", Version: "v1"}, outcome)
 	})
