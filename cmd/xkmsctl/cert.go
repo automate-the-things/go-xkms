@@ -513,7 +513,8 @@ func startsPEMLabel(label []byte) bool {
 
 // holdsCertificateStart reports whether a certificate in base64 starts anywhere
 // in chars, which holds base64 characters only. It decodes a fixed number of
-// characters at each place that can be a start, so the work is linear.
+// characters at each place that can be a start, so the work is linear. Of a
+// start that is cut off, it decodes every whole byte.
 func holdsCertificateStart(chars []byte) bool {
 	var der [certHeaderChars / 4 * 3]byte
 	for i := range chars {
@@ -522,7 +523,10 @@ func holdsCertificateStart(chars []byte) bool {
 			continue
 		}
 		head := chars[i:min(i+certHeaderChars, len(chars))]
-		n, err := base64.StdEncoding.Decode(der[:], head[:len(head)/4*4])
+		if len(head)%4 == 1 {
+			head = head[:len(head)-1] // 6 bits are no byte
+		}
+		n, err := base64.RawStdEncoding.Decode(der[:], head)
 		if err == nil && beginsCertificate(der[:n]) {
 			return true
 		}
