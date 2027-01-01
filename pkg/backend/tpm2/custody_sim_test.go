@@ -16,13 +16,19 @@
 package tpm2
 
 import (
+	"bytes"
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/binary"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
+	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
@@ -122,7 +128,7 @@ func TestKeyCustodyScopeCloseFailureGivesNoReport(t *testing.T) {
 	scope := func(release func() error) *keyScope {
 		return &keyScope{tpm: backend.tpm, keys: backend.keyBackend, parent: backend.srkAttrs, release: release}
 	}
-	got, err := scopeCustody(scope(func() error { return errScopeCause }), attrs, openTransportOf(backend.tpm))
+	got, _, err := scopeCustody(scope(func() error { return errScopeCause }), attrs)
 	if !errors.Is(err, errScopeCause) {
 		t.Fatalf("scopeCustody = %v, %v; want errScopeCause", got, err)
 	}
@@ -131,7 +137,7 @@ func TestKeyCustodyScopeCloseFailureGivesNoReport(t *testing.T) {
 	}
 
 	// The same key in a scope that closes is reported.
-	if got, err := scopeCustody(scope(nil), attrs, openTransportOf(backend.tpm)); err != nil || got != unlocatedReport(types.KeyNonExportable) {
+	if got, _, err := scopeCustody(scope(nil), attrs); err != nil || got != unlocatedReport(types.KeyNonExportable) {
 		t.Fatalf("scopeCustody = %v, %v; want %v", got, err, unlocatedReport(types.KeyNonExportable))
 	}
 }
@@ -363,6 +369,148 @@ func TestKeyCustodyKindOfTheOpenTransport(t *testing.T) {
 	for _, attrs := range []*types.KeyAttributes{attrs, persistent} {
 		if got, err := backend.KeyCustody(ctx, attrs); err != nil || got != want {
 			t.Fatalf("KeyCustody of %s = %v, %v; want %v", attrs.CN, got, err, want)
+		}
+	}
+}
+
+// fakeTCPTPM listens as a TCP TPM does, answers every command with an error
+// and returns its address and the codes of the commands it got.
+func fakeTCPTPM(t *testing.T) (string, func() []tpm2.TPMCC) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var mu sync.Mutex
+	var codes []tpm2.TPMCC
+	serve := func(c net.Conn) {
+		defer func() { _ = c.Close() }()
+		for {
+			// TPM_SEND_COMMAND (4), locality (1) and length (4).
+			var head [9]byte
+			if _, err := io.ReadFull(c, head[:]); err != nil {
+				return
+			}
+			cmd := make([]byte, binary.BigEndian.Uint32(head[5:]))
+			if _, err := io.ReadFull(c, cmd); err != nil || len(cmd) < 10 {
+				return
+			}
+			mu.Lock()
+			codes = append(codes, tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])))
+			mu.Unlock()
+			// Length, a header that carries TPM_RC_FAILURE, and the end.
+			rsp := []byte{0, 0, 0, 10, 0x80, 1, 0, 0, 0, 10, 0, 0, 1, 1, 0, 0, 0, 0}
+			if _, err := c.Write(rsp); err != nil {
+				return
+			}
+		}
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go serve(c)
+		}
+	}()
+	return ln.Addr().String(), func() []tpm2.TPMCC {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(codes)
+	}
+}
+
+// afterReadTPM is a TPM that calls read once, when it has read an object.
+type afterReadTPM struct {
+	*pkgtpm2.TPM2
+	read func()
+	once sync.Once
+}
+
+func (a *afterReadTPM) ReadHandle(h tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPublic, error) {
+	name, pub, err := a.TPM2.ReadHandle(h)
+	a.once.Do(a.read)
+	return name, pub, err
+}
+
+// waitForLock returns once a goroutine in the function named by frame waits
+// for the write lock of a RWMutex, or done is closed.
+func waitForLock(frame string, done <-chan struct{}) {
+	stacks := make([]byte, 1<<22)
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		for _, g := range bytes.Split(stacks[:runtime.Stack(stacks, true)], []byte("\n\n")) {
+			state, _, _ := bytes.Cut(g, []byte("\n"))
+			if bytes.Contains(state, []byte("[sync.RWMutex.Lock")) && bytes.Contains(g, []byte(frame)) {
+				return
+			}
+		}
+		runtime.Gosched()
+	}
+}
+
+// TestKeyCustodyHoldsTheTransport: an open or a close of the TPM that comes
+// once the key is loaded waits for the query. The report is that of the TPM
+// the key was loaded on, and the loaded object is not flushed from the TPM
+// that comes after it.
+func TestKeyCustodyHoldsTheTransport(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		frame  string
+		change func(*pkgtpm2.TPM2) error
+	}{
+		{"open", "(*TPM2).installTransport", (*pkgtpm2.TPM2).Open},
+		{"close", "(*TPM2).closeInner", (*pkgtpm2.TPM2).Close},
+	} {
+		for _, attrs := range []*types.KeyAttributes{
+			{
+				CN:            "custody-held",
+				KeyAlgorithm:  x509.ECDSA,
+				KeyType:       types.KeyTypeEncryption,
+				StoreType:     types.StoreTPM2,
+				ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+			},
+			persistentKeyAttrs("custody-held-persistent", tpm2.TPMHandle(0x8100011a)),
+		} {
+			t.Run(tc.name+", "+attrs.CN, func(t *testing.T) {
+				backend := simSigningBackend(t)
+				ctx := context.Background()
+				simTPM, ok := backend.tpm.(*pkgtpm2.TPM2)
+				if !ok {
+					t.Fatalf("backend TPM is %T, want *pkgtpm2.TPM2", backend.tpm)
+				}
+				if _, err := backend.GenerateKey(ctx, attrs); err != nil {
+					t.Fatalf("GenerateKey: %v", err)
+				}
+				addr, commands := fakeTCPTPM(t)
+				changed := make(chan struct{})
+				backend.tpm = &afterReadTPM{TPM2: simTPM, read: func() {
+					cfg := simTPM.Config()
+					cfg.CommandAddress, cfg.PlatformAddress = addr, addr
+					go func() {
+						defer close(changed)
+						// The other TPM answers nothing but errors, so
+						// what the open makes of it does not matter.
+						_ = tc.change(simTPM)
+					}()
+					waitForLock(tc.frame, changed)
+				}}
+
+				got, err := backend.KeyCustody(ctx, attrs)
+				<-changed
+				if want := softwareReport(types.KeyNonExportable); err != nil || got != want {
+					t.Errorf("KeyCustody = %v, %v; want %v", got, err, want)
+				}
+				if slices.Contains(commands(), tpm2.TPMCCFlushContext) {
+					t.Error("an object of the replaced TPM was flushed from the one that replaced it")
+				}
+			})
 		}
 	}
 }

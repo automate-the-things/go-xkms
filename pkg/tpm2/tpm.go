@@ -621,10 +621,11 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	// Commands reach the TPM through one liveTransport whose inner
 	// transport is swapped under its write lock: the swap waits for every
 	// command in flight and every operation that pinned the old transport
-	// (pinTransport), and the old connection is closed only after they
-	// finished, so none of them loses its connection mid-command or mixes
-	// answers from two TPMs.
+	// (pinTransport) or holds it (Hold), and the old connection is closed
+	// only after they finished, so none of them loses its connection
+	// mid-command or mixes answers from two TPMs.
 	live := tpm.wrapTransport()
+	live.hold.Lock()
 	live.mu.Lock()
 	if t == live {
 		// Reinstalling the TPM's own transport reconnects its inner one.
@@ -640,6 +641,7 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	tpm.deviceCaps.Store(nil)
 	tpm.rsaKeyBits.Store(nil)
 	live.mu.Unlock()
+	live.hold.Unlock()
 
 	tpm.releaseReplaced(old, sim, conn, device)
 	ekAuth := tpm.reopenEKAuth
@@ -663,6 +665,12 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 // command holds the read lock while it runs, so the swap and the close of
 // the replaced connection wait for the commands in flight.
 type liveTransport struct {
+	// hold keeps inner in place for a query of several commands (Hold).
+	// Open and Close take its write lock before mu's. A command does not
+	// take it, so a query that holds it can send on this transport while
+	// one of them waits.
+	hold sync.RWMutex
+
 	mu    sync.RWMutex
 	inner transport.TPM
 
@@ -801,6 +809,30 @@ func (tpm *TPM2) connected() bool {
 	live.mu.RLock()
 	defer live.mu.RUnlock()
 	return live.inner != nil
+}
+
+// Hold keeps the transport in place until release is called: an Open or a
+// Close waits, and the commands sent meanwhile, on this transport and through
+// its TPM2, all reach one TPM. An object loaded in that time is flushed from
+// the TPM that loaded it. A transport of another TPM2 this one runs over is
+// held with it. The holder must not call Open, Close or Hold on the TPM until
+// it has released it. The TPM 2.0 backend holds the transport through
+// TPM2.Transport.
+func (l *liveTransport) Hold() (release func()) {
+	l.hold.RLock()
+	l.mu.RLock()
+	inner := l.inner
+	l.mu.RUnlock()
+	if s, ok := inner.(*serialTransport); ok {
+		if under, ok := s.next.(*liveTransport); ok {
+			releaseUnder := under.Hold()
+			return func() {
+				releaseUnder()
+				l.hold.RUnlock()
+			}
+		}
+	}
+	return l.hold.RUnlock
 }
 
 // Send sends cmd on the current inner transport.
@@ -1468,7 +1500,8 @@ func (tpm *TPM2) flushSilent(handle tpm2.TPMHandle) {
 }
 
 // Close flushes the transient objects the TPM holds and closes its
-// transport. It waits for the commands in flight; a command sent afterwards,
+// transport. It waits for the commands in flight and for the queries that hold
+// the transport; a command sent afterwards,
 // by a holder of Transport too, fails with ErrTransportNotInitialized until
 // Open opens a new transport. A transport the caller supplied is not closed,
 // but is let go of in the same way.
@@ -1481,13 +1514,7 @@ func (tpm *TPM2) Close() error {
 func (tpm *TPM2) closeTransport(flush bool) error {
 	tpm.logger.Info(infoClosingConnection)
 
-	live := tpm.wrapTransport()
-	if flush {
-		for _, handle := range tpm.getActiveTransientHandles() {
-			tpm.flushSilent(handle)
-		}
-	}
-	closer := tpm.closeInner(live)
+	closer := tpm.closeInner(tpm.wrapTransport(), flush)
 	if closer != nil {
 		return closer.Close()
 	}
@@ -1496,7 +1523,15 @@ func (tpm *TPM2) closeTransport(flush bool) error {
 
 // closeInner closes live's inner transport under the write lock and returns
 // the storage closer, if there is one left to call.
-func (tpm *TPM2) closeInner(live *liveTransport) io.Closer {
+func (tpm *TPM2) closeInner(live *liveTransport, flush bool) io.Closer {
+	// An object a query has loaded is the query's to flush.
+	live.hold.Lock()
+	defer live.hold.Unlock()
+	if flush {
+		for _, handle := range tpm.getActiveTransientHandles() {
+			tpm.flushSilent(handle)
+		}
+	}
 	live.mu.Lock()
 	defer live.mu.Unlock()
 	live.inner = nil
