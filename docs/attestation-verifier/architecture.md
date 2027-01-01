@@ -838,8 +838,14 @@ claim to the host's tier and the status to the worst claim, so a `vm`
 result cannot be better than the host result it rests on. A result that
 names no host result (an in-guest boundary) signs no `hardware` claim;
 the caller's own is never taken. Steps 2 to 4
-affirm `instance-identity`; step 5 affirms `executables` and
-`configuration`.
+affirm `instance-identity`. The `executables` and `configuration` claims
+come from step 5: each is the worst of the matching claims the guest's
+layers make, both those derived from the checks of the VM quote's appraisal
+and those the quote Appraiser's own result issuer signed. A boot image that
+the event log leaves unclassified, for example, gives a signed `vm` result
+whose `executables` and status warn. `Appraise` succeeds with that result,
+so a caller reads the verdict (`Result.Status`) also when it returns no
+error.
 
 **One appraisal identifier.** `jti` is `<appraisal identifier>.<layer>`
 for every layer result. `Issuer.Results` takes the identifier from the

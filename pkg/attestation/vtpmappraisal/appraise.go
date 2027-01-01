@@ -56,6 +56,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -496,21 +497,43 @@ func withoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) 
 // it only lowers the host's tier, never raises it. A token that does not
 // decode has none, which ranks below every tier.
 func storedStatus(token string) results.Tier {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
 	var claims struct {
 		Status results.Tier `json:"status"`
 	}
-	if json.Unmarshal(payload, &claims) != nil {
+	if storedClaims(token, &claims) != nil {
 		return ""
 	}
 	return claims.Status
+}
+
+// storedVector is the trust vector of a signed layer result kept on a quote
+// appraisal, read as storedStatus reads a status: it only worsens a claim. A
+// token that does not decode or carries no vector is an error.
+func storedVector(token string) (results.TrustVector, error) {
+	var claims struct {
+		TrustVector *results.TrustVector `json:"trust-vector"`
+	}
+	if err := storedClaims(token, &claims); err != nil {
+		return results.TrustVector{}, fmt.Errorf("read a signed layer result: %w", err)
+	}
+	if claims.TrustVector == nil {
+		return results.TrustVector{}, errors.New("a signed layer result carries no trust vector")
+	}
+	return *claims.TrustVector, nil
+}
+
+// storedClaims decodes the payload of token, a compact JWS, into claims
+// without verifying the signature.
+func storedClaims(token string, claims any) error {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return errors.New("not a compact JWS")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(payload, claims)
 }
 
 // hostResult is step 1's stored host result.
@@ -813,6 +836,11 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 			return "", none, fmt.Errorf("%w: the check %s did not pass", ErrVMQuoteRefused, log.check)
 		}
 	}
+	// The launch log's check also passes when a register outside the
+	// configured launch registers was left out of its replay.
+	if index, found := unreplayedRegister(ev, result.Checks); found {
+		return "", none, fmt.Errorf("%w: the measurement log records quoted register %d, which was not replayed", ErrVMQuoteRefused, index)
+	}
 	if !passed(result.Checks, appraisal.AppraisalCheckBaseline) {
 		return "", none, ErrVMRegisterNotInReferenceValues
 	}
@@ -829,23 +857,76 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 	return result.ID, guest, nil
 }
 
+// unreplayedRegister returns a register of the VM quote that ev's
+// measurement log has an entry on in the quoted bank and that the passing
+// launch-log check does not name as replayed. The check's reason is the
+// appraiser's record of what it replayed: "replayed launch PCR 16, 17 in
+// bank sha256", then what it left out. A reason that does not read names no
+// register, so every quoted register the log records is then unreplayed.
+func unreplayedRegister(ev *Evidence, checks []appraisal.AppraisalCheck) (int, bool) {
+	replayed := map[string]bool{}
+	for _, c := range checks {
+		if c.Name != appraisal.AppraisalCheckLaunchLog {
+			continue
+		}
+		scope, ok := strings.CutPrefix(c.Reason, "replayed launch PCR ")
+		if !ok {
+			continue
+		}
+		if list, _, ok := strings.Cut(scope, " in bank "); ok {
+			for _, index := range strings.Split(list, ", ") {
+				replayed[index] = true
+			}
+		}
+	}
+	for i := range ev.MeasurementLog {
+		e := &ev.MeasurementLog[i]
+		if _, quoted := ev.Quote.PCRs[e.PCR]; quoted && e.Bank == ev.PCRBank && !replayed[strconv.Itoa(e.PCR)] {
+			return e.PCR, true
+		}
+	}
+	return 0, false
+}
+
 // guestClaims is what the layers of the VM quote's appraisal claim for the
 // guest's executables and configuration: for each the worst value of any
-// layer, and no claim where no layer makes one. An event of the boot event
-// log that neither the log's own facts nor a stage table places leaves the
-// quote verified and its layer's executables at a warning.
+// layer, and no claim where no layer makes one. The layers are those the
+// issuer gives the appraisal's checks and those the quote appraiser's own
+// issuer signed and kept, so the vm result is never above a signed verdict.
+// An event of the boot event log that neither the log's own facts nor a
+// stage table places leaves the quote verified and its layer's executables
+// at a warning.
 func (a *Appraiser) guestClaims(tenant string, quote *appraisal.AttestationResult) (results.TrustVector, error) {
 	layers, err := a.Issuer.Results(tenant, quote)
 	if err != nil {
 		return results.TrustVector{}, err
 	}
-	var guest results.TrustVector
+	vectors := make([]results.TrustVector, 0, len(layers)+len(quote.Results))
 	for _, l := range layers {
-		// A higher value is a worse claim, and zero is none.
-		guest.Executables = max(guest.Executables, l.TrustVector.Executables)
-		guest.Configuration = max(guest.Configuration, l.TrustVector.Configuration)
+		vectors = append(vectors, l.TrustVector)
+	}
+	for _, token := range quote.Results {
+		v, err := storedVector(token)
+		if err != nil {
+			return results.TrustVector{}, err
+		}
+		vectors = append(vectors, v)
+	}
+	var guest results.TrustVector
+	for _, v := range vectors {
+		guest.Executables = worseClaim(guest.Executables, v.Executables)
+		guest.Configuration = worseClaim(guest.Configuration, v.Configuration)
 	}
 	return guest, nil
+}
+
+// worseClaim is the worse of two claims: a higher value is worse, zero is
+// none, and a negative one is malformed and contraindicates.
+func worseClaim(a, b results.Value) results.Value {
+	if a < 0 || b < 0 {
+		return results.ValueContraindicated
+	}
+	return max(a, b)
 }
 
 // tierRank orders tiers from best to worst.
