@@ -1,0 +1,1 @@
+- **First-boot seed signatures.** `pkg/seedsign` and `sdk/go/seedsign` sign a first-boot seed document into a DSSE envelope and verify it under pinned public keys; the scheme is negotiated over the `signed-document` use (default `ECDSA-SHA384`), named inside the signed payload and checked against the verifier's own policy before it is used.
