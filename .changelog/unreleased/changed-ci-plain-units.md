@@ -1,0 +1,1 @@
+- **CI: Lint Gates runs on the bigdisk pool.** The job runs its make target natively there and needs no container engine, so it no longer waits for a `bigdisk-docker` runner.

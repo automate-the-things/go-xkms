@@ -1331,7 +1331,7 @@ jobs:
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
           OW: 90                                              # v1.79 two-way overflow
-          RUN_D: 9   # v1.85.2 CUSTOMIZE (go-xkms): the runner_docker legs of a pull request run: eight coverage parts, lint-gates (Integration's legs take bigdisk-docker whatever the pick)
+          RUN_D: 8   # v1.85.2 CUSTOMIZE (go-xkms): the runner_docker legs of a pull request run: eight coverage parts (Integration's legs take bigdisk-docker whatever the pick)
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
@@ -3710,15 +3710,16 @@ jobs:
   # lint-gates` runs without `-k`, so the first failing gate ends the step
   # and the job; the gates after it run on the next push.
   # Routing (v1.48, ruling 1024; replaces the 2026-11-10 routing): the
-  # template's runs-on, ubuntu-latest or, when the preflight's `runner_docker`
-  # reports the hosted pool full, the bigdisk-docker pool. A self-hosted
+  # template's runs-on, ubuntu-latest or, when the preflight's `runner`
+  # reports the hosted pool full, the bigdisk pool: this job runs natively
+  # there and needs no container engine. A self-hosted
   # runner takes the native path either way: the toolchain-image
   # steps are hosted-only and the pool runs the same make target natively
   # (setup-go at GO_VERSION, the image's tool pins via go install,
   # XKMS_NATIVE_BUILD=1). The probe and the releasability gate run on both.
   lint-gates:
     name: Lint Gates [toolchain image]
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner_docker) || 'bigdisk' }}   # v1.48
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner) || 'bigdisk' }}   # v1.48
     needs: [preflight, toolchain] # v1.29.3; v1.30; v1.34; CUSTOMIZE (go-xkms, ruling 169); v1.85.0: toolchain
     # v1.26: never on a draft. v1.29.3: on a schedule run, only on the
     # schedule guard's `run`.
