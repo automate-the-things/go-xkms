@@ -110,6 +110,60 @@ type SessionPool struct {
 	// fixed size, plus one replacement per panic recovered), so the map
 	// cannot grow unbounded.
 	searchLocks sync.Map // pkcs11.SessionHandle -> *sync.Mutex
+
+	// borrowers counts the calls of WithSession and WithSOSession that have
+	// begun and not returned, those that still wait for a session among them.
+	// idle is there while somebody waits for the count to reach zero, and is
+	// closed when it does. borrowing guards both.
+	borrowing sync.Mutex
+	borrowers int
+	idle      chan struct{}
+}
+
+// enter counts a borrower, unless the pool has stopped serving. Each enter that
+// succeeds is undone by one leave.
+func (p *SessionPool) enter() error {
+	p.borrowing.Lock()
+	defer p.borrowing.Unlock()
+	if err := p.state(); err != nil {
+		return err
+	}
+	p.borrowers++
+	return nil
+}
+
+// leave undoes an enter. The borrower makes no call into the context after it.
+func (p *SessionPool) leave() {
+	p.borrowing.Lock()
+	defer p.borrowing.Unlock()
+	p.borrowers--
+	if p.borrowers == 0 && p.idle != nil {
+		close(p.idle)
+		p.idle = nil
+	}
+}
+
+// waitIdle waits until a closed pool has no borrower, and reports whether that
+// came before the deadline did. No borrower comes after it, so the pool makes
+// no call into its context any more.
+func (p *SessionPool) waitIdle(deadline <-chan struct{}) bool {
+	p.borrowing.Lock()
+	if p.borrowers == 0 {
+		p.borrowing.Unlock()
+		return true
+	}
+	if p.idle == nil {
+		p.idle = make(chan struct{})
+	}
+	idle := p.idle
+	p.borrowing.Unlock()
+
+	select {
+	case <-idle:
+		return true
+	case <-deadline:
+		return false
+	}
 }
 
 // state reports why the pool cannot serve a session, or nil if it can.
@@ -223,6 +277,12 @@ func (p *SessionPool) acquire() (pkcs11.SessionHandle, error) {
 //
 // The session handle must not be stored or used outside the fn callback.
 func (p *SessionPool) WithSession(fn func(session pkcs11.SessionHandle) error) (err error) {
+	if err := p.enter(); err != nil {
+		return err
+	}
+	// Deferred first, so it runs after the session was given back or closed.
+	defer p.leave()
+
 	session, acquireErr := p.acquire()
 	if acquireErr != nil {
 		return acquireErr
@@ -482,6 +542,12 @@ func (p *SessionPool) FindObjectHandle(session pkcs11.SessionHandle, template []
 //   - userPin: user PIN to restore after the SO operation
 //   - fn: operation to execute under SO authentication
 func (p *SessionPool) WithSOSession(soPin, userPin string, fn func(session pkcs11.SessionHandle) error) (err error) {
+	if err := p.enter(); err != nil {
+		return err
+	}
+	// Deferred first, so it runs after the session was given back or closed.
+	defer p.leave()
+
 	session, acquireErr := p.acquire()
 	if acquireErr != nil {
 		return acquireErr

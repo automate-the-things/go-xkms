@@ -31,6 +31,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
@@ -102,10 +103,20 @@ var validAESKeySizes = map[int]bool{128: true, 192: true, 256: true}
 // - Thales nShield
 // - Any PKCS#11 compatible HSM
 type Backend struct {
-	config        *Config
-	p11ctx        *pkcs11.Ctx
-	pool          *SessionPool
-	module        *openedModule // the module this backend opened itself; nil when it opened none
+	config *Config
+	p11ctx *pkcs11.Ctx
+	pool   *SessionPool
+	module *openedModule // the module this backend opened itself; nil when it opened none
+
+	// replaced are the pools that ran on the context of module before the
+	// present one, and replacedErr is what closing them answered. Close
+	// destroys the context only after the last borrower of each has left.
+	replaced    []*SessionPool
+	replacedErr error
+	// drainTimeout is how long Close waits for the borrowers; 0 means
+	// defaultDrainTimeout.
+	drainTimeout time.Duration
+
 	tracker       types.AEADSafetyTracker
 	supportsMLDSA bool // the token generates and signs with an ML-DSA set
 	supportsMLKEM bool // dynamically detected ML-KEM mechanism support
@@ -1004,8 +1015,20 @@ func (b *Backend) GenerateRandom(length int) ([]byte, error) {
 	return randomBytes, nil
 }
 
+// defaultDrainTimeout is how long Close waits for the operations that are still
+// running on the module. Generating an RSA key takes a slow token many seconds.
+const defaultDrainTimeout = 30 * time.Second
+
+// errOperationsRunning is what Close answers when it has waited long enough.
+var errOperationsRunning = errors.New("pkcs11: operations are still running on the module, which stays open: close the backend again")
+
 // Close releases the PKCS#11 session pool and any associated resources.
 // This method is idempotent and can be called multiple times safely.
+//
+// A new operation is refused from here on, and Close waits for those that are
+// running before it gives back the module the backend opened itself. If they
+// take longer than half a minute it leaves the module open and returns an
+// error, and another Close tries again.
 func (b *Backend) Close() error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -1013,10 +1036,16 @@ func (b *Backend) Close() error {
 	var err error
 	if b.pool != nil {
 		err = b.pool.Close()
+		b.keepReplaced(b.pool)
 		b.pool = nil
 	}
 
 	if b.module != nil {
+		drained, drainErr := b.drainReplaced()
+		err = errors.Join(err, drainErr)
+		if !drained {
+			return errors.Join(err, errOperationsRunning)
+		}
 		if b.p11ctx == b.module.ctx {
 			b.p11ctx = nil
 		}
@@ -1025,6 +1054,42 @@ func (b *Backend) Close() error {
 	}
 
 	return err
+}
+
+// keepReplaced remembers a pool that the backend stops using, if it runs on the
+// context that Close destroys, and reports whether it does. Must be called with
+// b.mu held.
+func (b *Backend) keepReplaced(pool *SessionPool) bool {
+	if pool == nil || b.module == nil || pool.ctx != b.module.ctx {
+		return false
+	}
+	b.replaced = append(b.replaced, pool)
+	return true
+}
+
+// drainReplaced closes the replaced pools and waits for their borrowers. It
+// reports whether all have left in time, and what closing the pools answered.
+// Must be called with b.mu held.
+func (b *Backend) drainReplaced() (drained bool, err error) {
+	err = b.replacedErr
+	b.replacedErr = nil
+	for _, pool := range b.replaced {
+		err = errors.Join(err, pool.Close())
+	}
+
+	timeout := b.drainTimeout
+	if timeout == 0 {
+		timeout = defaultDrainTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	for len(b.replaced) > 0 {
+		if !b.replaced[0].waitIdle(ctx.Done()) {
+			return false, err
+		}
+		b.replaced = b.replaced[1:]
+	}
+	return true, err
 }
 
 // Initialize sets up the PKCS#11 token with the provided SO PIN and user PIN.
@@ -1122,6 +1187,7 @@ func (b *Backend) loginUser(pin string) error {
 	if err != nil {
 		return &errs.Wrapped{Msg: "failed to create session pool", Err: err}
 	}
+	b.keepReplaced(b.pool)
 	b.pool = pool
 
 	b.attachSlotModel()
@@ -1180,7 +1246,7 @@ func (b *Backend) initializeToken(soPIN, userPIN string) error {
 
 	// C_InitToken fails while the token has a session, and another user of
 	// the module may have one open.
-	err := pkcs11module.Alone(b.config.Library, initializeModule(p), p.Finalize, func() error {
+	err := pkcs11module.Alone(b.config.Library, initializeModule(p), pkcs11module.Finalizer[pkcs11.Error](p.Finalize), func() error {
 		return b.setUpToken(p, soPIN, userPIN)
 	})
 	if errors.Is(err, pkcs11module.ErrInUse) {
@@ -2107,9 +2173,18 @@ func (b *Backend) Pool() *SessionPool {
 // DeriveKeyECDH and DeleteKey all run on its sessions, whatever slot the
 // configuration names. A module the backend opened before stays open until
 // Close, since the pool may run on it.
+//
+// The pool that was there before is closed if it runs on the module the
+// backend opened itself, because Close unloads that module: a key that still
+// holds the old pool answers ErrSessionPoolClosed, and the pool cannot be set
+// again. Any other pool stays as it is.
 func (b *Backend) SetSessionPool(pool *SessionPool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if old := b.pool; old != pool && b.keepReplaced(old) {
+		// There is no result to return the error in, so Close returns it.
+		b.replacedErr = errors.Join(b.replacedErr, old.Close())
+	}
 	b.pool = pool
 	b.p11ctx = pool.Ctx()
 	b.probeQuantumMechanisms()
