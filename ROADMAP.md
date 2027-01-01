@@ -157,7 +157,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **shared-file-keys** — the key of a tree of shared files, released to a proven machine of a granted identity, and its two uses in the agility contract; consumer go-quicbaas `file-service` — [#4252](../../issues/4252) — blocked: **attested-key-release**
 - **kubernetes-token-signer** — the external service-account signer over a tenant key held in go-xkms — [#3073](../../issues/3073) — open
 - **backend-credentials** — backend secrets under `credentials.seal_strategy` and `credential://` resolution — [#1502](../../issues/1502), [#1516](../../issues/1516), [#1517](../../issues/1517) — done; open: the one store's key wrapped in hardware and the platform store removed, [#2412](../../issues/2412), [docs/plans/2412.md](docs/plans/2412.md)
-- **oidc-credential-release** — an OIDC access token released to one named host, on evidence where the tenant asks for it; consumer go-quicbaas `declarative-placement` — [#4325](../../issues/4325), [docs/plans/4325.md](docs/plans/4325.md) — blocked: **attested-key-release** (slice 1 is not)
 - **platform-secrets** — platform secret storage and resolution — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done; open: the one secrets service through the SDK and `xkmsctl secret`, [#2413](../../issues/2413), [docs/plans/2413.md](docs/plans/2413.md)
 - **backend-registry** — `xkmsd` builds every backend from the registry, with no closed configuration — [#3492](../../issues/3492) — open
 
@@ -199,6 +198,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **vault-factor-rule** — a tenant's rule that a personal vault opens only with a key used with its PIN, proven when the key is added — [#4132](../../issues/4132), [docs/plans/4132.md](docs/plans/4132.md) — open; slices 6 and 7 wait on `unified-login`
 - **pairingproto-usb-export** — `sdk/go/pairingproto` re-exports the raw USB accessory transport behind the `usb` tag — open
 - **dpop-signer** — DPoP proofs signed through a hardware-capable signer interface — open
+- **oidc-credential-release** — a tenant names which of its own machines and accounts may fetch a login of scope `tenant`, on evidence where it asks for it; consumer go-quicbaas `declarative-placement` — [#4325](../../issues/4325), [docs/plans/4325.md](docs/plans/4325.md) — blocked: **attested-key-release** (slice 1 is not)
 - **authz-claim-roles** — roles from go-qrdb, not IdP or token claims — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
 - **authz-device-onboarding** — onboarding as users:invite and device-onboarding permissions — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
 - **authz-holds-role** — role membership from go-qrdb — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
