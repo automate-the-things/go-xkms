@@ -78,16 +78,18 @@ func echoKMS(t *testing.T, retry, chunked bool) string {
 }
 
 // sdkBuffers is the protocol of the SDK, which records the memory of the SDK's
-// own serializer and response buffer.
+// own serializer and response buffer, and the memory the response was received
+// into, whoever owns it.
 type sdkBuffers struct {
 	smithyhttp.ClientProtocol
 	request  []byte
 	response [][]byte
+	received [][]byte
 	body     io.Reader
 }
 
-// watch puts the recorder between the SDK's protocol and what the backend's
-// client has around it.
+// watch puts one recorder between the SDK's protocol and what the backend's
+// client has around it, and one around both.
 func (b *sdkBuffers) watch(o *kms.Options) {
 	if p, ok := o.Protocol.(*secretProtocol); ok {
 		b.ClientProtocol = p.ClientProtocol
@@ -96,6 +98,7 @@ func (b *sdkBuffers) watch(o *kms.Options) {
 		b.ClientProtocol = o.Protocol
 		o.Protocol = b
 	}
+	o.Protocol = &receivingProtocol{ClientProtocol: o.Protocol, buffers: b}
 	o.APIOptions = append(o.APIOptions, func(stack *middleware.Stack) error {
 		return stack.Build.Add(middleware.BuildMiddlewareFunc("recordBody", func(
 			ctx context.Context, in middleware.BuildInput, next middleware.BuildHandler,
@@ -117,14 +120,32 @@ func (in recordedInput) Serialize(s smithy.ShapeSerializer) {
 	in.buffers.request = buf[:cap(buf)]
 }
 
+// recordedBody records the memory that gets bytes of the body.
 type recordedBody struct {
 	io.ReadCloser
-	buffers *sdkBuffers
+	buffers *[][]byte
 }
 
 func (r recordedBody) Read(p []byte) (int, error) {
-	r.buffers.response = append(r.buffers.response, p)
-	return r.ReadCloser.Read(p)
+	n, err := r.ReadCloser.Read(p)
+	if n > 0 {
+		*r.buffers = append(*r.buffers, p[:n])
+	}
+	return n, err
+}
+
+// receivingProtocol records the memory the response is received into.
+type receivingProtocol struct {
+	smithyhttp.ClientProtocol
+	buffers *sdkBuffers
+}
+
+func (p *receivingProtocol) DeserializeResponse(
+	ctx context.Context, schema *smithy.OperationSchema, types *smithy.TypeRegistry,
+	resp *smithyhttp.Response, out smithy.Deserializable,
+) error {
+	resp.Body = recordedBody{resp.Body, &p.buffers.received}
+	return p.ClientProtocol.DeserializeResponse(ctx, schema, types, resp, out)
 }
 
 func (b *sdkBuffers) SerializeRequest(
@@ -137,20 +158,56 @@ func (b *sdkBuffers) DeserializeResponse(
 	ctx context.Context, schema *smithy.OperationSchema, types *smithy.TypeRegistry,
 	resp *smithyhttp.Response, out smithy.Deserializable,
 ) error {
-	resp.Body = recordedBody{resp.Body, b}
+	resp.Body = recordedBody{resp.Body, &b.response}
 	return b.ClientProtocol.DeserializeResponse(ctx, schema, types, resp, out)
 }
 
-// assertNoKey checks the memory the SDK used for the text of key.
+// fragmentSize is the length of the shortest piece of a key's text that
+// assertNoKey finds. A shorter one may be in other text by chance.
+const fragmentSize = 8
+
+// assertNoKey checks that the memory the response was received into is cleared
+// to its last byte, and that the memory of the SDK, which also holds other
+// text, has no piece of the text of key.
 func (b *sdkBuffers) assertNoKey(t *testing.T, key []byte) {
 	t.Helper()
-	text := base64.StdEncoding.EncodeToString(key)
 	require.NotEmpty(t, b.request, "the serializer of the SDK was seen")
 	require.NotEmpty(t, b.response, "the response buffer of the SDK was seen")
-	assert.False(t, bytes.Contains(b.request, []byte(text)), "the key is in the pooled serializer")
-	for _, buf := range b.response {
-		assert.False(t, bytes.Contains(buf, []byte(text)), "the key is in the pooled response buffer")
+	b.assertReceivedCleared(t)
+
+	text := base64.StdEncoding.EncodeToString(key)
+	pieces := make(map[string]bool)
+	for i := 0; i+fragmentSize <= len(text); i++ {
+		pieces[text[i:i+fragmentSize]] = true
 	}
+	for _, buf := range append([][]byte{b.request}, b.response...) {
+		for i := 0; i+fragmentSize <= len(buf); i++ {
+			if pieces[string(buf[i:i+fragmentSize])] {
+				assert.Fail(t, "a piece of the key is in a pooled buffer of the SDK", "at byte %d of %d", i, len(buf))
+				break
+			}
+		}
+	}
+}
+
+// assertReceivedCleared checks every byte that held the received response.
+func (b *sdkBuffers) assertReceivedCleared(t *testing.T) {
+	t.Helper()
+	require.NotEmpty(t, b.received, "the memory the response was received into was seen")
+	for _, buf := range b.received {
+		left := len(buf) - bytes.Count(buf, []byte{0})
+		assert.Zero(t, left, "bytes of the response that are not cleared, of %d", len(buf))
+	}
+}
+
+// assertBodyCleared checks the request body that held the key.
+func (b *sdkBuffers) assertBodyCleared(t *testing.T) {
+	t.Helper()
+	body, ok := b.body.(*requestBody)
+	require.True(t, ok, "the request body can be cleared")
+	assert.Equal(t, make([]byte, len(body.data)), body.data, "the request body is cleared")
+	_, err := body.Read(make([]byte, 1))
+	assert.ErrorIs(t, err, io.ErrClosedPipe)
 }
 
 // TestClient_LeavesNoKeyInPooledBuffers sends a key through the client the
@@ -185,6 +242,9 @@ func TestClient_LeavesNoKeyInPooledBuffers(t *testing.T) {
 					&kms.EncryptInput{KeyId: aws.String("sealing-key"), Plaintext: key}, sealing.watch)
 				require.NoError(t, err)
 				assert.Equal(t, key, sealed.CiphertextBlob, "the server got the key")
+				// Before Decrypt, which may use the same buffers again.
+				sealing.assertNoKey(t, key)
+				sealing.assertBodyCleared(t)
 
 				unsealing := &sdkBuffers{}
 				opened, err := b.client.Decrypt(ctx,
@@ -192,17 +252,8 @@ func TestClient_LeavesNoKeyInPooledBuffers(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, key, opened.Plaintext)
 				assert.Equal(t, "sealing-key", aws.ToString(opened.KeyId))
-
-				if size == 1 {
-					return // too short to tell from other text
-				}
-				sealing.assertNoKey(t, key)
 				unsealing.assertNoKey(t, key)
-				body, ok := sealing.body.(*requestBody)
-				require.True(t, ok, "the request body can be cleared")
-				assert.Equal(t, make([]byte, len(body.data)), body.data, "the request body is cleared")
-				_, err = body.Read(make([]byte, 1))
-				assert.ErrorIs(t, err, io.ErrClosedPipe)
+				unsealing.assertBodyCleared(t)
 			})
 		}
 	}
