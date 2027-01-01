@@ -1,6 +1,6 @@
 # Platform Secrets — API
 
-> **Status: NORMATIVE** · Feature: `platform-secrets` · Repo: `go-xkms` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Feature: `platform-secrets` · Repo: `go-xkms` · Last verified: 2026-12-29
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -131,6 +131,30 @@ backend they are stored as-is. xkmsd always composes the store on a
 `sealed.Backend`, with the sealer `credentials.seal_strategy` names. **The API surface is identical
 either way**, so no response tells a client whether the deployment it is talking
 to actually seals anything. That is a server configuration fact, not an API one.
+
+## The secrets service in Go
+
+A Go program names the secrets service through `sdk/go`
+(`sdk/go/secrets.go`). Every name is an alias of go-qrdb's: the records rest
+in go-qrdb's credential store, not in the platform store the routes above
+serve.
+
+| Name | What it is |
+|---|---|
+| `SecretsClient` | store, read, list, rotate and delete a secret and its versions |
+| `SecretsLifecycleClient` | soft-delete, undelete, destroy versions, metadata, describe |
+| `SecretsServicer`, `SecretsLifecycleServicer` | the same verbs as go-qrdb's service side declares them |
+| `SecretsBuffer` | the protected memory a value comes back in; call `Destroy` when done |
+| `Secrets*Request`, `Secrets*Response` | the requests and answers of the two clients |
+| `ErrSecrets*`, `Secrets*Error` | go-qrdb's errors, for `errors.Is` and `errors.As` |
+
+A client answers a secret or version that is not there with
+`*SecretsKeyNotFoundError`; `ErrSecretsNotFound` and
+`ErrSecretsVersionNotFound` are what a `SecretsServicer` returns.
+
+A host that runs the node in its own process gets both clients from
+`HostNode.Secrets()`; see
+[`../host-embedding/api.md`](../host-embedding/api.md#secrets).
 
 ## Pagination
 

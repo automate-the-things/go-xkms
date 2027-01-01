@@ -1,0 +1,1 @@
+- **The claim registry knows where a cloud instance runs.** `infrastructure_provider`, `region`, `zone` and `instance_family` are registered claims of the `node` layer that only a signer can vouch for: `claims.Check` accepts them as `endorsed` and refuses them as `measured`, `verified` or `declared`. No appraisal emits them yet. (#3497)

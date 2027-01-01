@@ -332,12 +332,6 @@ func pushTokens(s string) ([]string, error) {
 	return toks, nil
 }
 
-// pushArray is an array fromJSON gave: its JSON text and its elements.
-type pushArray struct {
-	text  string
-	elems []any
-}
-
 type pushParser struct {
 	toks []string
 	pos  int
@@ -461,40 +455,36 @@ func (p *pushParser) call(name string, args []any) any {
 	case "cancelled", "failure":
 		return false
 	case "fromJSON":
-		// v1.85: the hand-over prefix reads fromJSON('["success","skipped"]').
-		// An array keeps its text beside its elements, which contains()
-		// compares one by one; any other value stays its JSON text.
+		// v1.85: the hand-over prefix reads fromJSON('["success","skipped"]');
+		// the JSON text stands in for the array, which contains() then searches.
 		if len(args) != 1 {
 			return p.fail(fmt.Errorf("fromJSON takes 1 argument"))
 		}
-		text, ok := args[0].(string)
-		if !ok || !strings.HasPrefix(strings.TrimSpace(text), "[") {
-			return args[0]
-		}
-		a := pushArray{text: text}
-		if err := json.Unmarshal([]byte(text), &a.elems); err != nil {
-			return p.fail(fmt.Errorf("fromJSON %q: %w", text, err))
-		}
-		return a
+		return args[0]
 	case "format":
-		if len(args) == 0 {
-			return p.fail(fmt.Errorf("format takes 1 argument or more"))
+		// v1.95.0: preflight's runs-on puts CI_LIGHT_RUNNER into its label list.
+		if len(args) < 1 {
+			return p.fail(fmt.Errorf("format takes at least 1 argument"))
 		}
-		pairs := []string{"{{", "{", "}}", "}"}
+		s := pushString(args[0])
 		for i, a := range args[1:] {
-			pairs = append(pairs, fmt.Sprintf("{%d}", i), pushString(a))
+			s = strings.ReplaceAll(s, fmt.Sprintf("{%d}", i), pushString(a))
 		}
-		return strings.NewReplacer(pairs...).Replace(pushString(args[0]))
+		return s
 	case "contains", "startsWith", "endsWith":
 		if len(args) != 2 {
 			return p.fail(fmt.Errorf("%s takes 2 arguments", name))
 		}
-		if a, ok := args[0].(pushArray); ok && name == "contains" {
-			return slices.ContainsFunc(a.elems, func(e any) bool { return pushEq(e, args[1]) })
-		}
 		s, ok := args[0].(string)
 		if !ok {
 			return false // null (an absent array) contains nothing
+		}
+		// The text of a fromJSON array is searched by whole element, as GitHub
+		// does: an unset variable is not in it.
+		var list []string
+		if name == "contains" && strings.HasPrefix(s, "[") && json.Unmarshal([]byte(s), &list) == nil {
+			want := pushString(args[1])
+			return slices.ContainsFunc(list, func(e string) bool { return strings.EqualFold(e, want) })
 		}
 		s, sub := strings.ToLower(s), strings.ToLower(pushString(args[1]))
 		switch name {
@@ -565,8 +555,6 @@ func pushString(v any) string {
 		return strconv.FormatFloat(x, 'f', -1, 64)
 	case string:
 		return x
-	case pushArray:
-		return x.text
 	}
 	return fmt.Sprint(v)
 }
@@ -665,11 +653,11 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		}
 	}
 
-	// v1.90.0: preflight on ubuntu-latest, or on the own pool CI_LIGHT_RUNNER
-	// names (TestCILightRunnerJobs evaluates it); its diff step keeps integration_paths true off a pull request.
+	// v1.95.0: preflight on ubuntu-latest for a push to main, whatever the
+	// variables hold (TestCIPreflightPlacement); its diff step keeps integration_paths true off a pull request.
 	pre := cw.Jobs["preflight"]
 	if pre.RunsOn.Value != preflightRunsOn {
-		problems = append(problems, "ci.yml: preflight runs-on is not the light job expression")
+		problems = append(problems, "ci.yml: preflight runs-on is not the v1.95.0 placement")
 	}
 	outputs := map[string]string{}
 	found := false
@@ -892,9 +880,9 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 			"&& github.event_name == 'pull_request' && !(vars.CI_MERGE_QUEUE == 'true'",
 			"CI Gate job"},
 		{"preflight placed by the pull request", "ci",
-			"    runs-on: " + preflightRunsOn + "   # v1.90.0: a light job\n",
+			"    runs-on: " + preflightRunsOn + "   # a light job\n",
 			"    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'self-hosted' }}\n",
-			"preflight runs-on is not the light job expression"},
+			"preflight runs-on is not the v1.95.0 placement"},
 	}
 	if got := pushEventProblems([]byte(ci), []byte(ti), []byte(script), t.TempDir()); len(got) != 0 {
 		t.Fatalf("unmutated workflows: %s", strings.Join(got, "; "))

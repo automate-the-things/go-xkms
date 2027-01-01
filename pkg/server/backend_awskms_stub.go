@@ -15,10 +15,15 @@
 
 package server
 
-// initAWSKMSBackend is a stub when AWS KMS support is not compiled in
+import "github.com/jeremyhahn/go-xkms/pkg/xkms"
+
+// initAWSKMSBackend refuses an enabled AWS KMS backend with
+// *xkms.FeatureNotCompiledError: AWS KMS support is not compiled in, and a
+// node does not start without a backend it is configured for.
 func (s *Server) initAWSKMSBackend() error {
-	if s.config.Backends.AWSKMS != nil && s.config.Backends.AWSKMS.Enabled {
-		s.logger.Warn("AWS KMS backend enabled in config but not compiled in (use -tags awskms)")
+	if s.config.Backends.AWSKMS == nil || !s.config.Backends.AWSKMS.Enabled {
+		return nil
 	}
-	return nil
+	_, err := xkms.RequireBackend(xkms.BackendAWSKMS)
+	return err
 }
