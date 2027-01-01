@@ -102,7 +102,8 @@ func (e *CacheEntry) IsStale(staleTTL time.Duration) bool {
 
 // Cache is a simple in-memory cache that never holds more than maxSize
 // entries. A new key that finds the cache full evicts the expired entries, and
-// if there are none, the entry written longest ago.
+// if there are none, the entry written longest ago. The zero value is an empty
+// cache that holds one entry.
 type Cache struct {
 	entries    sync.Map // map[string]*CacheEntry
 	entryCount atomic.Int64
@@ -146,6 +147,10 @@ func (c *Cache) Get(key string) (*CacheEntry, error) {
 func (c *Cache) Set(key string, value []byte, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	if c.lastWrite == nil {
+		c.lastWrite = make(map[string]uint64)
+	}
 
 	_, exists := c.entries.Load(key)
 	if !exists {
