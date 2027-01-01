@@ -265,9 +265,9 @@ var pushPROnly = []string{"github.event.pull_request", "github.head_ref", "githu
 
 // pushEval evaluates a GitHub Actions expression (with or without ${{ }})
 // against ctx, the context of a run: a push to main in most gates. A path
-// under github.event.pull_request is null when ctx is no pull_request event;
-// any other path missing from ctx is an error, so a condition never passes on
-// an unknown value.
+// under github.event.pull_request is null when ctx holds no such path; once it
+// holds one, and for every other path, a path missing from ctx is an error, so
+// a condition never passes on an unknown value.
 func pushEval(expr string, ctx map[string]any) (any, error) {
 	expr = strings.TrimSpace(expr)
 	if strings.HasPrefix(expr, "${{") && strings.HasSuffix(expr, "}}") {
@@ -338,6 +338,21 @@ func pushTokens(s string) ([]string, error) {
 type pushArray struct {
 	text  string
 	items []string
+}
+
+// pushPRField reports whether a context path is a field of the pull request.
+func pushPRField(path string) bool {
+	return path == "github.event.pull_request" || strings.HasPrefix(path, "github.event.pull_request.")
+}
+
+// hasPRField reports whether the context describes a pull request.
+func (p *pushParser) hasPRField() bool {
+	for path := range p.ctx {
+		if pushPRField(path) {
+			return true
+		}
+	}
+	return false
 }
 
 type pushParser struct {
@@ -450,8 +465,7 @@ func (p *pushParser) primary() any {
 	if v, ok := p.ctx[t]; ok {
 		return v
 	}
-	if p.ctx["github.event_name"] != "pull_request" &&
-		(t == "github.event.pull_request" || strings.HasPrefix(t, "github.event.pull_request.")) {
+	if pushPRField(t) && !p.hasPRField() {
 		return nil
 	}
 	return p.fail(fmt.Errorf("unknown context %s", t))
@@ -874,6 +888,10 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 	}
 	if _, err := pushEval("!github.event.pull_request.draft", pr); err == nil {
 		t.Error("pushEval took a pull request field the context leaves out for null")
+	}
+	bare := map[string]any{"github.event_name": "pull_request"}
+	if v, err := pushEval("github.event.pull_request.draft", bare); v != nil || err != nil {
+		t.Errorf("a pull request field of a context without any = %v, %v; want null", v, err)
 	}
 
 	read := func(path string) string {
