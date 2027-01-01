@@ -20,10 +20,12 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/pem"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,6 +92,32 @@ func chainSubjects(t *testing.T, chain []string) []string {
 	return names
 }
 
+// wrapLines breaks text into lines of width characters.
+func wrapLines(text string, width int) []byte {
+	var out []byte
+	for part := range slices.Chunk([]byte(text), width) {
+		out = append(append(out, part...), '\n')
+	}
+	return out
+}
+
+// withoutVersion returns the certificate der without its version field, the
+// form of an X.509 version 1 certificate. The signature no longer fits.
+func withoutVersion(t *testing.T, der []byte) []byte {
+	t.Helper()
+	var cert struct{ TBS, Algorithm, Signature asn1.RawValue }
+	_, err := asn1.Unmarshal(der, &cert)
+	require.NoError(t, err)
+	var version asn1.RawValue
+	rest, err := asn1.Unmarshal(cert.TBS.Bytes, &version)
+	require.NoError(t, err)
+	require.Equal(t, asn1.ClassContextSpecific, version.Class)
+	cert.TBS = asn1.RawValue{Tag: asn1.TagSequence, IsCompound: true, Bytes: rest}
+	out, err := asn1.Marshal(cert)
+	require.NoError(t, err)
+	return out
+}
+
 // sClientText is what openssl s_client -showcerts writes before each block.
 const sClientText = ` 1 s:C = US, O = Example Trust Services, CN = Example Intermediate CA
    i:C = US, O = Example Trust Services, CN = Example Root CA
@@ -118,6 +146,8 @@ const x509Text = `Certificate:
             X509v3 CRL Distribution Points:
                 Full Name:
                   URI:http://crl.example.com/intermediate/certificates/root.crl
+                Full Name:
+                  URI:http://crl.example.com/publickeyinfrastructure/certificateauthorities/production/region/northamerica/issuing/intermediate/2026/revocationlists/current/root.crl
     Signature Algorithm: ecdsa-with-SHA256
     Signature Value:
         30:45:02:21:00:4a:5b:6c:7d:8e:9f:01:12:23:34:45:56:67:
@@ -200,6 +230,12 @@ func TestCertSaveChainCmd_StoresEveryCertificate(t *testing.T) {
 			want:  []string{"leaf", "root"},
 			count: "(2 certificates)",
 		},
+		"a heading that starts with the letters of a marker word": {
+			files: []string{writeChainFile(t, "heading.pem",
+				[]byte("-----ENDPOINT CERTIFICATE-----\n"), leaf, []byte("-----BEGINNING OF THE CA PART-----\n"), root)},
+			want:  []string{"leaf", "root"},
+			count: "(2 certificates)",
+		},
 		"several bare digests before a certificate": {
 			files: []string{writeChainFile(t, "digests.pem", leaf,
 				[]byte(strings.Repeat("0a", 32)+"\n"+strings.Repeat("0B", 32)+"\n"+strings.Repeat("0c", 64)+"\n"+
@@ -251,6 +287,13 @@ func TestCertSaveChainCmd_RefusesWhatItCannotStore(t *testing.T) {
 	commentedOut = append(commentedOut, '\n')
 	rawDER := append(bytes.Clone(middleBlock.Bytes), '\n')
 
+	// One data line that is not the first of its certificate: only the
+	// boundary lines around it tell that a certificate was here.
+	truncated := func(begin, end string) []byte {
+		return []byte(begin + "\n" + middleData[64:128] + "\n" + end + "\n")
+	}
+	versionOne := base64.StdEncoding.EncodeToString(withoutVersion(t, middleBlock.Bytes))
+
 	for name, parts := range map[string][][]byte{
 		"empty file":                         {},
 		"private key after the certificate":  {leaf, keyPEM},
@@ -271,6 +314,22 @@ func TestCertSaveChainCmd_RefusesWhatItCannotStore(t *testing.T) {
 		"block with CR line ends":            {leaf, loneCR, root},
 		"block commented out":                {leaf, commentedOut, root},
 		"DER certificate between two blocks": {leaf, rawDER, root},
+		"tabs in both boundary lines": {leaf,
+			truncated("-----BEGIN\tCERTIFICATE-----", "-----END\tCERTIFICATE-----"), root},
+		"no-break spaces in both boundary lines": {leaf,
+			truncated("-----BEGIN\u00a0CERTIFICATE-----", "-----END\u00a0CERTIFICATE-----"), root},
+		"no space in both boundary lines": {leaf,
+			truncated("-----BEGINCERTIFICATE-----", "-----ENDCERTIFICATE-----"), root},
+		"no space before a longer label": {leaf,
+			truncated("-----BEGINTRUSTED CERTIFICATE-----", "-----ENDTRUSTED CERTIFICATE-----"), root},
+		"no boundary lines, 4 characters a line":   {leaf, wrapLines(middleData, 4), root},
+		"no boundary lines, 16 characters a line":  {leaf, wrapLines(middleData, 16), root},
+		"no boundary lines, 64 characters a line":  {leaf, wrapLines(middleData, 64), root},
+		"no boundary lines, only the first line":   {leaf, []byte(middleData[:64] + "\n"), root},
+		"no boundary lines, first line missing":    {leaf, wrapLines(middleData[64:], 64), root},
+		"no boundary lines, narrow, after a word":  {leaf, []byte("subject=intermediate\n"), wrapLines(middleData, 16), root},
+		"no boundary lines, narrow, commented out": {leaf, bytes.ReplaceAll(wrapLines(middleData, 16), []byte("\n"), []byte("\n# ")), []byte("\n"), root},
+		"no boundary lines, narrow, version 1":     {leaf, wrapLines(versionOne, 16), root},
 	} {
 		t.Run(name, func(t *testing.T) {
 			good := writeChainFile(t, "good.pem", leaf)
