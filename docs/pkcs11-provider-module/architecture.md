@@ -145,12 +145,10 @@ existing remote tokens are re-provisioned.
   and the reason: it consumes go-qrdb's barrier. A local sealer would be a
   second, unreviewed barrier implementation.
 - **Remote state is confined to the caller's tenant by the server, not by
-  the request.** xkmsd keeps every tenant's token state in one shared
-  `pkcs11state` database, opened and written as the embedded node's service
-  principal (`initializePKCS11StateStore`, `pkg/server/server.go:2310`).
-  It is not behind a tenant barrier. Records are named
-  `<tenant>/<token>/<key>` (`pkg/pkcs11state/store.go:77-87`), and
-  the service fills the tenant segment from the authenticated identity
+  the request.** The records are in the node's `pkcs11state` database, each under
+  its tenant's name; that they lie in the tenant's own store, behind the tenant's
+  seal, is planned ([below](#the-tenants-seal-covers-its-tokens)). The service takes the
+  tenant from the authenticated identity
   (`XKMSService.pkcs11StateScope`, `pkg/xkms/servicer_pkcs11state.go:92`,
   reusing `scopedTenantIDFromContext`). A request's `tenant_id` is only a
   statement of that tenant. A value naming any other tenant is refused with
@@ -188,15 +186,40 @@ an empty namespace and initialise a fresh token over it. The check compares the
 supplied value only with the caller's own identity, so the refusal reveals
 nothing about the other tenant.
 
-### Open question: a tenant-barrier-backed store
+### The tenant's seal covers its tokens
 
-The store is shared and encrypted only as far as the configured storage
-backend is. A tenant's barrier does not protect its records, so sealing a
-tenant does not make its PKCS#11 token state unreadable to the server. Moving
-the store behind each tenant's barrier would add that property. It would also
-make remote-mode token state unavailable while that tenant is sealed, and it
-needs a per-tenant store resolver like the password vault's
-(`resolvePasswordStore`). This is recorded, not decided.
+Planned, #4322; the slices are in
+[the plan](../plans/4322.md).
+
+A tenant's token state lies in the tenant's own store, behind the tenant's own
+seal, as the password vault's records do. The system tenant is a tenant like
+any other. No store holds the tokens of two tenants, and a node without a seal
+keeps no token state.
+
+- **The store is resolved for each operation** through go-qrdb's tenant store
+  resolver, so the seal is read when the operation runs and never remembered.
+- **While the tenant is sealed, its token answers nothing.** Every state call
+  and every use of a key is refused: `seal.ErrTenantSealed`, which is
+  `Unavailable` on gRPC and Unix and 503 on REST and QUIC. A sealed token is
+  never answered as absent or empty, because a module would then make a new
+  token over it.
+- **The module returns `CKR_DEVICE_ERROR`** for each call that needs the
+  server. `C_Initialize` fails and names the seal on standard error. A key that the module
+  uses in its own process is no exception: the module asks the server first.
+  `C_Login` checks no PIN and charges no attempt, so a seal cannot lock a token.
+- **Open sessions stay, and work again after the unseal.** The login lives in
+  the program's process and opens nothing by itself: the server decides each
+  use by the caller's identity and the seal.
+- **What a program has already read stays in its process** until `C_Finalize`:
+  the slot list, the token information, public attributes. A result the module
+  keeps after a length query is not among them: the module asks the server
+  before it hands one out.
+
+This has a price, and it is accepted (the project owner's decision, company ruling 2424): a program that signs through a tenant's
+token cannot sign while that tenant is sealed. An IKE daemon authenticates no
+new peer, though tunnels that stand go on; a time server answers no new
+handshake; a signing run fails. A program that must have its key before any
+server is unsealed uses offline mode.
 
 ## Known state: v3.2
 
