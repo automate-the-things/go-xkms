@@ -247,10 +247,16 @@ const auditActionCryptoPolicyClass = "crypto_policy:class:set"
 // event of the call. It is emitted before the write, so a sink that fails
 // refuses the write and no change goes unrecorded; a write that another one
 // overtakes after the event is refused and leaves the event behind. A write
-// at a stale revision changes nothing and is left to the store to refuse.
+// at another revision than the one read is refused here with the store's
+// conflict: the store could reach that revision before the write does, and
+// would then take a change that was never compared or recorded.
 func (s *XKMSService) auditCryptoPolicyClass(ctx context.Context, req *transport.CryptoPolicySetRequest, tenant string, current *policystore.Record, next *cryptoagility.Policy) error {
 	if current.Revision != req.Revision {
-		return nil
+		name := "operator"
+		if tenant != "" {
+			name = "tenant/" + tenant
+		}
+		return fmt.Errorf("%w: %s is at revision %d, not %d", policystore.ErrRevisionConflict, name, current.Revision, req.Revision)
 	}
 	details := cryptoPolicyClassChanges(&current.Policy, next)
 	if len(details) == 0 {
