@@ -320,10 +320,12 @@ func (tpm *TPM2) unsealKeyInternal(
 		}
 		return nil, classifyLoadError(err)
 	}
+	// Deferred before the session is closed: a panic while it closes must not
+	// leave the object loaded.
+	defer tpm.Flush(sealKey.ObjectHandle)
 	if err := closer(); err != nil {
 		tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
 	}
-	defer tpm.Flush(sealKey.ObjectHandle)
 
 	// Create key session. The backend is threaded through so the object's
 	// platform policy pin is read from the same store the blobs came from.
@@ -429,10 +431,12 @@ func (tpm *TPM2) unsealFromBlobs(
 		tpm.logger.Error("failed to load key pair from blobs", slog.String("error", err.Error()))
 		return nil, classifyLoadError(err)
 	}
+	// Deferred before the session is closed: a panic while it closes must not
+	// leave the object loaded.
+	defer tpm.Flush(sealKey.ObjectHandle)
 	if err := closer(); err != nil {
 		tpm.logger.Error("failed to close session", slog.String("error", err.Error()))
 	}
-	defer tpm.Flush(sealKey.ObjectHandle)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}

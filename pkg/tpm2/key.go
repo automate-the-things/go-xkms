@@ -12,7 +12,6 @@ import (
 	"log/slog"
 	"math"
 	"strings"
-	"sync"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -1673,8 +1672,25 @@ func (tpm *TPM2) CreateIDevID(
 		tpm.logger.Error("failed to create IDevID primary key", slog.String("error", err.Error()))
 		return nil, nil, err
 	}
-	flushPrimary := sync.OnceFunc(func() { tpm.Flush(primaryKey.ObjectHandle) })
-	defer flushPrimary()
+	// flushPrimary frees the primary key's object slot. It does nothing once
+	// the TPM has flushed the key, and tries again after a failed flush.
+	primaryLoaded := true
+	flushPrimary := func() error {
+		if !primaryLoaded {
+			return nil
+		}
+		if _, err := (tpm2.FlushContext{FlushHandle: primaryKey.ObjectHandle}).Execute(tpm.transport); err != nil {
+			return &errs.Wrapped{Msg: "tpm2: flush the IDevID primary key", Err: err}
+		}
+		primaryLoaded = false
+		return nil
+	}
+	// Runs before the deferred unlock, so a retry holds the lock too.
+	defer func() {
+		if err := flushPrimary(); err != nil {
+			tpm.logger.Error("tpm: the IDevID primary key stays loaded", slog.String("error", err.Error()))
+		}
+	}()
 
 	// Evict existing key at this handle if it exists
 	persistentHandle := idevidAttrs.TPMAttributes.Handle
@@ -1885,10 +1901,14 @@ func (tpm *TPM2) CreateIDevID(
 
 	// The CSR is signed by operations that take the lock themselves, so the
 	// signer's session is closed, the primary is flushed and this phase ends
-	// first. The persistent copy of the key signs.
+	// first. The persistent copy of the key signs. A primary the TPM did not
+	// flush still holds an object slot, so the lock is kept for the deferred
+	// retry and the failure is returned.
 	tpm.closeSession(closeAKSession, "IDevID Certify signer")
 	closeAKSession = noopCloser
-	flushPrimary()
+	if err := flushPrimary(); err != nil {
+		return nil, nil, err
+	}
 	unlock()
 
 	tcgCSR, err := tpm.CreateTCG_CSR_IDEVID(

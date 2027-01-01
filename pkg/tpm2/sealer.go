@@ -3,7 +3,6 @@ package tpm2
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"strconv"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -466,7 +465,16 @@ func (tpm *TPM2) sealKey(
 		if err := requireSealProtection(attrs); err != nil {
 			return nil, err
 		}
-		return tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
+		// The seal generates a secret the caller did not supply. The caller
+		// receives it also when a later step fails, as with attributes that
+		// need no copy, and never when a panic cuts the seal short. It is
+		// handed back here because end releases the operation lock.
+		generates := attrs.SealData == nil
+		response, err := tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
+		if generates && attrs.SealData != nil {
+			handBackSealData(keyAttrs, attrs)
+		}
+		return response, err
 	})
 }
 
@@ -488,14 +496,16 @@ func (tpm *TPM2) UnsealKey(
 
 // runSealOperation runs a seal or unseal on attrs, the attributes lockForKey
 // returned for keyAttrs, and then end, the function lockForKey returned with
-// them. end runs also while a panic unwinds. When the operation panics, output
-// fields newly set on a separate copy of the attributes are not handed back:
-// they get the caller's values again before end copies them. When end panics,
-// it has not copied them.
+// them. end runs also while a panic unwinds. When the operation panics, TPM
+// attributes newly set on a separate copy of the attributes are not handed
+// back: the copy gets the caller's values again before end copies them. When
+// end panics, it has not copied them.
 //
-// A seal without SealData generates it. After a panic nobody takes it over, so
-// it is wiped, and dropped so that no later seal of the same attributes takes
-// the wiped bytes for a secret. Data the caller supplied is never wiped.
+// A seal without SealData generates it, and hands it back to keyAttrs as its
+// last step, before end runs (see sealKey). After a panic, also one in end,
+// nobody takes it over, so it is wiped, and dropped from both attributes so
+// that no later seal of them takes the wiped bytes for a secret. Data the
+// caller supplied is never wiped.
 func runSealOperation[T any](
 	keyAttrs, attrs *types.KeyAttributes,
 	end func(),
@@ -506,6 +516,7 @@ func runSealOperation[T any](
 		if generates && attrs.SealData != nil {
 			attrs.SealData.Clear()
 			attrs.SealData = nil
+			keyAttrs.SealData = nil
 		}
 	}
 	returned, ended := false, false
@@ -586,12 +597,13 @@ func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(
 	return &resolved, wipe, nil
 }
 
-// copySealOutputs hands the attributes a seal operation filled in on its
-// resolved copy (the TPM attributes and the sealed data) back to the
-// caller's attributes; the caller's passwords are never touched. A seal or
-// unseal hands them back once it has returned and its parent is flushed, with
-// or without an error. When it panics, fields newly set on a separate copy of
-// the attributes are not handed back (see runSealOperation).
+// copySealOutputs hands the TPM attributes an operation filled in on its
+// resolved copy back to the caller's attributes; the caller's passwords are
+// never touched. A seal or unseal hands them back once it has returned and its
+// parent is flushed, with or without an error. When it panics, TPM attributes
+// newly set on a separate copy are not handed back (see runSealOperation).
+// Seal data is not handed back here: only a seal assigns it (see
+// handBackSealData).
 func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst == nil || src == nil || dst == src {
 		return
@@ -601,22 +613,17 @@ func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst.TPMAttributes != src.TPMAttributes {
 		dst.TPMAttributes = src.TPMAttributes
 	}
-	if !sameSealData(dst.SealData, src.SealData) {
-		dst.SealData = src.SealData
-	}
 }
 
-// sameSealData reports whether a and b are the same sealed data. Comparing two
-// interfaces that hold an uncomparable type panics, so such values are
-// compared by content.
-func sameSealData(a, b types.SealData) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
+// handBackSealData gives the caller's attributes the seal data a seal
+// assigned on its resolved copy. Only the operation that assigned it calls
+// this, under the operation lock: every other operation may share the
+// attributes, and seal data of any type cannot be compared to tell whether it
+// changed.
+func handBackSealData(dst, src *types.KeyAttributes) {
+	if dst != src {
+		dst.SealData = src.SealData
 	}
-	if reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() {
-		return a == b
-	}
-	return reflect.DeepEqual(a, b)
 }
 
 // resolvedPassword returns the resolved bytes of a TPM-backed password as a
