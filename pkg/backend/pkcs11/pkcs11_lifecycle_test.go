@@ -421,7 +421,7 @@ func TestBackend_SetSessionPool_BorrowsContext(t *testing.T) {
 
 	assert.Same(t, borrowedPool, borrower.Pool(), "the injected pool must be the one served by Pool()")
 	assert.Same(t, owner.p11ctx, borrower.p11ctx, "SetSessionPool must adopt the pool's context")
-	assert.False(t, borrower.ownsP11ctx, "an injected context is borrowed, never owned")
+	assert.Nil(t, borrower.module, "an injected context is borrowed, never owned")
 
 	random, err := borrower.GenerateRandom(16)
 	require.NoError(t, err, "the borrower must be able to operate through the injected pool")
@@ -545,11 +545,12 @@ func TestBackend_Close_ReleasesOwnedContext(t *testing.T) {
 	b, err := NewBackend(config)
 	require.NoError(t, err)
 	require.NoError(t, b.Login())
-	require.True(t, b.ownsP11ctx, "a backend that loaded the library owns the context")
+	require.NotNil(t, b.module, "a backend that loaded the library owns the context")
 
 	require.NoError(t, b.Close())
 	assert.Nil(t, b.pool, "Close must drop the pool")
 	assert.Nil(t, b.p11ctx, "Close must drop an owned context")
+	assert.Nil(t, b.module, "Close must drop the module it opened")
 
 	require.NoError(t, b.Close(), "Close is idempotent")
 }
@@ -676,11 +677,10 @@ func TestBackend_Close_SecondBackendDoesNotFinalizeSharedLibrary(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, second.Initialize(softhsmtest.SOPIN, softhsmtest.UserPIN))
 
-	require.True(t, second.ownsP11ctx, "second backend created its own *pkcs11.Ctx and must Destroy it")
-	require.False(t, second.ownsP11Init, "second backend attached to an already-initialized library and must not Finalize it")
+	require.NotNil(t, second.module, "second backend created its own *pkcs11.Ctx and must Destroy it")
+	require.NotSame(t, first.p11ctx, second.p11ctx)
 
-	// Closing the second backend first must not disturb the first, which is
-	// the actual owner of C_Initialize/C_Finalize for this shared module.
+	// Closing the second backend first must not disturb the first.
 	require.NoError(t, second.Close())
 
 	firstRandom, err := first.GenerateRandom(8)

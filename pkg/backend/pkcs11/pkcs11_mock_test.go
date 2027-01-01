@@ -123,9 +123,8 @@ func TestBackend_Close_PanicRecovery(t *testing.T) {
 
 	// Create backend with a pool sentinel to test Close cleanup
 	b := &Backend{
-		config:     config,
-		pool:       &SessionPool{}, // Non-nil sentinel for "initialized" state
-		ownsP11ctx: true,
+		config: config,
+		pool:   &SessionPool{}, // Non-nil sentinel for "initialized" state
 	}
 
 	// Close should handle cleanup gracefully
@@ -157,9 +156,8 @@ func TestBackend_Close_PoolCleanup(t *testing.T) {
 	}
 
 	b := &Backend{
-		config:     config,
-		pool:       &SessionPool{}, // Non-nil sentinel
-		ownsP11ctx: true,
+		config: config,
+		pool:   &SessionPool{}, // Non-nil sentinel
 	}
 
 	// Close should clean up pool
@@ -325,9 +323,8 @@ func TestBackend_Close_WithP11Ctx(t *testing.T) {
 
 	t.Run("close with p11ctx", func(t *testing.T) {
 		b := &Backend{
-			config:     config,
-			p11ctx:     pkcs11.New(tempLib),
-			ownsP11ctx: true,
+			config: config,
+			p11ctx: pkcs11.New(tempLib),
 		}
 
 		// Close should handle p11ctx cleanup

@@ -1968,8 +1968,7 @@ test-enclaveprovider-swtpm:
 # against C on each architecture: amd64 as it is, arm64 with the cross compiler
 # and under qemu's user-mode emulation. A missing compiler or emulator fails the
 # target. The CI job `hsm-device`, which has both, calls it.
-# `ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES=amd64` runs the one half.
-ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES ?= amd64 arm64
+# `make test-enclaveprovider-pkcs11-layout-amd64` runs the one half.
 ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT ?= 10m
 ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_amd64 ?= gcc
 ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_arm64 ?= $(HSM_DEVICE_CC)
@@ -1978,8 +1977,8 @@ ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_arm64 ?= qemu-aarch64 -L /usr/aarch64-linux-g
 
 .PHONY: test-enclaveprovider-pkcs11-layout
 ## test-enclaveprovider-pkcs11-layout: Prove the PKCS#11 loader's layout against C without cgo (amd64, and arm64 under qemu)
-test-enclaveprovider-pkcs11-layout: $(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES:%=test-enclaveprovider-pkcs11-layout-%)
-	@echo "$(GREEN)✓ enclaveprovider/pkcs11 layout tests passed ($(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES))$(RESET)"
+test-enclaveprovider-pkcs11-layout: test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64
+	@echo "$(GREEN)✓ enclaveprovider/pkcs11 layout tests passed (amd64 arm64)$(RESET)"
 
 .PHONY: test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64
 test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64: test-enclaveprovider-pkcs11-layout-%:
