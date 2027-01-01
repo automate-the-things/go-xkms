@@ -582,6 +582,83 @@ func TestPolicySetters_ConcurrentWithPIN(t *testing.T) {
 	wg.Wait()
 }
 
+// TestPolicySetters_ConcurrentWithToken is the same for a registration with a
+// valid PIN/UV token: only then does RequireUserPresence decide whether the
+// user is asked. Each registration uses the token up, so each gets a new one.
+//
+// The first registration of each entry stores a credential. The others name it
+// in their excludeList: they are refused only after the setting was read, and
+// keep no locked memory, so there can be enough of them to meet a change.
+func TestPolicySetters_ConcurrentWithToken(t *testing.T) {
+	auth, _, _ := newResidentKeyAuth(t, false)
+	token := authzTestToken()
+	param := pinUvAuthParamFor(token, protectCDH())
+	options := map[string]bool{"rk": true}
+	registrations := map[string]func([]CredentialDescriptor) error{
+		"CTAP2": func(exclude []CredentialDescriptor) error {
+			var req map[int]any
+			require.NoError(t, cbor.Unmarshal(residentKeyCBOR(t, options, param), &req))
+			if len(exclude) > 0 {
+				req[makeCredentialKeyExcludeList] = []map[string]any{{"type": exclude[0].Type, "id": exclude[0].ID}}
+			}
+			data, err := cbor.Marshal(req)
+			require.NoError(t, err)
+			_, err = auth.ProcessCBOR(CmdMakeCredential, data)
+			return err
+		},
+		"Go API": func(exclude []CredentialDescriptor) error {
+			_, err := auth.MakeCredential(protectCDH(), RelyingParty{ID: "example.com", Name: "Example"},
+				protectUser(), protectParams(), &MakeCredentialOptions{
+					ExcludeList:       exclude,
+					Options:           options,
+					PINUVAuthParam:    param,
+					PINUVAuthProtocol: PINProtocol1,
+				})
+			return err
+		},
+	}
+
+	stop := make(chan struct{})
+	var setting sync.WaitGroup
+	setting.Go(func() {
+		for on := true; ; on = !on {
+			select {
+			case <-stop:
+				return
+			default:
+				auth.SetRequireUserPresence(on)
+			}
+		}
+	})
+	for name, register := range registrations {
+		var exclude []CredentialDescriptor
+		var want error
+		for range 500 {
+			auth.mu.Lock()
+			auth.pinState.protocol = livePinTokenGrant(bytes.Clone(token), PINPermissionMakeCredential)
+			auth.mu.Unlock()
+			if err := register(exclude); !errors.Is(err, want) {
+				t.Errorf("%s: got %v, want %v", name, err, want)
+			}
+			if exclude == nil {
+				stored, err := auth.storage.LoadByRPID("example.com")
+				require.NoError(t, err)
+				require.NotEmpty(t, stored)
+				exclude = []CredentialDescriptor{{Type: "public-key", ID: stored[0].CredentialID}}
+				want = ErrCredentialExcluded
+			}
+			auth.mu.RLock()
+			verified := auth.pinState.protocol.tokenUserVerified
+			auth.mu.RUnlock()
+			if verified {
+				t.Errorf("%s: the registration did not use the token", name)
+			}
+		}
+	}
+	close(stop)
+	setting.Wait()
+}
+
 // TestPolicyManager_ConcurrentSettingChange is for the race detector: the
 // authenticator's policy manager signs and verifies while the setting changes.
 func TestPolicyManager_ConcurrentSettingChange(t *testing.T) {
