@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // grace is how far from the clock the suite puts a retirement's last
@@ -73,12 +74,19 @@ type Config struct {
 	// of the identifier tables. Those list no key-encapsulation suite, so an
 	// implementation of one suite sets it.
 	Other cryptoagility.Name
+	// Strengths gives, for a name that runs with keys of several sizes
+	// (ECDSA, RSA, an AES key wrap), its strength in bits under the key Make
+	// uses. ECDSA-SHA512 with a P-384 key has 192. A minimum strength that
+	// the name misses under a weaker key is tried on it only when it is
+	// listed here; the log says which names were not tried.
+	Strengths map[cryptoagility.Name]int
 	// Absent gives, per class no name of Names has, the reason. A use whose
 	// names have no class (an AEAD) needs none.
 	Absent map[cryptoagility.Class]string
 	// Make does a new operation with the name under the policies and
 	// returns what Verify needs to check it. Its key is at least as strong
-	// as the weakest of Names is rated (cryptoagility.Strength).
+	// as the weakest of Names is: by Strengths, else as it is rated
+	// (cryptoagility.Strength).
 	Make func(t testing.TB, p Policies, name cryptoagility.Name) (product any, err error)
 	// Verify verifies, decrypts or unwraps a product of Make, made under
 	// other policies, under these policies. It must check the product
@@ -153,6 +161,9 @@ func (c Config) validate() error {
 			return fmt.Errorf("use %s: Other %q is one of Names", c.Use, c.Other)
 		}
 	}
+	if err := c.validateStrengths("Strengths", c.Strengths, c.Names); err != nil {
+		return err
+	}
 	for _, n := range c.Names {
 		if _, err := c.Use.KindOf(n); err != nil {
 			return err
@@ -169,6 +180,20 @@ func (c Config) validate() error {
 	}
 	if c.Choice != nil && c.Choice.Choose == nil {
 		return fmt.Errorf("use %s: Choice.Choose is required", c.Use)
+	}
+	return nil
+}
+
+// validateStrengths checks that the field gives strengths to names only, and
+// none that no key gives the name.
+func (c Config) validateStrengths(field string, strengths map[cryptoagility.Name]int, names []cryptoagility.Name) error {
+	for _, n := range slices.Sorted(maps.Keys(strengths)) {
+		if !slices.Contains(names, n) {
+			return fmt.Errorf("use %s: %s has %q, which is not one of the names", c.Use, field, n)
+		}
+		if bits := strengths[n]; bits < 1 || c.missesUnderEveryKey(n, bits) {
+			return fmt.Errorf("use %s: %s gives %s %d bits, which no key gives it", c.Use, field, n, bits)
+		}
 	}
 	return nil
 }
@@ -299,8 +324,12 @@ func (c Config) classOf(name cryptoagility.Name) (cryptoagility.Class, error) {
 	return cryptoagility.ClassOf(kind, name)
 }
 
-// strength is the rating of a name of the use, in bits.
+// strength is the strength of a name of the use, in bits: the one given for
+// its key, else the rating of the name.
 func (c Config) strength(name cryptoagility.Name) (int, error) {
+	if bits, ok := c.Strengths[name]; ok {
+		return bits, nil
+	}
 	kind, err := c.Use.KindOf(name)
 	if err != nil {
 		return 0, err
@@ -377,46 +406,119 @@ func eitherPolicy(limit *cryptoagility.Policy) []Policies {
 	return []Policies{{Operator: limit}, {Tenant: limit}}
 }
 
-// checkMinStrength sets a minimum every name meets, then the lowest one
-// from the strongest name's rating up that some name misses. A name that
-// runs with keys of several sizes (RSA, an AES key wrap) is rated by its
-// key, which the suite does not see, so cryptoagility.Permit says which
-// names miss the minimum under every key.
-func checkMinStrength(t testing.TB, c Config) error {
-	weakest, strongest := cryptoagility.MaxPolicyBits, 0
+// missesUnderEveryKey reports whether the name misses a minimum strength
+// whatever its key. A name that runs with keys of several sizes is rated by
+// its key, and a check that has no key leaves it in where some key meets the
+// minimum.
+func (c Config) missesUnderEveryKey(name cryptoagility.Name, bits int) bool {
+	limit := c.limit(cryptoagility.UsePolicy{MinStrength: bits})
+	return errors.Is(cryptoagility.Permit(c.Use, name, limit, nil), cryptoagility.ErrNoAllowedAlgorithm)
+}
+
+// weakKeys are the weakest key of each algorithm that has several sizes. An
+// AES-256 key is one of them: AES-XTS splits it into two AES-128 halves.
+var weakKeys = []*cryptoagility.Key{
+	{Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: 2048},
+	{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP224)},
+	{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: 128},
+	{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: 256},
+}
+
+// meets reports whether the name is known to meet a minimum strength: by the
+// strength given for its key, else under every key it runs with. Where
+// neither meets nor missesUnderEveryKey is true, the key decides.
+func (c Config) meets(name cryptoagility.Name, bits int) bool {
+	if given, ok := c.Strengths[name]; ok {
+		return given >= bits
+	}
+	// A pair is as strong as its stronger half, and no single key has both.
+	if pair, err := cryptoagility.ParseHybrid(string(name)); err == nil {
+		half := Config{Use: c.Use}
+		return half.meets(pair.Classical, bits) || half.meets(pair.PostQuantum, bits)
+	}
+	if rated, err := c.strength(name); err != nil || rated < bits {
+		return false
+	}
+	supported := cryptoagility.NewSet(name)
+	limit := c.limit(cryptoagility.UsePolicy{MinStrength: bits})
+	for _, key := range weakKeys {
+		runs, err := cryptoagility.Allowed(c.Use, supported, nil, nil, key)
+		if err != nil {
+			return false
+		}
+		strong, err := cryptoagility.Allowed(c.Use, supported, limit, nil, key)
+		if err != nil || len(strong) < len(runs) {
+			return false
+		}
+	}
+	return true
+}
+
+// minimums are two minimum strengths: lowest, which every name meets, and
+// restrictive, the lowest one from the strongest name's strength up that
+// some name misses under every key, or 0 when there is none.
+func (c Config) minimums() (lowest, restrictive int, err error) {
+	lowest, strongest := cryptoagility.MaxPolicyBits, 0
 	for _, n := range c.Names {
 		bits, err := c.strength(n)
 		if err != nil {
-			return err
+			return 0, 0, err
 		}
-		weakest, strongest = min(weakest, bits), max(strongest, bits)
+		lowest, strongest = min(lowest, bits), max(strongest, bits)
 	}
-	var errs []error
-	for _, p := range eitherPolicy(c.limit(cryptoagility.UsePolicy{MinStrength: weakest})) {
-		errs = append(errs, c.each(func(name cryptoagility.Name) error { return c.works(t, p, name) }))
-	}
-	for bits := strongest; bits <= cryptoagility.MaxPolicyBits; bits++ {
-		limit := c.limit(cryptoagility.UsePolicy{MinStrength: bits})
-		missed := cryptoagility.NewSet()
+	for bits := max(strongest, 1); bits <= cryptoagility.MaxPolicyBits; bits++ {
 		for _, n := range c.Names {
-			if errors.Is(cryptoagility.Permit(c.Use, n, limit, nil), cryptoagility.ErrNoAllowedAlgorithm) {
-				missed[n] = struct{}{}
+			if c.missesUnderEveryKey(n, bits) {
+				return lowest, bits, nil
 			}
 		}
-		if len(missed) == 0 {
-			continue
-		}
-		for _, p := range eitherPolicy(limit) {
-			errs = append(errs, c.each(func(name cryptoagility.Name) error {
-				if !missed.Contains(name) {
-					return nil
-				}
-				return c.refuses(t, p, name)
-			}))
-		}
+	}
+	return lowest, 0, nil
+}
+
+// keepsMinimum checks the name under policies whose minimum strength is
+// bits: refused when it misses the minimum under every key, working when it
+// is known to meet it, and not tried, with the reason in the log, when its
+// key decides and is not known to be strong enough.
+func (c Config) keepsMinimum(t testing.TB, p Policies, name cryptoagility.Name, bits int) error {
+	var err error
+	switch given, ok := c.Strengths[name]; {
+	case c.missesUnderEveryKey(name, bits):
+		err = c.refuses(t, p, name)
+	case c.meets(name, bits):
+		err = c.works(t, p, name)
+	case ok:
+		t.Logf("use %s: %s is not tried under a minimum strength of %d: it has %d under its key", c.Use, name, bits, given)
+	default:
+		t.Logf("use %s: %s is not tried under a minimum strength of %d: its key decides, and Strengths does not list it", c.Use, name, bits)
+	}
+	if err != nil {
+		return fmt.Errorf("minimum strength %d: %w", bits, err)
+	}
+	return nil
+}
+
+// checkMinStrength sets a minimum every name meets, then one that some name
+// misses: the others must still work under it.
+func checkMinStrength(t testing.TB, c Config) error {
+	lowest, restrictive, err := c.minimums()
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, p := range eitherPolicy(c.limit(cryptoagility.UsePolicy{MinStrength: lowest})) {
+		errs = append(errs, c.each(func(name cryptoagility.Name) error { return c.works(t, p, name) }))
+	}
+	if restrictive == 0 {
+		t.Logf("use %s: no minimum strength refuses any of the names, so none was refused", c.Use)
 		return errors.Join(errs...)
 	}
-	t.Logf("use %s: no minimum strength refuses any of the names, so none was refused", c.Use)
+	for _, p := range eitherPolicy(c.limit(cryptoagility.UsePolicy{MinStrength: restrictive})) {
+		errs = append(errs, c.each(func(name cryptoagility.Name) error { return c.keepsMinimum(t, p, name, restrictive) }))
+	}
+	if !slices.ContainsFunc(c.Names, func(name cryptoagility.Name) bool { return c.meets(name, restrictive) }) {
+		t.Logf("use %s: no name is known to meet a minimum strength of %d, so none was tried that should work under it", c.Use, restrictive)
+	}
 	return errors.Join(errs...)
 }
 

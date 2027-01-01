@@ -15,6 +15,8 @@ package agilitytest
 
 import (
 	"errors"
+	"maps"
+	"slices"
 	"testing"
 	"time"
 
@@ -32,8 +34,13 @@ var referenceNow = time.Date(2001, 2, 3, 4, 5, 6, 0, time.UTC)
 const (
 	ecdsa256 = cryptoagility.Name(types.SigECDSAWithSHA256)
 	ecdsa384 = cryptoagility.Name(types.SigECDSAWithSHA384)
+	ecdsa512 = cryptoagility.Name(types.SigECDSAWithSHA512)
 	mldsa65  = cryptoagility.Name("ML-DSA-65")
 	hybrid   = ecdsa384 + "+" + mldsa65
+
+	aesKWP    = cryptoagility.Name(types.WrapAESKWP)
+	aes256KWP = cryptoagility.Name(types.WrapAES256KWP)
+	rsaOAEP   = cryptoagility.Name(types.WrapRSAOAEPSHA256)
 )
 
 // reference is a correct implementation of a use on the policy functions of
@@ -117,7 +124,6 @@ func TestRun_ReferencePasses(t *testing.T) {
 // TestCheckChoice_RanksByStrength leaves two names that are not a default of
 // the use, so only their strength says which is next.
 func TestCheckChoice_RanksByStrength(t *testing.T) {
-	const ecdsa512 = cryptoagility.Name(types.SigECDSAWithSHA512)
 	config := func(next cryptoagility.Name) (Config, *[]cryptoagility.Name) {
 		c := reference(cryptoagility.UseSignedDocument, ecdsa256, ecdsa384, ecdsa512)
 		var chosen []cryptoagility.Name
@@ -139,6 +145,95 @@ func TestCheckChoice_RanksByStrength(t *testing.T) {
 
 	c, _ = config(ecdsa256)
 	assert.ErrorContains(t, checkChoice(t, c), `chose "ECDSA-SHA256" among 2 names, want "ECDSA-SHA512"`)
+}
+
+// keyed is the reference for an implementation that judges new use by the key
+// of each name.
+func keyed(use cryptoagility.Use, keys map[cryptoagility.Name]*cryptoagility.Key) Config {
+	c := reference(use, slices.Sorted(maps.Keys(keys))...)
+	c.Choice, c.NoChoice = nil, "every call states its name"
+	wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+		if p.Unreadable != nil {
+			return nil, p.Unreadable
+		}
+		allowed, err := cryptoagility.Allowed(use, cryptoagility.NewSet(name), p.Operator, p.Tenant, keys[name])
+		if err != nil {
+			return nil, err
+		}
+		if !allowed.Contains(name) {
+			return nil, cryptoagility.ErrNoAllowedAlgorithm
+		}
+		return next(t, p, name)
+	})(&c)
+	return c
+}
+
+// keyWraps is the keyed reference over two AES key wraps, each with a
+// 256-bit key, and an RSA one that misses what they meet.
+func keyWraps() Config {
+	aes := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmAES), Bits: 256}
+	c := keyed(cryptoagility.UseKeyServiceWrap, map[cryptoagility.Name]*cryptoagility.Key{
+		aesKWP:    aes,
+		aes256KWP: aes,
+		rsaOAEP:   {Algorithm: cryptoagility.Name(types.AlgorithmRSA), Bits: 2048},
+	})
+	c.Strengths = map[cryptoagility.Name]int{aesKWP: 256, aes256KWP: 256}
+	return c
+}
+
+// TestCheckMinStrength_JudgesAKeyedNameByItsKey: a name whose key is too weak
+// for the minimum, or not known, is never expected to work; one whose key is
+// strong enough is.
+func TestCheckMinStrength_JudgesAKeyedNameByItsKey(t *testing.T) {
+	p256 := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)}
+	signatures := keyed(cryptoagility.UseSignedDocument, map[cryptoagility.Name]*cryptoagility.Key{
+		ecdsa256: p256, ecdsa512: p256,
+		"ML-DSA-87": {Algorithm: "ML-DSA-87"},
+	})
+	require.NoError(t, checkMinStrength(t, signatures), "the strength of ECDSA-SHA512 is not given")
+	signatures.Strengths = map[cryptoagility.Name]int{ecdsa512: 128}
+	require.NoError(t, checkMinStrength(t, signatures), "ECDSA-SHA512 has 128 bits under its key")
+
+	require.NoError(t, checkMinStrength(t, keyWraps()))
+	rated := keyWraps()
+	wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+		if name == aesKWP && p.Operator != nil && p.Operator.Uses[0].MinStrength > 128 {
+			return nil, cryptoagility.ErrNoAllowedAlgorithm
+		}
+		return next(t, p, name)
+	})(&rated)
+	assert.ErrorContains(t, checkMinStrength(t, rated),
+		"name AES_KWP: minimum strength 256: new use: cryptoagility: no allowed algorithm",
+		"the wrap is rated by its name, not by its key")
+}
+
+func TestConfig_Meets(t *testing.T) {
+	for _, tc := range []struct {
+		use  cryptoagility.Use
+		name cryptoagility.Name
+		bits int
+		want bool
+	}{
+		{cryptoagility.UseSignedDocument, ecdsa384, 112, true},
+		{cryptoagility.UseSignedDocument, ecdsa384, 192, false},
+		{cryptoagility.UseSignedDocument, mldsa65, 192, true},
+		{cryptoagility.UseSignedDocument, mldsa65, 193, false},
+		{cryptoagility.UseSignedDocument, hybrid, 192, true},
+		{cryptoagility.UseSignedDocument, ecdsa512 + "+" + mldsa65, 256, false},
+		{cryptoagility.UseKeyServiceWrap, rsaOAEP, 112, true},
+		{cryptoagility.UseKeyServiceWrap, rsaOAEP, 128, false},
+		{cryptoagility.UseKeyServiceWrap, aesKWP, 128, true},
+		{cryptoagility.UseKeyServiceWrap, aesKWP, 256, false},
+		{cryptoagility.UseStoredSecret, cryptoagility.Name(types.AEADAES256GCM), 256, true},
+		{cryptoagility.UseLUKS2Cipher, "aes-xts-plain64", 128, true},
+		{cryptoagility.UseLUKS2Cipher, "aes-xts-plain64", 256, false},
+		{cryptoagility.UseKeyReleaseWrap, "DHKEM-P-384/HKDF-SHA-384/AES-256-GCM", 192, true},
+	} {
+		assert.Equal(t, tc.want, Config{Use: tc.use}.meets(tc.name, tc.bits), "%s at %d bits", tc.name, tc.bits)
+	}
+	given := Config{Use: cryptoagility.UseKeyServiceWrap, Strengths: map[cryptoagility.Name]int{aesKWP: 192}}
+	assert.True(t, given.meets(aesKWP, 192))
+	assert.False(t, given.meets(aesKWP, 193))
 }
 
 // mutants each break one rule of the reference implementation; want is a
@@ -253,6 +348,20 @@ var mutants = []struct {
 					up.MinStrength = cryptoagility.MaxPolicyBits
 				}
 			}), name)
+		}),
+	},
+	{
+		"a minimum strength above the weakest refuses new use of every name", "a minimum strength refuses a weaker name",
+		"name ML-DSA-65: minimum strength 192: new use: cryptoagility: no allowed algorithm",
+		wrapMake(func(next makeFunc, t testing.TB, p Policies, name cryptoagility.Name) (any, error) {
+			return next(t, edited(p, overstateMinStrength), name)
+		}),
+	},
+	{
+		"a minimum strength above the weakest refuses verification of every name", "a minimum strength refuses a weaker name",
+		"name ML-DSA-65: minimum strength 192: verification: cryptoagility: no allowed algorithm",
+		wrapVerify(func(next verifyFunc, t testing.TB, p Policies, name cryptoagility.Name, product any) error {
+			return next(t, edited(p, overstateMinStrength), name, product)
 		}),
 	},
 	{
@@ -425,6 +534,13 @@ func TestConfig_ValidateRefusesWhatCannotRun(t *testing.T) {
 			*c = keyReleaseWrap()
 			c.Other = "DHKEM-P-384"
 		},
+		"a strength of a name it does not support": func(c *Config) {
+			c.Strengths = map[cryptoagility.Name]int{ecdsa512: 128}
+		},
+		"a strength no key gives the name": func(c *Config) {
+			c.Strengths = map[cryptoagility.Name]int{mldsa65: 256}
+		},
+		"no strength at all":           func(c *Config) { c.Strengths = map[cryptoagility.Name]int{ecdsa256: 0} },
 		"a second name of another use": func(c *Config) { c.Other = "AES-256-GCM" },
 		"a second name that is supported": func(c *Config) {
 			*c = keyReleaseWrap()
@@ -478,7 +594,16 @@ func tenantFirst(p Policies) Policies {
 	return p
 }
 
-func noMinStrength(up *cryptoagility.UsePolicy)   { up.MinStrength = 0 }
+func noMinStrength(up *cryptoagility.UsePolicy) { up.MinStrength = 0 }
+
+// overstateMinStrength takes a minimum above the weakest name's 128 bits for
+// one no name meets.
+func overstateMinStrength(up *cryptoagility.UsePolicy) {
+	if up.MinStrength > 128 {
+		up.MinStrength = cryptoagility.MaxPolicyBits
+	}
+}
+
 func noRequiredClass(up *cryptoagility.UsePolicy) { up.RequiredClass = cryptoagility.ClassNone }
 
 // edited applies edit to a copy of both policies.
