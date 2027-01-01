@@ -332,16 +332,19 @@ func (t *Token) abandon() error {
 //
 // When a session does not close, Close answers why and keeps its use of the
 // module, without which the session could not be closed. Call it again to try
-// once more. After a Close that succeeded another does nothing. No call gets a
+// once more. Where the module answers that it was finalized, its sessions ended
+// with that and none is left to close: Close answers so and ends its use of the
+// module. Once a Close has ended it, another does nothing. No call gets a
 // session once Close was called, whatever it answered.
 func (t *Token) Close() error {
+	var err error
 	if t.sessions != nil {
-		if err := t.sessions.close(); err != nil {
+		if err = t.sessions.close(); !t.sessions.ended() {
 			return err
 		}
 	}
 	if t.module != nil {
-		return t.module.close()
+		err = errors.Join(err, t.module.close())
 	}
-	return nil
+	return err
 }

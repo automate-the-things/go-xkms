@@ -36,7 +36,8 @@ type sessions struct {
 	closeOnce sync.Once
 
 	// unclosed holds the sessions no call uses any more and the token has not
-	// confirmed closed. Each is tried again until it has.
+	// confirmed closed. Each is tried again until it has, or until the module
+	// answers that it was finalized.
 	mu       sync.Mutex
 	unclosed []ulong
 }
@@ -115,7 +116,7 @@ func (s *sessions) take(ctx context.Context) (ulong, error) {
 // is opened first: closing the process's last session with a token ends the
 // login. If the token opens none now, the place stays empty, and the next
 // call to take it opens its session or reports why it cannot. A session that
-// does not close is kept apart, and tried again at the next replace or close.
+// does not close is no longer used, and is left to [sessions.end] to try again.
 func (s *sessions) replace(session ulong) (ulong, error) {
 	if session == ckInvalidHandle {
 		return ckInvalidHandle, nil
@@ -160,6 +161,9 @@ func (s *sessions) open() (ulong, error) {
 // end closes the sessions given and those that did not close before. One the
 // token does not know, or has closed already, is no failure. It keeps each of
 // the others for the next end, and answers why it did not close.
+//
+// A module that answers CKR_CRYPTOKI_NOT_INITIALIZED was finalized, and every
+// session it had ended with that. end answers this once and keeps none.
 func (s *sessions) end(ended ...ulong) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -169,17 +173,28 @@ func (s *sessions) end(ended ...ulong) (err error) {
 		if failure == nil || failedWith(failure, ckrSessionHandleInvalid) || failedWith(failure, ckrSessionClosed) {
 			continue
 		}
-		unclosed = append(unclosed, session)
 		err = errors.Join(err, failure)
+		if failedWith(failure, ckrCryptokiNotInitialized) {
+			unclosed = nil
+			break
+		}
+		unclosed = append(unclosed, session)
 	}
 	s.unclosed = unclosed
 	return err
 }
 
+// ended reports whether no session is left for the next end.
+func (s *sessions) ended() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.unclosed) == 0
+}
+
 // close turns waiting and later calls away with [ErrClosed], waits for those
 // that hold a session, and closes every session. After an error it can be
-// called again, and tries those that did not close. Where all did, it does
-// nothing.
+// called again, and tries those that [sessions.end] kept. Where it kept none,
+// it does nothing.
 func (s *sessions) close() error {
 	// Another close waits here until this one has every session.
 	s.closeOnce.Do(func() {
