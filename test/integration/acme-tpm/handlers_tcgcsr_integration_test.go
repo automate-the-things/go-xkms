@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -48,6 +49,7 @@ import (
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -209,10 +211,14 @@ func TestFinalizeTCGCSR_InvalidCSRData(t *testing.T) {
 }
 
 // TestFinalizeTCGCSR_VerificationFailure tests TCG-CSR with verification failures
+// TestFinalizeTCGCSR_VerificationFailure changes only the signature of a CSR
+// the service would otherwise accept, so that the signature check, and no
+// earlier one, has to refuse it.
 func TestFinalizeTCGCSR_VerificationFailure(t *testing.T) {
 	RequireSwtpm(t)
 
-	service, cleanup := setupTestServiceWithRealCA(t)
+	var serviceLog bytes.Buffer
+	service, cleanup := setupTestServiceWithLog(t, &serviceLog)
 	defer cleanup()
 
 	key := generateTestKeyPair(t)
@@ -220,7 +226,6 @@ func TestFinalizeTCGCSR_VerificationFailure(t *testing.T) {
 
 	deviceID := fmt.Sprintf("test-verify-fail-%d", time.Now().Unix())
 
-	// Generate a valid TCG-CSR but with tampered data
 	swtpm := NewSwtpmConnection(t, deviceID)
 	defer swtpm.Close()
 
@@ -237,29 +242,53 @@ func TestFinalizeTCGCSR_VerificationFailure(t *testing.T) {
 	packedCSR := swtpm.GetPackedCSR()
 	require.NotEmpty(t, packedCSR)
 
-	// Tamper with the CSR by modifying bytes
-	tamperedCSR := make([]byte, len(packedCSR))
-	copy(tamperedCSR, packedCSR)
-	// Flip some bits in the middle of the CSR
-	if len(tamperedCSR) > 100 {
-		tamperedCSR[50] ^= 0xFF
-		tamperedCSR[100] ^= 0xFF
+	// Flip one bit of the signature and leave every other field as it is.
+	tampered, err := tpm2.UnmarshalIDevIDCSR(packedCSR)
+	require.NoError(t, err)
+	require.NotEmpty(t, tampered.Signature)
+	tampered.Signature[len(tampered.Signature)-1] ^= 0x01
+	tamperedCSR, err := tpm2.PackIDevIDCSR(tampered)
+	require.NoError(t, err)
+
+	// The changed CSR still unpacks, and differs in its signature only.
+	original, err := tpm2.UnmarshalIDevIDCSR(packedCSR)
+	require.NoError(t, err)
+	reread, err := tpm2.UnmarshalIDevIDCSR(tamperedCSR)
+	require.NoError(t, err)
+	_, err = tpm2.UnpackIDevIDCSR(reread)
+	require.NoError(t, err, "the changed CSR must still unpack")
+	require.Equal(t, original.CsrContents, reread.CsrContents)
+	require.NotEqual(t, original.Signature, reread.Signature)
+
+	finalize := func(csr []byte) *httptest.ResponseRecorder {
+		payload := handlers.OrderFinalizeRequest{
+			CSR: base64.RawURLEncoding.EncodeToString(csr),
+		}
+		url := fmt.Sprintf("https://acme.test.example.com/acme/order/%d/finalize", order.ID)
+		req := createJWSRequestForService(t, service, key, url, payload, true, account.ID)
+		req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
+		req.RemoteAddr = deviceID
+
+		resp := httptest.NewRecorder()
+		service.OrderFinalizeHandler(resp, req)
+		return resp
 	}
 
-	payload := handlers.OrderFinalizeRequest{
-		CSR: base64.RawURLEncoding.EncodeToString(tamperedCSR),
-	}
+	resp := finalize(tamperedCSR)
+	require.Equal(t, http.StatusInternalServerError, resp.Code, resp.Body.String())
+	var problem entities.Error
+	require.NoError(t, json.Unmarshal(resp.Body.Bytes(), &problem))
+	assert.Equal(t, common.ServerInternal("").Type, problem.Type)
+	assert.Equal(t, "Failed to sign TCG-CSR-IDEVID", problem.Detail)
 
-	url := fmt.Sprintf("https://acme.test.example.com/acme/order/%d/finalize", order.ID)
-	req := createJWSRequestForService(t, service, key, url, payload, true, account.ID)
-	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", order.ID)})
-	req.RemoteAddr = deviceID
+	// The response gives one detail for every reason the CA refuses a CSR;
+	// the service log names the signature.
+	assert.Contains(t, serviceLog.String(),
+		ca.ErrTCGCSRVerificationFailed.Error()+": "+tpm2.ErrInvalidSignature.Error())
 
-	resp := httptest.NewRecorder()
-	service.OrderFinalizeHandler(resp, req)
-
-	// Should fail verification
-	assert.NotEqual(t, http.StatusOK, resp.Code, "Tampered CSR should not be accepted")
+	// The same order accepts the CSR with its own signature.
+	resp = finalize(packedCSR)
+	assert.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
 }
 
 // TestFinalizeTCGCSR_WrongIdentifierType tests order without permanent-identifier
@@ -570,6 +599,13 @@ func newTestCA(t *testing.T) (ca.TCGCA, func()) {
 // setupTestServiceWithRealCA creates a test ACME service with a real CA for TPM tests.
 func setupTestServiceWithRealCA(t *testing.T) (*handlers.RestService, func()) {
 	t.Helper()
+	return setupTestServiceWithLog(t, os.Stdout)
+}
+
+// setupTestServiceWithLog is setupTestServiceWithRealCA with the service's
+// error log written to logOut.
+func setupTestServiceWithLog(t *testing.T, logOut io.Writer) (*handlers.RestService, func()) {
+	t.Helper()
 
 	// Build an in-memory KV store for ACME entity storage.
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
@@ -580,7 +616,7 @@ func setupTestServiceWithRealCA(t *testing.T) (*handlers.RestService, func()) {
 
 	realCA, caCleanup := newTestCA(t)
 
-	logger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{
+	logger := slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{
 		Level: slog.LevelError,
 	}))
 

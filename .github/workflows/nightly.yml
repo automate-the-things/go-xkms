@@ -289,7 +289,7 @@ jobs:
           - shard: 1
             suites: integration-test-bootstrap integration-test-gcpkms integration-test-utils integration-test-virtual-tpm-appraisal
           - shard: 2
-            suites: integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
+            suites: integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-acme-tpm-simulator integration-test-azurekv integration-test-storage integration-test-sdk-go
           - shard: 3
             suites: integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
           - shard: 4
