@@ -53,8 +53,9 @@ const (
 	currentAttempts = 2
 )
 
-// errRotated reports a proof that go-xkms sealed under another version than
-// the one just read as current. The proof counts for the version that sealed.
+// errRotated reports a proof that a rotation overtook: go-xkms sealed under
+// another version than the one just read as current, or the version that
+// sealed was replaced before it opened. The caller reads the version again.
 var errRotated = errors.New("kmsplugin: the key was rotated during the check")
 
 // Client is the part of the go-xkms client (sdk/go) the plugin uses. The
@@ -104,10 +105,13 @@ type Service struct {
 	// kept, so the next Status tries again.
 	proven atomic.Uint32
 
-	// proving holds one token while a proof runs. It is a channel and not a
-	// mutex so that a caller stops waiting when its context ends.
-	proving chan struct{}
+	// running is the proof that runs now, nil when none does.
+	running atomic.Pointer[proof]
 }
+
+// proof is one running proof. done is closed when it ends, which wakes every
+// waiting caller at once; a caller also stops waiting when its context ends.
+type proof struct{ done chan struct{} }
 
 // New checks the configuration and returns the service.
 func New(cfg Config) (*Service, error) {
@@ -132,7 +136,6 @@ func New(cfg Config) (*Service, error) {
 		backend:    cfg.Backend,
 		encryptKey: cfg.EncryptKey,
 		decrypt:    decrypt,
-		proving:    make(chan struct{}, 1),
 	}, nil
 }
 
@@ -353,30 +356,77 @@ func (s *Service) current(ctx context.Context) (keyID, error) {
 // was read. Only a success is remembered: a failure may be a passing fault,
 // and the next call proves the version again.
 //
-// One proof runs at a time. A call that overlaps it waits, reads the current
-// version again, and then finds it proven, or proves it itself when the other
-// proof failed; it returns its context's error when that ends first.
+// One proof runs at a time. The calls that overlap it wait, and when it ends
+// all of them read the current version again at the same time. Each then finds
+// that version proven, or proves it itself when the other proof failed; a call
+// returns its context's error when that ends first.
 //
 // When a rotation overtakes the seal, the value is opened under the version
 // that sealed it, which is then proven, and prove returns errRotated: the
-// caller reads the current version again and finds it proven.
+// caller reads the current version again and finds it proven. It returns
+// errRotated too, with the cause, when that open fails and the version that
+// sealed is no longer current: the failure then says nothing about the
+// version that is.
 func (s *Service) prove(ctx context.Context, id keyID) (keyID, error) {
 	if s.proven.Load() == id.version {
 		return id, nil
 	}
-	select {
-	case s.proving <- struct{}{}:
-		defer func() { <-s.proving }()
-	case <-ctx.Done():
-		return keyID{}, fmt.Errorf("kmsplugin: waiting for the check of %s: %w", id, ctx.Err())
+	run := &proof{done: make(chan struct{})}
+	for {
+		if other := s.running.Load(); other != nil {
+			select {
+			case <-other.done:
+			case <-ctx.Done():
+				return keyID{}, fmt.Errorf("kmsplugin: waiting for the check of %s: %w", id, ctx.Err())
+			}
+		}
+		before := s.proven.Load()
+		var err error
+		if id, err = s.current(ctx); err != nil {
+			return keyID{}, err
+		}
+		if s.proven.Load() == id.version {
+			return id, nil
+		}
+		if !s.running.CompareAndSwap(nil, run) {
+			continue
+		}
+		if s.proven.Load() == before {
+			break
+		}
+		// Another proof succeeded during the read, so the version read may
+		// be an old one: read it again before a key use is spent on it.
+		s.end(run)
+		run = &proof{done: make(chan struct{})}
 	}
-	id, err := s.current(ctx)
+	sealer, err := s.sealAndOpen(ctx, run)
 	if err != nil {
+		if sealer == (keyID{}) {
+			return keyID{}, err
+		}
+		if now, readErr := s.current(ctx); readErr == nil && now != sealer {
+			err = fmt.Errorf("%w: %s sealed, %s is current: %w", errRotated, sealer, now, err)
+		}
 		return keyID{}, err
 	}
-	if s.proven.Load() == id.version {
-		return id, nil
+	if sealer != id {
+		return keyID{}, fmt.Errorf("%w: %s was current, %s sealed", errRotated, id, sealer)
 	}
+	return id, nil
+}
+
+// end ends the running proof and wakes the callers that wait for it.
+func (s *Service) end(run *proof) {
+	s.running.Store(nil)
+	close(run.done)
+}
+
+// sealAndOpen is the proof itself: it seals a random value, opens it under
+// the version that sealed it, remembers that version as proven and ends run.
+// It returns the version that sealed; with an error it does so only when that
+// version could not open the value.
+func (s *Service) sealAndOpen(ctx context.Context, run *proof) (keyID, error) {
+	defer s.end(run)
 	value := make([]byte, proofSize)
 	if _, err := rand.Read(value); err != nil {
 		return keyID{}, fmt.Errorf("kmsplugin: random value: %w", err)
@@ -395,16 +445,13 @@ func (s *Service) prove(ctx context.Context, id keyID) (keyID, error) {
 	}
 	got, err := s.open(ctx, sealer, ct)
 	if err != nil {
-		return keyID{}, fmt.Errorf("kmsplugin: key %q cannot open what it sealed: %w", s.encryptKey, err)
+		return sealer, fmt.Errorf("kmsplugin: key %q cannot open what it sealed: %w", s.encryptKey, err)
 	}
 	if !bytes.Equal(got, value) {
 		return keyID{}, fmt.Errorf("%w: %s opened to other bytes than it sealed", ErrKeyService, sealer)
 	}
 	s.proven.Store(sealer.version)
-	if sealer != id {
-		return keyID{}, fmt.Errorf("%w: %s was current, %s sealed", errRotated, id, sealer)
-	}
-	return id, nil
+	return sealer, nil
 }
 
 // aeadName returns the AEAD a go-xkms key algorithm names, as the crypto
