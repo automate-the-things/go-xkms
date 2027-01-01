@@ -183,7 +183,7 @@ func (ro *RenewalOrchestrator) nextStep(ctx context.Context, name string, spec *
 	if info.revoked {
 		// Its record is still there only because it could not be deleted.
 		return func(ctx context.Context) RenewalResult {
-			ro.logger.InfoContext(ctx, "certificate is revoked, ordering a replacement",
+			ro.logger.InfoContext(ctx, "certificate is revoked or about to be, ordering a replacement",
 				slog.String("name", name),
 			)
 			return ro.renew(ctx, name)
@@ -217,16 +217,16 @@ func (ro *RenewalOrchestrator) nextStep(ctx context.Context, name string, spec *
 }
 
 // check brings the certificate of name up to date and reports whether there
-// was anything to do. For a spec with a deploy section it claims the deployment
-// first and then reads the record again: until the claim is held, another
-// process may still order or deploy that certificate.
+// was anything to do. When there is, it takes the claim of the spec and then
+// reads the record again: until the claim is held, another process may still
+// order, deploy or revoke that certificate.
 func (ro *RenewalOrchestrator) check(ctx context.Context, name string, spec *CertificateSpec) (RenewalResult, bool) {
 	step, err := ro.nextStep(ctx, name, spec)
-	if claimer, ok := ro.certificates.(deploymentClaimer); ok && err == nil && step != nil && spec.Deploy != nil {
+	if claimer, ok := ro.certificates.(deploymentClaimer); ok && err == nil && step != nil {
 		claimed, release, claimErr := claimer.claimDeployment(ctx, name)
 		var busy deploymentClaimedError
 		if errors.As(claimErr, &busy) {
-			ro.logger.InfoContext(ctx, "another process is deploying the certificate, leaving it alone",
+			ro.logger.InfoContext(ctx, "another process is changing the certificate, leaving it alone",
 				slog.String("name", name),
 			)
 			return RenewalResult{}, false

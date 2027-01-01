@@ -164,7 +164,15 @@ var functionNames = [functionCount]string{
 const (
 	ckrOK                         ulong = 0x000
 	ckrCantLock                   ulong = 0x00A
+	ckrAttributeSensitive         ulong = 0x011
+	ckrAttributeTypeInvalid       ulong = 0x012
 	ckrFunctionNotSupported       ulong = 0x054
+	ckrMechanismInvalid           ulong = 0x070
+	ckrSessionClosed              ulong = 0x0B0
+	ckrSessionCount               ulong = 0x0B1
+	ckrSessionHandleInvalid       ulong = 0x0B3
+	ckrTokenNotPresent            ulong = 0x0E0
+	ckrTokenNotRecognized         ulong = 0x0E1
 	ckrUserAlreadyLoggedIn        ulong = 0x100
 	ckrCryptokiNotInitialized     ulong = 0x190
 	ckrCryptokiAlreadyInitialized ulong = 0x191
@@ -183,6 +191,7 @@ const (
 
 	ckaClass       ulong = 0x000
 	ckaToken       ulong = 0x001
+	ckaPrivate     ulong = 0x002
 	ckaKeyType     ulong = 0x100
 	ckaID          ulong = 0x102
 	ckaSensitive   ulong = 0x103
@@ -193,6 +202,7 @@ const (
 
 	ckmAESGCM ulong = 0x1087
 
+	ckInvalidHandle          ulong = 0
 	ckEffectivelyInfinite    ulong = 0
 	ckUnavailableInformation ulong = ^ulong(0)
 )

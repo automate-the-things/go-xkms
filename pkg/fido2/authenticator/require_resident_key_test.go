@@ -14,8 +14,12 @@
 package authenticator
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 
@@ -139,17 +143,53 @@ func TestRequireResidentKey_MakeCredential(t *testing.T) {
 	}
 }
 
-// TestRequireResidentKey_RefusedBeforeEveryPrompt covers the two prompts that
-// come before the ordinary presence gate: the zero-length pinUvAuthParam, and
-// the intent check of an authenticator with a PIN.
+// TestRequireResidentKey_SelectionProbeAnswered proves that the setting does
+// not reach the CTAP 2.0 device selection probe, a registration with a
+// zero-length pinUvAuthParam: it asks for a touch, then gives the PIN status it
+// gives without the setting, and creates nothing. A real registration without
+// rk is still refused on the same authenticator.
+func TestRequireResidentKey_SelectionProbeAnswered(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		pinSet bool
+		want   error
+		status byte
+	}{
+		{"no PIN set", false, ErrPINNotSet, StatusPINNotSet},
+		{"PIN set", true, ErrPINInvalid, StatusPINInvalid},
+	} {
+		for _, required := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, required=%t", tc.name, required), func(t *testing.T) {
+				auth, presence, audit := newResidentKeyAuth(t, required)
+				if tc.pinSet {
+					require.NoError(t, auth.SetInitialPIN([]byte("123456")))
+				}
+				before := presence.calls()
+
+				resp, err := auth.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, []byte{}))
+				require.ErrorIs(t, err, tc.want)
+				require.Equal(t, []byte{tc.status}, resp)
+				require.Equal(t, before+1, presence.calls(), "the probe asks for one touch")
+				require.Empty(t, audit.refused)
+				stored, err := auth.storage.Count()
+				require.NoError(t, err)
+				require.Zero(t, stored)
+
+				if required {
+					_, err = auth.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, nil))
+					require.ErrorIs(t, err, ErrOperationDenied)
+					require.Equal(t, before+1, presence.calls())
+					require.Len(t, audit.refused, 1)
+				}
+			})
+		}
+	}
+}
+
+// TestRequireResidentKey_RefusedBeforeEveryPrompt covers the prompt a
+// registration can meet before the ordinary presence gate: the intent check of
+// an authenticator with a PIN.
 func TestRequireResidentKey_RefusedBeforeEveryPrompt(t *testing.T) {
-	t.Run("zero-length pinUvAuthParam", func(t *testing.T) {
-		auth, presence, audit := newResidentKeyAuth(t, true)
-		_, err := auth.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, []byte{}))
-		require.ErrorIs(t, err, ErrOperationDenied)
-		require.Zero(t, presence.calls())
-		require.Len(t, audit.refused, 1)
-	})
 	t.Run("intent check", func(t *testing.T) {
 		auth, presence, audit := newResidentKeyAuth(t, true)
 		require.NoError(t, auth.SetInitialPIN([]byte("123456")))
@@ -179,6 +219,63 @@ func TestRequireResidentKey_RefusalStandsWithoutAudit(t *testing.T) {
 			require.ErrorIs(t, err, ErrOperationDenied)
 		})
 	}
+}
+
+// captureDefaultLog sends the process-wide slog logger to a buffer until the
+// test ends, so the caller must not run in parallel.
+func captureDefaultLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &logs
+}
+
+// TestRequireResidentKey_RefusalAlwaysRecorded proves that a refusal no audit
+// logger recorded is a warning that names the site and the setting: in
+// Config.Logger when there is one, in the process-wide logger otherwise.
+func TestRequireResidentKey_RefusalAlwaysRecorded(t *testing.T) {
+	const warning = `level=WARN msg="MakeCredential refused: the credential is not resident" rp=example.com setting=require-resident-key`
+	refuse := func(t *testing.T, audit AuditLogger, logger *slog.Logger) {
+		t.Helper()
+		auth, _, _ := newResidentKeyAuth(t, true)
+		auth.SetAuditLogger(audit)
+		auth.logger = logger
+		_, err := auth.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, nil))
+		require.ErrorIs(t, err, ErrOperationDenied)
+	}
+
+	t.Run("no audit logger", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		refuse(t, nil, nil)
+		require.Equal(t, 1, strings.Count(logs.String(), warning), logs.String())
+	})
+	t.Run("audit logger without the method", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		refuse(t, &recordingAuditLogger{}, nil)
+		require.Equal(t, 1, strings.Count(logs.String(), warning), logs.String())
+	})
+	t.Run("failed audit write", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		refuse(t, &refusalAuditLogger{recordingAuditLogger: recordingAuditLogger{failWith: errors.New("audit down")}}, nil)
+		require.Equal(t, 1, strings.Count(logs.String(), warning), logs.String())
+		require.Contains(t, logs.String(), "audit down")
+	})
+	t.Run("audited", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		audit := &refusalAuditLogger{}
+		refuse(t, audit, nil)
+		require.Len(t, audit.refused, 1)
+		require.Empty(t, logs.String())
+	})
+	t.Run("configured logger", func(t *testing.T) {
+		logs := captureDefaultLog(t)
+		var own bytes.Buffer
+		refuse(t, nil, slog.New(slog.NewTextHandler(&own, nil)))
+		require.Equal(t, 1, strings.Count(own.String(), warning), own.String())
+		require.Empty(t, logs.String())
+	})
 }
 
 // TestRequireResidentKey_ExistingCredentialStillSignsIn proves the setting
@@ -248,6 +345,51 @@ func TestSetRequireResidentKey_Concurrent(t *testing.T) {
 		require.NoError(t, err)
 	}
 	wg.Wait()
+}
+
+// TestPolicyManager_ConcurrentSettingChange is for the race detector: the
+// authenticator's policy manager signs and verifies while the setting changes.
+func TestPolicyManager_ConcurrentSettingChange(t *testing.T) {
+	provider, err := NewSoftwarePolicyProvider(make([]byte, 32))
+	require.NoError(t, err)
+	cfg := testPolicyConfig()
+	cfg.Storage = NewMemoryStorage()
+	cfg.UserPresenceHandler = NewAutoGrantHandler()
+	cfg.EnableResidentKey = true
+	cfg.PolicyIntegrityProvider = provider
+	auth, err := NewAuthenticator(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = auth.Close() })
+
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for i := range 200 {
+			if err := auth.SetRequireResidentKey(i%2 == 0); err != nil {
+				t.Error(err)
+			}
+		}
+	})
+	for range 2 {
+		wg.Go(func() {
+			state := NewAuthenticatorState()
+			for range 100 {
+				if err := auth.PolicyManager().Sign(state); err != nil {
+					t.Error(err)
+				}
+				// The setting can change between the two calls.
+				if _, err := auth.PolicyManager().Verify(state); err != nil && !errors.Is(err, ErrPolicyTampered) {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+
+	state := NewAuthenticatorState()
+	require.NoError(t, auth.PolicyManager().Sign(state))
+	diag, err := auth.PolicyManager().Verify(state)
+	require.NoError(t, err)
+	require.True(t, diag.Valid)
 }
 
 func TestRequireResidentKey_ConfigKeys(t *testing.T) {

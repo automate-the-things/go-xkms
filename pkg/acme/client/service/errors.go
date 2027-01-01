@@ -584,6 +584,21 @@ func (e revokedCertificateError) Error() string {
 	return fmt.Sprintf("acme-client-service: certificate %q with serial number %s is revoked", e.Name, e.Serial)
 }
 
+// pendingRevocationError reports a certificate that is neither deployed nor
+// replaced because the outcome of its revocation is unknown.
+type pendingRevocationError struct {
+	Name string
+	Err  error
+}
+
+func (e pendingRevocationError) Error() string {
+	return fmt.Sprintf("acme-client-service: the revocation of certificate %q is not finished: %s", e.Name, e.Err.Error())
+}
+
+func (e pendingRevocationError) Unwrap() error {
+	return e.Err
+}
+
 // unusableDeployedFileError reports a deployed file that is not read back.
 type unusableDeployedFileError struct {
 	Path   string
@@ -604,14 +619,24 @@ func (e keyNotKeptError) Error() string {
 	return fmt.Sprintf("acme-client-service: the private key of certificate %q was not kept after the command that requested it", e.Name)
 }
 
-// deploymentClaimedError reports a certificate that another process orders or
-// deploys at this moment.
+// deploymentClaimedError reports a certificate that another process orders,
+// deploys or revokes at this moment.
 type deploymentClaimedError struct {
 	Name string
 }
 
 func (e deploymentClaimedError) Error() string {
-	return fmt.Sprintf("acme-client-service: another process is deploying certificate %q", e.Name)
+	return fmt.Sprintf("acme-client-service: another process is changing certificate %q", e.Name)
+}
+
+// deploymentClaimLostError reports a write that was not made because the claim
+// on the certificate ended, so that another process may have taken over.
+type deploymentClaimLostError struct {
+	Name string
+}
+
+func (e deploymentClaimLostError) Error() string {
+	return fmt.Sprintf("acme-client-service: the claim on certificate %q was lost, so nothing more was written", e.Name)
 }
 
 // ErrDeviceSpecNotFound indicates the device spec name was not found.
