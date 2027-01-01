@@ -363,7 +363,10 @@ type TPM2 struct {
 	// then transportChange, then liveTransport.mu; nothing that pinned the
 	// transport takes it.
 	transportChange sync.Mutex
-	device          *os.File
+	// handedOut are the sessions exported methods gave to their callers and
+	// nobody flushed yet (see handOut). It is guarded by transportChange.
+	handedOut map[*handedOutSession]struct{}
+	device    *os.File
 	// conn is the network transport (TCP, Unix socket) the TPM opened,
 	// closed by Close.
 	conn        io.Closer
@@ -659,6 +662,11 @@ func (tpm *TPM2) swapTransport(t transport.TPM, sim SimulatorInterface, conn io.
 	tpm.transportChange.Lock()
 	defer tpm.transportChange.Unlock()
 	live, ok := tpm.transport.(*liveTransport)
+	if !ok || t != live {
+		// A session stays with the TPM it was started on: its handle must not
+		// be flushed on the new one, where it can be another's.
+		tpm.endAllHandedOut()
+	}
 	if !ok {
 		// No transport yet, or a test installed its
 		// own: the new one is wrapped and installed in its place.
@@ -1379,8 +1387,8 @@ func (tpm *TPM2) flushSilent(handle tpm2.TPMHandle) {
 	}
 }
 
-// Close flushes the transient objects left in the TPM and closes what this
-// TPM2 opened: the device, the connection or the simulator, then
+// Close flushes the sessions this TPM2 handed out and the transient objects left
+// in the TPM and closes what this TPM2 opened: the device, the connection or the simulator, then
 // Params.StorageCloser. A Params.Transport belongs to the caller and stays
 // open. Either way the TPM2 lets go of its transport: until Open gives it a new
 // one, what needs the TPM fails with ErrTransportNotInitialized and sends
@@ -1415,6 +1423,7 @@ func (tpm *TPM2) endTransport() {
 	defer tpm.transportChange.Unlock()
 
 	if tpm.transport != nil {
+		tpm.endAllHandedOut()
 		for _, handle := range tpm.getActiveTransientHandles() {
 			tpm.flushSilent(handle)
 		}

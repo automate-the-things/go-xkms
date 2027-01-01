@@ -119,10 +119,11 @@ before this layout must be regenerated.
   (`session_slots.go`) for the read; a cached profile is returned without it.
   A read the device failed is returned as an error by the functions that have
   one and is not cached: it is not a "no".
-- **`Close` waits for the running operation.** It flushes every transient
-  object, those of an operation included, so it takes the operation lock before
-  the flush and keeps it until the transport is gone. Code that holds the lock
-  must not call `Close`. `Open` and `Close` replace and end the transport one at
+- **`Close` waits for the running operation.** It flushes the sessions the TPM2
+  handed out and every transient object, those of an operation included, so it
+  takes the operation lock before the flush and keeps it until the transport is
+  gone. The closer the caller has then returns nil. `Open` flushes the sessions
+  on the transport it replaces. Code that holds the lock must not call `Close`. `Open` and `Close` replace and end the transport one at
   a time (`TPM2.transportChange`, taken after the operation lock and before the
   lock of the transport). A closed TPM2 has no transport, also when the caller
   supplied it and it stays open: every command fails with
