@@ -414,6 +414,8 @@ func (h *HybridCertStorage) SaveCert(id string, cert *x509.Certificate) error {
 // Returns:
 //   - Certificate if found in either storage
 //   - ErrNotFound if not in either storage
+//   - The hardware error if the hardware could not be read and the external
+//     storage has no copy
 //   - Other errors if retrieval fails
 func (h *HybridCertStorage) GetCert(id string) (*x509.Certificate, error) {
 	h.mu.RLock()
@@ -439,9 +441,8 @@ func (h *HybridCertStorage) GetCert(id string) (*x509.Certificate, error) {
 		if extErr == nil {
 			return cert, nil
 		}
-		// If external also returns not found, use that error
 		if errors.Is(extErr, storage.ErrNotFound) {
-			return nil, storage.ErrNotFound
+			return nil, absentInExternal(hwErr)
 		}
 		// Return external error
 		return nil, &errs.Wrapped{Msg: "external storage failed", Err: extErr}
@@ -449,6 +450,17 @@ func (h *HybridCertStorage) GetCert(id string) (*x509.Certificate, error) {
 
 	// Return hardware error
 	return nil, &errs.Wrapped{Msg: "hardware storage failed", Err: hwErr}
+}
+
+// absentInExternal returns the error of a lookup the hardware answered with
+// hwErr and the external storage with "not found". Hardware that could not be
+// read may hold the record, so its error stands; hardware that supports no
+// such record holds none.
+func absentInExternal(hwErr error) error {
+	if errors.Is(hwErr, storage.ErrNotFound) || errors.Is(hwErr, ErrNotSupported) {
+		return storage.ErrNotFound
+	}
+	return &errs.Wrapped{Msg: "hardware storage failed", Err: hwErr}
 }
 
 // DeleteCert removes a certificate from both hardware and external storage.
@@ -571,6 +583,8 @@ func (h *HybridCertStorage) SaveCertChain(id string, chain []*x509.Certificate) 
 // Returns:
 //   - Certificate chain if found in either storage
 //   - ErrNotFound if not in either storage
+//   - The hardware error if the hardware could not be read and the external
+//     storage has no copy
 //   - Other errors if retrieval fails
 func (h *HybridCertStorage) GetCertChain(id string) ([]*x509.Certificate, error) {
 	h.mu.RLock()
@@ -596,9 +610,8 @@ func (h *HybridCertStorage) GetCertChain(id string) ([]*x509.Certificate, error)
 		if extErr == nil {
 			return chain, nil
 		}
-		// If external also returns not found, use that error
 		if errors.Is(extErr, storage.ErrNotFound) {
-			return nil, storage.ErrNotFound
+			return nil, absentInExternal(hwErr)
 		}
 		return nil, &errs.Wrapped{Msg: "external storage failed", Err: extErr}
 	}

@@ -754,8 +754,9 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   advertises port 443, and refuses a name it cannot resolve. The URL holds a
   scheme, a host and at most a port and a path, configured or derived:
   `parseExternalURL` refuses a user, a query and a fragment, because every
-  resource URL is this URL with a path added. It also refuses an IPv6 zone, so
-  a listen address with one needs a configured URL (#1667).
+  resource URL is this URL with a path added. It also refuses an IPv6 zone, and
+  `AdvertisedURL` derives no URL from a listen address with one
+  (`ErrAdvertisedURLZone`), so such an address needs a configured URL (#1667).
 - **Every return of `TrustedCA.Serve` ends its run.** Whether its context
   ended, a listener failed or the start-up did, `Serve` stops both servers and
   the tenant rate limiter, closes the audit querier and then the audit trail,
@@ -766,7 +767,8 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   it; from then on the run's querier refuses every query with
   `audit.ErrQueryUnavailable`. An audit trail that fails to close is an error
   of that run: `Serve` and every `Shutdown` that ended the run or waited for
-  its end return it, and a later run does not (#1667).
+  its end return it, also one that arrives while the trail closes, and a later
+  run does not (#1667).
 - **A `TrustedCA` run lasts as long as its handlers.** The run counts the
   requests on both listeners, also one whose client has gone. `Shutdown`
   closes both listeners at once, so a request in progress on one does not keep
@@ -776,14 +778,23 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   record its outcome.
   `Serve` ends the run and returns once the last handler has returned, and
   until then another `Serve` returns `ErrAlreadyStarted` (#1667).
+- **The listener key's password lasts as long as the run's connections.** A
+  keystore may read it for each handshake, and a `Shutdown(ctx)` that reaches
+  its deadline can end a run with a handshake in progress. `Serve` counts the
+  connections of both listeners from before their handshake, and clears the
+  password and returns once the last has ended. The read and write timeouts of
+  the listeners bound that wait (#1667).
 - **`TrustedCA`'s listeners present the certificate the CA holds for the
   advertised host.** `Serve` asks the CA (`WithCA`) for the certificate whose
   common name is the host of the external URL and builds the listener's key
   attributes from it: its key algorithm, a TLS key, and the tenant, partition
   and store under which the CA's keystore lists the key that belongs to the
-  certificate. When the keystore lists no key under that name, the store is that
-  of the CA's own identity. The attributes go to the CA's `TLSConfig`. A password-protected
-  software key is opened with the software keystore password of the CA's
+  certificate. A key listed without a purpose, as a TPM lists its keys, counts
+  too, and the public key decides. When the keystore lists no key under that
+  name, `Serve` looks for the key without a tenant or a partition in the store
+  of the CA's own identity: the software keystore cannot list a key whose name
+  holds colons, as an IPv6 address does. The attributes go to the CA's
+  `TLSConfig`. A password-protected software key is opened with the software keystore password of the CA's
   issuing identity, so it needs a CA whose configuration carries the keystore
   settings. A CA from `ca.New` or `ca.NewFromMultiIdentityConfig` carries none,
   and `Serve` then returns an error that names this password. The CA must
@@ -2259,8 +2270,8 @@ config field unconditionally would refuse that supported,
 `TestTrustedCA_Serve_DerivesExternalURLFromListenAddress`,
 go-xkms#140/go-xkms#938). When `acme.external_url` **is** set, `Validate`
 still requires it to parse as an absolute URL with an `https` scheme and a
-host, and without a user, a query or a fragment. `New` holds the value of
-`WithExternalURL` to the same shape, and no error repeats the URL
+host, and without a user, a query, a fragment or an IPv6 zone. `New` holds the
+value of `WithExternalURL` to the same shape, and no error repeats the URL
 (`TestACMEConfigValidate_ExternalURLShape`, go-xkms#1667). The configuration
 stays the caller's (`WithConfig` keeps the pointer and `Config()` returns it),
 so `Serve` holds the URL to that shape again for each run, before it publishes

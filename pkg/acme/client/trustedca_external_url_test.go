@@ -47,6 +47,8 @@ func TestACMEConfigValidate_ExternalURLShape(t *testing.T) {
 		{"host and port", "https://ca.example.com:9443", ""},
 		{"path", "https://ca.example.com/pki", ""},
 		{"IPv6 host", "https://[2001:db8::1]:9443", ""},
+		{"IPv6 zone", "https://[fe80::1%251]:8443", "must not include an IPv6 zone"},
+		{"IPv6 zone by name", "https://[fe80::1%25eth0]:8443/pki", "must not include an IPv6 zone"},
 		{"scheme in capitals", "HTTPS://ca.example.com", ""},
 		{"user", "https://operator@ca.example.com", "must not include a user"},
 		{"user and password", "https://operator:s3cret@ca.example.com", "must not include a user"},
@@ -139,7 +141,9 @@ func TestServe_DerivesTheURLFromTheListenAddress(t *testing.T) {
 		{name: "IPv6 address with a service name", listenAddr: "[::1]:https", wantURL: "https://[::1]:443", wantHost: "::1"},
 		{name: "unknown service name", listenAddr: "localhost:no-such-service", wantErr: "failed to derive external URL"},
 		{name: "no port", listenAddr: "localhost:", wantErr: ErrAdvertisedURLMissingPort.Error()},
-		{name: "IPv6 zone", listenAddr: "[fe80::1%eth0]:8443", wantErr: "is not a valid URL"},
+		{name: "IPv6 zone", listenAddr: "[fe80::1%eth0]:8443", wantErr: ErrAdvertisedURLZone.Error()},
+		{name: "IPv6 zone that reads as an escape", listenAddr: "[fe80::1%251]:8443", wantErr: ErrAdvertisedURLZone.Error()},
+		{name: "IPv6 zone with a service name", listenAddr: "[fe80::1%251]:https", wantErr: ErrAdvertisedURLZone.Error()},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := validConfig()
