@@ -159,7 +159,8 @@ type Module struct {
 	initialized atomic.Bool
 
 	// config holds the module configuration. ownConfig reports that Initialize
-	// loaded it itself, so that the next call loads it again.
+	// loaded it itself, so that a refusal drops it and the next call loads it
+	// again.
 	config    *Config
 	ownConfig bool
 
@@ -403,7 +404,7 @@ type ModuleOption func(*Module) error
 // WithConfig sets the module configuration.
 func WithConfig(cfg *Config) ModuleOption {
 	return func(m *Module) error {
-		m.config = cfg
+		m.config, m.ownConfig = cfg, false
 		return nil
 	}
 }
@@ -504,10 +505,19 @@ func ResetGlobalModule() {
 // Must be called before any other PKCS#11 operations.
 // Implements C_Initialize behavior per PKCS#11 specification.
 func (m *Module) Initialize(config *Config) CK_RV {
-	var refusal refusedInit
-	rv := m.initialize(config, &refusal)
-	refusal.log()
+	rv, logRefusal := m.InitializeUnlogged(config)
+	logRefusal()
 	return rv
+}
+
+// InitializeUnlogged is Initialize for a caller that holds a lock of its own.
+// The log handler belongs to the host and may initialize the module again, so
+// such a caller releases its lock first and then calls logRefusal, which writes
+// the line Initialize would have written. It is never nil.
+func (m *Module) InitializeUnlogged(config *Config) (rv CK_RV, logRefusal func()) {
+	var refusal refusedInit
+	rv = m.initialize(config, &refusal)
+	return rv, refusal.log
 }
 
 // initialize is Initialize without the log. It holds the lock and keeps the
@@ -541,12 +551,12 @@ func (m *Module) initialize(config *Config, refusal *refusedInit) CK_RV {
 	// something weaker, which is exactly the failure a misconfigured deployment
 	// must not have hidden from it.
 	//
-	// A configuration the module loaded itself is loaded again: the environment
-	// or the file may have been corrected since. One a caller passed is kept.
+	// A refusal drops the configuration the module loaded itself, so the next
+	// call loads it again: the environment or the file may have been corrected
+	// since. One a caller passed, or one that has initialized, is kept.
 	if config != nil {
 		m.config, m.ownConfig = config, false
-	} else if m.config == nil || m.ownConfig {
-		m.config = nil
+	} else if m.config == nil {
 		loaded, err := Load()
 		if err != nil {
 			return m.failInit(refusal, CKR_GENERAL_ERROR, "load the module configuration", err)
@@ -636,8 +646,6 @@ func (m *Module) initialize(config *Config, refusal *refusedInit) CK_RV {
 	// Initialize quantum crypto manager (non-nil only with "quantum" build tag)
 	m.quantumCrypto = getQuantumCryptoManager()
 
-	m.initialized.Store(true)
-
 	// Perform auto-initialization if configured
 	if m.config.AutoInitToken && m.config.SOPIN != "" {
 		if rv := m.autoInitializeToken(); rv != CKR_OK {
@@ -663,11 +671,13 @@ func (m *Module) initialize(config *Config, refusal *refusedInit) CK_RV {
 		}
 	}
 
+	// Last, so that a panic in any step above is rolled back like a refusal.
+	m.initialized.Store(true)
 	return CKR_OK
 }
 
-// releaseRefusedInit closes and drops what a refused Initialize made, so that
-// the next call, which may name another target or store, makes its own.
+// releaseRefusedInit closes and drops what a refused Initialize made or loaded,
+// so that the next call, which may name another target or store, makes its own.
 // ownClient and ownStorage report that the refused call made the client and the
 // store.
 func (m *Module) releaseRefusedInit(ownClient, ownStorage bool) {
@@ -685,6 +695,9 @@ func (m *Module) releaseRefusedInit(ownClient, ownStorage bool) {
 	if ownClient && m.client != nil {
 		m.logInitWarning("close the client after a refusal", m.client.Close())
 		m.client = nil
+	}
+	if m.ownConfig {
+		m.config, m.ownConfig = nil, false
 	}
 }
 
@@ -794,6 +807,10 @@ func (m *Module) autoInitializeToken() CK_RV {
 	return CKR_OK
 }
 
+// openFileStore opens the store of StorageTypeFile. Tests replace it to see what
+// becomes of the store.
+var openFileStore = file.New
+
 // initializeStorage creates the storage backend based on configuration.
 func (m *Module) initializeStorage() error {
 	var backend storage.Backend
@@ -801,7 +818,7 @@ func (m *Module) initializeStorage() error {
 
 	switch m.config.StorageType {
 	case StorageTypeFile:
-		backend, err = file.New(m.config.StoragePath)
+		backend, err = openFileStore(m.config.StoragePath)
 		if err != nil {
 			return &errs.Detail{Err: ErrStorageInit, Detail: fmt.Sprintf("%v", err)}
 		}

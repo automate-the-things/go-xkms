@@ -171,8 +171,12 @@ func (t *Transport) authDialOptions() []grpc.DialOption {
 	return grpcauth.DialOptions(t.config.JWTToken)
 }
 
-// Connect establishes a connection to the xkms server via gRPC.
+// Connect establishes a connection to the xkms server via gRPC. It replaces the
+// connection of an earlier call, which it closes first, so a Connect that fails
+// always leaves the transport disconnected.
 func (t *Transport) Connect(ctx context.Context) error {
+	t.disconnect()
+
 	credsOpt, err := t.transportCredentialsOption()
 	if err != nil {
 		return err
@@ -196,15 +200,23 @@ func (t *Transport) Connect(ctx context.Context) error {
 
 	// Test connection with health check
 	if _, err = t.Health(ctx); err != nil {
-		if closeErr := t.conn.Close(); closeErr != nil {
-			log.Printf("failed to close gRPC connection after health check failure: %v", closeErr)
-		}
-		t.conn, t.client = nil, nil
+		t.disconnect()
 		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.connected = true
 	return nil
+}
+
+// disconnect closes the connection, if there is one, and forgets it.
+func (t *Transport) disconnect() {
+	if t.conn != nil {
+		// Close has already closed the connection it leaves behind.
+		if err := t.conn.Close(); err != nil && status.Code(err) != codes.Canceled {
+			log.Printf("failed to close gRPC connection: %v", err)
+		}
+	}
+	t.conn, t.client, t.connected = nil, nil, false
 }
 
 // Close closes the gRPC connection.
