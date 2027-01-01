@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/internal/cloudsource"
 	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -107,6 +108,12 @@ func (c *Config) Validate() error {
 	// opt-in so a production configuration can never reach it silently.
 	if isLocalVaultURL(c.VaultURL) && !c.AllowLocalVaultURL {
 		return &errs.Detail{Err: ErrLocalVaultURLNotAllowed, Detail: c.VaultURL}
+	}
+
+	// A source that holds nil is not equal to nil: it would pass for the
+	// credential to use and panic at the first request
+	if cloudsource.HoldsNil(c.Credentials) {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("the credential source must not be nil, got a nil %T", c.Credentials)}
 	}
 
 	// If service principal credentials are provided and used, all three must be present
