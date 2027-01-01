@@ -125,7 +125,8 @@ TLS and token flags. The caller's tenant picks the store.
 
 | Transport | Client certificate | `--token` |
 |---|---|---|
-| `unix`, `grpc` | yes | yes |
+| `unix` | yes | yes |
+| `grpc` | yes | yes, with TLS |
 | `rest`, `mcp` | yes | refused; use a certificate |
 | `quic`, `embedded` | refused | refused |
 
@@ -299,7 +300,8 @@ refuse, unless `--force` is given.
 | the version is destroyed | its value cannot be recovered |
 | permission refused | names the permission from the table above |
 | `quic` or `embedded` | names the transports that work |
-| `--token` over `rest` or `mcp` | names the certificate flags and the transports that take a token |
+| `--token` over `rest` or `mcp`, with TLS | names the certificate flags and the transports that take a token |
+| `--token` over `rest`, `grpc` or `mcp`, without TLS | `refusing to send a token or a header to <address> without TLS`; names no flag |
 
 To tell a deleted secret and a destroyed version from a missing one, `get` reads
 the record as `describe` does. Without `credentials:list_versions` a destroyed
