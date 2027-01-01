@@ -15,6 +15,8 @@ package pairingproto
 
 import (
 	"encoding/json"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -144,15 +146,20 @@ func TestDecodeResponse_InvalidJSON(t *testing.T) {
 // the ID, and that a member of the result does not count as one.
 func TestDecodeResponse_ExactID(t *testing.T) {
 	refused := map[string]string{
-		"other spelling after":  `{"jsonrpc":"2.0","id":1,"ID":1,"result":{}}`,
-		"other spelling before": `{"jsonrpc":"2.0","Id":1,"id":1,"result":{}}`,
-		"other spelling last":   `{"jsonrpc":"2.0","id":1,"result":{},"iD":2}`,
-		"other spelling alone":  `{"jsonrpc":"2.0","ID":1,"result":{}}`,
-		"named twice":           `{"jsonrpc":"2.0","id":1,"id":1,"result":{}}`,
-		"second one is null":    `{"jsonrpc":"2.0","id":1,"id":null,"result":{}}`,
-		"another type":          `{"jsonrpc":"2.0","id":"1","result":{}}`,
-		"text after the object": `{"jsonrpc":"2.0","id":1,"result":{}} {}`,
-		"not an object":         `[{"id":1}]`,
+		"other spelling after":    `{"jsonrpc":"2.0","id":1,"ID":1,"result":{}}`,
+		"other spelling before":   `{"jsonrpc":"2.0","Id":1,"id":1,"result":{}}`,
+		"other spelling last":     `{"jsonrpc":"2.0","id":1,"result":{},"iD":2}`,
+		"other spelling alone":    `{"jsonrpc":"2.0","ID":1,"result":{}}`,
+		"mixed case alone":        `{"jsonrpc":"2.0","Id":1,"result":{}}`,
+		"escaped other case":      `{"jsonrpc":"2.0","\u0049d":1,"result":{}}`,
+		"named twice":             `{"jsonrpc":"2.0","id":1,"id":1,"result":{}}`,
+		"second one is null":      `{"jsonrpc":"2.0","id":1,"id":null,"result":{}}`,
+		"another type":            `{"jsonrpc":"2.0","id":"1","result":{}}`,
+		"object after the object": `{"jsonrpc":"2.0","id":1,"result":{}} {}`,
+		"text after the object":   `{"jsonrpc":"2.0","id":1,"result":{}}x`,
+		"bracket after it":        `{"jsonrpc":"2.0","id":1,"result":{}}}`,
+		"object left open":        `{"jsonrpc":"2.0","id":1,"result":{}`,
+		"not an object":           `[{"id":1}]`,
 	}
 	for name, data := range refused {
 		t.Run(name, func(t *testing.T) {
@@ -166,6 +173,41 @@ func TestDecodeResponse_ExactID(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(7), resp.ID)
 	assert.JSONEq(t, `{"ID":1,"id":"a"}`, string(resp.Result))
+}
+
+// TestDecodeResponse_SpaceAfterTheObject checks that white space is all that
+// may follow a response.
+func TestDecodeResponse_SpaceAfterTheObject(t *testing.T) {
+	resp, err := DecodeResponse([]byte("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{}} \t\r\n"))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(7), resp.ID)
+}
+
+// TestDecodeResponseID_CopiesNoOtherMember checks that reading the ID
+// allocates far less than the response holds, in its result or in all of its
+// members together: a copy would leave a second plaintext of a secret behind.
+func TestDecodeResponseID_CopiesNoOtherMember(t *testing.T) {
+	const size = 1 << 20
+	secret := strings.Repeat("s", size)
+	responses := map[string]string{
+		"one large member": `{"jsonrpc":"2.0","id":7,"result":{"password":"` + secret + `"}}`,
+		"many members":     `{"jsonrpc":"2.0",` + strings.Repeat(`"result":{"password":"`+secret[:1024]+`"},`, size/1024) + `"id":7}`,
+	}
+	for name, response := range responses {
+		t.Run(name, func(t *testing.T) {
+			data := []byte(response)
+			const runs = 10
+			var before, after runtime.MemStats
+			runtime.ReadMemStats(&before)
+			for range runs {
+				id, err := decodeResponseID(data)
+				require.NoError(t, err)
+				require.Equal(t, uint64(7), id)
+			}
+			runtime.ReadMemStats(&after)
+			assert.Less(t, (after.TotalAlloc-before.TotalAlloc)/runs, uint64(size/4))
+		})
+	}
 }
 
 // TestDecodeResponse_MissingID checks that a response without an ID, or with a
