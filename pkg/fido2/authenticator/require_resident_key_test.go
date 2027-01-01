@@ -586,14 +586,17 @@ func TestPolicySetters_ConcurrentWithPIN(t *testing.T) {
 // valid PIN/UV token: only then does RequireUserPresence decide whether the
 // user is asked. Each registration uses the token up, so each gets a new one.
 //
-// The first registration of each entry stores a credential. The others name it
-// in their excludeList: they are refused only after the setting was read, and
-// keep no locked memory, so there can be enough of them to meet a change.
+// The first registration of each entry stores a credential. The others name a
+// stored credential without a private key in their excludeList: they are refused
+// only after the setting was read, and neither they nor the lookup take locked
+// memory, so there can be enough of them to meet a change.
 func TestPolicySetters_ConcurrentWithToken(t *testing.T) {
 	auth, _, _ := newResidentKeyAuth(t, false)
 	token := authzTestToken()
 	param := pinUvAuthParamFor(token, protectCDH())
 	options := map[string]bool{"rk": true}
+	keyless := CredentialDescriptor{Type: "public-key", ID: []byte("credential without a key")}
+	require.NoError(t, auth.storage.Store(&StoredCredential{CredentialID: keyless.ID, RPID: "example.com"}))
 	registrations := map[string]func([]CredentialDescriptor) error{
 		"CTAP2": func(exclude []CredentialDescriptor) error {
 			var req map[int]any
@@ -640,13 +643,7 @@ func TestPolicySetters_ConcurrentWithToken(t *testing.T) {
 			if err := register(exclude); !errors.Is(err, want) {
 				t.Errorf("%s: got %v, want %v", name, err, want)
 			}
-			if exclude == nil {
-				stored, err := auth.storage.LoadByRPID("example.com")
-				require.NoError(t, err)
-				require.NotEmpty(t, stored)
-				exclude = []CredentialDescriptor{{Type: "public-key", ID: stored[0].CredentialID}}
-				want = ErrCredentialExcluded
-			}
+			exclude, want = []CredentialDescriptor{keyless}, ErrCredentialExcluded
 			auth.mu.RLock()
 			verified := auth.pinState.protocol.tokenUserVerified
 			auth.mu.RUnlock()
