@@ -701,8 +701,9 @@ type openedTransport struct {
 	// only for a closed transport.
 	generation uint64
 	// sameHost says the transport is the in-process simulator or a TPM
-	// character device of this host's kernel (see isTPMDevice). A network connection or a Unix socket is not known
-	// to end on this host, nor is a transport a caller supplied.
+	// character device of this host's kernel (see isTPMDevice). A network
+	// connection or a Unix socket is not known to end on this host, nor is
+	// a transport a caller supplied.
 	sameHost bool
 	// software says the TPM at the other end holds its keys in software: the
 	// transport is the in-process simulator or a TCP connection to one. It

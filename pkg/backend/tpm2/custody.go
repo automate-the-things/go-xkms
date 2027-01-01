@@ -40,8 +40,9 @@ var (
 	errCustodyProvenance = errors.New("tpm2: key custody refused: the TPM that loaded the key has no known provenance")
 
 	// errCustodyTransportReplaced is returned by KeyCustody when a TPM whose
-	// transport cannot be held says it was replaced or closed while the key was read: the answers
-	// may come from two TPMs, and no locality holds for both.
+	// transport cannot be held says it was replaced or closed while the key
+	// was read: the answers may come from two TPMs, and no locality holds
+	// for both.
 	errCustodyTransportReplaced = errors.New("tpm2: key custody refused: the TPM transport was replaced while the key was read")
 
 	// errCustodyKeyAlgorithm is returned by KeyCustody when attrs'
@@ -117,13 +118,12 @@ func deletesAs(alg x509.PublicKeyAlgorithm, pub tpm2.TPMTPublic) bool {
 // on a TPM device included, has no known provenance and is refused with
 // errCustodyProvenance (see loadedInSoftware). The locality is stated only for
 // a TPM this backend opened (see tpmLocality), and is that of the transport
-// the key was read over: an open or a close of the TPM waits for the query, and a
-// report whose transport was replaced all the same is refused with
-// errCustodyTransportReplaced. The report's module identity
-// is empty: the TPM's identity properties are not read. Attributes naming a
-// persistent handle are refused with
-// errCustodyPersistentHandle: DeleteKey would evict that handle, not the
-// object loaded from the blobs.
+// the key was read over: an open or a close of the TPM waits for the query,
+// and a report whose transport was replaced all the same is refused with
+// errCustodyTransportReplaced. The report's module identity is empty: the
+// TPM's identity properties are not read. Attributes naming a persistent
+// handle are refused with errCustodyPersistentHandle: DeleteKey would evict
+// that handle, not the object loaded from the blobs.
 func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (types.KeyCustodyReport, error) {
 	if ctx != nil {
 		if err := ctx.Err(); err != nil {
