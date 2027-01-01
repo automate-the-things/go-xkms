@@ -147,7 +147,7 @@ certificate does not name is not used.
 | JSON | Required | Meaning |
 | --- | --- | --- |
 | `ak_certificate_pem` | yes | AK certificate, leaf first, then its intermediates |
-| `quote`, `signature`, `nonce` | yes | marshaled `TPMS_ATTEST`, the AK's signature over it, and the qualifying data it must carry |
+| `quote`, `signature`, `nonce` | yes | marshaled `TPMS_ATTEST`, the AK's signature over it, and the original nonce, which is the quote's qualifying data unless the request has a `provider_document` |
 | `pcrs` | yes | the values read for the quoted selection |
 | `reference_values` | yes | name of the stored reference values |
 | `ek_certificate_pem` | no | EK certificate, leaf first, then its intermediates |
@@ -155,9 +155,17 @@ certificate does not name is not used.
 | `pcr_bank` | no | bank the PCRs were quoted in; read with `launch_log` |
 | `launch_log` | no | node measurement log; each quoted register it logs launches on is judged as a launch register |
 | `ima_log` | no | kernel binary IMA list (`ima-ng`, `ima-sig`, `ima-modsig`, `ima-buf`), proven against quoted register 10; the size each transport carries is in §"The IMA list" below |
+| `provider_document` | no | `provider` and `document`: the identity document the machine's cloud provider signed; changes the quote's qualifying data, see below |
 
 An absent `launch_log` or `ima_log` is not the same as an empty one: an empty
 one is evidence and is judged.
+
+With a `provider_document` the request still carries the original nonce in
+`nonce`. The quote then carries the binding over that nonce and the document
+(`placement.Binding`), in the hash of the register bank it selects, as its
+qualifying data. REST and QUIC send the document. The protobuf request has no
+field for it, so the gRPC, Unix socket and MCP clients refuse a request with a
+document before they send anything (`pbconv.ErrProviderDocumentNotCarried`).
 
 ### gRPC and the Unix socket
 
