@@ -321,14 +321,14 @@ func TestPKCS11OPTEE_GateAcceptsOnlyTheSelectorsSkip(t *testing.T) {
 }
 
 // opteePush is a push to main: a clone as actions/checkout leaves it, one
-// commit deep, and the push's two commits.
+// commit deep, the commit main was at before the push, and the push's last.
 type opteePush struct {
 	dir, before, sha string
 }
 
-// newOPTEEPush pushes a change to the named file onto a commit that holds the
-// repository's selector.
-func newOPTEEPush(t *testing.T, changed string) opteePush {
+// newOPTEEPush pushes a change to each named file, in order and each a commit
+// of its own, onto a commit that holds the repository's selector.
+func newOPTEEPush(t *testing.T, changed ...string) opteePush {
 	t.Helper()
 	root := t.TempDir()
 	origin, clone := filepath.Join(root, "origin"), filepath.Join(root, "clone")
@@ -364,7 +364,9 @@ func newOPTEEPush(t *testing.T, changed string) opteePush {
 	git("-C", origin, "config", "uploadpack.allowAnySHA1InWant", "true")
 	p := opteePush{dir: clone}
 	p.before = commit(opteeSelect, opteeRepoFile(t, opteeSelect), 0o700)
-	p.sha = commit(changed, "changed\n", 0o600)
+	for _, name := range changed {
+		p.sha = commit(name, "changed\n", 0o600)
+	}
 	git("clone", "-q", "--depth=1", "file://"+origin, clone)
 	return p
 }
@@ -513,8 +515,13 @@ func TestPKCS11OPTEE_PreflightsAnswerReachesJobAndGate(t *testing.T) {
 	for _, p := range opteePublishedProblems(t, ci, docs, false) {
 		t.Errorf("a documentation-only push: %s", p)
 	}
-	for _, p := range opteePublishedProblems(t, ci, newOPTEEPush(t, "pkg/a.go"), true) {
+	code := newOPTEEPush(t, "pkg/a.go")
+	for _, p := range opteePublishedProblems(t, ci, code, true) {
 		t.Errorf("a push with code: %s", p)
+	}
+	codeThenDocs := newOPTEEPush(t, "pkg/a.go", "docs/a.md")
+	for _, p := range opteePublishedProblems(t, ci, codeThenDocs, true) {
+		t.Errorf("a push with code, then documentation: %s", p)
 	}
 
 	for _, tc := range []struct{ name, old, new string }{
@@ -533,6 +540,30 @@ func TestPKCS11OPTEE_PreflightsAnswerReachesJobAndGate(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("the step reads the last commit alone", func(t *testing.T) {
+		const whole = `git diff --name-only --no-renames "$BEFORE" "$PUSH_SHA"`
+		// The clone is one commit deep, so the parent is fetched first.
+		const last = `git fetch -q --no-tags --depth=2 origin "$PUSH_SHA" && git diff --name-only --no-renames "$PUSH_SHA^" "$PUSH_SHA"`
+		if n := strings.Count(ci, whole); n != 1 {
+			t.Fatalf("ci.yml has %q %d times, want once", whole, n)
+		}
+		broken := strings.Replace(ci, whole, last, 1)
+		// A push of one commit does not show the fault.
+		for _, p := range slices.Concat(opteePublishedProblems(t, broken, docs, false), opteePublishedProblems(t, broken, code, true)) {
+			t.Errorf("a push of one commit: %s", p)
+		}
+		problems := opteePublishedProblems(t, broken, codeThenDocs, true)
+		for _, want := range []string{
+			"preflight publishes pkcs11_optee false, want true",
+			"verdict run: the gate gave <nil> for the skipped job",
+			"verdict proven: the gate gave <nil> for the skipped job",
+		} {
+			if !slices.ContainsFunc(problems, func(p string) bool { return strings.HasPrefix(p, want) }) {
+				t.Errorf("got %q, want a problem that starts with %q", problems, want)
+			}
+		}
+	})
 }
 
 // opteeFixture is a stand-in for the fixture image: a checkout whose Makefile
