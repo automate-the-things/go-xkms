@@ -800,6 +800,9 @@ func TestMLDSAPublicKey_ConvertsTheKeyItShows(t *testing.T) {
 	attrs := standInMLDSA(t, b, func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error) {
 		return value, nil
 	})
+	// The value is a real ML-DSA key here, so the real check reads it;
+	// standInMLDSA's cleanup puts the variable back.
+	quantumVerifier = mldsaVerifier
 	_, err = b.GenerateKey(ctx, attrs)
 	require.NoError(t, err)
 	signer, err := b.Signer(ctx, attrs)
