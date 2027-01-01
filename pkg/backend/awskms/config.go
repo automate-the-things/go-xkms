@@ -20,6 +20,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/internal/cloudsource"
 	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -150,6 +151,12 @@ func (c *Config) Validate() error {
 	// Validate region format (basic check)
 	if !isValidRegion(c.Region) {
 		return &errs.Detail{Err: ErrInvalidRegion, Detail: c.Region}
+	}
+
+	// A source that holds nil is not equal to nil: it would pass for the
+	// credential to use and panic at the first request
+	if cloudsource.HoldsNil(c.Credentials) {
+		return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("the credential source must not be nil, got a nil %T", c.Credentials)}
 	}
 
 	// If static credentials are provided and used, both access key and secret must be present
