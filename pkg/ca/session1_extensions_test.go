@@ -22,12 +22,15 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"testing"
 	"time"
 
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/certstore"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -137,6 +140,77 @@ func TestCertificate_NotFound(t *testing.T) {
 	ca := setupTestCA(t)
 	_, err := ca.Certificate(context.Background(), &types.KeyAttributes{CN: "missing"})
 	assert.ErrorIs(t, err, ErrCertificateNotFound)
+}
+
+// lookupFailKeyStore is a keystore whose certificates cannot be read.
+type lookupFailKeyStore struct {
+	xkms.Backend
+	err error
+}
+
+func (s *lookupFailKeyStore) GetCert(context.Context, string) (*x509.Certificate, error) {
+	return nil, s.err
+}
+
+// lookupFailCertStore is a certStore whose certificates cannot be read.
+type lookupFailCertStore struct {
+	certstore.CertStore
+	err error
+}
+
+func (s *lookupFailCertStore) GetCertificate(string) (*x509.Certificate, error) {
+	return nil, s.err
+}
+
+// TestCertificate_FailedLookupIsNotAMiss proves ErrCertificateNotFound
+// answers only a lookup both stores completed, that any other failure reaches
+// the caller, and that a certificate one store holds is returned although the
+// other cannot be read.
+func TestCertificate_FailedLookupIsNotAMiss(t *testing.T) {
+	const name = "stored.example.com"
+	keyStoreErr, certStoreErr := errors.New("keystore offline"), errors.New("certificate store offline")
+	for _, tt := range []struct {
+		name                 string
+		keyStore, certStore  error
+		cn                   string
+		wantFound            bool
+		wantErrs, wantAbsent []error
+	}{
+		{name: "neither holds it", cn: "missing", wantErrs: []error{ErrCertificateNotFound}},
+		{name: "keystore absence by its interface error", keyStore: &xkms.ErrCertOperation{Operation: "get", Err: xkms.ErrCertNotFound}, cn: "missing", wantErrs: []error{ErrCertificateNotFound}},
+		{name: "keystore fails, certStore misses", keyStore: keyStoreErr, cn: "missing", wantErrs: []error{keyStoreErr}, wantAbsent: []error{ErrCertificateNotFound}},
+		{name: "certStore fails, keystore misses", certStore: certStoreErr, cn: "missing", wantErrs: []error{certStoreErr}, wantAbsent: []error{ErrCertificateNotFound}},
+		{name: "both fail", keyStore: keyStoreErr, certStore: certStoreErr, cn: name, wantErrs: []error{keyStoreErr, certStoreErr}, wantAbsent: []error{ErrCertificateNotFound}},
+		{name: "keystore fails, certStore holds it", keyStore: keyStoreErr, cn: name, wantFound: true},
+		{name: "certStore fails, keystore holds it", certStore: certStoreErr, cn: name, wantFound: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ca := setupTestCA(t)
+			stored, _ := makeSelfSignedCert(t, name)
+			require.NoError(t, ca.ImportCertificate(context.Background(), stored))
+			if tt.keyStore != nil {
+				ca.keyStore = &lookupFailKeyStore{Backend: ca.keyStore, err: tt.keyStore}
+			}
+			if tt.certStore != nil {
+				ca.certStore = &lookupFailCertStore{CertStore: ca.certStore, err: tt.certStore}
+			}
+
+			cert, err := ca.Certificate(context.Background(), &types.KeyAttributes{CN: tt.cn})
+			if tt.wantFound {
+				require.NoError(t, err)
+				assert.True(t, stored.Equal(cert))
+				return
+			}
+			require.Error(t, err)
+			assert.Nil(t, cert)
+			for _, want := range tt.wantErrs {
+				assert.ErrorIs(t, err, want)
+			}
+			for _, absent := range tt.wantAbsent {
+				assert.NotErrorIs(t, err, absent)
+			}
+		})
+	}
 }
 
 func TestCertificatePEM_Roundtrip(t *testing.T) {

@@ -215,7 +215,7 @@ func TestClusterCA_NeedsTheRecordedRoot(t *testing.T) {
 		changeKubeRecord(t, svc, kubeTenant, func(tenant *entities.Tenant) {
 			tenant.RootCA.CertificatePEM, tenant.RootCA.Status = own, entities.CAStatusActive
 		})
-		svc.SetTenantCAKeys(&faultyKeys{TenantCAKeys: f.keys, beforeStore: during})
+		svc.SetTenantCAKeys(&faultyClusterKeys{TenantCAKeys: f.keys, beforeStore: during})
 		requireRefused(why)
 	}
 }
@@ -445,13 +445,38 @@ func TestClusterCA_Rotate(t *testing.T) {
 	require.ErrorIs(t, err, ErrKubernetesClusterNotFound)
 }
 
+// faultyClusterKeys fails the operations its fields name.
+type faultyClusterKeys struct {
+	kms.TenantCAKeys
+	// beforeStore runs right before a certificate is stored.
+	beforeStore         func()
+	storeErr, deleteErr error
+}
+
+func (k *faultyClusterKeys) StoreCACertificate(ctx context.Context, tenantID, caID string, cert *x509.Certificate) error {
+	if k.beforeStore != nil {
+		k.beforeStore()
+	}
+	if k.storeErr != nil {
+		return k.storeErr
+	}
+	return k.TenantCAKeys.StoreCACertificate(ctx, tenantID, caID, cert)
+}
+
+func (k *faultyClusterKeys) DeleteCA(ctx context.Context, tenantID, caID string) error {
+	if k.deleteErr != nil {
+		return k.deleteErr
+	}
+	return k.TenantCAKeys.DeleteCA(ctx, tenantID, caID)
+}
+
 func TestClusterCA_FailureLeavesNothing(t *testing.T) {
 	ctx := context.Background()
 	f := newInspectionFixture(t)
 	svc := f.replica(t)
 	kubeRoot(t, svc, kubeTenant)
 	keysBefore := f.keyCount(t)
-	keys := &faultyKeys{TenantCAKeys: f.keys, storeErr: errCertStoreDown}
+	keys := &faultyClusterKeys{TenantCAKeys: f.keys, storeErr: errCertStoreDown}
 	svc.SetTenantCAKeys(keys)
 
 	// The request is cancelled too: the clean-up still runs.
@@ -492,7 +517,7 @@ func TestClusterCA_FailedRotationKeepsTheOldCAs(t *testing.T) {
 	made, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
 	require.NoError(t, err)
 	count := f.keyCount(t)
-	keys := &faultyKeys{TenantCAKeys: f.keys, storeErr: errCertStoreDown}
+	keys := &faultyClusterKeys{TenantCAKeys: f.keys, storeErr: errCertStoreDown}
 	svc.SetTenantCAKeys(keys)
 	_, err = svc.RotateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
 	require.ErrorIs(t, err, errCertStoreDown)
@@ -592,7 +617,7 @@ func TestClusterCA_DeletedWhileCreated(t *testing.T) {
 	kubeRoot(t, svc, kubeTenant)
 	keysBefore := f.keyCount(t)
 	var once sync.Once
-	svc.SetTenantCAKeys(&faultyKeys{TenantCAKeys: f.keys, beforeStore: func() {
+	svc.SetTenantCAKeys(&faultyClusterKeys{TenantCAKeys: f.keys, beforeStore: func() {
 		once.Do(func() { require.NoError(t, other.DeleteKubernetesClusterCAs(ctx, kubeTenant, "prod")) })
 	}})
 	_, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
@@ -727,7 +752,7 @@ func TestClusterCA_KeyMadeAfterItsCreationFailed(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, keysBefore+1, f.keyCount(t))
 
-	svc.SetTenantCAKeys(&faultyKeys{TenantCAKeys: f.keys, deleteErr: errDeleteDown})
+	svc.SetTenantCAKeys(&faultyClusterKeys{TenantCAKeys: f.keys, deleteErr: errDeleteDown})
 	changeKubeRecord(t, svc, kubeTenant, func(tenant *entities.Tenant) {
 		require.Len(t, tenant.IntermediateCAs, 1)
 		tenant.IntermediateCAs[0].NotAfter = time.Now().Add(-time.Second)

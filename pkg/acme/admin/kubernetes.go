@@ -17,7 +17,9 @@ package admin
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
@@ -415,6 +417,17 @@ func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *e
 	authority.NotAfter = cert.NotAfter
 	authority.CertificatePEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
 	return nil
+}
+
+// keyAlgorithmName names the algorithm of cert's key with its curve or size.
+func keyAlgorithmName(cert *x509.Certificate) string {
+	switch pub := cert.PublicKey.(type) {
+	case *ecdsa.PublicKey:
+		return cert.PublicKeyAlgorithm.String() + "-" + pub.Params().Name
+	case *rsa.PublicKey:
+		return fmt.Sprintf("RSA-%d", pub.N.BitLen())
+	}
+	return cert.PublicKeyAlgorithm.String()
 }
 
 // abandonKubernetesCAs removes the keys and reservations of a creation or
