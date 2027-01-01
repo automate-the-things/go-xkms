@@ -758,7 +758,13 @@ endorsements are the anchors), the `EndorsementIntermediate`, the result
 intermediates (`HostAKChain`), the host's EK certificate, the host's binding quote (`Binding`), the vTPM's EK and AK
 certificates with their chains, the VM quote (`Quote`), the verifier's
 nonce, the call's `keyrelease.Params` and the name of the VM's reference
-values.
+values. It may carry the VM's logs, with the types and meaning of the
+`AppraiseQuoteRequest` fields that carry the same logs: the boot event log
+(`EventLog`), the measurement log of its launches (`MeasurementLog`,
+handed on as `LaunchLog`), the bank the quote selects (`PCRBank`) and the
+IMA list (`IMALog`). A log is optional. One that is present must replay:
+the VM quote's `event-log`, `launch-log` or `ima-log` check must pass.
+A measurement log or IMA list that is empty and not nil is present.
 
 ### The six steps
 
@@ -772,7 +778,7 @@ with its cause.
 | 2 | The vTPM's EK certificate chains to the endorsement intermediate, carries the virtual policy, and its subject `vm:<id>@host:<digest>` names the host of step 1: the digest is the SHA-256 of the host EK's SubjectPublicKeyInfo (`evidence.HostEKDigest`) | `ErrVTPMEKMissing`, `ErrVTPMEKIssuer`, `ErrVTPMEKManufacturerRooted`, `ErrVTPMEKNotVirtual`, `ErrVTPMEKSubject`, `ErrVTPMEKOtherHost` |
 | 3 | The vTPM's AK certificate chains to the tenant's `ak-root` anchors, carries the virtual policy, and names the vTPM EK certificate as its permanent identifier | `ErrVTPMAKMissing`, `ErrVTPMAKRefused`, `ErrVTPMAKNotVirtual`, `ErrVTPMAKNotOfEK` |
 | 4 | The host's binding quote verifies under the key of the host AK certificate whose stored result step 1 read, over the binding digest of the nonce and the vTPM AK; the host TPM has not been reset or restarted since its stored result, and the quote's clock is not older than it | `ErrBindingHash`, `ErrBindingQuoteMissing`, `ErrBindingQuoteRefused`, `ErrHostRestarted`, `ErrBindingQuoteStale` |
-| 5 | The VM quote, through `Appraiser.AppraiseQuote` under the vTPM AK certificate and the nonce, against the named reference values; then the vTPM state generation from the `GenerationSource` by `VMRef`: the tenant, the host EK digest of step 2 and the VM ID, so a VM of the same ID on another host or of another tenant is another VM | `ErrReferenceValuesMissing`, `ErrVMQuoteRefused`, `ErrVMRegisterNotInReferenceValues`, `ErrGenerationSourceMissing`, `ErrGenerationUnknown` |
+| 5 | The VM quote, through `Appraiser.AppraiseQuote` under the vTPM AK certificate and the nonce, with the VM's logs, each of which must replay when present, against the named reference values; then the vTPM state generation from the `GenerationSource` by `VMRef`: the tenant, the host EK digest of step 2 and the VM ID, so a VM of the same ID on another host or of another tenant is another VM | `ErrReferenceValuesMissing`, `ErrVMQuoteRefused`, `ErrVMRegisterNotInReferenceValues`, `ErrGenerationSourceMissing`, `ErrGenerationUnknown` |
 | 6 | The signed `vm` layer result, linked to the host's result and never above it | a result the issuer refuses (`results.ErrInvalidResult`) fails the call |
 
 **The binding digest.** Step 4 uses the one binding digest of the
@@ -841,7 +847,13 @@ appraisal's `ID` and draws one only when it is empty; the `vm` result uses
 the identifier of the VM quote's appraisal of step 5, so its `jti` is
 `<identifier>.vm`. `vtpmappraisal.Result` returns the signed fields, the
 host's subject and appraisal time, the VM ID, the `jti` and the compact JWS
-(`Token`).
+(`Token`). For a caller in the same process it also returns what the
+appraisal judged and a release needs: the binding digest of step 4
+(`BindingDigest`), the public key of the vTPM's AK (`VTPMAttestationKey`),
+and the identifier and root class of the host's result (`HostResultID`,
+`HostRootClass`). These four are not in its JSON. The launches the VM's
+measurement log proves are the `LaunchEntries` of the VM quote's appraisal,
+which the quote Appraiser's results store keeps under `AppraisalID`.
 
 `jti` names the appraisal layer, not the token: it is not unique per
 token. Signing the results of one stored appraisal again gives new tokens
