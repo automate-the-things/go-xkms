@@ -17,17 +17,29 @@ import (
 var testStackFiles = []string{"docker-compose.yml", "test/docker/docker-compose.test.yml"}
 
 // rootSoftHSMBuild finds the root Dockerfile's SoftHSM build and the prefix it
-// passes to scripts/build-softhsm.sh.
-var rootSoftHSMBuild = regexp.MustCompile(`(?m)^RUN DESTDIR=\S+ sh /build/build-softhsm\.sh (\S+)$`)
+// passes to scripts/build-softhsm.sh, if any. softhsmDefaultPrefix finds the
+// prefix the script uses when it is given none.
+var (
+	rootSoftHSMBuild     = regexp.MustCompile(`(?m)^RUN DESTDIR=\S+ sh /build/build-softhsm\.sh(?: (\S+))?$`)
+	softhsmDefaultPrefix = regexp.MustCompile(`(?m)^prefix=\$\{1:-(/[^}\s]+)\}$`)
+)
 
 // installedSoftHSM is the PKCS#11 library the root Dockerfile installs.
 func installedSoftHSM(t *testing.T) string {
 	t.Helper()
 	m := rootSoftHSMBuild.FindStringSubmatch(readCacheFile(t, "Dockerfile"))
 	if m == nil {
-		t.Fatal("the root Dockerfile runs no build-softhsm.sh with a prefix: there is no installed library to compare with")
+		t.Fatal("the root Dockerfile runs no build-softhsm.sh: there is no installed library to compare with")
 	}
-	return m[1] + "/lib/softhsm/libsofthsm2.so"
+	prefix := m[1]
+	if prefix == "" {
+		d := softhsmDefaultPrefix.FindStringSubmatch(readCacheFile(t, softhsmScript))
+		if d == nil {
+			t.Fatalf("the root Dockerfile passes no prefix and %s names no default: there is no installed library to compare with", softhsmScript)
+		}
+		prefix = d[1]
+	}
+	return prefix + "/lib/softhsm/libsofthsm2.so"
 }
 
 // stackPairs reads a compose value written as a list of key<sep>value entries
@@ -216,9 +228,15 @@ func checkoutMountProblem(files []string, content map[string]string, service str
 	return "", nil
 }
 
+// stackSuites are the packages the compose stack can serve: they need no more
+// than the TPM simulator and SoftHSM.
+var stackSuites = []string{"./test/integration/pkcs8", "./test/integration/crypto", "./test/integration/pkcs11"}
+
 // suiteCommandProblem says what is wrong with the command of a service that
-// runs integration suites: the last file that sets one wins, and it must not
-// select every suite, because most need services the stack does not have.
+// runs integration suites. The last file that sets one wins. It must be a plain
+// go test of exactly stackSuites with -count=1, because a cached result does
+// not reach the simulator. A flag that is not known here is refused: it could
+// leave tests out, or take the next word as its value.
 func suiteCommandProblem(files []string, content map[string]string, service string) (string, error) {
 	var words []string
 	for _, f := range files {
@@ -236,19 +254,76 @@ func suiteCommandProblem(files []string, content map[string]string, service stri
 		}
 		words = strings.Fields(command.Value)
 		for _, n := range command.Content {
-			words = append(words, strings.Fields(n.Value)...)
+			words = append(words, n.Value)
 		}
 	}
 	if len(words) == 0 {
 		return fmt.Sprintf("service %s names no command: it runs the default of its image", service), nil
 	}
-	for _, w := range words {
-		dir, all := strings.CutSuffix(strings.Trim(w, `'"`), "/...")
-		if all && slices.Contains([]string{".", "test", "test/integration"}, path.Clean(dir)) {
-			return fmt.Sprintf("service %s runs %s, every integration suite; name the packages its stack can serve", service, w), nil
+	if len(words) < 2 || words[0] != "go" || words[1] != "test" {
+		return fmt.Sprintf("service %s runs %q; want a plain go test command", service, words), nil
+	}
+	uncached := false
+	var packages []string
+	for _, w := range words[2:] {
+		switch {
+		case w == "-count=1":
+			uncached = true
+		case w == "-v", strings.HasPrefix(w, "-tags="), strings.HasPrefix(w, "-timeout="):
+		case strings.HasPrefix(w, "-"):
+			return fmt.Sprintf("service %s passes %s to go test; want only -v, -count=1, -tags= and -timeout=", service, w), nil
+		case !slices.Contains(stackSuites, w):
+			return fmt.Sprintf("service %s runs %s; its stack can serve only %q", service, w, stackSuites), nil
+		default:
+			packages = append(packages, w)
 		}
 	}
+	for _, p := range stackSuites {
+		if !slices.Contains(packages, p) {
+			return fmt.Sprintf("service %s does not run %s, which its stack can serve", service, p), nil
+		}
+	}
+	if !uncached {
+		return fmt.Sprintf("service %s runs go test without -count=1: a cached result does not use the simulator", service), nil
+	}
 	return "", nil
+}
+
+// finalStageInstalls reports whether an apt install in the last stage of a
+// Dockerfile, the one its image is made of, names the package.
+func finalStageInstalls(dockerfile, pkg string) bool {
+	installs := false
+	continued := false
+	var words []string
+	for line := range strings.Lines(dockerfile) {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !continued {
+			words = nil
+		}
+		line, continued = strings.CutSuffix(line, "\\")
+		words = append(words, strings.Fields(line)...)
+		if continued || len(words) == 0 {
+			continue
+		}
+		switch words[0] {
+		case "FROM":
+			installs = false
+		case "RUN":
+			at := slices.Index(words, "install")
+			if at < 0 {
+				continue
+			}
+			args := words[at:]
+			if end := slices.Index(args, "&&"); end >= 0 {
+				args = args[:end]
+			}
+			installs = installs || slices.Contains(args, pkg)
+		}
+	}
+	return installs
 }
 
 // TestComposeTestStacksStartWhatTheyName: the stack of `make
@@ -279,6 +354,9 @@ func TestComposeTestStacksStartWhatTheyName(t *testing.T) {
 	}
 	if problem != "" {
 		t.Error(problem)
+	}
+	if !finalStageInstalls(readCacheFile(t, "Dockerfile"), "jq") {
+		t.Error("the last stage of the root Dockerfile installs no jq: test-runner runs make test in it, and the script tests need jq")
 	}
 	if compared < 3 {
 		t.Errorf("compared %d PKCS#11 library settings; want at least those of integration-test, dev and test-runner: the parse found too little", compared)
@@ -355,18 +433,31 @@ func TestComposeCheckoutMountCheckCatchesARegression(t *testing.T) {
 	}
 }
 
-// TestComposeSuiteCommandCheckCatchesARegression: a command that selects every
-// integration suite fails, in each form and from each file.
+// TestComposeSuiteCommandCheckCatchesARegression: only an uncached go test of
+// exactly the supported packages passes, read from the last file that sets it.
 func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
+	const three = "./test/integration/pkcs8, ./test/integration/crypto, ./test/integration/pkcs11"
+	const good = "{command: [go, test, -v, -count=1, '-tags=integration,pkcs11', " + three + "]}"
 	for _, c := range []struct {
 		name, base, overlay string
 		ok                  bool
 	}{
-		{"named packages", "{command: [go, test, ./test/integration/pkcs8, ./test/integration/crypto/...]}", "{restart: 'no'}", true},
-		{"every suite", "{command: [go, test, -v, -tags=integration, ./test/integration/...]}", "{}", false},
-		{"every suite in a shell line", "{command: \"sh -c 'go test ./test/integration/...'\"}", "{}", false},
-		{"every package", "{command: [go, test, ./...]}", "{}", false},
-		{"every suite from the overlay", "{command: [go, test, ./test/integration/pkcs8]}", "{command: [go, test, ./test/integration/...]}", false},
+		{"the supported packages", good, "{restart: 'no'}", true},
+		{"the supported packages in one line", "{command: go test -count=1 ./test/integration/pkcs11 ./test/integration/crypto ./test/integration/pkcs8}", "{}", true},
+		{"the supported packages from the overlay", "{command: [go, test, ./...]}", good, true},
+		{"a package left out", "{command: [go, test, -count=1, ./test/integration/pkcs8, ./test/integration/crypto]}", "{}", false},
+		{"an unsupported package added", "{command: [go, test, -count=1, " + three + ", ./test/integration/api]}", "{}", false},
+		{"the packages below a supported one", "{command: [go, test, -count=1, " + three + "/...]}", "{}", false},
+		{"no -count=1", "{command: [go, test, -v, " + three + "]}", "{}", false},
+		{"another count after it", "{command: [go, test, -count=1, -count=0, " + three + "]}", "{}", false},
+		{"no -count=1 from the overlay", good, "{command: [go, test, " + three + "]}", false},
+		{"a test filter", "{command: [go, test, -count=1, -run=TestRand, " + three + "]}", "{}", false},
+		{"a package that is a flag's value", "{command: [go, test, -count=1, -run, " + three + "]}", "{}", false},
+		{"every suite", "{command: [go, test, -count=1, ./test/integration/...]}", "{}", false},
+		{"every suite beside the supported packages", "{command: [go, test, -count=1, " + three + ", ./test/integration/...]}", "{}", false},
+		{"every package", "{command: [go, test, -count=1, ./...]}", "{}", false},
+		{"a shell line", "{command: \"sh -c 'go test -count=1 ./test/integration/...'\"}", "{}", false},
+		{"another command", "{command: [make, integration-test]}", "{}", false},
 		{"no command", "{image: x}", "{}", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -377,6 +468,27 @@ func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
 			}
 			if (problem == "") != c.ok {
 				t.Errorf("got problem %q; want a pass: %t", problem, c.ok)
+			}
+		})
+	}
+}
+
+// TestComposeRunnerImageCheckCatchesARegression: only an apt install in the
+// last stage counts.
+func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
+	for _, c := range []struct {
+		name, dockerfile string
+		want             bool
+	}{
+		{"the last stage", "FROM a AS b\nFROM c\nRUN apt update && apt install -y \\\n    x \\\n    jq \\\n    && rm -rf /y\n", true},
+		{"an earlier stage", "FROM a AS b\nRUN apt install -y jq\nFROM c\nRUN apt install -y x\n", false},
+		{"a comment", "FROM a\nRUN apt install -y \\\n    # jq\n    x\n", false},
+		{"a word after the install", "FROM a\nRUN apt install -y x && echo jq\n", false},
+		{"another package", "FROM a\nRUN apt install -y jq-doc\n", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := finalStageInstalls(c.dockerfile, "jq"); got != c.want {
+				t.Errorf("got %t; want %t", got, c.want)
 			}
 		})
 	}
