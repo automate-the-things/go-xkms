@@ -219,9 +219,14 @@ func integrationShardProblems(mk string, ci []byte) []string {
 			}
 		}
 		if slices.Contains(suites, "integration-test-challenges") {
+			// A suite behind a prerequisite runs in the shard as well.
+			var reached []string
 			for _, s := range suites {
+				reached = append(reached, leaves(s, 0)...)
+			}
+			for _, s := range reached {
 				if s != "integration-test-challenges" && s != challengesCompanion {
-					problems = append(problems, fmt.Sprintf("%s: integration-test-challenges must be alone in its shard but for %s, it has %q", target, challengesCompanion, suites))
+					problems = append(problems, fmt.Sprintf("%s: integration-test-challenges must be alone in its shard but for %s, it runs %q", target, challengesCompanion, reached))
 					break
 				}
 			}
@@ -536,9 +541,11 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 		t.Fatalf("keyed layout: %q", p)
 	}
 	for name, tc := range map[string]struct{ mk, ci, want string }{
-		"suite in no shard":          {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges"), ci, "in no shard"},
-		"suite in two shards":        {full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges integration-test-b"), ci, "in both"},
-		"challenges not alone":       {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges integration-test-b"), ci, "alone"},
+		"suite in no shard":    {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges"), ci, "in no shard"},
+		"suite in two shards":  {full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges integration-test-b"), ci, "in both"},
+		"challenges not alone": {full + shard("1", "integration-test-a") + shard("2", "integration-test-challenges integration-test-b"), ci, "alone"},
+		"suite behind companion": {companion.Replace(good) + challengesCompanion + ": integration-test-c\nintegration-test-c:\n",
+			companion.Replace(ci), "alone in its shard"},
 		"suite not in full":          {full + shard("1", "integration-test-a integration-test-b integration-test-c") + shard("2", "integration-test-challenges"), ci, "does not run"},
 		"suite in no group":          {good, strings.Replace(ci, "integration-test-a integration-test-b", "integration-test-a", 1), "integration-test-b is in integration-test but in no integration group"},
 		"group names no target":      {good, strings.Replace(ci, "integration-test-a integration-test-b", "integration-test-a integration-test-b integration-test-z", 1), "not a Makefile target"},
