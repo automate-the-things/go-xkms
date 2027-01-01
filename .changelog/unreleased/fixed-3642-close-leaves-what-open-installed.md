@@ -1,0 +1,1 @@
+- **`Close` no longer ends a transport that `Open` installed at the same time.** `Close` read the connection, device and simulator to close after it had let go of the old transport, so it could close those of a new one. It now takes them together with the transport, and flushes, detaches and closes the same one; an `Open` at the same time takes effect before or after it (#3642).
