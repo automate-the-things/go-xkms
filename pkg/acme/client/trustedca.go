@@ -370,7 +370,8 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	var servers sync.WaitGroup
 	// A keystore may read the listener key's password for each handshake, and
 	// an external Shutdown that ran out of time leaves the handshakes in
-	// progress behind: the password goes when the last connection has.
+	// progress behind: the password goes when the last connection has. The
+	// timeouts of the servers bound the socket, not a signer that blocks.
 	var connections openConnections
 	var listenerKey *types.KeyAttributes
 	defer func() {
