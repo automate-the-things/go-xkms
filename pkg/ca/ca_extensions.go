@@ -834,6 +834,49 @@ func (ca *CA) storeCertificateLocked(ctx context.Context, cert *x509.Certificate
 	return ca.certStore.StoreCertificate(cert)
 }
 
+// storeAKCertificateLocked is storeCertificateLocked for an AK certificate of
+// tenantID. The common name the certificate is stored under does not name the
+// tenant, so a certificate of another tenant stored under it is kept and
+// cert is refused with ErrCertificateAlreadyExists. A certificate of the same
+// tenant is replaced.
+func (ca *CA) storeAKCertificateLocked(ctx context.Context, cert *x509.Certificate, tenantID string) error {
+	name := certstore.CertificateKey(cert)
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(name))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	stored, err := ca.storedCertificate(name)
+	if err != nil {
+		return err
+	}
+	if stored != nil {
+		owner, err := ca.storedCertificateOwner(ctx, stored)
+		if err != nil {
+			return err
+		}
+		if owner != tenantID {
+			// The owner is not named: the caller is another tenant.
+			return &errs.Detail{Err: ErrCertificateAlreadyExists, Detail: "the name of the ak certificate is in use"}
+		}
+	}
+	return ca.certStore.StoreCertificate(cert)
+}
+
+// storedCertificateOwner returns the tenant of a stored certificate: the one
+// recorded at its issuance or, for a certificate without a record (one signed
+// with a caller's signer), the first organizational unit of its subject.
+func (ca *CA) storedCertificateOwner(ctx context.Context, cert *x509.Certificate) (string, error) {
+	rec, err := ca.certTenantRecord(ctx, cert.SerialNumber)
+	if err != nil {
+		return "", err
+	}
+	if rec != nil {
+		return rec.TenantID, nil
+	}
+	return firstOrEmpty(cert.Subject.OrganizationalUnit), nil
+}
+
 // storedCertificate returns the certificate the certificate store holds
 // under name (a certstore.CertificateKey), or nil when it holds none (or
 // there is no certificate store).
@@ -1983,19 +2026,30 @@ func (ca *CA) deleteCertTenant(ctx context.Context, serial *big.Int) error {
 //
 // Thread-safe: Yes
 func (ca *CA) CertificateTenant(ctx context.Context, serial *big.Int) (string, error) {
+	rec, err := ca.certTenantRecord(ctx, serial)
+	if err != nil || rec == nil {
+		return "", err
+	}
+	return rec.TenantID, nil
+}
+
+// certTenantRecord returns the issuing-tenant record of serial, or nil when
+// there is none. Unlike CertificateTenant it tells a missing record from one
+// of the system/platform scope.
+func (ca *CA) certTenantRecord(ctx context.Context, serial *big.Int) (*persistedCertTenant, error) {
 	if serial == nil {
-		return "", ErrInvalidCertificate
+		return nil, ErrInvalidCertificate
 	}
 	data, err := ca.revocationStore.Get(ctx, certTenantStorageKey(serial))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return "", nil
+			return nil, nil
 		}
-		return "", &errs.Wrapped{Msg: "ca: get cert tenant", Err: err}
+		return nil, &errs.Wrapped{Msg: "ca: get cert tenant", Err: err}
 	}
-	var rec persistedCertTenant
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return "", &errs.Wrapped{Msg: "ca: unmarshal cert tenant", Err: err}
+	rec := new(persistedCertTenant)
+	if err := json.Unmarshal(data, rec); err != nil {
+		return nil, &errs.Wrapped{Msg: "ca: unmarshal cert tenant", Err: err}
 	}
-	return rec.TenantID, nil
+	return rec, nil
 }
