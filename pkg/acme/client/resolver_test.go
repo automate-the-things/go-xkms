@@ -16,6 +16,7 @@ package client
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -844,6 +845,94 @@ func TestResolverCleanup_AfterFailedCleanup(t *testing.T) {
 			}
 			if cleanups != 2 {
 				t.Errorf("the solver was asked %d times, want 2", cleanups)
+			}
+			if n := len(resolver.outstanding); n != 0 {
+				t.Errorf("%d challenges outstanding, want 0", n)
+			}
+		})
+	}
+}
+
+// TestResolverCleanup_EverySolverUsed: a challenge that was solved by two
+// solvers is cleaned up by both, and a retry goes only to the one that failed.
+func TestResolverCleanup_EverySolverUsed(t *testing.T) {
+	ctx := context.Background()
+	resolver := NewChallengeResolver()
+	cleanupErr := errors.New("provider unavailable")
+	failing := true
+	var cleaned []string
+	var challenge *acme.Challenge
+	for _, name := range []string{"first", "second"} {
+		solver := newMockSolver("dns-01")
+		solver.cleanupFunc = func(context.Context, string, *acme.Challenge) error {
+			cleaned = append(cleaned, name)
+			if name == "first" && failing {
+				return cleanupErr
+			}
+			return nil
+		}
+		if err := resolver.RegisterSolver(solver); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if challenge, err = resolver.Solve(ctx, cleanupTestAuthz(), "keyAuth"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := resolver.Cleanup(ctx, "example.com", challenge); !errors.Is(err, cleanupErr) {
+		t.Errorf("Cleanup = %v, want the failure of the first solver", err)
+	}
+	failing = false
+	if err := resolver.Cleanup(ctx, "example.com", challenge); err != nil {
+		t.Errorf("second Cleanup: %v", err)
+	}
+	if want := []string{"second", "first", "first"}; !slices.Equal(cleaned, want) {
+		t.Errorf("cleaned up by %q, want %q", cleaned, want)
+	}
+	if n := len(resolver.outstanding); n != 0 {
+		t.Errorf("%d challenges outstanding, want 0", n)
+	}
+}
+
+// valueSolver is a solver of a type that cannot be compared.
+type valueSolver struct {
+	*mockSolver
+	_ []string
+}
+
+// TestResolverCleanup_SolvedAgainBySameSolver: a solver that solved a
+// challenge twice is asked to clean it up once. One that cannot be compared
+// is asked for each setup.
+func TestResolverCleanup_SolvedAgainBySameSolver(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wrap func(*mockSolver) ChallengeSolver
+		want int
+	}{
+		{"comparable", func(s *mockSolver) ChallengeSolver { return s }, 1},
+		{"not comparable", func(s *mockSolver) ChallengeSolver { return valueSolver{mockSolver: s} }, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			solver := newMockSolver("dns-01")
+			cleanups := 0
+			solver.cleanupFunc = func(context.Context, string, *acme.Challenge) error { cleanups++; return nil }
+			resolver := NewChallengeResolver()
+			if err := resolver.RegisterSolver(tc.wrap(solver)); err != nil {
+				t.Fatal(err)
+			}
+			authz := cleanupTestAuthz()
+			for range 2 {
+				if _, err := resolver.Solve(ctx, authz, "keyAuth"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := resolver.Cleanup(ctx, "example.com", authz.Challenges[0]); err != nil {
+				t.Fatal(err)
+			}
+			if cleanups != tc.want {
+				t.Errorf("the solver was asked %d times, want %d", cleanups, tc.want)
 			}
 			if n := len(resolver.outstanding); n != 0 {
 				t.Errorf("%d challenges outstanding, want 0", n)
