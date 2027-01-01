@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"maps"
@@ -146,6 +147,72 @@ func TestAppraise_VMUnclassifiedBootImageWarns(t *testing.T) {
 	}
 }
 
+// signedLayers is a quote appraiser's result issuer whose signed layers are
+// the given tokens, whatever the checks say.
+type signedLayers []string
+
+func (l signedLayers) IssueResults(string, *appraisal.AttestationResult) ([]string, error) {
+	return l, nil
+}
+
+// signedVector is a signed boot layer whose payload is claims.
+func signedVector(claims string) string {
+	encode := base64.RawURLEncoding.EncodeToString
+	return encode([]byte(`{"alg":"ES256"}`)) + "." + encode([]byte(claims)) + "." + encode([]byte("sig"))
+}
+
+// The quote appraiser's own issuer may judge a layer more strictly than the
+// checks, which all pass here. The vm result is never above what it signed.
+func TestAppraise_VMTakesTheSignedLayerClaims(t *testing.T) {
+	const affirming = `{"layer":"boot","trust-vector":{"executables":2,"configuration":2}}`
+	for name, tc := range map[string]struct {
+		layers                     []string
+		executables, configuration results.Value
+	}{
+		"affirming":                      {[]string{affirming}, results.ValueAffirming, results.ValueAffirming},
+		"executables warn":               {[]string{affirming, `{"trust-vector":{"executables":32,"configuration":2}}`}, results.ValueWarning, results.ValueAffirming},
+		"configuration warns":            {[]string{`{"trust-vector":{"executables":2,"configuration":33}}`, affirming}, results.ValueAffirming, 33},
+		"no claim changes none":          {[]string{`{"trust-vector":{}}`}, results.ValueAffirming, results.ValueAffirming},
+		"negative claim contraindicates": {[]string{`{"trust-vector":{"executables":-1}}`}, results.ValueContraindicated, results.ValueAffirming},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var tokens signedLayers
+			for _, claims := range tc.layers {
+				tokens = append(tokens, signedVector(claims))
+			}
+			w := newWorldIn(t, testTenant, appraisal.WithResultIssuer(tokens))
+			r, err := w.appraise()
+			if err != nil {
+				t.Fatalf("Appraise: %v", err)
+			}
+			signed, err := results.Verify(r.Token, &w.resultKey.PublicKey, cryptoagility.Name(types.SigECDSAWithSHA256), w.now)
+			if err != nil {
+				t.Fatalf("verify the vm result: %v", err)
+			}
+			if v := signed.TrustVector; v.Executables != tc.executables || v.Configuration != tc.configuration {
+				t.Fatalf("trust vector = %+v, want executables %d and configuration %d", v, tc.executables, tc.configuration)
+			}
+			if want := max(tc.executables, tc.configuration).Tier(); signed.Status != want || r.Status != want {
+				t.Fatalf("status %q, signed %q, want %q", r.Status, signed.Status, want)
+			}
+		})
+	}
+}
+
+func TestAppraise_VMUnreadableSignedLayerRefused(t *testing.T) {
+	for name, token := range map[string]string{
+		"not a JWS":       "token",
+		"payload":         "e30.!.c2ln",
+		"no trust vector": signedVector(`{"layer":"boot","status":"warning"}`),
+		"out of range":    signedVector(`{"trust-vector":{"executables":300}}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorldIn(t, testTenant, appraisal.WithResultIssuer(signedLayers{token}))
+			w.refused(ErrVMQuoteRefused)
+		})
+	}
+}
+
 func TestAppraise_VMEventLogThatDoesNotReplayRefused(t *testing.T) {
 	other, _ := bootLog("another loader")
 	unquoted, _ := appraisaltest.BootEventLog([]appraisaltest.LogEvent{{PCR: 5, Digest: appraisaltest.PCRValues(5)[5]}})
@@ -253,6 +320,61 @@ func TestAppraise_VMMeasurementLogThatDoesNotReplayRefused(t *testing.T) {
 			}
 			w.ev.MeasurementLog = log
 			w.refused(ErrVMQuoteRefused)
+		})
+	}
+}
+
+// The appraiser replays a measurement log to its configured launch registers
+// only. A log that also records another quoted register is refused, whatever
+// value the reference values admit for that register.
+func TestAppraise_VMMeasurementLogReplaysEveryQuotedRegister(t *testing.T) {
+	const second = launchPCR + 1
+	log := appraisal.NewMeasurementLog()
+	values := map[uint32][]byte{}
+	for _, pcr := range []int{launchPCR, second} {
+		launches, _ := launchLog(t, "app")
+		entry := launches[len(launches)-1] // after the register's anchor
+		policy := appraisal.LaunchPolicy{TrustLevel: appraisal.TrustLevelMeasured, MeasurementPCR: pcr, MeasurementBank: "sha256"}
+		entry.PCR, entry.PolicyDigest = pcr, policy.Digest()
+		entry.Measurement = appraisal.LaunchMeasurementRecord(entry.ImageDigest, entry.ConfigDigest, entry.PolicyDigest, entry.TrustLabel)
+		reset := make([]byte, sha256.Size)
+		if _, err := log.Record(entry, func() ([]byte, error) { return reset, nil }, func() error { return nil }); err != nil {
+			t.Fatalf("record launch: %v", err)
+		}
+		measured := sha256.Sum256(entry.Measurement)
+		values[uint32(pcr)] = appraisaltest.ExtendSHA256(reset, measured[:])
+	}
+	other := sha256.Sum256([]byte("another history"))
+	for name, tc := range map[string]struct {
+		configured []uint32
+		second     []byte
+		refused    bool
+	}{
+		"second register disagrees":     {[]uint32{launchPCR}, other[:], true},
+		"second register not replayed":  {[]uint32{launchPCR}, values[second], true},
+		"second register not quoted":    {[]uint32{launchPCR}, nil, false},
+		"both registers configured":     {[]uint32{launchPCR, second}, values[second], false},
+		"no launch register configured": {nil, values[second], false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newWorldIn(t, testTenant, appraisal.WithLaunchRegisters(tc.configured...))
+			pcrs := appraisaltest.PCRValues(0, 4, 7)
+			pcrs[launchPCR] = values[launchPCR]
+			if tc.second != nil {
+				pcrs[second] = tc.second
+			}
+			w.quoteVM(pcrs)
+			w.ev.MeasurementLog, w.ev.PCRBank = log.Entries(), "sha256"
+			if !tc.refused {
+				if _, err := w.appraise(); err != nil {
+					t.Fatalf("Appraise: %v", err)
+				}
+				return
+			}
+			w.refused(ErrVMQuoteRefused)
+			if _, err := w.appraise(); !strings.Contains(err.Error(), "register 17, which was not replayed") {
+				t.Fatalf("err = %v, want the register that was not replayed", err)
+			}
 		})
 	}
 }
