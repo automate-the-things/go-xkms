@@ -113,14 +113,14 @@ func hardwareReport(exportability types.KeyExportability) types.KeyCustodyReport
 }
 
 // measuredCustody is the claims a Verifier gives the key pub once its proof
-// shows it sealed in local hardware.
+// shows it sealed in local hardware. Only this package can build it.
 func measuredCustody(pub *ecdh.PublicKey) CustodyClaims {
 	return CustodyClaims{
-		Key:                pub,
-		StorageClass:       types.StorageLocalHardware,
-		StorageClassClass:  claims.ClassMeasured,
-		Exportability:      types.KeyNonExportable,
-		ExportabilityClass: claims.ClassMeasured,
+		key:                pub,
+		storageClass:       types.StorageLocalHardware,
+		storageClassClass:  claims.ClassMeasured,
+		exportability:      types.KeyNonExportable,
+		exportabilityClass: claims.ClassMeasured,
 	}
 }
 
