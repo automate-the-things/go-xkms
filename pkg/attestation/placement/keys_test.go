@@ -50,20 +50,8 @@ func keyOpsSetJSON(t *testing.T, keys []jose.JSONWebKey, ops []string) []byte {
 }
 
 func TestKeysPut_Refusals(t *testing.T) {
-	key, small := newRSAKey(t, 2048), newRSAKey(t, 1024)
-	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		t.Fatalf("generate key: %v", err)
-	}
+	key := newRSAKey(t, 2048)
 	good, later := rs256JWK(testKeyID, key), testNow.Add(time.Hour)
-	with := func(mutate func(*jose.JSONWebKey)) []byte {
-		jwk := good
-		mutate(&jwk)
-		return keySetJSON(t, jwk)
-	}
-	withOps := func(ops string) []byte {
-		return keyOpsSetJSON(t, []jose.JSONWebKey{good}, []string{ops})
-	}
 	tests := []struct {
 		name      string
 		provider  Provider
@@ -73,19 +61,9 @@ func TestKeysPut_Refusals(t *testing.T) {
 	}{
 		{"not JSON", ProviderGCP, []byte("text"), later, ErrMalformed},
 		{"no keys", ProviderGCP, []byte("{}"), later, ErrMalformed},
-		{"malformed key", ProviderGCP, []byte(`{"keys":[{"kty":"RSA","kid":"a"}]}`), later, ErrMalformed},
-		{"no key identifier", ProviderGCP, with(func(k *jose.JSONWebKey) { k.KeyID = "" }), later, ErrMalformed},
-		{"other algorithm", ProviderGCP, with(func(k *jose.JSONWebKey) { k.Algorithm = "RS512" }), later, ErrMalformed},
-		{"encryption key", ProviderGCP, with(func(k *jose.JSONWebKey) { k.Use = "enc" }), later, ErrMalformed},
-		{"key_ops for encryption alone", ProviderGCP, withOps(`["encrypt","wrapKey"]`), later, ErrMalformed},
-		{"key_ops empty", ProviderGCP, withOps(`[]`), later, ErrMalformed},
-		{"key_ops null", ProviderGCP, withOps(`null`), later, ErrMalformed},
-		{"key_ops not a list", ProviderGCP, withOps(`"verify"`), later, ErrMalformed},
-		{"key_ops not all strings", ProviderGCP, withOps(`["verify",1]`), later, ErrMalformed},
-		{"key_ops with a null", ProviderGCP, withOps(`["verify",null]`), later, ErrMalformed},
-		{"elliptic-curve key", ProviderGCP, with(func(k *jose.JSONWebKey) { k.Key = ec.Public() }), later, ErrMalformed},
-		{"private key", ProviderGCP, with(func(k *jose.JSONWebKey) { k.Key = key }), later, ErrMalformed},
-		{"1024-bit key", ProviderGCP, keySetJSON(t, rs256JWK(testKeyID, small)), later, ErrMalformed},
+		{"null keys", ProviderGCP, []byte(`{"keys":null}`), later, ErrMalformed},
+		{"keys not a list", ProviderGCP, []byte(`{"keys":{}}`), later, ErrMalformed},
+		{"keys under another name", ProviderGCP, []byte(`{"KEYS":[]}`), later, ErrMalformed},
 		{"one identifier twice", ProviderGCP, keySetJSON(t, good, good), later, ErrMalformed},
 		{"no expiry", ProviderGCP, keySetJSON(t, good), time.Time{}, ErrMalformed},
 		{"unknown provider", "example", keySetJSON(t, good), later, ErrUnknownProvider},
@@ -104,6 +82,80 @@ func TestKeysPut_Refusals(t *testing.T) {
 				t.Error("a refused set changed the held keys")
 			}
 		})
+	}
+}
+
+// A key set that can be read replaces the held one also when it leaves no key
+// to verify with, so a key the provider withdrew is not used until it expires.
+func TestKeysPut_WithdrawsTheLastKey(t *testing.T) {
+	key, small := newRSAKey(t, 2048), newRSAKey(t, 1024)
+	ec, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	good, later := rs256JWK(testKeyID, key), testNow.Add(time.Hour)
+	with := func(mutate func(*jose.JSONWebKey)) []byte {
+		jwk := good
+		mutate(&jwk)
+		return keySetJSON(t, jwk)
+	}
+	withOps := func(ops string) []byte {
+		return keyOpsSetJSON(t, []jose.JSONWebKey{good}, []string{ops})
+	}
+	tests := []struct {
+		name      string
+		published []byte
+	}{
+		{"empty list", []byte(`{"keys":[]}`)},
+		{"malformed key", []byte(`{"keys":[{"kty":"RSA","kid":"a"}]}`)},
+		{"no key identifier", with(func(k *jose.JSONWebKey) { k.KeyID = "" })},
+		{"other algorithm", with(func(k *jose.JSONWebKey) { k.Algorithm = "RS512" })},
+		{"encryption key", with(func(k *jose.JSONWebKey) { k.Use = "enc" })},
+		{"key_ops for encryption alone", withOps(`["encrypt","wrapKey"]`)},
+		{"key_ops empty", withOps(`[]`)},
+		{"key_ops null", withOps(`null`)},
+		{"key_ops not a list", withOps(`"verify"`)},
+		{"key_ops not all strings", withOps(`["verify",1]`)},
+		{"key_ops with a null", withOps(`["verify",null]`)},
+		{"elliptic-curve key", with(func(k *jose.JSONWebKey) { k.Key = ec.Public() })},
+		{"only a key of another kind", keySetJSON(t, jose.JSONWebKey{Key: ec.Public(), KeyID: "ec"})},
+		{"private key", with(func(k *jose.JSONWebKey) { k.Key = key })},
+		{"1024-bit key", keySetJSON(t, rs256JWK(testKeyID, small))},
+	}
+	doc := Document{Provider: ProviderGCP, Document: signToken(t, jose.RS256, testKeyID, key, marshalPayload(t, gcpPayload()))}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keys := gcpKeys(t, key)
+			if err := keys.Put(ProviderGCP, tt.published, later); !errors.Is(err, ErrKeysUnavailable) || errors.Is(err, ErrMalformed) {
+				t.Errorf("Put = %v, want %v alone", err, ErrKeysUnavailable)
+			}
+			got, err := Verify(doc, testNonce, keys, testNow)
+			if !errors.Is(err, ErrKeysUnavailable) {
+				t.Errorf("token under the withdrawn key: %v, want %v", err, ErrKeysUnavailable)
+			}
+			if got != (Claims{}) {
+				t.Errorf("refused document yields claims %+v", got)
+			}
+			if err := keys.Put(ProviderGCP, keySetJSON(t, good), later); err != nil {
+				t.Fatalf("Put after the withdrawal: %v", err)
+			}
+			if _, err := Verify(doc, testNonce, keys, testNow); err != nil {
+				t.Errorf("token under the key published again: %v", err)
+			}
+		})
+	}
+}
+
+func TestKeysPut_ReadsKeysByExactName(t *testing.T) {
+	key := newRSAKey(t, 2048)
+	published := keySetJSON(t, rs256JWK(testKeyID, key))
+	published = append(published[:len(published)-1], `,"KEYS":[]}`...)
+	keys := NewKeys()
+	if err := keys.Put(ProviderGCP, published, testNow.Add(time.Hour)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if set, err := keys.current(ProviderGCP, testNow); err != nil || set.rsa[testKeyID] == nil {
+		t.Errorf("the published key is not held: %v", err)
 	}
 }
 
