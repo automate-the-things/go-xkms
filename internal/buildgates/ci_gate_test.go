@@ -845,3 +845,19 @@ func TestCIGateTiersRejectAWorkflowWithoutAGate(t *testing.T) {
 		t.Fatalf("got %q, want [no ci-gate job]", got)
 	}
 }
+
+// TestCIGateHasNoToken requires `permissions: {}` on the ci-gate job. The job
+// reads the results of the jobs it needs and nothing else, so its token
+// carries no right, whatever the workflow grants.
+func TestCIGateHasNoToken(t *testing.T) {
+	gate, ok := readDigestWorkflow(t).Jobs[gateJob]
+	if !ok {
+		t.Fatalf("%s has no %s job", ciWorkflow, gateJob)
+	}
+	if gate.Permissions == nil {
+		t.Fatalf("%s has no permissions key, so it takes the workflow's; want permissions: {}", gateJob)
+	}
+	if len(gate.Permissions) != 0 {
+		t.Errorf("%s permissions = %v, want {}", gateJob, gate.Permissions)
+	}
+}

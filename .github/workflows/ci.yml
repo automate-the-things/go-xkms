@@ -6934,6 +6934,7 @@ jobs:
     # fails CI Gate (v1.70): a skipped required check counts as passed.
     if: ${{ ((github.event_name == 'merge_group' || (startsWith(github.event_name, 'pull_request') && vars.CI_MERGE_QUEUE != 'true')) && always() || !cancelled()) && (github.event_name != 'schedule' || needs.preflight.outputs.verdict != 'busy') && !(github.event_name == 'pull_request' && vars.CI_MERGE_QUEUE == 'true' && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'held' && startsWith(needs.preflight.outputs.hold, 'draft')) }}
     timeout-minutes: 5        # v1.30
+    permissions: {}   # the job uses no token: it reads the needs results only
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
     needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, pkcs11-optee, hsm-device, template-harness, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #1573: hsm-device; #2961: enclaveprovider-swtpm folded into hsm-device, tpm2-simulator gone
