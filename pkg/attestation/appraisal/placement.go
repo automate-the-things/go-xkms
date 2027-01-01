@@ -116,8 +116,9 @@ func verifyUnboundQuote(quote *evidence.Quote, in evidence.QuoteInput, bindingEr
 
 // appraisePlacement verifies the request's provider document at now and
 // returns what it says; nil when the request carries none. quoteVerified is
-// whether the quote check passed, which with a document proves that the
-// attester held this document when it answered the nonce.
+// whether the quote check passed: with a document the quote then commits to it
+// and to the nonce. That does not show that the document was issued to the
+// machine whose TPM signed the quote.
 func (a *Appraiser) appraisePlacement(req *AppraiseQuoteRequest, quoteVerified bool, now time.Time) *Placement {
 	if req.ProviderDocument == nil {
 		return nil

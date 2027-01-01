@@ -155,7 +155,7 @@ certificate does not name is not used.
 | `pcr_bank` | no | bank the PCRs were quoted in; read with `launch_log` |
 | `launch_log` | no | node measurement log; each quoted register it logs launches on is judged as a launch register |
 | `ima_log` | no | kernel binary IMA list (`ima-ng`, `ima-sig`, `ima-modsig`, `ima-buf`), proven against quoted register 10; the size each transport carries is in §"The IMA list" below |
-| `provider_document` | no | `provider` and `document`: the identity document the machine's cloud provider signed; changes the quote's qualifying data, see below |
+| `provider_document` | no | `provider`, `document` and, for a provider that detaches it, `signature`: the identity document the machine's cloud provider signed; changes the quote's qualifying data, see below |
 
 An absent `launch_log` or `ima_log` is not the same as an empty one: an empty
 one is evidence and is judged.
