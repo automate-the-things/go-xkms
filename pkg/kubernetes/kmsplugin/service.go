@@ -381,7 +381,8 @@ func (s *Service) current(ctx context.Context) (keyID, error) {
 //
 // A version read during which another proof ran, whether that succeeded or
 // failed, may be an old one: it is neither answered from the remembered
-// version nor proven, but read again. Each repeated read thus follows a proof
+// version nor proven, but read again. The remembered version counts only when
+// no proof ran from before the read until after it was loaded. Each repeated read thus follows a proof
 // of another call, and none is made once the context has ended: the call then
 // returns the context's error.
 //
@@ -392,7 +393,7 @@ func (s *Service) current(ctx context.Context) (keyID, error) {
 // sealed is no longer current: the failure then says nothing about the
 // version that is.
 func (s *Service) prove(ctx context.Context, id keyID, before uint64) (keyID, error) {
-	if !s.overtaken(before) && s.proven.Load() == id.version {
+	if proven, _ := s.remembered(id.version, before); proven {
 		return id, nil
 	}
 	run := &proof{done: make(chan struct{})}
@@ -411,10 +412,11 @@ func (s *Service) prove(ctx context.Context, id keyID, before uint64) (keyID, er
 		if id, err = s.current(ctx); err != nil {
 			return keyID{}, err
 		}
-		if s.overtaken(before) {
+		proven, overtaken := s.remembered(id.version, before)
+		if overtaken {
 			continue
 		}
-		if s.proven.Load() == id.version {
+		if proven {
 			return id, nil
 		}
 		if !s.running.CompareAndSwap(nil, run) {
@@ -444,9 +446,28 @@ func (s *Service) prove(ctx context.Context, id keyID, before uint64) (keyID, er
 	return id, nil
 }
 
+// remembered reports whether version, read after ended was before, is the
+// version remembered as proven, and whether another proof overtook that read;
+// if one did, proven is false.
+//
+// It loads proven before it asks for an overtaking proof, and the order
+// matters: when none is found then, proven did not change since before the
+// version was read. The other way round, a proof could start after the
+// question, be overtaken by a rotation, and store the version it sealed under,
+// which is the one read here but no longer the current one.
+func (s *Service) remembered(version uint32, before uint64) (proven, overtaken bool) {
+	proven = s.proven.Load() == version
+	if s.overtaken(before) {
+		return false, true
+	}
+	return proven, false
+}
+
 // overtaken reports whether a proof runs now or ended since ended was before.
 // It looks at running first: a proof is counted before it stops running, so
-// one that ends between the two looks is seen by the second.
+// one that ends between the two looks is seen by the second. It says nothing
+// about a proof that starts later, so what a proof may change is loaded before
+// it is asked.
 func (s *Service) overtaken(before uint64) bool {
 	return s.running.Load() != nil || s.ended.Load() != before
 }
