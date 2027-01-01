@@ -15,15 +15,25 @@
 // It integrates ACME server functionality with multi-tenant support, using
 // go-qrdb for storage, and go-qrdb for authentication.
 //
-// Usage:
+// Usage, with ds an open datastore and myCA a loaded ca.TCGCA. New refuses a
+// configuration without a CA or a storage factory:
 //
+//	storageFactory, err := objstore.NewTenantAwareFactory(ds.DAOFactory())
+//	if err != nil {
+//	    return err
+//	}
 //	tca, err := client.New(
-//	    client.WithQRDB(datastore.Client()),
+//	    client.WithCA(myCA),
+//	    client.WithStorageFactory(storageFactory),
+//	    client.WithQRDB(ds.Client()),
 //	    client.WithAuthClient(authClient),
 //	    client.WithConfig(config),
 //	    client.WithMultiTenant(),
 //	)
-//	tca.Serve(ctx)
+//	if err != nil {
+//	    return err
+//	}
+//	return tca.Serve(ctx)
 package client
 
 import (

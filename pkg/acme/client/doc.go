@@ -18,9 +18,9 @@
 //
 // # Quick Start
 //
-// Basic usage with all components. params describes the CA, daos is the
-// database of the ACME storage and config holds the advertised URL
-// https://acme.example.com:
+// Basic usage with all components. params describes the CA, cfg is
+// the server configuration that names the datastore, logger is a *slog.Logger
+// and config holds the advertised URL https://acme.example.com:
 //
 //	import (
 //	    "context"
@@ -28,16 +28,18 @@
 //	    "crypto/x509"
 //	    "log"
 //
-//	    trustedca "github.com/jeremyhahn/go-xkms/pkg/acme/client"
+//	    "github.com/jeremyhahn/go-xkms/pkg/acme/client"
 //	    "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 //	    "github.com/jeremyhahn/go-xkms/pkg/ca"
+//	    "github.com/jeremyhahn/go-xkms/pkg/datastore"
 //	    "github.com/jeremyhahn/go-xkms/pkg/types"
 //	)
 //
 //	ctx, cancel := context.WithCancel(context.Background())
 //	defer cancel()
 //
-//	// Create CA and storage
+//	// Create the CA. ca.NewHierarchicalCA returns a ca.TrustedCA; the ACME
+//	// server needs the TCG certificate profiles too, which ca.TCGCA adds.
 //	authority, err := ca.NewHierarchicalCA(params)
 //	if err != nil {
 //	    log.Fatal(err)
@@ -46,10 +48,17 @@
 //	if !ok {
 //	    log.Fatalf("%T cannot back a TrustedCA", authority)
 //	}
+//	// Init creates a new CA; for a CA that is already stored, call Load.
 //	if err := myCA.Init(ctx); err != nil {
 //	    log.Fatal(err)
 //	}
-//	storageFactory, err := objstore.NewFactory(daos)
+//
+//	// Open the datastore and create the ACME storage on it
+//	ds, err := datastore.Open(ctx, cfg, logger)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	storageFactory, err := objstore.NewFactory(ds.DAOFactory())
 //	if err != nil {
 //	    log.Fatal(err)
 //	}

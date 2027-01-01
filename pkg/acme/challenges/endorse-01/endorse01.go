@@ -37,13 +37,20 @@ import (
 // - EK public key exportable for certificate issuance
 //
 // Challenge Flow:
-// 1. Client creates CSR with EK public key as permanent identifier
-// 2. Client submits CSR to ACME server
-// 3. Server validates request (optionally via EAB)
-// 4. Client proves it holds the EK by credential activation: it posts its
+// 1. Client opens an order whose permanent identifier is the EK public key.
+//    That identifier belongs to the order, not to the CSR: it names the key
+//    the CA certifies
+// 2. Client proves it holds the EK by credential activation: it posts its
 //    activation key to the challenge URL, then posts back the secret its TPM
-//    recovered from the server's credential challenge
-// 5. Server issues EK certificate
+//    recovered from the server's credential challenge. The server checks on
+//    each request that the account may enroll this EK (via EAB, unless the
+//    operator waived it)
+// 3. Client waits until the order is ready
+// 4. Client creates the CSR and sends it to the order's finalize URL. The
+//    account key signs the CSR, because an EK cannot sign; the CSR carries
+//    the subject and the TPM's manufacturer, model, version and
+//    specification
+// 5. Server issues the EK certificate for the key the order names
 // 6. Client receives EK certificate for subsequent enroll-01 challenges
 //
 // Security Properties:
