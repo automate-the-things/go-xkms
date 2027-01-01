@@ -858,11 +858,10 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 //
 // A key listed as ECDSA needs more, a public key that names its curve order,
 // and is refused with ErrSignatureEncoding without one: no reply of that
-// signer could pass checkECDSASignatureEncoding. An ECDSA key listed as RSA is
-// not refused here: it signs the same digest and its reply goes through that
-// check too. For any other listing, a public key of a type not known here (nil
-// included) names no other family and passes, as does every key whose
-// attributes list no family.
+// signer could pass checkECDSASignatureEncoding. For any other listing, a key
+// that names its algorithm (the opaque ML-DSA key of a token) is of the family
+// it names; one of a type that names none (nil included) passes, as does every
+// key whose attributes list no family.
 func checkSignerFamily(attrs *types.KeyAttributes, public crypto.PublicKey) error {
 	const familyMLDSA = "ML-DSA"
 	listed := attrs.KeyAlgorithm.String()
@@ -879,11 +878,8 @@ func checkSignerFamily(attrs *types.KeyAttributes, public crypto.PublicKey) erro
 	}
 
 	var held string
-	switch public.(type) {
+	switch pub := public.(type) {
 	case *ecdsa.PublicKey:
-		if listed == x509.RSA.String() {
-			return nil
-		}
 		held = x509.ECDSA.String()
 	case *rsa.PublicKey:
 		held = x509.RSA.String()
@@ -891,6 +887,10 @@ func checkSignerFamily(attrs *types.KeyAttributes, public crypto.PublicKey) erro
 		held = x509.Ed25519.String()
 	case *mldsa.PublicKey, mldsaPublicKey:
 		held = familyMLDSA
+	case interface{ Algorithm() string }:
+		if held = pub.Algorithm(); types.QuantumAlgorithm(held).IsSignature() {
+			held = familyMLDSA
+		}
 	default:
 		return nil
 	}

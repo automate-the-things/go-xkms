@@ -327,6 +327,10 @@ Two consequences follow directly from this table:
 - **GCP resolves the live primary key version** at backend initialization, and
   Azure, Vault and GCP signers **pin the resolved version** at construction time
   so version rotations do not cause unexpected signing key changes mid-request.
+  A key handle from the composite keystore resolves its signer on every `Sign`
+  and compares the signer's public key with its own first: after a rotation the
+  old handle returns an error matching `backend.ErrKeyNotFound`, and the caller
+  gets the key again for a handle to the new one (`pkg/opaque/key.go`).
 - **AWS signers honour per-call hash and padding configuration,** including PKCS#1
   v1.5 (non-OAEP padding), because the calling code may have explicit algorithm
   requirements.
