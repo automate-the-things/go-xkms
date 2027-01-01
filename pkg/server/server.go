@@ -979,7 +979,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// builds the node's own seal subsystem and, when it
 	// cannot auto-unseal unattended ("passphrase"/"shamir"), serves the
 	// sealed-window listener and waits for an operator to complete
-	// `xkmsctl barrier unseal`/`unseal-shares` — go-qrdb's own
+	// `qrdb barrier unseal`/`quorum` — go-qrdb's own
 	// cmd/qrdbd pattern (initSealSubsystem -> awaitUnseal), driven here
 	// entirely through go-qrdb/sdk/go. By the time this call returns, the
 	// node's barrier (s.barrier) is unsealed and adopted.
@@ -991,18 +991,18 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// A boot-completion failure keeps its own path (the node is adopted
 		// for the failed-boot listener).
 		if _, completion := BootCompletionFailure(initErr); !completion && s.bootCtx != nil && s.bootCtx.Err() != nil {
-			return nil, releaseOnBootCancel(initErr, s.closeQRDBStorage)
+			return nil, releaseOnBootCancel(initErr, s.closeFailedStart)
 		}
-		return nil, releaseOnBootFailure(initErr, s.closeQRDBStorage)
+		return nil, releaseOnBootFailure(initErr, s.closeFailedStart)
 	}
 
-	// abortAfterStorage undoes initializeQRDBStorage when a later start-up
-	// step fails. A close error is logged, since the step's own error is the
-	// one returned.
+	// abortAfterStorage undoes initializeQRDBStorage and the PKCS#11 open
+	// before it when a later start-up step fails. A close error is logged,
+	// since the step's own error is the one returned.
 	abortAfterStorage := func(step string) {
 		cancel()
 		s.closePlatformStoreTPM()
-		if closeErr := s.closeQRDBStorage(); closeErr != nil {
+		if closeErr := s.closeFailedStart(); closeErr != nil {
 			s.logger.Error("failed to close qrdb storage after start-up failure", "step", step, "error", closeErr)
 		}
 	}
@@ -4997,6 +4997,25 @@ func (s *Server) closeBackends() {
 	// Last, so whatever closes above can still audit. Shutdown has closed it
 	// by now; a failed New has not.
 	s.closeOwnedAuditLogger()
+}
+
+// closeFailedStart closes what a start that fails before closeBackends takes
+// over has opened: the node with its storage, then the PKCS#11 provider that
+// was opened before the node (openPreNodePKCS11Backend). The provider goes
+// last, because a clustered node signs its Raft handshakes with a key on that
+// token for as long as it runs. It leaves keyProviders as it is closed, so no
+// other path closes it again.
+func (s *Server) closeFailedStart() error {
+	err := s.closeQRDBStorage()
+	provider, ok := s.keyProviders["pkcs11"]
+	if !ok {
+		return err
+	}
+	delete(s.keyProviders, "pkcs11")
+	if closeErr := provider.Close(); closeErr != nil {
+		return errors.Join(err, fmt.Errorf("server: close the PKCS#11 provider: %w", closeErr))
+	}
+	return err
 }
 
 // closeOwnedAuditLogger closes the audit file this server opened itself (see
