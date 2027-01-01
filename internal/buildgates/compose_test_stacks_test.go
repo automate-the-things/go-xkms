@@ -511,7 +511,7 @@ var (
 	// aptValueOptions take the next word as their value.
 	aptValueOptions = []string{"-o", "--option", "-c", "--config-file", "-t", "--target-release", "--default-release", "-a", "--host-architecture"}
 	// aptDryOptions make an install that leaves the package out of the image.
-	aptDryOptions = []string{"-d", "--download-only", "-s", "--simulate", "--dry-run"}
+	aptDryOptions = []string{"-d", "--download-only", "-s", "--simulate", "--just-print", "--dry-run", "--recon", "--no-act"}
 	// commandPrefix is a word that can stand before the program of a command: a
 	// flag of RUN, an assignment, a shell keyword or a wrapper.
 	commandPrefix = regexp.MustCompile(`^(--.*|\w+=.*|[{!]|if|then|elif|else|do|while|until|env|exec|sudo)$`)
@@ -930,6 +930,10 @@ func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
 		{"a comment after the install", "FROM a\nRUN apt install -y x # jq\n", false},
 		{"an option's value", "FROM a\nRUN apt install -y -t jq x\n", false},
 		{"a download only", "FROM a\nRUN apt-get install -d jq\n", false},
+		{"a simulation as --just-print", "FROM a\nRUN apt-get --just-print install -y jq\n", false},
+		{"a simulation as --recon", "FROM a\nRUN apt-get install --recon -y jq\n", false},
+		{"a simulation as --no-act", "FROM a\nRUN apt-get install -y --no-act jq\n", false},
+		{"a simulation with a package after 2>&1", "FROM a\nRUN apt-get --just-print install -y 2>&1 jq\n", false},
 		{"a download only in combined options", "FROM a\nRUN apt-get install -yd jq\n", false},
 		{"a simulation in combined options", "FROM a\nRUN apt-get install -ys jq\n", false},
 		{"combined options before the install", "FROM a\nRUN apt-get -qqd install jq\n", false},
