@@ -2486,7 +2486,7 @@ func TestOrderFinalizeHandler_Endorse01RecordsAssertedManufacturer(t *testing.T)
 
 // TestOrderFinalizeHandler_Endorse01RecordsTPMDescription_TCGEKProfile_3_2_9:
 // the TPM model and firmware version the device asserts (TCG EK Credential
-// Profile v2.6 §3.2.9) and its TPM specification attribute reach the EK
+// Profile v2.7 §3.2.9) and its TPM specification attribute reach the EK
 // certificate request unchanged.
 func TestOrderFinalizeHandler_Endorse01RecordsTPMDescription_TCGEKProfile_3_2_9(t *testing.T) {
 	f := newEndorse01Fixture(t)

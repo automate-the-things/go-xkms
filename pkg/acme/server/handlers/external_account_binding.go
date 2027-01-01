@@ -208,7 +208,15 @@ func pendingClaimOfKey(binding *entities.ExternalAccountBinding, accountJWK *jos
 	if err != nil {
 		return false
 	}
-	return binding.IsPendingClaimOf(accountID)
+	return isPendingClaimOf(binding, accountID)
+}
+
+// isPendingClaimOf reports whether the binding is marked used by accountID
+// and has not expired: the claim that account's key made, which a retry of
+// the same registration resumes when the account itself was never saved.
+// Whether the account was saved is the caller's to know.
+func isPendingClaimOf(binding *entities.ExternalAccountBinding, accountID uint64) bool {
+	return accountID != 0 && binding.Status == entities.EABStatusUsed && binding.AccountID == accountID && !binding.IsExpired()
 }
 
 // isSymmetricAlgorithm returns true if the algorithm is a symmetric MAC algorithm.

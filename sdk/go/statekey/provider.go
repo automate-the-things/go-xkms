@@ -415,10 +415,11 @@ func wrap(ctx context.Context, svc KeyService, cfg Config, name string, dataKey 
 // backend that has an authenticated cipher and drops the additional data:
 // wrapped must not decrypt under other additional data, and must give dataKey
 // back under its own. The first decrypt counts only with the error of a failed
-// decryption (isDecryptFailure); any other error is returned. A transport that
-// withholds the cause gives a server fault that same error, so this check
-// alone is no proof. The second decrypt shows that the key, its version and
-// the server work.
+// decryption (isDecryptFailure); any other error is returned. The second
+// decrypt shows that the key, its version and the server work. A transport that
+// withholds the cause gives a server fault the error of a failed decryption, so
+// there the first decrypt is done again after the second: a fault that has
+// passed by then no longer hides a key that drops the additional data.
 func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Metadata, dataKey []byte) error {
 	aad := additionalData(wrapped.KeyID, wrapped.DataKey)
 	req := transport.DecryptRequest{
@@ -432,21 +433,12 @@ func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Meta
 		KeyVersion:     wrapped.KeyVersion,
 	}
 	other := req
-	resp, err := svc.Decrypt(ctx, &other)
-	if err == nil {
-		if resp != nil {
-			clear(resp.Plaintext)
-		}
-		return fmt.Errorf("%w: key %q does not authenticate the additional data", ErrWrapFailed, wrapped.KeyID)
-	}
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return fmt.Errorf("%w: key %q: check of the additional data: %w", ErrWrapFailed, wrapped.KeyID, errors.Join(ctxErr, err))
-	}
-	if !isDecryptFailure(err) {
-		return fmt.Errorf("%w: key %q: check of the additional data: %w", ErrWrapFailed, wrapped.KeyID, err)
+	withheld, err := checkRefused(ctx, svc, other)
+	if err != nil {
+		return err
 	}
 	req.AdditionalData = aad
-	resp, err = svc.Decrypt(ctx, &req)
+	resp, err := svc.Decrypt(ctx, &req)
 	if err != nil {
 		return fmt.Errorf("%w: key %q: check of the new wrap: %w", ErrWrapFailed, wrapped.KeyID, err)
 	}
@@ -457,7 +449,30 @@ func checkBinding(ctx context.Context, svc KeyService, cfg Config, wrapped *Meta
 	if subtle.ConstantTimeCompare(resp.Plaintext, dataKey) != 1 {
 		return fmt.Errorf("%w: key %q: the new wrap does not give the data key back", ErrWrapFailed, wrapped.KeyID)
 	}
-	return nil
+	if withheld {
+		_, err = checkRefused(ctx, svc, other)
+	}
+	return err
+}
+
+// checkRefused returns nil when go-xkms fails to decrypt req, whose additional
+// data is not that of the wrap. withheld reports that the transport showed no
+// cause, so that the error may be another fault of the server.
+func checkRefused(ctx context.Context, svc KeyService, req transport.DecryptRequest) (withheld bool, err error) {
+	resp, err := svc.Decrypt(ctx, &req)
+	if err == nil {
+		if resp != nil {
+			clear(resp.Plaintext)
+		}
+		return false, fmt.Errorf("%w: key %q does not authenticate the additional data", ErrWrapFailed, req.KeyID)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, fmt.Errorf("%w: key %q: check of the additional data: %w", ErrWrapFailed, req.KeyID, errors.Join(ctxErr, err))
+	}
+	if !isDecryptFailure(err) {
+		return false, fmt.Errorf("%w: key %q: check of the additional data: %w", ErrWrapFailed, req.KeyID, err)
+	}
+	return !strings.Contains(err.Error(), decryptFailedText), nil
 }
 
 // isDecryptFailure reports whether err is the error with which go-xkms says

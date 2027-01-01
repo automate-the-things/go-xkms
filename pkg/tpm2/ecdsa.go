@@ -21,6 +21,12 @@ func (tpm *TPM2) CreateECDSA(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+
 	var keyUserAuth []byte
 	var handle tpm2.TPMHandle
 	var name tpm2.TPM2BName
@@ -40,7 +46,7 @@ func (tpm *TPM2) CreateECDSA(
 	}
 
 	// Create the parent key authorization session
-	session, closer, err := tpm.CreateSession(keyAttrs)
+	session, closer, err := tpm.createSessionLocked(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
@@ -163,7 +169,7 @@ func (tpm *TPM2) CreateECDSA(
 			// TPM2_Load's ParentHandle checks against and fails
 			// TPM_RC_AUTH_FAIL against any SRK with a real auth value. See
 			// the matching, correct call in rsa.go's identical fallback.
-			session2, closer, err := tpm.CreateSession(keyAttrs)
+			session2, closer, err := tpm.createSessionLocked(keyAttrs)
 			if err != nil {
 				return nil, err
 			}

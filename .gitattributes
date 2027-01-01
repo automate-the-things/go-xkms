@@ -1,0 +1,9 @@
+# The copies under docs/references are the publishers' files byte for byte:
+# SHA256SUMS holds their digests, so a checkout must not convert line endings.
+docs/references/** -text
+
+# What go-xkms wrote itself there has LF line endings on every system.
+docs/references/SHA256SUMS text eol=lf
+docs/references/**/README.md text eol=lf
+docs/references/RFC_8555_COMPLIANCE.md text eol=lf
+docs/references/pkcs11-v3.0-to-v3.2-changes.md text eol=lf
