@@ -73,26 +73,45 @@ var placementBindingHashes = map[tpm2.TPMAlgID]string{
 // verifyQuote is evidence.VerifyQuote for a quote over in.QualifyingData, or
 // with a provider document over the binding of in.QualifyingData and doc. The
 // bank is read before the signature is checked, and the signature covers it.
-// A document no binding can be computed for leaves the quote unproven; the
-// quote is never checked against the plain nonce instead.
+// A document no binding can be computed for leaves a quote that passes every
+// other check unproven; the quote is never checked against the plain nonce
+// instead.
 func verifyQuote(in evidence.QuoteInput, doc *placement.Document) (*evidence.Quote, error) {
-	if doc == nil || len(in.Attest) == 0 || len(in.QualifyingData) == 0 {
+	if doc == nil || len(in.Attest) == 0 || len(in.Signature) == 0 || in.Key == nil ||
+		len(in.QualifyingData) == 0 || len(in.PCRs) == 0 {
+		// With a document an input is missing, and VerifyQuote refuses that
+		// before it compares anything.
 		return evidence.VerifyQuote(in)
 	}
 	quote, err := evidence.ParseQuote(in.Attest)
 	if err != nil {
 		return nil, err
 	}
-	in.QualifyingData, err = placement.Binding(placementBindingHashes[quote.Bank], in.QualifyingData, doc.Document)
+	binding, err := placement.Binding(placementBindingHashes[quote.Bank], in.QualifyingData, doc.Document)
 	if err != nil {
-		return nil, &evidence.Error{
-			Class:  evidence.ClassAbsent,
-			Check:  evidence.CheckQualifyingData,
-			Reason: "the provider document has no binding to compare the quote against: " + err.Error(),
-			Cause:  err,
-		}
+		return nil, verifyUnboundQuote(quote, in, err)
 	}
+	in.QualifyingData = binding
 	return evidence.VerifyQuote(in)
+}
+
+// verifyUnboundQuote is the refusal of a quote whose qualifying data has no
+// expected value, because of bindingErr. It is never nil. A signature or
+// register values that do not verify keep their own refusal, so the document
+// cannot hide them.
+func verifyUnboundQuote(quote *evidence.Quote, in evidence.QuoteInput, bindingErr error) error {
+	if err := quote.VerifySignature(in.Key, in.Signature); err != nil {
+		return err
+	}
+	if err := quote.VerifyPCRValues(in.PCRs); err != nil {
+		return err
+	}
+	return &evidence.Error{
+		Class:  evidence.ClassAbsent,
+		Check:  evidence.CheckQualifyingData,
+		Reason: "the provider document has no binding to compare the quote against: " + bindingErr.Error(),
+		Cause:  bindingErr,
+	}
 }
 
 // appraisePlacement verifies the request's provider document at now and

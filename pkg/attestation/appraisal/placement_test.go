@@ -321,8 +321,55 @@ func TestAppraiseQuote_UnbindableDocumentRefused(t *testing.T) {
 			if got := outcomeOf(result, AppraisalCheckQuote); got != AppraisalAbsent {
 				t.Errorf("quote check = %s, want %s", got, AppraisalAbsent)
 			}
+			if result.Verified || result.CryptographicFailure {
+				t.Errorf("verdict = %v/%v, want false/false", result.Verified, result.CryptographicFailure)
+			}
 			requirePlacementRefused(t, result.Placement, AppraisalAbsent, "no verified quote")
 		})
+	}
+}
+
+// A document no binding exists for hides no other failure of the quote: each
+// keeps the class it has without a document.
+func TestAppraiseQuote_UnbindableDocumentHidesNoForgery(t *testing.T) {
+	w := newPlacementWorld(t)
+	for document, content := range map[string][]byte{"empty": nil, "oversized": make([]byte, 64<<10+1)} {
+		for failure, tt := range map[string]struct {
+			qualifying []byte
+			mutate     func(*AppraiseQuoteRequest)
+			want       AppraisalOutcome
+		}{
+			"forged signature":                     {placementNonce, func(r *AppraiseQuoteRequest) { r.Signature[len(r.Signature)-1] ^= 0xff }, AppraisalForged},
+			"forged signature, no qualifying data": {nil, func(r *AppraiseQuoteRequest) { r.Signature[len(r.Signature)-1] ^= 0xff }, AppraisalForged},
+			"altered register": {placementNonce, func(r *AppraiseQuoteRequest) {
+				altered := map[uint32][]byte{}
+				for idx := range r.PCRs {
+					altered[idx] = make([]byte, 32)
+				}
+				r.PCRs = altered
+			}, AppraisalForged},
+			"malformed quote":                    {placementNonce, func(r *AppraiseQuoteRequest) { r.Quote = []byte("not a quote") }, AppraisalForged},
+			"malformed quote, absent signature":  {placementNonce, func(r *AppraiseQuoteRequest) { r.Quote, r.Signature = []byte("not a quote"), nil }, AppraisalAbsent},
+			"forged signature, absent registers": {placementNonce, func(r *AppraiseQuoteRequest) { r.Signature[0] ^= 0xff; r.PCRs = nil }, AppraisalAbsent},
+		} {
+			t.Run(document+" document, "+failure, func(t *testing.T) {
+				req := w.request(t, tt.qualifying, &placement.Document{Provider: placement.ProviderGCP, Document: content})
+				tt.mutate(req)
+				result := w.result(t, req)
+				if got := outcomeOf(result, AppraisalCheckQuote); got != tt.want {
+					t.Errorf("quote check = %s, want %s", got, tt.want)
+				}
+				if result.Verified || result.CryptographicFailure != (tt.want == AppraisalForged) {
+					t.Errorf("verdict = %v/%v, want false/%v", result.Verified, result.CryptographicFailure, tt.want == AppraisalForged)
+				}
+				requirePlacementRefused(t, result.Placement, AppraisalAbsent, "no verified quote")
+
+				req.ProviderDocument = nil
+				if got := outcomeOf(w.result(t, req), AppraisalCheckQuote); got != tt.want {
+					t.Errorf("without the document: quote check = %s, want %s", got, tt.want)
+				}
+			})
+		}
 	}
 }
 
