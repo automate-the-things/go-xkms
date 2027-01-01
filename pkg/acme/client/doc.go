@@ -18,37 +18,73 @@
 //
 // # Quick Start
 //
-// Basic usage with all components:
+// Basic usage with all components. params describes the CA, cfg is
+// the server configuration that names the datastore, logger is a *slog.Logger
+// and config holds the advertised URL https://acme.example.com:
 //
 //	import (
+//	    "context"
+//	    "crypto/elliptic"
+//	    "crypto/x509"
+//	    "log"
+//
 //	    "github.com/jeremyhahn/go-xkms/pkg/acme/client"
 //	    "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 //	    "github.com/jeremyhahn/go-xkms/pkg/ca"
 //	    "github.com/jeremyhahn/go-xkms/pkg/datastore"
+//	    "github.com/jeremyhahn/go-xkms/pkg/types"
 //	)
 //
-//	// Load the CA. ca.New returns a ca.TrustedCA; the ACME server needs the
-//	// TCG certificate profiles too, which ca.TCGCA adds.
-//	loadedCA, err := ca.New(caParams)
+//	ctx, cancel := context.WithCancel(context.Background())
+//	defer cancel()
+//
+//	// Create the CA. ca.NewHierarchicalCA returns a ca.TrustedCA; the ACME
+//	// server needs the TCG certificate profiles too, which ca.TCGCA adds.
+//	authority, err := ca.NewHierarchicalCA(params)
 //	if err != nil {
-//	    return err
+//	    log.Fatal(err)
 //	}
-//	if err := loadedCA.Load(ctx); err != nil {
-//	    return err
-//	}
-//	myCA, ok := loadedCA.(ca.TCGCA)
+//	myCA, ok := authority.(ca.TCGCA)
 //	if !ok {
-//	    return errors.New("the CA does not issue TCG certificates")
+//	    log.Fatalf("%T cannot back a TrustedCA", authority)
+//	}
+//	// Init creates a new CA; for a CA that is already stored, call Load.
+//	if err := myCA.Init(ctx); err != nil {
+//	    log.Fatal(err)
 //	}
 //
 //	// Open the datastore and create the ACME storage on it
 //	ds, err := datastore.Open(ctx, cfg, logger)
 //	if err != nil {
-//	    return err
+//	    log.Fatal(err)
 //	}
 //	storageFactory, err := objstore.NewFactory(ds.DAOFactory())
 //	if err != nil {
-//	    return err
+//	    log.Fatal(err)
+//	}
+//
+//	// Provision the listener certificate, once: its common name and a
+//	// subject alternative name are the host of the advertised URL. The CA
+//	// generates the key in its keystore, and Serve finds both there.
+//	const host = "acme.example.com"
+//	issued, err := myCA.IssueCertificate(ctx, &ca.CertificateRequest{
+//	    TenantID: "acme", // the tenant the certificate is recorded for
+//	    KeyAttributes: &types.KeyAttributes{
+//	        CN:            host,
+//	        KeyType:       types.KeyTypeTLS,
+//	        StoreType:     types.StoreSoftware,
+//	        KeyAlgorithm:  x509.ECDSA,
+//	        ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+//	    },
+//	    Subject: ca.Subject{CommonName: host},
+//	    SANS:    &ca.SubjectAlternativeNames{DNS: []string{host}},
+//	    Valid:   90,
+//	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	if err := myCA.ImportCertificate(ctx, issued.Certificate); err != nil {
+//	    log.Fatal(err)
 //	}
 //
 //	// Create TrustedCA instance
@@ -58,11 +94,14 @@
 //	    client.WithConfig(config),
 //	)
 //	if err != nil {
-//	    return err
+//	    log.Fatal(err)
 //	}
 //
-//	// Serve until ctx is cancelled
-//	return tca.Serve(ctx)
+//	// Serve until ctx ends. It returns an error when the CA holds no
+//	// certificate for the advertised host or cannot open its key.
+//	if err := tca.Serve(ctx); err != nil {
+//	    log.Fatal(err)
+//	}
 //
 // # Multi-Tenant Mode with go-qrdb
 //
