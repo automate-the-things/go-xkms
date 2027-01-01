@@ -81,7 +81,7 @@ func (s *sessions) use(ctx context.Context, fn func(session ulong) error) (err e
 		s.free <- session
 	}()
 	if session == ckInvalidHandle {
-		if session, err = s.open(); err != nil {
+		if session, err = s.fill(); err != nil {
 			return err
 		}
 	}
@@ -125,6 +125,22 @@ func (s *sessions) replace(session ulong) (ulong, error) {
 		next = ckInvalidHandle
 	}
 	return next, s.end(session)
+}
+
+// fill opens the session of an empty place. One that is still to be closed
+// counts against the token's limit, so where that limit is reached fill tries
+// those closes again and opens once more. If that fails too, it also answers
+// why they did not close.
+func (s *sessions) fill() (ulong, error) {
+	session, err := s.open()
+	if !failedWith(err, ckrSessionCount) {
+		return session, err
+	}
+	endErr := s.end()
+	if session, err = s.open(); err != nil {
+		return ckInvalidHandle, errors.Join(err, endErr)
+	}
+	return session, nil
 }
 
 // open opens a read-only session.
