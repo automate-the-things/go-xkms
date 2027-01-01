@@ -985,7 +985,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// builds the node's own seal subsystem and, when it
 	// cannot auto-unseal unattended ("passphrase"/"shamir"), serves the
 	// sealed-window listener and waits for an operator to complete
-	// `xkmsctl barrier unseal`/`unseal-shares` — go-qrdb's own
+	// `qrdb barrier unseal`/`quorum` — go-qrdb's own
 	// cmd/qrdbd pattern (initSealSubsystem -> awaitUnseal), driven here
 	// entirely through go-qrdb/sdk/go. By the time this call returns, the
 	// node's barrier (s.barrier) is unsealed and adopted.
