@@ -24,6 +24,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -36,6 +37,7 @@ func newCryptoPolicyGRPC(t *testing.T) *Service {
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetCryptoPolicyStore(store)
+	svc.SetAuditLogger(audittest.Discard{})
 	return NewService(nil, nil, svc)
 }
 
