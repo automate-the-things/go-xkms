@@ -43,12 +43,14 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// newCryptoPolicyService returns a service over an in-memory policy store.
+// newCryptoPolicyService returns a service over an in-memory policy store
+// with an audit sink that keeps nothing.
 func newCryptoPolicyService(t *testing.T) *XKMSService {
 	t.Helper()
 	store, err := policystore.New(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc := &XKMSService{}
+	svc.SetAuditLogger(audittest.Discard{})
 	svc.SetCryptoPolicyStore(store)
 	return svc
 }
@@ -350,6 +352,57 @@ func TestCryptoPolicySet_RevisionNotReadIsRefusedBeforeTheWrite(t *testing.T) {
 		})
 	}
 	assert.Empty(t, classEvents(rec))
+}
+
+// TestCryptoPolicySet_ClassChangeNeedsASinkAndAnIdentity: a write that
+// changes a class or a default is refused before the store is written when
+// no event could record it or name who made it, and a write that changes
+// neither is taken as before.
+func TestCryptoPolicySet_ClassChangeNeedsASinkAndAnIdentity(t *testing.T) {
+	nameless := auth.WithIdentity(context.Background(), &auth.Identity{})
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		sink qrdbsdk.NodeAuditLogger
+		want error
+	}{
+		"no sink":                     {ctx: systemCtx(), want: ErrNotConfigured},
+		"no identity":                 {ctx: context.Background(), sink: audittest.Discard{}, want: auth.ErrUnauthenticated},
+		"an identity with no subject": {ctx: nameless, sink: audittest.Discard{}, want: auth.ErrUnauthenticated},
+	} {
+		for _, scope := range []string{transport.CryptoPolicyScopeOperator, transport.CryptoPolicyScopeTenant} {
+			t.Run(name+"/"+scope, func(t *testing.T) {
+				svc := newCryptoPolicyService(t)
+				svc.SetAuditLogger(tc.sink)
+				for _, doc := range []*transport.CryptoPolicyDocument{
+					{DefaultClass: "classical"},
+					signatureClassPolicy(transport.CryptoPolicyUse{Default: string(types.SigECDSAWithSHA384)}),
+				} {
+					_, err := setCryptoPolicy(tc.ctx, svc, scope, 0, doc)
+					require.ErrorIs(t, err, tc.want)
+					got, err := svc.CryptoPolicyGet(tc.ctx, &transport.CryptoPolicyRequest{Scope: scope})
+					require.NoError(t, err)
+					assert.Zero(t, got.Revision, "the refused policy was not written")
+				}
+				_, err := setCryptoPolicy(tc.ctx, svc, scope, 0, digestPolicy(types.HashSHA384))
+				assert.NoError(t, err, "an allow-list changes no class")
+			})
+		}
+	}
+}
+
+// TestCryptoPolicySet_LocalServiceClassChangeIsNamed: the service's own
+// in-process work carries no identity and is recorded under the local
+// service's name.
+func TestCryptoPolicySet_LocalServiceClassChangeIsNamed(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	_, err := setCryptoPolicy(auth.WithLocalCaller(context.Background()), svc, transport.CryptoPolicyScopeOperator, 0,
+		&transport.CryptoPolicyDocument{DefaultClass: "classical"})
+	require.NoError(t, err)
+	events := classEvents(rec)
+	require.Len(t, events, 1)
+	assert.Equal(t, auth.LocalServiceSubject, events[0].Subject)
 }
 
 // classEventRefuser is an audit sink that fails for the class-change event
