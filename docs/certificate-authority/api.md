@@ -318,7 +318,8 @@ that enrols fleet agents. `user` needs nothing beyond the route's gate.
 
 ### Key binding is in-process only
 
-The `code-signing` profile is issuable on every transport: its CSR checks
+The `code-signing` and `document-signing` profiles are issuable on every
+transport: their CSR checks
 (`ErrSubjectNotCommonNameOnly`, `ErrSubjectAltNameNotPermitted`,
 `ErrCARequestNotPermitted`, `ErrKeyUsageNotPermitted`,
 `ErrExtKeyUsageNotPermitted`) run on the CSR alone. Binding the certificate to

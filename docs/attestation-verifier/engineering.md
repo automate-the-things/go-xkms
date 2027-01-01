@@ -413,6 +413,10 @@ The requirement in full behind the `attestation-manifest` row of [SPEC.md](../SP
   `not-measured`, `not-available` or `withheld`.
 - Each head is a transparency-log entry, and a head without a receipt, or one
   that does not extend the previous serial, is refused.
+- The manifest format is an open specification: the profile, the claim list,
+  the filter language and the test samples are in
+  [`pkg/attestation/manifestspec/`](../../pkg/attestation/manifestspec/README.md)
+  under the Apache License 2.0.
 - Builds on `attestation-results`.
 
 Seams: go-quicbaas `unit-manifest-claims` and `application-manifest-claims`

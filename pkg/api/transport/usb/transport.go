@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -130,6 +131,41 @@ type phoneTransport interface {
 	Send(ctx context.Context, message []byte) error
 	Receive(ctx context.Context) ([]byte, error)
 	SendAndReceive(ctx context.Context, message []byte) ([]byte, error)
+}
+
+// userVerbTimeout is how long the phone has to answer a verb it may ask its
+// user about first, for at most 60 seconds.
+const userVerbTimeout = 120 * time.Second
+
+// timedBus gives each Send and each Receive on a bus its own timeout. An
+// operation that runs into it ends with pairingproto.ErrTimeout as its cause,
+// as the bus's own operation timeout does.
+type timedBus struct {
+	phoneTransport
+	timeout time.Duration
+}
+
+// Send sends one message within the timeout.
+func (b *timedBus) Send(ctx context.Context, message []byte) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, b.timeout, pairingproto.ErrTimeout)
+	defer cancel()
+	return b.phoneTransport.Send(ctx, message)
+}
+
+// Receive receives one message within the timeout.
+func (b *timedBus) Receive(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, b.timeout, pairingproto.ErrTimeout)
+	defer cancel()
+	return b.phoneTransport.Receive(ctx)
+}
+
+// SendAndReceive sends a message and receives the answer, each within the
+// timeout.
+func (b *timedBus) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+	if err := b.Send(ctx, message); err != nil {
+		return nil, err
+	}
+	return b.Receive(ctx)
 }
 
 // Transport implements the transport.Transport interface over USB AOA.
@@ -307,6 +343,39 @@ func (t *Transport) WithNoiseConfig(cfg *NoiseConfig) *Transport {
 	return t
 }
 
+// operationTimeout is the timeout of one Send or Receive on the bus, for the
+// handshake and for every verb without a longer one of its own.
+func (t *Transport) operationTimeout() time.Duration {
+	if t.config.Timeout > 0 {
+		return t.config.Timeout
+	}
+	return pairingproto.DefaultUSBOperationTimeout
+}
+
+// verbTimeout is the timeout of one Send or Receive on the bus for a verb.
+func (t *Transport) verbTimeout(method string) time.Duration {
+	switch method {
+	case methodPasswordStoreUnlock,
+		methodPasswordVaultStatus,
+		methodPasswordVaultEnroll,
+		methodPasswordVaultRotate,
+		methodPasswordVaultRemoveFactor,
+		methodPasswordVaultRecover:
+		return userVerbTimeout
+	default:
+		return t.operationTimeout()
+	}
+}
+
+// busConfig configures the bus. Its operation timeout bounds every verb, so
+// it is the longest one a verb may have; timedBus applies the verb's own.
+func (t *Transport) busConfig() *pairingproto.USBTransportConfig {
+	cfg := pairingproto.DefaultUSBTransportConfig()
+	cfg.OperationTimeout = max(t.operationTimeout(), userVerbTimeout)
+	cfg.Logger = t.log
+	return cfg
+}
+
 // Connect opens the USB AOA channel, performs the identity exchange, and runs
 // the Noise XX handshake. It fails without touching the bus when no pairing
 // keys are configured.
@@ -358,13 +427,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	}()
 
 	if t.phoneUSB == nil {
-		usbCfg := pairingproto.DefaultUSBTransportConfig()
-		if t.config.Timeout > 0 {
-			usbCfg.OperationTimeout = t.config.Timeout
-		}
-		usbCfg.Logger = t.log
-
-		usb, err := pairingproto.NewUSBTransport(usbCfg)
+		usb, err := pairingproto.NewUSBTransport(t.busConfig())
 		if err != nil {
 			return fmt.Errorf("%w: %w", transport.ErrConnectionFailed, err)
 		}
@@ -398,7 +461,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	// responder always expects it, and it binds the phone's attestation
 	// fingerprint into the prologue.
 	if err := pairingproto.PerformHandshake(ctx, &pairingproto.HandshakeConfig{
-		Transport:                 t.phoneUSB,
+		Transport:                 &timedBus{phoneTransport: t.phoneUSB, timeout: t.operationTimeout()},
 		Session:                   session,
 		Logger:                    t.log,
 		LocalStaticPublicKey:      session.LocalStaticPublicKey(),
@@ -543,8 +606,14 @@ func (t *Transport) Conn() interface{} {
 // Request performs a unary request/response operation over the encrypted USB
 // channel. The method parameter becomes the JSON-RPC method name and req its
 // params; the JSON-RPC result is unmarshalled into resp.
+//
+// The phone has the configured timeout to answer, or userVerbTimeout for a
+// verb it may ask its user about; an earlier end of ctx wins. A reply that
+// does not carry the request's ID is refused with ErrInvalidResponse and
+// leaves the transport disconnected: Close it and connect again.
 func (t *Transport) Request(ctx context.Context, method string, req, resp interface{}) error {
-	plaintext, err := pairingproto.EncodeRequest(pairingproto.NewRequest(method, req))
+	rpcReq := pairingproto.NewRequest(method, req)
+	plaintext, err := pairingproto.EncodeRequest(rpcReq)
 	if err != nil {
 		return &errs.Detail{Err: transport.ErrInvalidRequest, Detail: fmt.Sprintf("failed to marshal request: %v", err)}
 	}
@@ -571,7 +640,8 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 	// The snapshot, not the field: Close nils the field under busMu to end a
 	// stalled request, and this call must still be operating on the bus it
 	// started against.
-	responseCiphertext, err := bus.SendAndReceive(ctx, ciphertext)
+	timed := &timedBus{phoneTransport: bus, timeout: t.verbTimeout(method)}
+	responseCiphertext, err := timed.SendAndReceive(ctx, ciphertext)
 	if err != nil {
 		t.connected = false
 		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
@@ -585,6 +655,12 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 	rpcResp, err := pairingproto.DecodeResponse(responsePlaintext)
 	if err != nil {
 		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("failed to decode response: %v", err)}
+	}
+	if rpcResp.ID != rpcReq.ID {
+		// The exchange is out of step: the reply to this request may still
+		// come, and the next request would read it.
+		t.connected = false
+		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("response has ID %d, the request has %d", rpcResp.ID, rpcReq.ID)}
 	}
 	if rpcResp.Error != nil {
 		return rpcError(rpcResp.Error)
