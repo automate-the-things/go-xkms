@@ -852,6 +852,9 @@ func (ca *CA) resumeOfflineHierarchy(ctx context.Context, provision bool) ([]str
 	if err := ca.loadPersistedRevocations(ctx); err != nil {
 		return nil, err
 	}
+	if err := ca.checkConfiguredSignatureAlgorithms(ctx); err != nil {
+		return nil, err
+	}
 	ca.awaiting.Store(false)
 	ca.initialized.Store(true)
 	return nil, nil
