@@ -84,11 +84,11 @@ var vetNarrowPasses = []vetNarrowPass{
 	{"2", ".", vetHostPlatform, "1", "integration,swtpm", []string{
 		"./pkg/enclaveprovider/tpm", "./pkg/fido2/authenticator/keybackend",
 	}},
-	{"2", ".", vetHostPlatform, "1", "integration,pkcs11,canary,confidentialvm_hardware,fido2,fips,grpc,noui,usb,wal_repro,yubikey_hardware", []string{
+	{"2", ".", vetHostPlatform, "1", "integration,pkcs11,canary,confidentialvm_hardware,fido2,fips,grpc,noui,softhsm,usb,wal_repro,yubikey_hardware", []string{
 		"./cmd/xkmsctl", "./pkg/acme/api/grpc", "./pkg/acme/client", "./pkg/api/grpc", "./pkg/api/rest",
 		"./pkg/api/rest/secureio", "./pkg/api/rest/ssh_handlers_test", "./pkg/backend/pkcs11",
-		"./pkg/enclaveprovider/confidentialvm", "./pkg/fido2/authenticator/keybackend", "./pkg/pairingproto",
-		"./pkg/pivcert/pkcs11", "./pkg/server", "./pkg/ssh/keys", "./pkg/testing/fipstest",
+		"./pkg/enclaveprovider/confidentialvm", "./pkg/enclaveprovider/pkcs11", "./pkg/fido2/authenticator/keybackend",
+		"./pkg/pairingproto", "./pkg/pivcert/pkcs11", "./pkg/server", "./pkg/ssh/keys", "./pkg/testing/fipstest",
 		"./pkg/trust/bootstrap", "./web",
 	}},
 	{"2", ".", vetHostPlatform, "1", "", []string{
