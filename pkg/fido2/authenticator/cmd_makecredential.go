@@ -224,7 +224,7 @@ func (a *Authenticator) handleMakeCredential(data []byte, requireResidentKey boo
 	// answered before the resident-key requirement is applied: a client that
 	// selects a device this way must still reach the credentials it holds.
 	if isSelectionProbe(req) {
-		return nil, a.handleEmptyPinUvAuthParam(req.RP.ID, req.RP.Name, req.User.Name)
+		return nil, a.handleEmptyPinUvAuthParam(a.commandContext(), req.RP.ID, req.RP.Name, req.User.Name)
 	}
 
 	// Before the first point that can ask the user anything about a
@@ -1642,9 +1642,10 @@ func (a *Authenticator) MakeCredential(
 	}
 
 	// The selection idiom creates no credential here either; see
-	// handleMakeCredential.
+	// handleMakeCredential. It is no CTAP command, so the context of one that
+	// runs at the same time must not end its wait.
 	if isSelectionProbe(req) {
-		return nil, a.handleEmptyPinUvAuthParam(req.RP.ID, req.RP.Name, req.User.Name)
+		return nil, a.handleEmptyPinUvAuthParam(context.Background(), req.RP.ID, req.RP.Name, req.User.Name)
 	}
 
 	if err := a.refuseNonResidentCredential(req, a.requiresResidentKey()); err != nil {

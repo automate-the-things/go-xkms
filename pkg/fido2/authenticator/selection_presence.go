@@ -49,13 +49,13 @@ func (a *Authenticator) waitForSelectionPresence(ctx context.Context, rpID, rpNa
 // MakeCredential with a zero-length pinUvAuthParam (CTAP 2.1 §6.1.2 step 1).
 // It waits for user presence first, then returns CTAP2_ERR_PIN_INVALID when
 // a PIN is set and CTAP2_ERR_PIN_NOT_SET when not; it never succeeds and
-// never returns a PIN error before the touch.
-func (a *Authenticator) handleEmptyPinUvAuthParam(rpID, rpName, userName string) error {
+// never returns a PIN error before the touch. The wait ends when ctx does.
+func (a *Authenticator) handleEmptyPinUvAuthParam(ctx context.Context, rpID, rpName, userName string) error {
 	if a.logger != nil {
 		a.logger.Info("MakeCredential zero-length pinUvAuthParam: waiting for selection presence",
 			slog.String("rp", rpID))
 	}
-	if err := a.waitForSelectionPresence(a.commandContext(), rpID, rpName, userName, "register"); err != nil {
+	if err := a.waitForSelectionPresence(ctx, rpID, rpName, userName, "register"); err != nil {
 		return err
 	}
 	if a.IsPINSet() {
