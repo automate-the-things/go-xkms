@@ -404,12 +404,16 @@ func newVerifiedEK(ekCert *x509.Certificate) *verifiedEK {
 // policy, and the CA writes its whole subject: the common name is
 // virtualAKCommonNamePrefix and the EK certificate's, and the subject and
 // alternative names of the request are not used, because a name the caller
-// chose could be another machine's. The signed certificate is checked for the
-// policy before it is stored or returned.
+// chose could be another machine's. The profile gets a copy of the request
+// with that subject and no alternative names.
+//
+// The signed certificate is checked for its policies before it is stored or
+// returned (requireAKPolicies).
 //
 // The certificate replaces an earlier one of the same tenant and name; when
-// the name is another tenant's certificate, that one stays and this issuance
-// is refused with ErrCertificateAlreadyExists.
+// the name is another tenant's certificate, or one whose tenant the CA did not
+// record, that one stays and this issuance is refused with
+// ErrCertificateAlreadyExists.
 func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey, ek *verifiedEK) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
@@ -459,13 +463,17 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 	}
 
 	subject, sans := request.Subject.ToPkixName(), request.SANS
-	if ek != nil && ek.virtual {
+	virtual := ek != nil && ek.virtual
+	if virtual {
 		profile = virtualTPMProfile{ProfileProvider: profile}
 		subject, sans = pkix.Name{CommonName: virtualAKCommonNamePrefix + ek.commonName}, nil
 	}
 	akSubject, _, err := StampTenant(request.TenantID, subject, nil)
 	if err != nil {
 		return nil, err
+	}
+	if virtual {
+		request = virtualAKRequest(request, akSubject)
 	}
 
 	var otherNames []OtherName
@@ -488,21 +496,21 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 		Request:            request,
 		SANS:               sans,
 		OtherNames:         otherNames,
-		virtualTPM:         ek != nil && ek.virtual,
+		virtualTPM:         virtual,
 	})
 	if err != nil {
 		return nil, err
 	}
-	if ek != nil && ek.virtual {
-		if err := requireVirtualAKPolicy(cert); err != nil {
-			return nil, err
-		}
+	if err := requireAKPolicies(cert, virtual); err != nil {
+		return nil, err
 	}
 
 	// Store the certificate, unless another tenant's holds its name.
 	if err := ca.storeAKCertificateLocked(ctx, cert, request.TenantID); err != nil {
 		if errors.Is(err, ErrCertificateAlreadyExists) {
-			return nil, err
+			// Nobody receives the refused certificate, so its tenant record
+			// is removed: no tenant is left as the owner of its serial.
+			return nil, errors.Join(err, ca.deleteCertTenant(ctx, cert.SerialNumber))
 		}
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}

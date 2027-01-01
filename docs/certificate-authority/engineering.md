@@ -180,7 +180,9 @@ EK certificate decides which of two kinds of AK certificate this is:
   alone, never against the manufacturers' anchors, and with none of the
   request's intermediates. Its subject must be the one `VTPMEKIssuer` writes,
   the CA must hold a record of issuing that serial for the request's tenant,
-  and it must not be revoked; it is looked up again at completion. A refusal
+  `VTPMEKIssuer` must have recorded that very certificate after it verified
+  the host (`vtpm-ek/<serial>.json` in the revocation store), and it must not
+  be revoked; it is looked up again at completion. A refusal
   is `ErrTCGEKCertUntrusted`, or `ErrCertificateRevoked` for a revoked one. A
   request without a tenant, a certificate without a record, and a tenant or a
   revocation that cannot be read are refused.
@@ -190,14 +192,30 @@ EK certificate decides which of two kinds of AK certificate this is:
 - The AK certificate of a virtual TPM carries the virtual TPM policy beside
   the two TCG residency policies. Its common name is `ak-` and the common name
   of the EK certificate, so it names the VM and the host; the subject and
-  subjectAltName of the request are not used. The signed certificate is
-  checked for the policy before it is stored:
-  `ErrVTPMAKVirtualPolicyMissing`. The profile's own `ValidateTemplate`, when
-  it has one, still judges the template.
+  subjectAltName of the request are not used. The certificate profile gets
+  that same subject and no name of the request, so a profile that copies names
+  cannot bring them back. The profile's own `ValidateTemplate`, when it has
+  one, still judges the template.
+- **The signed certificate is checked for its policies** before it is stored.
+  Without the two TCG policies (residency and restricted) an AK certificate of
+  either kind is refused with `ErrTCGMandatoryExtension`; that of a virtual TPM
+  also needs the virtual TPM policy (`ErrVTPMAKVirtualPolicyMissing`).
+- **A pending activation belongs to one tenant.** `CompleteAKActivation` for
+  another tenant is refused and leaves the challenge, so the tenant that began
+  it can still complete it.
 - **One name, one tenant.** Certificates are stored under their common name,
   which does not name the tenant. An AK certificate of either kind does not
   replace the stored certificate of another tenant
-  (`ErrCertificateAlreadyExists`); it does replace one of its own tenant.
+  (`ErrCertificateAlreadyExists`); it does replace one of its own tenant. The
+  owner of the stored certificate is the one the CA recorded, in the issuance
+  record or in the name's claim, never the organizational unit of its subject.
+  A stored certificate with neither record is kept: the name is refused until
+  an operator removes that certificate. The
+  tenant claims the name first, with a conditional write in the revocation
+  store (`ak-name/<digest of the name>.json`), so the rule holds between CA
+  processes that share the stores. The claim ends when the certificate is
+  revoked with its key deleted. A revocation store without a conditional write
+  refuses to replace a certificate.
 - **The virtual TPM policy is reserved.** Only `VTPMEKIssuer` and the AK
   activation of a virtual TPM's EK write it. `Issuer.Template` refuses it from
   any other request, extension or profile, and `Issuer.Sign` from any template
@@ -206,12 +224,21 @@ EK certificate decides which of two kinds of AK certificate this is:
 - Every other path refuses a virtual TPM: `EnrollDevice` its EK certificate,
   `IssueLAKCertificate` its AK certificate, the attested-caller gate its
   AK certificate ([attested-peer](../attested-peer/engineering.md)), and
-  `AppraiseHost` and `AppraiseContainer` its AK certificate as a host's. Only
-  the vTPM appraisal, which also requires the host's binding quote, accepts
-  one.
+  `AppraiseHost` and `AppraiseContainer` its AK certificate as a host's.
+- **A quote verdict is not a host verdict.** The quote of a virtual TPM does
+  not say on which host the TPM runs, so `AppraiseQuote` does not accept its AK
+  certificate: the `ak-certificate` check is `absent`, `Verified` is false and
+  the result keeps the root class `virtual`. The served quote appraisal and the
+  continuous engine use this call. Only the composed vTPM appraisal
+  (`pkg/attestation/vtpmappraisal`) proves the binding to the host. After it
+  has checked the host's own evidence and its binding quote, it appraises the
+  VM's quote with `AppraiseBoundVirtualQuote`, which accepts the key. No field
+  of a request asks for that. The result kept for that one step covers the VM's
+  quote only; a caller that decides about a VM uses the composed verdict.
 
 Tests: `pkg/ca/tcg_vtpm_ak_test.go`, `pkg/ca/tcg_vtpm_ak_host_test.go`,
-`pkg/ca/tcg_virtual_policy_test.go`, and the whole path with two software TPMs
+`pkg/ca/tcg_virtual_policy_test.go`, `pkg/ca/tcg_ak_owner_test.go`, and the
+whole path with two software TPMs
 in `pkg/attestation/vtpmappraisal/issued_certificates_simulator_test.go`.
 
 **Local Attestation Key (LAK) certificates** (`tcg_lak.go`) — go-xkms#715.

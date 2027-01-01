@@ -14,6 +14,7 @@
 package ca
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -140,6 +141,8 @@ func (s *unreadableStore) Get(ctx context.Context, key string) ([]byte, error) {
 }
 
 func isCertTenantKey(key string) bool { return strings.HasPrefix(key, certTenantPrefix) }
+
+func isVirtualEKKey(key string) bool { return strings.HasPrefix(key, virtualEKPrefix) }
 
 func TestAKActivation_VirtualEKGivesAVirtualAK(t *testing.T) {
 	f := newVTPMAKFixture(t)
@@ -272,6 +275,25 @@ func TestSnapshotAKRequest_SharesNoField(t *testing.T) {
 	assert.Equal(t, build(), snapshot)
 }
 
+// The caller owns the buffer it parsed the issuer certificate from, and may
+// use it again before completion.
+func TestAKActivation_IssuerBufferReusedAfterBeginHasNoEffect(t *testing.T) {
+	f := newAKActivationFixture(t)
+	buffer := bytes.Clone(f.request.IssuerCert.Raw)
+	want, err := x509.ParseCertificate(bytes.Clone(buffer))
+	require.NoError(t, err)
+	f.request.IssuerCert, err = x509.ParseCertificate(buffer)
+	require.NoError(t, err)
+
+	ch := f.begin(t)
+	clear(buffer)
+	cert, err := f.ca.CompleteAKActivation(context.Background(), ch.ActivationID, f.lastSecret, f.request.TenantID)
+	require.NoError(t, err)
+	assert.Equal(t, want.RawSubject, cert.RawIssuer)
+	assert.Equal(t, want.SubjectKeyId, cert.AuthorityKeyId)
+	require.NoError(t, cert.CheckSignatureFrom(want))
+}
+
 func TestAKActivation_IssuerCertificateWithoutEncodingRefused(t *testing.T) {
 	f := newAKActivationFixture(t)
 	f.request.IssuerCert.Raw = nil
@@ -390,8 +412,9 @@ func TestAKActivation_VirtualEKOfAnotherIssuerRefused(t *testing.T) {
 	other := newVTPMAKFixture(t)
 	f.ca.config.TCGConfig = trustAnchorsFile(t, other.interCert)
 	f.ek = other.ek
-	// The tenant is recorded here, so only the issuer can refuse it.
+	// Both records are made here, so only the issuer can refuse it.
 	require.NoError(t, f.ca.recordCertTenant(context.Background(), f.ek.SerialNumber, vtpmTestTenant))
+	require.NoError(t, f.ca.recordVirtualEK(context.Background(), f.ek, vtpmTestTenant))
 
 	f.refusedAtBegin(t, ErrTCGEKCertUntrusted)
 }
@@ -439,6 +462,45 @@ func TestAKActivation_VirtualEKWithoutMatchingRecordRefused(t *testing.T) {
 	}
 }
 
+// An EK certificate the endorsement intermediate signed outside the vTPM EK
+// issuer names a virtual TPM and a tenant, but no host was verified for it.
+func TestAKActivation_VirtualEKWithoutVerifiedHostRefused(t *testing.T) {
+	ctx := context.Background()
+	for name, record := range map[string]func(t *testing.T, f *vtpmAKFixture, issued *x509.Certificate){
+		"no record": func(*testing.T, *vtpmAKFixture, *x509.Certificate) {},
+		"record of the issuer's certificate under the serial": func(t *testing.T, f *vtpmAKFixture, issued *x509.Certificate) {
+			data, err := f.ca.revocationStore.Get(ctx, virtualEKStorageKey(issued.SerialNumber))
+			require.NoError(t, err)
+			require.NoError(t, f.ca.revocationStore.Put(ctx, virtualEKStorageKey(f.ek.SerialNumber), data))
+		},
+		"record of another certificate with the serial": func(t *testing.T, f *vtpmAKFixture, issued *x509.Certificate) {
+			other := *issued
+			other.SerialNumber = f.ek.SerialNumber
+			require.NoError(t, f.ca.recordVirtualEK(ctx, &other, vtpmTestTenant))
+		},
+		"record for another tenant": func(t *testing.T, f *vtpmAKFixture, _ *x509.Certificate) {
+			require.NoError(t, f.ca.recordVirtualEK(ctx, f.ek, "tenant-b"))
+		},
+		"malformed record": func(t *testing.T, f *vtpmAKFixture, _ *x509.Certificate) {
+			require.NoError(t, f.ca.revocationStore.Put(ctx, virtualEKStorageKey(f.ek.SerialNumber), []byte("{")))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newVTPMAKFixture(t)
+			issued := f.ek
+			f.ek = f.signVirtualEK(t, issued.Subject.CommonName)
+			require.NoError(t, f.ca.recordCertTenant(ctx, f.ek.SerialNumber, vtpmTestTenant))
+			record(t, f, issued)
+			f.refusedAtBegin(t, ErrTCGEKCertUntrusted)
+
+			// The same certificate passes once the issuer's record is there.
+			require.NoError(t, f.ca.recordVirtualEK(ctx, f.ek, vtpmTestTenant))
+			_, err := f.beginAK()
+			require.NoError(t, err)
+		})
+	}
+}
+
 // The subject of a virtual AK follows from the EK's, so two tenants can come
 // to the same certificate store name.
 func TestAKActivation_CertificateOfAnotherTenantKept(t *testing.T) {
@@ -467,6 +529,58 @@ func TestAKActivation_CertificateOfAnotherTenantKept(t *testing.T) {
 			require.NotNil(t, stored)
 			assert.Equal(t, theirs.Raw, stored.Raw, "the other tenant's certificate was replaced")
 		})
+	}
+}
+
+// certTenantSerials returns the serials the CA has a tenant record of.
+func certTenantSerials(t *testing.T, ca *CA) []string {
+	t.Helper()
+	var serials []string
+	require.NoError(t, ca.revocationStore.Scan(context.Background(), certTenantPrefix, func(key string, _ []byte) error {
+		serials = append(serials, strings.TrimSuffix(strings.TrimPrefix(key, certTenantPrefix), ".json"))
+		return nil
+	}))
+	return serials
+}
+
+// recordingSerials keeps every serial number it hands out.
+type recordingSerials struct {
+	SerialGenerator
+	issued []*big.Int
+}
+
+func (r *recordingSerials) Generate(ctx context.Context) (*big.Int, error) {
+	serial, err := r.SerialGenerator.Generate(ctx)
+	if err == nil {
+		r.issued = append(r.issued, serial)
+	}
+	return serial, err
+}
+
+// A certificate refused for its name is nobody's: its serial has no owner.
+func TestAKActivation_RefusedNameLeavesNoOwnerRecord(t *testing.T) {
+	ctx := context.Background()
+	f := newVTPMAKFixture(t)
+	_, err := f.ca.issueAKCertificate(ctx, &CertificateRequest{
+		TenantID: "tenant-b", Subject: Subject{CommonName: virtualAKCommonNamePrefix + f.ek.Subject.CommonName},
+	}, generateTestECDSAKey(t).Public())
+	require.NoError(t, err)
+	before := certTenantSerials(t, f.ca)
+	serials := &recordingSerials{SerialGenerator: f.ca.serialGen}
+	f.ca.serialGen = serials
+
+	for attempt := 1; attempt <= 2; attempt++ {
+		ch, err := f.beginAK()
+		require.NoError(t, err)
+		_, err = f.completeAK(t, ch)
+		require.ErrorIs(t, err, ErrCertificateAlreadyExists)
+		require.Len(t, serials.issued, attempt)
+		for _, serial := range serials.issued {
+			owner, err := f.ca.CertificateTenant(ctx, serial)
+			require.NoError(t, err)
+			assert.Empty(t, owner, "attempt %d: the refused serial has an owner", attempt)
+		}
+		assert.ElementsMatch(t, before, certTenantSerials(t, f.ca))
 	}
 }
 
@@ -529,8 +643,9 @@ func TestAKActivation_RevokedVirtualEKRefused(t *testing.T) {
 // for "not revoked" or "no tenant".
 func TestAKActivation_VirtualEKWithUnreadableRecordRefused(t *testing.T) {
 	for name, match := range map[string]func(string) bool{
-		"tenant":     isCertTenantKey,
-		"revocation": func(key string) bool { return !isCertTenantKey(key) },
+		"tenant":        isCertTenantKey,
+		"verified host": isVirtualEKKey,
+		"revocation":    func(key string) bool { return !isCertTenantKey(key) && !isVirtualEKKey(key) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newVTPMAKFixture(t)
@@ -547,6 +662,7 @@ func TestAKActivation_VirtualEKSubjectMalformedRefused(t *testing.T) {
 	f.ek = f.signVirtualEK(t, "vm-17")
 	// Recorded for the request's tenant: only the subject is wrong.
 	require.NoError(t, f.ca.recordCertTenant(context.Background(), f.ek.SerialNumber, vtpmTestTenant))
+	require.NoError(t, f.ca.recordVirtualEK(context.Background(), f.ek, vtpmTestTenant))
 
 	f.refusedAtBegin(t, evidence.ErrVirtualTPMSubject)
 	f.refusedAtBegin(t, ErrTCGEKCertUntrusted)
@@ -581,7 +697,7 @@ func TestAKActivation_PlatformAKHasNoVirtualPolicy(t *testing.T) {
 	assertAKResidencyPolicies(t, cert)
 	assert.Equal(t, f.request.Subject.CommonName, cert.Subject.CommonName)
 	// The check before storage refuses such a certificate for a virtual TPM.
-	require.ErrorIs(t, requireVirtualAKPolicy(cert), ErrVTPMAKVirtualPolicyMissing)
+	require.ErrorIs(t, requireAKPolicies(cert, true), ErrVTPMAKVirtualPolicyMissing)
 }
 
 // The endorsement intermediate is a configured anchor, so only the virtual

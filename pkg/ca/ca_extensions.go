@@ -754,10 +754,17 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// serial, stays. The delete itself compares and deletes in one store step, so
 	// a certificate stored under the name by any other path between the
 	// read and the delete stays too.
+	var deleteErr error
 	if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
-		if err := ca.deleteStoredCertificate(cert); err != nil {
-			cleanupErrs = append(cleanupErrs, err)
-		}
+		deleteErr = ca.deleteStoredCertificate(cert)
+	}
+	// An AK certificate's claim on its name ends with the certificate; it
+	// stays while the certificate may still be stored.
+	if deleteErr == nil {
+		deleteErr = ca.releaseAKName(ctx, name, cert.SerialNumber)
+	}
+	if deleteErr != nil {
+		cleanupErrs = append(cleanupErrs, deleteErr)
 	}
 
 	if len(cleanupErrs) > 0 {
@@ -837,8 +844,15 @@ func (ca *CA) storeCertificateLocked(ctx context.Context, cert *x509.Certificate
 // storeAKCertificateLocked is storeCertificateLocked for an AK certificate of
 // tenantID. The common name the certificate is stored under does not name the
 // tenant, so a certificate of another tenant stored under it is kept and
-// cert is refused with ErrCertificateAlreadyExists. A certificate of the same
-// tenant is replaced.
+// cert is refused with ErrCertificateAlreadyExists. So is one whose tenant the
+// CA did not record. A certificate of the same tenant is replaced.
+//
+// The issuance lock is this process's own, and the certificate store has no
+// conditional write. The tenant therefore claims the name in the shared
+// revocation store first (claimAKName): of two CA processes storing for two
+// tenants only one gets the claim, and only the holder writes. The stored
+// certificate is judged before the claim, so a refused request leaves none,
+// and again after it, for one stored in between.
 func (ca *CA) storeAKCertificateLocked(ctx context.Context, cert *x509.Certificate, tenantID string) error {
 	name := certstore.CertificateKey(cert)
 	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(name))
@@ -846,35 +860,62 @@ func (ca *CA) storeAKCertificateLocked(ctx context.Context, cert *x509.Certifica
 		return err
 	}
 	defer unlock()
-	stored, err := ca.storedCertificate(name)
+	replaces, err := ca.checkStoredAKOwner(ctx, name, tenantID)
 	if err != nil {
 		return err
 	}
-	if stored != nil {
-		owner, err := ca.storedCertificateOwner(ctx, stored)
-		if err != nil {
-			return err
-		}
-		if owner != tenantID {
-			// The owner is not named: the caller is another tenant.
-			return &errs.Detail{Err: ErrCertificateAlreadyExists, Detail: "the name of the ak certificate is in use"}
-		}
+	if err := ca.claimAKName(ctx, name, cert.SerialNumber, replaces, tenantID); err != nil {
+		return err
 	}
+	if _, err := ca.checkStoredAKOwner(ctx, name, tenantID); err != nil {
+		return errors.Join(err, ca.releaseAKName(ctx, name, cert.SerialNumber))
+	}
+	// A failed write may still have stored the certificate, so the claim
+	// stays: the tenant's next certificate takes it over.
 	return ca.certStore.StoreCertificate(cert)
 }
 
-// storedCertificateOwner returns the tenant of a stored certificate: the one
-// recorded at its issuance or, for a certificate without a record (one signed
-// with a caller's signer), the first organizational unit of its subject.
-func (ca *CA) storedCertificateOwner(ctx context.Context, cert *x509.Certificate) (string, error) {
+// checkStoredAKOwner refuses the certificate-store name name to tenantID
+// while the certificate stored under it is another tenant's, or its tenant is
+// not recorded or cannot be read. It returns the serial of the tenant's own
+// certificate stored there, or nil when there is none.
+func (ca *CA) checkStoredAKOwner(ctx context.Context, name, tenantID string) (*big.Int, error) {
+	stored, err := ca.storedCertificate(name)
+	if err != nil || stored == nil {
+		return nil, err
+	}
+	owner, recorded, err := ca.storedCertificateOwner(ctx, name, stored)
+	if err != nil {
+		return nil, err
+	}
+	if !recorded || owner != tenantID {
+		return nil, akNameInUseError()
+	}
+	return stored.SerialNumber, nil
+}
+
+// storedCertificateOwner returns the tenant of cert, stored under name, as
+// this CA recorded it: at its issuance or, for an AK certificate signed with a
+// caller's signer, which has no such record, in the claim on its name. It
+// reports false when neither names the certificate (an imported one, one of
+// the CA hierarchy, one older than the records). The subject is not asked:
+// whoever made the certificate chose it.
+func (ca *CA) storedCertificateOwner(ctx context.Context, name string, cert *x509.Certificate) (string, bool, error) {
+	if ca.revocationStore == nil {
+		return "", false, nil
+	}
 	rec, err := ca.certTenantRecord(ctx, cert.SerialNumber)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if rec != nil {
-		return rec.TenantID, nil
+		return rec.TenantID, true, nil
 	}
-	return firstOrEmpty(cert.Subject.OrganizationalUnit), nil
+	_, claim, err := ca.akNameClaim(ctx, akNameStorageKey(name))
+	if err != nil || claim == nil || !claim.names(cert.SerialNumber) {
+		return "", false, err
+	}
+	return claim.TenantID, true, nil
 }
 
 // storedCertificate returns the certificate the certificate store holds

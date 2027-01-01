@@ -55,7 +55,7 @@ must be the extraData of the `TPM2_Certify` structure. The TCG-CSR-IDEVID
 carrier supplies none, because that certification is produced when the IDevID is
 created, long before a CA picks one — freshness for *that* ceremony comes
 from credential activation and the quote, both bound to values chosen
-in-session (`pkg/ca/tcg.go:584-587`).
+in-session (`pkg/ca/tcg.go:627-630`).
 
 **One gate, several carriers.** `VerifyInvariants` is called from more than one
 place because the evidence formats it checks are externally defined standards
@@ -63,14 +63,14 @@ delivered two different ways, not because the check itself differs:
 `pkg/xkms.enforceAttestationInvariants` (`servicer_ca_attestpolicy.go:76`)
 adapts a generic `SignCSR` request (PKCS#10 CSR plus a format-tagged
 certificate chain) into `Evidence`; `pkg/ca`'s TCG-CSR-IDEVID path
-(`tcg.go:579-590`) adapts the TCG-CSR-IDEVID packed structure (TPM public
+(`tcg.go:631-642`) adapts the TCG-CSR-IDEVID packed structure (TPM public
 areas and a `TPM2_Certify` structure, no PKCS#10 at all) into the same
 `Evidence` shape, for `FormatTPM2` only. The ACME `device-attest-01` challenge
 (`pkg/acme/challenges/device-attest-01/formats.go:153`, `tpm.go:97`) is the
 third carrier. The code comment at the `pkg/ca` call
 site says this outright: before this gate existed, "each route reached its
 own conclusion by its own route, and they had already drifted apart"
-(`tcg.go:567-573`).
+(`tcg.go:622-625`).
 
 **These are invariants, not policy.** The comment on them is explicit: "there
 is no configuration that disables them" (`invariants.go:30-34`). The one
@@ -195,7 +195,7 @@ fingerprint and the transcript signature. Those stay in xkey because
 | Format-agnostic key-binding gate | `pkg/attestation/invariants.go` | this feature |
 | Per-format trust-anchor config | `pkg/config/attestation.go` (`AttestationConfig`) | this feature |
 | CSR-attestation gate (consumer, generic `SignCSR`) | `pkg/xkms/servicer_ca.go`, `servicer_ca_attestpolicy.go` | `pkg/xkms` |
-| CSR-attestation gate (consumer, TCG-CSR-IDEVID device enrollment) | `pkg/ca/tcg.go:588-599` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
+| CSR-attestation gate (consumer, TCG-CSR-IDEVID device enrollment) | `pkg/ca/tcg.go:631-642` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
 | Server startup wiring (consumer) | `pkg/server/server.go:1326-1354` | `pkg/server` |
 | Attestation *generation* (`AttestKey`) | `pkg/backend/tpm2/attestation.go`, `pkg/backend/pkcs11/attestation.go`, `types.AttestingKeyProvider` | [`key-management`](../key-management/), [`tpm2`](../tpm2/), [`pkcs11-backend`](../pkcs11-backend/) |
 | Attested-peer (quote → verdict, TLS binding) | `pkg/attestation/peer` | [`attested-peer`](../attested-peer/) |
@@ -500,8 +500,8 @@ certificate chains to.
   (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
   `signing_keys.go:269`), on store (`verifier.go:958`), again on
-  appraisal (`verifier.go:2004`, `host.go:166`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2252`). A CoRIM signed by any other
+  appraisal (`verifier.go:2010`, `host.go:166`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2258`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
