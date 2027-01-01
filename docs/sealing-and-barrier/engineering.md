@@ -228,7 +228,7 @@ type ResolvedNodeSeal struct {
 	Close    func() error
 }
 
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error)
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error)
 func NodeSealOptions(res ResolvedNodeSeal) ([]qrdbnode.NodeOption, []qrdbserver.ServerOption, error)
 const CloudNodeSealSubdir = "node-seal"
 ```
@@ -287,9 +287,10 @@ xkms's sealers. The platform sealed-secret store is built on it
 `sealed.Backend` wraps any `storage.Backend` and seals each value with a
 `types.Sealer`; keys stay in the clear so `List` and `Exists` need no unseal.
 It encrypts values, not a volume — for the volume see [`../luks/`](../luks/).
-Production callers: the platform store over a `PlatformSealer`
-(`pkg/compose/builders.go:360`) and the pre-barrier store over the PCR-policy
-TPM sealer (`pkg/preseal/store.go:97`).
+Production caller: the platform store over a `PlatformSealer`
+(`pkg/compose/builders.go:360`). The pre-barrier store does not use it, because
+its records are longer than a TPM object (see
+[Configuration](#configuration)).
 
 - `New(inner, sealer, sealOpts)` wraps `ErrSealerNotAvailable` when `inner`
   or `sealer` is nil, and returns it when `sealer.CanSeal()` is false, so a
@@ -612,6 +613,14 @@ store), so its credential is needed after the unseal. A stored AWS key is
 released again for each request and not kept. Tokens and instance credentials
 are kept in memory until they expire or the node closes.
 
+Reading the pre-barrier store needs the TPM, and a TPM in use cannot be opened
+a second time. A server therefore reads over the connection it already holds,
+whether the node seal, the platform secret store or the `tpm2` key backend
+opened it, and opens the TPM for one read only while it holds none
+(`heldTPM`, `pkg/server/held_tpm.go`). It passes that reader to
+`ResolveNodeSeal` as `readSecret`. A caller that passes none gets a reader that
+opens the TPM for each read, which fails while its process has the TPM open.
+
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`
 (`pkg/embeddednode/embedded_node.go`) calls `resolvePKCS11NodeSeal`
@@ -636,6 +645,22 @@ xkey's barrier takes the same path through
 `PlatformSRKAttributes()`. `New` refuses a TPM with no enrolled Platform SRK
 (`*PlatformSRKError`), because go-xkms seals under no other parent.
 
+A TPM object holds at most 128 bytes, and a cloud credential document is
+longer. So `Put` draws a random 32-byte wrapping key, encrypts the secret under
+it with AES-256-GCM (`pkg/crypto/aesgcm`), and has the TPM seal only the key.
+Every entry, short or long, has this one form, a JSON record under
+`platform-store/<name>`:
+
+| Field | Content |
+|---|---|
+| `wrapping_key` | the `types.SealedData` of the wrapping key |
+| `secret` | nonce, ciphertext and tag; the entry's name is additional authenticated data |
+
+A record that was changed or cut, or that was stored under another name, is
+refused, and so is a secret the TPM sealed directly. Each `Put` takes a new
+wrapping key and replaces both fields in one write. `Put` and `Get` wipe the
+wrapping key before they return. The secret belongs to the caller, who wipes it.
+
 | Error | When |
 |---|---|
 | `ErrTPMRequired`, `ErrRecordsRequired`, `ErrDirRequired` | a nil TPM, a nil record backend, or an empty directory |
@@ -645,14 +670,16 @@ xkey's barrier takes the same path through
 | `*SealError` | the TPM refuses to seal |
 | `*NotFoundError` | `Get` of a name that was never sealed |
 | `*RefusedError` | the TPM refuses to release: the platform PCRs, or the TPM, differ from the ones it was sealed under |
-| `*UnsealError` | any other unseal failure |
+| `*UnsealError` | any other unseal failure, such as a damaged record or the record of another name |
 | `pkcs11strategy.ErrPINSourceRequired` | `BuildWithSealedPIN` with a nil store |
 | `*pkcs11strategy.BuildError` | the release, or the login with the released PIN, failed; the cause is kept |
 | `*embeddednode.NodeSealError` | wraps every node-seal failure, including `backends.pkcs11` not being set |
 
 Tests:
-- `pkg/preseal/store_simulator_test.go` covers the round trip and refusal
-  after a PCR change, on the simulator.
+- `pkg/preseal/store_simulator_test.go` covers the round trip, also of each
+  cloud provider's credential document, and refusal after a PCR change, on the
+  simulator. `pkg/preseal/store_test.go` covers damaged records and the wipe of
+  the wrapping key.
 - `pkg/pkcs11strategy/sealed_pin_test.go` and `builder_softhsm_test.go`
   cover the release, the wipe and a SoftHSM login.
 - `pkg/embeddednode/node_seal_pkcs11_*_test.go` covers the node seal.

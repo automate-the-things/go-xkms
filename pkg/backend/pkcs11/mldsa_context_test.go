@@ -207,6 +207,35 @@ func TestMLDSAContextParameter(t *testing.T) {
 	})
 }
 
+// TestMLDSASigner_ChecksSignatureUnderItsContext proves the check of a new
+// signature gets the context string the token signed under: with another one a
+// good signature would be refused.
+func TestMLDSASigner_ChecksSignatureUnderItsContext(t *testing.T) {
+	signer := newMLDSATestSigner(t, "mldsa-check-context")
+	signWithECDSA(t)
+	var checked []string
+	prev := quantumVerifier
+	quantumVerifier = func(value []byte) (func(message, signature []byte, contextString string) error, error) {
+		verify, err := prev(value)
+		if err != nil {
+			return nil, err
+		}
+		return func(message, signature []byte, contextString string) error {
+			checked = append(checked, contextString)
+			return verify(message, signature, contextString)
+		}, nil
+	}
+	t.Cleanup(func() { quantumVerifier = prev })
+
+	message := make([]byte, 32)
+	for _, opts := range []crypto.SignerOpts{nil, &mldsa.Options{Context: "xkms/test"}} {
+		signature, err := signer.Sign(nil, message, opts)
+		require.NoError(t, err)
+		assert.NotEmpty(t, signature)
+	}
+	assert.Equal(t, []string{"", "xkms/test"}, checked)
+}
+
 // TestMLDSASigner_RefusesHash proves options that name a hash are refused
 // before the token is called, with the error the software signer returns for
 // the same call.
