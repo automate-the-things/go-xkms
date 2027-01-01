@@ -290,13 +290,16 @@ func checkNonce(reportData []byte, nonce []byte) error {
 // evidence format: AMD's ARK (O "Advanced Micro Devices", CN "ARK-<product>")
 // for an SEV-SNP report, Intel's SGX Root CA (O "Intel Corporation", CN
 // "Intel SGX Root CA") for a TDX quote. These are the names the trust-root
-// store files under the vm-vendor purpose.
+// store files under the vm-vendor purpose, except that an ARK must name a
+// product here: the appraisal reads the lists and the TCB floor by it, so a
+// root named "ARK-" alone anchors nothing.
 func rootFitsFormat(root *x509.Certificate, format string) bool {
 	org := strings.Join(root.Subject.Organization, " ")
 	cn := root.Subject.CommonName
 	switch format {
 	case confidentialvm.FormatSEVSNPReport:
-		return org == "Advanced Micro Devices" && strings.HasPrefix(cn, "ARK-")
+		product, ok := strings.CutPrefix(cn, "ARK-")
+		return org == "Advanced Micro Devices" && ok && product != ""
 	case confidentialvm.FormatTDXQuote:
 		return org == "Intel Corporation" && cn == "Intel SGX Root CA"
 	}
