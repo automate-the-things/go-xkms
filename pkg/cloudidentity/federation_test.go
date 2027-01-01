@@ -556,6 +556,98 @@ func TestFederation_RefreshesBeforeExpiry(t *testing.T) {
 	}
 }
 
+// heldSource returns a source that holds a credential due for a refresh, and
+// its provider. The provider answers with *status once that is not zero, and
+// refuses the certificate in the handshake while refuse is set.
+func heldSource(t *testing.T, p Provider) (src Source, srv *httptest.Server, status *atomic.Int32, refuse *atomic.Bool) {
+	t.Helper()
+	ca, other := newTenantCA(t), newTenantCA(t)
+	cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), accountID(t, "acme", testAccount))
+	status, refuse = new(atomic.Int32), new(atomic.Bool)
+	life := federationMargin - time.Minute
+
+	srv = httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		switch code := int(status.Load()); {
+		case code != 0:
+			answer(w, code, `{"error":"invalid_client"}`)
+		case p == ProviderAWS:
+			answer(w, http.StatusCreated, awsAnswer(time.Now().Add(life)))
+		default:
+			answer(w, http.StatusOK, fmt.Sprintf(
+				`{"access_token":"t","token_type":"Bearer","expires_in":%d}`, int(life.Seconds())))
+		}
+	}))
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS12}
+	srv.TLS.GetConfigForClient = func(*tls.ClientHelloInfo) (*tls.Config, error) {
+		cfg := srv.TLS.Clone()
+		cfg.ClientAuth, cfg.ClientCAs = tls.RequireAndVerifyClientCert, ca.roots
+		if refuse.Load() {
+			cfg.ClientCAs = other.roots
+		}
+		return cfg, nil
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	src = mustSource(t, federationConfig(t, p, srv, cert))
+	wantHeld(t, src)
+	return src, srv, status, refuse
+}
+
+func wantHeld(t *testing.T, src Source) {
+	t.Helper()
+	cred, err := src.Credential(t.Context(), testScope)
+	if err != nil || cred == nil {
+		t.Fatalf("Credential = %v, %v; want a credential", cred, err)
+	}
+	cred.Zero()
+}
+
+// A refusal ends the use of the held credential, though it has not expired.
+func TestFederation_RefreshRefused_DropsHeldCredential(t *testing.T) {
+	for _, p := range federated {
+		for name, refusal := range map[string]func(status *atomic.Int32, refuse *atomic.Bool){
+			"in the answer":    func(status *atomic.Int32, _ *atomic.Bool) { status.Store(http.StatusForbidden) },
+			"in the handshake": func(_ *atomic.Int32, refuse *atomic.Bool) { refuse.Store(true) },
+		} {
+			t.Run(string(p)+"/"+name, func(t *testing.T) {
+				src, _, status, refuse := heldSource(t, p)
+				refusal(status, refuse)
+				for range 2 {
+					cred, err := src.Credential(t.Context(), testScope)
+					var auth *AuthError
+					if cred != nil || !errors.As(err, &auth) {
+						t.Fatalf("Credential = %v, %v; want an AuthError alone", cred, err)
+					}
+					if auth.Provider != p || auth.Account != testAccount {
+						t.Errorf("AuthError = %+v", auth)
+					}
+				}
+
+				// Nothing is left for an outage to bridge to.
+				refuse.Store(false)
+				status.Store(http.StatusServiceUnavailable)
+				if cred, err := src.Credential(t.Context(), testScope); cred != nil || err == nil {
+					t.Errorf("Credential after the refusal = %v, %v; want an error", cred, err)
+				}
+			})
+		}
+	}
+}
+
+func TestFederation_RefreshOutage_ServesHeldCredential(t *testing.T) {
+	for _, p := range federated {
+		t.Run(string(p), func(t *testing.T) {
+			src, srv, status, _ := heldSource(t, p)
+			status.Store(http.StatusServiceUnavailable)
+			wantHeld(t, src)
+			srv.Close()
+			wantHeld(t, src)
+		})
+	}
+}
+
 // The certificate of another tenant or account, or one that is no use, never
 // reaches the provider.
 func TestFederation_WrongIdentity_NotPresented(t *testing.T) {
