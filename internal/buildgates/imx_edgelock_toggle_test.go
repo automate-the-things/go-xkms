@@ -1,6 +1,7 @@
 package buildgates
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -16,6 +17,11 @@ const (
 	imxEdgeLockToggle = "WITH_IMX_EDGELOCK"
 	imxEdgeLockTag    = "imx_edgelock"
 )
+
+// imxEdgeLockRefusal is the text of the *xkms.FeatureNotCompiledError with
+// which xkmsd refuses a configuration that names the backend.
+const imxEdgeLockRefusal = `xkms: backend "imxedgelock" is not compiled into this binary; ` +
+	`build with ` + imxEdgeLockToggle + `=1 (build tag "` + imxEdgeLockTag + `")`
 
 // imxEdgeLockMake runs the one-recipe target that eval defines on top of the
 // repository's Makefile, with args on the command line and without a toggle
@@ -115,6 +121,7 @@ func TestIMXEdgeLockToggleAddsTag(t *testing.T) {
 		for _, name := range []string{
 			"TestIMXEdgeLockNewWithoutDriverRefuses",
 			"TestInitIMXEdgeLockBackend_RefusesNamedWithoutDriver",
+			"TestNew_RefusesIMXEdgeLockBeforeStorage",
 		} {
 			if !strings.Contains(out, "--- PASS: "+name+" ") {
 				t.Errorf("%s did not pass with the tag on", name)
@@ -127,7 +134,7 @@ func TestIMXEdgeLockToggleAddsTag(t *testing.T) {
 }
 
 // requireIMXEdgeLockRefusal requires a run of xkmsd to have ended with exit
-// status 1 and an error that names the backend, without a panic.
+// status 1 and the refusal of the backend as its error, without a panic.
 func requireIMXEdgeLockRefusal(t *testing.T, what, out string, err error) {
 	t.Helper()
 	var exit *exec.ExitError
@@ -137,13 +144,21 @@ func requireIMXEdgeLockRefusal(t *testing.T, what, out string, err error) {
 	if strings.Contains(out, "panic:") || strings.Contains(out, "goroutine ") {
 		t.Fatalf("%s panicked on a configuration naming imxedgelock\n%s", what, out)
 	}
-	// xkmsd also logs the configured default_backend when it loads the file, so
-	// only a line at level ERROR counts.
+	// Another error, such as one of the validation, can repeat the configured
+	// default_backend, so the error itself must be the refusal. The daemon puts
+	// the step that failed in front of it.
 	for _, line := range strings.Split(out, "\n") {
-		if strings.Contains(line, `"level":"ERROR"`) && strings.Contains(line, "imxedgelock") {
+		var entry struct {
+			Level string `json:"level"`
+			Error string `json:"error"`
+		}
+		if json.Unmarshal([]byte(line), &entry) != nil {
+			continue // not a log line: init also prints text
+		}
+		if entry.Level == "ERROR" && strings.HasSuffix(entry.Error, imxEdgeLockRefusal) {
 			t.Logf("%s: %s", what, line)
 			return
 		}
 	}
-	t.Fatalf("%s logs no error that names imxedgelock\n%s", what, out)
+	t.Fatalf("%s logs no error that ends in %q\n%s", what, imxEdgeLockRefusal, out)
 }

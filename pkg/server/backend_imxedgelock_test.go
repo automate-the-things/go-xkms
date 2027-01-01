@@ -52,6 +52,31 @@ func TestInitIMXEdgeLockBackend_RefusesNamedWithoutDriver(t *testing.T) {
 
 // TestInitIMXEdgeLockBackend_IgnoresOthers proves only a configuration that
 // names the backend is refused.
+// TestNew_RefusesIMXEdgeLockBeforeStorage proves the tag alone does not make
+// the backend usable: the check New makes before it opens storage returns the
+// *xkms.FeatureNotCompiledError of the backend, and New fails with it.
+func TestNew_RefusesIMXEdgeLockBeforeStorage(t *testing.T) {
+	want := xkms.FeatureNotCompiledError{Feature: "imxedgelock", Toggle: "WITH_IMX_EDGELOCK", Tag: "imx_edgelock"}
+	requireRefusal := func(what string, err error) {
+		t.Helper()
+		var refusal *xkms.FeatureNotCompiledError
+		if !errors.As(err, &refusal) {
+			t.Fatalf("%s = %v, want a *xkms.FeatureNotCompiledError", what, err)
+		}
+		if *refusal != want {
+			t.Fatalf("%s = %+v, want %+v", what, *refusal, want)
+		}
+	}
+
+	for _, name := range []string{"imxedgelock", "IMXEdgeLock", " imxedgelock "} {
+		cfg := createMinimalConfig(t)
+		cfg.Default = config.DefaultConfig(name)
+		requireRefusal("refuseBackendsNotCompiledIn with default_backend "+name, refuseBackendsNotCompiledIn(cfg))
+		_, err := newServerWithCleanup(t, cfg)
+		requireRefusal("New with default_backend "+name, err)
+	}
+}
+
 func TestInitIMXEdgeLockBackend_IgnoresOthers(t *testing.T) {
 	for _, name := range []string{"", "software", "pkcs11", "tpm2"} {
 		if err := newServerForIMXEdgeLock(name).initIMXEdgeLockBackend(); err != nil {
