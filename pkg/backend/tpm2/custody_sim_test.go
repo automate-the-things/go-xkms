@@ -121,7 +121,7 @@ func TestKeyCustodyScopeCloseFailureGivesNoReport(t *testing.T) {
 	scope := func(release func() error) *keyScope {
 		return &keyScope{tpm: backend.tpm, keys: backend.keyBackend, parent: backend.srkAttrs, release: release}
 	}
-	got, err := scopeCustody(scope(func() error { return errScopeCause }), attrs)
+	got, err := scopeCustody(scope(func() error { return errScopeCause }), attrs, openTransportOf(backend.tpm))
 	if !errors.Is(err, errScopeCause) {
 		t.Fatalf("scopeCustody = %v, %v; want errScopeCause", got, err)
 	}
@@ -130,7 +130,7 @@ func TestKeyCustodyScopeCloseFailureGivesNoReport(t *testing.T) {
 	}
 
 	// The same key in a scope that closes is reported.
-	if got, err := scopeCustody(scope(nil), attrs); err != nil || got != unlocatedReport(types.KeyNonExportable) {
+	if got, err := scopeCustody(scope(nil), attrs, openTransportOf(backend.tpm)); err != nil || got != unlocatedReport(types.KeyNonExportable) {
 		t.Fatalf("scopeCustody = %v, %v; want %v", got, err, unlocatedReport(types.KeyNonExportable))
 	}
 }
@@ -231,8 +231,6 @@ func TestKeyCustodyLocalityOfInjectedTransport(t *testing.T) {
 	}
 }
 
-// scopeTPMProvider is a ScopeProvider whose every scope is on tpm, with the
-// backend's key store and storage parent.
 // TestKeyCustodyLocalityOfTheOpenTransport: the Config of the TPM the
 // backend opened is the caller's to change, and the TPM answers over the
 // transport it has until an open succeeds. The locality stays that of the
@@ -282,6 +280,39 @@ func TestKeyCustodyLocalityOfTheOpenTransport(t *testing.T) {
 	check("after an open that succeeded")
 }
 
+// TestKeyCustodyKindOfTheOpenTransport: a key on the open simulator is
+// reported in software after the Config stopped naming a simulator, as no
+// open followed the change.
+func TestKeyCustodyKindOfTheOpenTransport(t *testing.T) {
+	backend := simSigningBackend(t)
+	ctx := context.Background()
+	attrs := &types.KeyAttributes{
+		CN:            "custody-open-kind",
+		KeyAlgorithm:  x509.ECDSA,
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreTPM2,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	persistent := persistentKeyAttrs("custody-open-kind-persistent", tpm2.TPMHandle(0x81000119))
+	for _, attrs := range []*types.KeyAttributes{attrs, persistent} {
+		if _, err := backend.GenerateKey(ctx, attrs); err != nil {
+			t.Fatalf("GenerateKey %s: %v", attrs.CN, err)
+		}
+	}
+	cfg := backend.tpm.Config()
+	cfg.UseSimulator = false
+	cfg.CommandAddress = ""
+	t.Cleanup(func() { cfg.UseSimulator = true })
+	want := softwareReport(types.KeyNonExportable)
+	for _, attrs := range []*types.KeyAttributes{attrs, persistent} {
+		if got, err := backend.KeyCustody(ctx, attrs); err != nil || got != want {
+			t.Fatalf("KeyCustody of %s = %v, %v; want %v", attrs.CN, got, err, want)
+		}
+	}
+}
+
+// scopeTPMProvider is a ScopeProvider whose every scope is on tpm, with the
+// backend's key store and storage parent.
 type scopeTPMProvider struct {
 	ScopeProvider
 	tpm    *pkgtpm2.TPM2

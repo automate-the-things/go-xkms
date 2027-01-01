@@ -260,8 +260,16 @@ func deviceFile(t *testing.T) string {
 	return path
 }
 
-// openedOf returns what the TPM's transport says it was opened on.
+// openedOf returns the generation of the TPM's transport and whether it is
+// known to end on this host.
 func openedOf(t *testing.T, tpm *TPM2) (uint64, bool) {
+	t.Helper()
+	generation, sameHost, _ := recordOf(t, tpm)
+	return generation, sameHost
+}
+
+// recordOf returns all the TPM's transport says it was opened on.
+func recordOf(t *testing.T, tpm *TPM2) (generation uint64, sameHost, software bool) {
 	t.Helper()
 	live, ok := tpm.Transport().(*liveTransport)
 	if !ok {
@@ -290,8 +298,9 @@ func openOn(t *testing.T, cfg *Config) *TPM2 {
 }
 
 // TestOpened_NamesWhatWasOpened: only the simulator and a device file are
-// known to be on this host, also when the Config names another endpoint
-// beside the one that is opened.
+// known to be on this host, and only the simulator and a TCP address are
+// known to be software, also when the Config names another endpoint beside
+// the one that is opened.
 func TestOpened_NamesWhatWasOpened(t *testing.T) {
 	original := simulatorOpener
 	t.Cleanup(func() { simulatorOpener = original })
@@ -307,18 +316,22 @@ func TestOpened_NamesWhatWasOpened(t *testing.T) {
 		name     string
 		cfg      *Config
 		sameHost bool
+		software bool
 	}{
-		{"device path", &Config{Device: deviceFile(t)}, true},
-		{"simulator", &Config{UseSimulator: true}, true},
-		{"simulator beside a socket path", &Config{UseSimulator: true, Device: "/run/swtpm/tpm.sock"}, true},
-		{"Unix socket", &Config{Device: sockListener(t)}, false},
-		{"command address", &Config{CommandAddress: addr, PlatformAddress: addr}, false},
-		{"command address beside a device path", &Config{CommandAddress: addr, PlatformAddress: addr, Device: deviceFile(t)}, false},
+		{"device path", &Config{Device: deviceFile(t)}, true, false},
+		{"simulator", &Config{UseSimulator: true}, true, true},
+		{"simulator beside a socket path", &Config{UseSimulator: true, Device: "/run/swtpm/tpm.sock"}, true, true},
+		{"Unix socket", &Config{Device: sockListener(t)}, false, false},
+		{"command address", &Config{CommandAddress: addr, PlatformAddress: addr}, false, true},
+		{"command address beside a device path", &Config{CommandAddress: addr, PlatformAddress: addr, Device: deviceFile(t)}, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			generation, sameHost := openedOf(t, openOn(t, tc.cfg))
-			if generation == 0 || sameHost != tc.sameHost {
-				t.Fatalf("Opened = %v, %v; want a generation and %v", generation, sameHost, tc.sameHost)
+			tpm := openOn(t, tc.cfg)
+			// What is configured after the open says nothing of it.
+			tc.cfg.UseSimulator, tc.cfg.CommandAddress = !tc.software, ""
+			generation, sameHost, software := recordOf(t, tpm)
+			if generation == 0 || sameHost != tc.sameHost || software != tc.software {
+				t.Fatalf("Opened = %v, %v, %v; want a generation, %v and %v", generation, sameHost, software, tc.sameHost, tc.software)
 			}
 		})
 	}
@@ -401,8 +414,8 @@ func TestOpened_ForgottenByClose(t *testing.T) {
 			if err := tpm.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
-			if opened, sameHost := live.Opened(); opened != 0 || sameHost {
-				t.Fatalf("Opened after Close = %v, %v; want 0, false", opened, sameHost)
+			if opened, sameHost, software := live.Opened(); opened != 0 || sameHost || software {
+				t.Fatalf("Opened after Close = %v, %v, %v; want 0, false, false", opened, sameHost, software)
 			}
 		})
 	}

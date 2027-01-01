@@ -497,8 +497,12 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 	}
 
 	live := liveTransportFor(tpmTransport)
-	if l, ok := live.(*liveTransport); ok && params.Transport == nil {
-		l.opened = newOpenedTransport(sim, device)
+	if l, ok := live.(*liveTransport); ok {
+		if params.Transport == nil {
+			l.opened = newOpenedTransport(sim, conn, device)
+		} else {
+			l.opened.software = params.Config.UseSimulator || params.Config.CommandAddress != ""
+		}
 	}
 
 	tpm := &TPM2{
@@ -633,7 +637,7 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	}
 	old := replacedResources{simulator: tpm.simulator, conn: tpm.conn, device: tpm.device}
 	live.inner = t
-	live.opened = newOpenedTransport(sim, device)
+	live.opened = newOpenedTransport(sim, conn, device)
 	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
 	// The generation moves with the transport, under the same lock: an
 	// operation that pinned a transport reads the generation of that one.
@@ -684,30 +688,39 @@ type openedTransport struct {
 	// character device. A network connection or a Unix socket is not known
 	// to end on this host, nor is a transport a caller supplied.
 	sameHost bool
+	// software says the TPM at the other end holds its keys in software: the
+	// transport is the in-process simulator or a TCP connection to one. It
+	// is false for any other transport, which is no evidence of hardware.
+	// For a transport a caller supplied it is what the Config said when the
+	// transport was handed in, since nothing else describes it.
+	software bool
 }
 
 // transportGenerations is the last openedTransport.generation given out.
 var transportGenerations atomic.Uint64
 
-// newOpenedTransport records the transport held by sim or device, or by a
-// connection when both are nil.
-func newOpenedTransport(sim SimulatorInterface, device *os.File) openedTransport {
+// newOpenedTransport records the transport held by sim, conn or device. All
+// three are nil for a transport a caller supplied.
+func newOpenedTransport(sim SimulatorInterface, conn io.Closer, device *os.File) openedTransport {
+	_, tcp := conn.(*tcptpm.TPM)
 	return openedTransport{
 		generation: transportGenerations.Add(1),
 		sameHost:   sim != nil || device != nil,
+		software:   sim != nil || tcp,
 	}
 }
 
 // Opened returns the generation of the transport commands reach the TPM over
-// now, and whether that transport is known to end on this host. The
-// generation differs for every transport opened or handed in, so a caller
-// that reads it before and after its commands knows whether one transport
-// carried them all. It is zero, and the place unknown, for a closed one. The
-// TPM 2.0 backend reads it through TPM2.Transport.
-func (l *liveTransport) Opened() (generation uint64, sameHost bool) {
+// now, whether that transport is known to end on this host, and whether the
+// TPM it reaches is known to hold its keys in software. The generation
+// differs for every transport opened or handed in, so a caller that reads it
+// before and after its commands knows whether one transport carried them all.
+// It is zero, and nothing else is known, for a closed one. The TPM 2.0
+// backend reads it through TPM2.Transport.
+func (l *liveTransport) Opened() (generation uint64, sameHost, software bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	return l.opened.generation, l.opened.sameHost
+	return l.opened.generation, l.opened.sameHost, l.opened.software
 }
 
 // forgetOpened drops the record of the transport Close is about to close.
@@ -733,7 +746,7 @@ func liveTransportFor(t transport.TPM) transport.TPM {
 	if t == nil {
 		return nil
 	}
-	return &liveTransport{inner: serialise(t), opened: newOpenedTransport(nil, nil)}
+	return &liveTransport{inner: serialise(t), opened: newOpenedTransport(nil, nil, nil)}
 }
 
 // pinTransport returns the transport an operation of several commands
