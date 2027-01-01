@@ -140,6 +140,42 @@ func TestDecodeResponse_InvalidJSON(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// TestDecodeResponse_ExactID checks that only one member spelled "id" gives
+// the ID, and that a member of the result does not count as one.
+func TestDecodeResponse_ExactID(t *testing.T) {
+	refused := map[string]string{
+		"other spelling after":  `{"jsonrpc":"2.0","id":1,"ID":1,"result":{}}`,
+		"other spelling before": `{"jsonrpc":"2.0","Id":1,"id":1,"result":{}}`,
+		"other spelling last":   `{"jsonrpc":"2.0","id":1,"result":{},"iD":2}`,
+		"other spelling alone":  `{"jsonrpc":"2.0","ID":1,"result":{}}`,
+		"named twice":           `{"jsonrpc":"2.0","id":1,"id":1,"result":{}}`,
+		"second one is null":    `{"jsonrpc":"2.0","id":1,"id":null,"result":{}}`,
+		"another type":          `{"jsonrpc":"2.0","id":"1","result":{}}`,
+		"text after the object": `{"jsonrpc":"2.0","id":1,"result":{}} {}`,
+		"not an object":         `[{"id":1}]`,
+	}
+	for name, data := range refused {
+		t.Run(name, func(t *testing.T) {
+			resp, err := DecodeResponse([]byte(data))
+			require.Error(t, err)
+			assert.Nil(t, resp)
+		})
+	}
+
+	resp, err := DecodeResponse([]byte(`{"jsonrpc":"2.0","id":7,"result":{"ID":1,"id":"a"}}`))
+	require.NoError(t, err)
+	assert.Equal(t, uint64(7), resp.ID)
+	assert.JSONEq(t, `{"ID":1,"id":"a"}`, string(resp.Result))
+}
+
+// TestDecodeResponse_KeepsTheIDOfABadRest checks that an error in the rest of
+// a response comes with its ID and nothing else.
+func TestDecodeResponse_KeepsTheIDOfABadRest(t *testing.T) {
+	resp, err := DecodeResponse([]byte(`{"jsonrpc":"2.0","id":7,"result":{},"error":{"code":"x"}}`))
+	require.Error(t, err)
+	assert.Equal(t, &Response{ID: 7}, resp)
+}
+
 func TestDecodeResult_PingResult(t *testing.T) {
 	resp := &Response{
 		JSONRPC: JSONRPCVersion,

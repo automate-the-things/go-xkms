@@ -56,8 +56,8 @@ import (
 //
 // The file holds no secret. Its only key material is the published RFC 5903
 // section 8.1 P-256 ECDH test keys, and only their public halves: the Kotlin
-// side takes the private scalars from the RFC. The passphrase, the recovery
-// code and the passkey PRF output are visibly fake placeholders.
+// side takes the private scalars from the RFC. The passphrases, the recovery
+// codes and the passkey PRF output are visibly fake placeholders.
 const usbVaultVectorsPath = "testdata/usb_vault_vectors.json"
 
 var updateUSBVaultVectors = flag.Bool("update-usb-vault-vectors", false,
@@ -81,8 +81,10 @@ const (
 	usbVecNewPassphrase = "example-passphrase-rotated"
 	// staticpw's grouped base32 recovery code shape for 20 zero bytes.
 	usbVecRecoveryCode = "AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA"
-	usbVecRPID         = "example.com"
-	usbVecCreatedAt    = "2026-01-01T00:00:00Z"
+	// The code a recovery returns in place of the one it spends.
+	usbVecNewRecoveryCode = "BBBB-BBBB-BBBB-BBBB-BBBB-BBBB-BBBB-BBBB"
+	usbVecRPID            = "example.com"
+	usbVecCreatedAt       = "2026-01-01T00:00:00Z"
 
 	usbVecFactorPassphrase = "00000000-0000-4000-8000-000000000001"
 	usbVecFactorPasskey    = "00000000-0000-4000-8000-000000000002"
@@ -254,7 +256,7 @@ func generateUSBVaultVectors(t *testing.T) []byte {
 			"responses and vault error responses the desktop and the paired phone exchange inside " +
 			"the Noise session; each message's json is the exact plaintext (its UTF-8 bytes). Generated from the production " +
 			"functions; asserted byte for byte by xkey-android. Key material: RFC 5903 section 8.1 " +
-			"P-256 public keys only; passphrases, recovery code and PRF output are placeholders.",
+			"P-256 public keys only; passphrases, recovery codes and PRF output are placeholders.",
 		Source: "pkg/pairingproto/usb_vault_vectors_test.go " +
 			"(go test ./pkg/pairingproto -run TestUSBVaultVectors -args -update-usb-vault-vectors)",
 		RFC5903: usbVecRFC5903{
@@ -323,7 +325,7 @@ func generateUSBVaultVectors(t *testing.T) []byte {
 		usbVecResponse(t, 5, "rotate passphrase", mRotate, &transport.PasswordVaultEnrollResponse{Factor: passphraseFactor}),
 		usbVecResponse(t, 6, "remove factor", mRemove, struct{}{}),
 		usbVecResponse(t, 7, "recover (a new recovery code issued)", mRecov,
-			&transport.PasswordVaultEnrollResponse{Factor: passphraseFactor, RecoveryCode: usbVecRecoveryCode}),
+			&transport.PasswordVaultEnrollResponse{Factor: passphraseFactor, RecoveryCode: usbVecNewRecoveryCode}),
 	}
 
 	// The phone embeds the staticpw vault: each of its refusals goes on the
@@ -421,6 +423,25 @@ func TestUSBVaultVectorsDecode(t *testing.T) {
 			assert.Equal(t, v.KeyFactor.Check, hex.EncodeToString(kf.KeyCheck))
 		}
 	}
+
+	// A recovery answers with a code that replaces the one it spends.
+	var spent transport.PasswordVaultRecoverRequest
+	var recovered transport.PasswordVaultEnrollResponse
+	for _, r := range v.Requests {
+		if r.Method == "PasswordVaultRecover" {
+			require.NoError(t, json.Unmarshal([]byte(r.JSON), &struct{ Params any }{&spent}))
+		}
+	}
+	for _, r := range v.Responses {
+		if r.Method == "PasswordVaultRecover" {
+			require.NoError(t, json.Unmarshal([]byte(r.JSON), &struct{ Result any }{&recovered}))
+		}
+	}
+	for _, code := range []string{spent.RecoveryCode, recovered.RecoveryCode} {
+		_, asIssued := staticpw.ParseRecoveryCode(code)
+		assert.True(t, asIssued, "%q is not in the vault's format", code)
+	}
+	assert.NotEqual(t, spent.RecoveryCode, recovered.RecoveryCode)
 
 	require.Len(t, v.Errors, len(vaultErrorCodeTable), "one error vector per vault code")
 	for _, e := range v.Errors {

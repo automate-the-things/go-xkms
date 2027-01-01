@@ -46,17 +46,34 @@ func (t *Transport) vaultRequest(ctx context.Context, method string, req, resp a
 	return nil
 }
 
+// factorResult is the result of a vault verb that enrolls a factor.
+type factorResult struct {
+	transport.PasswordVaultEnrollResponse
+
+	// Code takes the recovery_code member in place of the response's own
+	// field, which is empty for a member that is missing, empty or null. It
+	// is nil only when the member is missing.
+	Code json.RawMessage `json:"recovery_code"`
+}
+
 // vaultFactorRequest performs a vault verb whose result is an enrolled
-// factor, and refuses a result without one.
-func (t *Transport) vaultFactorRequest(ctx context.Context, method string, req any) (*transport.PasswordVaultEnrollResponse, error) {
-	var resp transport.PasswordVaultEnrollResponse
-	if err := t.vaultRequest(ctx, method, req, &resp); err != nil {
-		return nil, err
+// factor, and refuses a result without one. hasCode reports whether the
+// result has a recovery_code member, whatever its value.
+func (t *Transport) vaultFactorRequest(ctx context.Context, method string, req any) (resp *transport.PasswordVaultEnrollResponse, hasCode bool, err error) {
+	var result factorResult
+	if err := t.vaultRequest(ctx, method, req, &result); err != nil {
+		return nil, false, err
+	}
+	resp, hasCode = &result.PasswordVaultEnrollResponse, result.Code != nil
+	if hasCode {
+		if err := json.Unmarshal(result.Code, &resp.RecoveryCode); err != nil {
+			return nil, false, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "failed to unmarshal the recovery code: " + err.Error()}
+		}
 	}
 	if resp.Factor.ID == "" || resp.Factor.Factor == "" {
-		return nil, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the result of " + method + " has no factor"}
+		return nil, false, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the result of " + method + " has no factor"}
 	}
-	return &resp, nil
+	return resp, hasCode, nil
 }
 
 // Password Vault Operations
@@ -79,13 +96,14 @@ func (t *Transport) PasswordVaultStatus(ctx context.Context) (*transport.Passwor
 
 // PasswordVaultEnroll enrolls a vault factor. The first enrollment
 // initializes the vault, and only its response carries the recovery code. A
-// code that is not in the vault's format is refused.
+// result may omit the code; one that is there and not in the vault's format,
+// an empty or null one included, is refused.
 func (t *Transport) PasswordVaultEnroll(ctx context.Context, req *transport.PasswordVaultEnrollRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	resp, err := t.vaultFactorRequest(ctx, methodPasswordVaultEnroll, req)
+	resp, hasCode, err := t.vaultFactorRequest(ctx, methodPasswordVaultEnroll, req)
 	if err != nil {
 		return nil, err
 	}
-	if resp.RecoveryCode != "" {
+	if hasCode {
 		if err := checkRecoveryCode(methodPasswordVaultEnroll, resp.RecoveryCode, ""); err != nil {
 			return nil, err
 		}
@@ -96,7 +114,8 @@ func (t *Transport) PasswordVaultEnroll(ctx context.Context, req *transport.Pass
 // PasswordVaultRotate replaces a factor's secret with a new one of the same
 // type.
 func (t *Transport) PasswordVaultRotate(ctx context.Context, req *transport.PasswordVaultRotateRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	return t.vaultFactorRequest(ctx, methodPasswordVaultRotate, req)
+	resp, _, err := t.vaultFactorRequest(ctx, methodPasswordVaultRotate, req)
+	return resp, err
 }
 
 // PasswordVaultRemoveFactor removes a vault factor.
@@ -109,7 +128,7 @@ func (t *Transport) PasswordVaultRemoveFactor(ctx context.Context, req *transpor
 // that is not in the vault's format, or with the spent one is refused: the
 // caller would be left without a usable recovery code and not know it.
 func (t *Transport) PasswordVaultRecover(ctx context.Context, req *transport.PasswordVaultRecoverRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	resp, err := t.vaultFactorRequest(ctx, methodPasswordVaultRecover, req)
+	resp, _, err := t.vaultFactorRequest(ctx, methodPasswordVaultRecover, req)
 	if err != nil {
 		return nil, err
 	}
