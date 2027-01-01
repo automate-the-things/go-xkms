@@ -642,4 +642,7 @@ func TestManager_ModuleFinalizedUnderneathIsRefused(t *testing.T) {
 	require.NoError(t, err, "a module that failed to finalize stays registered")
 	assert.Equal(t, ModuleStateError, info.State)
 	assert.NotEmpty(t, info.ErrorMsg)
+
+	require.NoError(t, mgr.UnregisterModule(moduleID), "there is nothing left to finalize")
+	require.Empty(t, mgr.ListModules())
 }
