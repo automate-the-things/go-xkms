@@ -35,7 +35,7 @@ func TestResults_GetLayerOfMaximumLengthID(t *testing.T) {
 	}
 	boot := signedLayerToken(appraisal.LayerResultID(id, "boot"), "boot")
 	hardware := signedLayerToken(appraisal.LayerResultID(id, "hardware"), "hardware")
-	if err := kept.Keep(ctx, tenant, &appraisal.AttestationResult{ID: id, Verified: true, Results: []string{hardware, boot}}); err != nil {
+	if err := kept.Keep(ctx, tenant, &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: id, Verified: true, Results: []string{hardware, boot}}); err != nil {
 		t.Fatalf("Keep of a 253-byte ID: %v", err)
 	}
 	got, found, err := kept.GetLayer(ctx, tenant, id, "boot")

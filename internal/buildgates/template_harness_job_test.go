@@ -86,18 +86,25 @@ func importsYAML(src string, scripts map[string]string, seen map[string]bool) bo
 }
 
 // githubRunsOn evaluates a job's runs-on on github.com, with preflight's pick
-// on the merge queue runners.
+// on the merge queue runners. The variables that place preflight on a pull
+// request unit (v1.95.0) are unset: those units have PyYAML, and
+// TestCIPreflightPlacement covers that placement.
 func githubRunsOn(expr, event, label string) (string, error) {
 	if !strings.HasPrefix(expr, "${{") {
 		return expr, nil
 	}
 	v, err := pushEval(expr, map[string]any{
-		"github.server_url":                          "https://github.com",
-		"github.event_name":                          event,
-		"vars.CI_QUEUE_RUNNER_LABEL":                 label,
-		"needs.preflight.outputs.runner":             queueList,
-		"needs.preflight.outputs.runner_docker":      queueDockerList,
-		"needs.preflight.outputs.runner_integration": queueDockerList,
+		"github.server_url":                             "https://github.com",
+		"github.event_name":                             event,
+		"github.repository":                             "o/r",
+		"github.event.pull_request.head.repo.full_name": "o/r",
+		"github.run_attempt":                            float64(1),
+		"vars.CI_RUNNER_POOL":                           "",
+		"vars.CI_LIGHT_RUNNER":                          "",
+		"vars.CI_QUEUE_RUNNER_LABEL":                    label,
+		"needs.preflight.outputs.runner":                queueList,
+		"needs.preflight.outputs.runner_docker":         queueDockerList,
+		"needs.preflight.outputs.runner_integration":    queueDockerList,
 	})
 	if err != nil {
 		return "", err
@@ -366,7 +373,7 @@ func TestCITemplateHarnessJobCatches(t *testing.T) {
 	if want := preflightJob + " runs " + templateHarnessRuns[1]; !strings.Contains(got, want) {
 		t.Errorf("problems = %q, want %q", got, want)
 	}
-	queued := strings.Replace(back, "    runs-on: "+preflightRunsOn+"   # v1.76\n", "    runs-on: ${{ "+queueOnlyTerm+"'ubuntu-latest' }}\n", 1)
+	queued := strings.Replace(back, "    runs-on: "+preflightRunsOn+"   # a light job\n", "    runs-on: ${{ "+queueOnlyTerm+"'ubuntu-latest' }}\n", 1)
 	if queued == back {
 		t.Fatal("the edit changed nothing")
 	}
