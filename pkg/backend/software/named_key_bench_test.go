@@ -21,7 +21,9 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"errors"
+	"flag"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -358,10 +360,11 @@ func deleteStoredNamedKeys(ctx context.Context, be *SoftwareBackend, keys, calle
 }
 
 // benchmarkDeleteNamedKey deletes one named key per caller and iteration from
-// a store of keys keys. The deleted keys are among those keys, so each round
-// starts with keys of them; they are created again between the rounds with
-// the timer stopped. It reports namedKeyWaitMetric beside ns/op, which is the
-// time of a round.
+// a store that holds keys keys when a round starts, the one of
+// writeKeysMeanwhile not counted. The deleted keys are among those keys, so
+// the store shrinks during the round, by one key for each caller; they are
+// created again between the rounds with the timer stopped. It reports
+// namedKeyWaitMetric beside ns/op, which is the time of a round.
 func benchmarkDeleteNamedKey(b *testing.B, be *SoftwareBackend, keys, callers int) {
 	b.Helper()
 	ctx := context.Background()
@@ -389,8 +392,42 @@ func benchmarkDeleteNamedKey(b *testing.B, be *SoftwareBackend, keys, callers in
 	reportNamedKeyWait(b, total, callers)
 }
 
+// TestReportNamedKeyWait checks that the reported wait is the total divided by
+// the number of calls, which is the callers times the iterations.
+func TestReportNamedKeyWait(t *testing.T) {
+	const (
+		callers    = 4
+		iterations = 3
+		total      = 6000 * time.Nanosecond
+		want       = 500.0
+	)
+	// A fixed number of iterations makes the divisor known and the run short.
+	benchtime := flag.Lookup("test.benchtime")
+	before := benchtime.Value.String()
+	if err := benchtime.Value.Set(fmt.Sprintf("%dx", iterations)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := benchtime.Value.Set(before); err != nil {
+			t.Errorf("restore the benchmark time %q: %v", before, err)
+		}
+	})
+	result := testing.Benchmark(func(b *testing.B) { reportNamedKeyWait(b, total, callers) })
+	if result.N != iterations {
+		t.Fatalf("the benchmark ran %d iterations, want %d", result.N, iterations)
+	}
+	got, ok := result.Extra[namedKeyWaitMetric]
+	if !ok {
+		t.Fatalf("no %s in the reported metrics %v", namedKeyWaitMetric, result.Extra)
+	}
+	if got != want {
+		t.Errorf("%v for %d callers and %d iterations = %v %s, want %v",
+			total, callers, iterations, got, namedKeyWaitMetric, want)
+	}
+}
+
 // TestDeleteStoredNamedKeys checks that the keys the callers delete are among
-// the advertised ones, and that a store with fewer keys than callers is refused.
+// the advertised ones.
 func TestDeleteStoredNamedKeys(t *testing.T) {
 	const keys = 10
 	ctx := context.Background()
@@ -412,8 +449,29 @@ func TestDeleteStoredNamedKeys(t *testing.T) {
 	if err := checkNamedKeyCount(ctx, be, keys); err != nil {
 		t.Fatalf("after the last round: %v", err)
 	}
-	if _, err := deleteStoredNamedKeys(ctx, be, namedKeyCallers-1, namedKeyCallers); err == nil {
+}
+
+// TestDeleteStoredNamedKeysRefusesSmallStore checks that a store with fewer keys
+// than callers is refused with both numbers, before any key is deleted.
+func TestDeleteStoredNamedKeysRefusesSmallStore(t *testing.T) {
+	const keys = namedKeyCallers - 1
+	ctx := context.Background()
+	be := newNamedKeyStore(t, keys, 0)
+	_, err := deleteStoredNamedKeys(ctx, be, keys, namedKeyCallers)
+	if err == nil {
 		t.Error("a store with fewer keys than callers was accepted")
+	} else {
+		for _, number := range []string{fmt.Sprintf("%d keys", keys), fmt.Sprintf("%d callers", namedKeyCallers)} {
+			if !strings.Contains(err.Error(), number) {
+				t.Errorf("error %q does not name %q", err, number)
+			}
+		}
+	}
+	for i := range keys {
+		cn := storedNamedKeyAttrs(i).CN
+		if _, err := resolveNamedKey(ctx, be, cn); err != nil {
+			t.Errorf("key %s after the refusal: %v", cn, err)
+		}
 	}
 }
 
