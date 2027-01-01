@@ -39,6 +39,12 @@ func NewDeployer(logger *slog.Logger) *Deployer {
 // Deploy writes the certificate and private key PEM data to the paths specified
 // in the DeployConfig, then executes the post-deployment hook if configured.
 func (d *Deployer) Deploy(ctx context.Context, certPEM []byte, keyPEM []byte, cfg *DeployConfig) error {
+	return d.deploy(ctx, certPEM, keyPEM, cfg, func() error { return nil })
+}
+
+// deploy is Deploy with a check that runs right before each file is replaced
+// and before the hook. An error of the check ends the deployment there.
+func (d *Deployer) deploy(ctx context.Context, certPEM []byte, keyPEM []byte, cfg *DeployConfig, check func() error) error {
 	if cfg == nil {
 		return ErrDeployFailed{
 			CertName: "unknown",
@@ -84,19 +90,32 @@ func (d *Deployer) Deploy(ctx context.Context, certPEM []byte, keyPEM []byte, cf
 	}
 
 	// Write certificate PEM (public data, world-readable)
+	if err := check(); err != nil {
+		return ErrDeployFailed{CertName: cfg.CertPath, Err: err}
+	}
 	if err := fsutil.WriteFileAtomic(cfg.CertPath, certPEM, 0644); err != nil { // #nosec G306 - certificate PEM is public data, world-readable
 		return ErrDeployFailed{CertName: cfg.CertPath, Err: err}
 	}
 	d.logger.Info("certificate deployed", slog.String("path", cfg.CertPath))
 
 	// Write private key PEM (restricted permissions)
+	if err := check(); err != nil {
+		return ErrDeployFailed{CertName: cfg.KeyPath, Err: err}
+	}
 	if err := fsutil.WriteFileAtomic(cfg.KeyPath, keyPEM, 0600); err != nil {
 		return ErrDeployFailed{CertName: cfg.KeyPath, Err: err}
 	}
 	d.logger.Info("private key deployed", slog.String("path", cfg.KeyPath))
 
-	// Execute post-deployment hook if configured
+	return d.runHook(ctx, cfg, check)
+}
+
+// runHook executes the post-deployment hook if configured, unless check fails.
+func (d *Deployer) runHook(ctx context.Context, cfg *DeployConfig, check func() error) error {
 	if cfg.PostHook != "" {
+		if err := check(); err != nil {
+			return ErrDeployFailed{CertName: cfg.CertPath, Err: err}
+		}
 		cmd := exec.CommandContext(ctx, "sh", "-c", cfg.PostHook) // #nosec G204 -- PostHook is user-configured, not tainted input
 		output, err := cmd.CombinedOutput()
 		if err != nil {
