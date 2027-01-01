@@ -1009,9 +1009,10 @@ func TestCIRunnerSelectionPoolValues(t *testing.T) {
 }
 
 // TestCIRunnerSelectionShortListIsALowerBound pins template v1.59 (handbook
-// b18e6499, #113): a listing short of its total_count is a lower bound,
-// named in a ::notice, and the choice still uses it; only a failed call goes
-// hosted with a ::warning (v1.54 sent every short listing hosted).
+// b18e6499, #113): a listing short of its total_count is read once more and,
+// still short, is a lower bound named in a ::notice. A queue in which it shows
+// no queued job is unknown, so the hosted share decides. Only a failed call
+// goes hosted with a ::warning (v1.54 sent every short listing hosted).
 func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 	wf := readDigestWorkflow(t)
 	var script string
@@ -1030,6 +1031,7 @@ func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 	}
 	const overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
 	const hosted = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=\"ubuntu-latest\"\n"
+	const fallback = "::notice::runner selection: fallback to the hosted share, the queues cannot be compared: the listing is short and shows no queued "
 	inProgress := `{"status":"in_progress","labels":["ubuntu-latest"],"run_id":7}`
 	waits := `{"status":"queued","labels":["self-hosted","linux","x64","bigdisk-docker"],"run_id":7}`
 	for _, tc := range []struct {
@@ -1039,12 +1041,12 @@ func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 		want   string
 		why    string
 	}{
-		// None of the listed jobs waits for an own unit: self-hosted, at the
-		// hosted share (12 of 12) and below it.
-		{"short list that fills the hosted share", 12, inProgress, overflow, "::notice::runner selection: own runners free (v1.90.0)"},
-		{"short list below every limit", 5, inProgress, overflow, "::notice::runner selection: own runners free (v1.90.0)"},
-		// A listed job waits there: hosted, from the same lower bound.
-		{"short list with an own job waiting", 5, waits, hosted, "::notice::runner selection: hosted free (v1.90.0): 1 self-hosted queued"},
+		// None of the listed jobs is queued, so neither queue is known:
+		// self-hosted at the hosted share (12 of 12), hosted below it.
+		{"short list that fills the hosted share", 12, inProgress, overflow, fallback + "self-hosted or hosted job (hosted 12 of CI_HOSTED_SHARE=12)"},
+		{"short list below every limit", 5, inProgress, hosted, fallback + "self-hosted or hosted job (hosted 5 of CI_HOSTED_SHARE=12)"},
+		// A listed job waits for an own unit: only the hosted queue is unknown.
+		{"short list with an own job waiting", 5, waits, hosted, fallback + "hosted job (hosted 4 of CI_HOSTED_SHARE=12)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			jobs := slices.Repeat([]string{inProgress}, tc.listed)
@@ -1055,6 +1057,9 @@ func TestCIRunnerSelectionShortListIsALowerBound(t *testing.T) {
 			}
 			if !strings.Contains(calls, "&page=2") {
 				t.Errorf("%d of 20 jobs listed: the selector did not ask for the next page:\n%s", tc.listed, calls)
+			}
+			if n := strings.Count(calls, "/runs/7/jobs?filter=latest&per_page=100&page=1\n"); n != 2 {
+				t.Errorf("%d of 20 jobs listed: the selector read the short listing %d times, want 2:\n%s", tc.listed, n, calls)
 			}
 			if strings.Contains(calls, "&page=3") {
 				t.Errorf("%d of 20 jobs listed: the selector read past the empty page:\n%s", tc.listed, calls)
