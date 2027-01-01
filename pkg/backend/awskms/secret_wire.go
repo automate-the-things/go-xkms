@@ -20,10 +20,13 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"slices"
+	"strconv"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/smithy-go"
@@ -68,7 +71,7 @@ func wipeRequestBody(ctx context.Context, in middleware.InitializeInput, next mi
 }
 
 // secretProtocol is the wire protocol of the SDK, with binary fields kept out
-// of its serializer and its response buffer cleared before it is pooled.
+// of its serializer and its response buffer.
 type secretProtocol struct {
 	smithyhttp.ClientProtocol
 }
@@ -106,24 +109,35 @@ func (p *secretProtocol) SerializeRequest(
 	return nil
 }
 
-// DeserializeResponse reads the response itself and hands it to the SDK in one
-// piece, so that every byte the SDK's buffer gets is known and can be cleared
-// before the buffer goes back to its pool.
+// DeserializeResponse reads the response into memory of its own, which it
+// clears, and decodes the binary fields from there. The SDK gets the rest of
+// the response, so there is nothing to clear in its buffers.
 func (p *secretProtocol) DeserializeResponse(
 	ctx context.Context, schema *smithy.OperationSchema, types *smithy.TypeRegistry,
 	resp *smithyhttp.Response, out smithy.Deserializable,
 ) error {
 	data, err := readSecret(resp.Body, resp.ContentLength)
-	defer clear(data)
+	defer func() { clear(data[:cap(data)]) }()
 	if err != nil {
 		return &smithy.DeserializationError{Err: err}
 	}
 
+	body, fields := data, blobValues{}
+	// An error answer and an operation without output have no binary field.
+	if resp.StatusCode/100 == 2 && schema.Output != nil && len(data) != 0 {
+		if body, err = fields.detach(schema.Output, data); err != nil {
+			fields.wipe()
+			return &smithy.DeserializationError{Err: err}
+		}
+	}
 	received, length := resp.Body, resp.ContentLength
 	defer func() { resp.Body, resp.ContentLength = received, length }()
-	reader := &responseReader{data: data}
-	resp.Body, resp.ContentLength = io.NopCloser(reader), int64(len(data))
-	return p.ClientProtocol.DeserializeResponse(ctx, schema, types, resp, &wipedOutput{Deserializable: out, reader: reader})
+	resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+	err = p.ClientProtocol.DeserializeResponse(ctx, schema, types, resp, &blobOutput{Deserializable: out, blobs: fields})
+	if err != nil {
+		fields.wipe()
+	}
+	return err
 }
 
 // readSecret reads r to its end and leaves no copy of it but the returned one,
@@ -145,42 +159,172 @@ func readSecret(r io.Reader, length int64) ([]byte, error) {
 		}
 		if len(data) == cap(data) {
 			grown := append(make([]byte, 0, 2*cap(data)), data...)
-			clear(data)
+			clear(data[:cap(data)])
 			data = grown
 		}
 	}
 }
 
-// responseReader reads data and remembers the memory it was copied to.
-type responseReader struct {
-	data   []byte
-	copies [][]byte
-}
+// errUndecodable is the error for a response that does not decode. It does not
+// quote the response, which may hold a plaintext.
+var errUndecodable = &errs.Detail{Err: ErrMalformedResponse, Detail: "the response does not decode"}
 
-func (r *responseReader) Read(p []byte) (int, error) {
-	if len(r.data) == 0 {
-		return 0, io.EOF
+// blobValues are the decoded binary fields of a response, by their schema.
+type blobValues map[*smithy.Schema][]byte
+
+func (b blobValues) wipe() {
+	for _, v := range b {
+		clear(v)
 	}
-	n := copy(p, r.data)
-	r.data = r.data[n:]
-	r.copies = append(r.copies, p[:n])
-	return n, nil
 }
 
-// wipedOutput clears the SDK's copy of the response once the output is read
-// from it. The SDK pools the buffer only after Deserialize has returned.
-type wipedOutput struct {
-	smithy.Deserializable
-	reader *responseReader
-}
-
-func (o *wipedOutput) Deserialize(d smithy.ShapeDeserializer) error {
-	defer func() {
-		for _, c := range o.reader.copies {
-			clear(c)
+// detach decodes the binary fields of the JSON object data into b and returns
+// the object with an empty text in their place. It leaves out the members that
+// schema does not have, which the SDK would skip.
+func (b blobValues) detach(schema *smithy.Schema, data []byte) ([]byte, error) {
+	// Valid keeps no copy, and the steps below need no check of the syntax.
+	if !json.Valid(data) {
+		return nil, errUndecodable
+	}
+	rest := bytes.TrimSpace(data)
+	if rest[0] != '{' {
+		return nil, errUndecodable
+	}
+	rest = bytes.TrimSpace(rest[1:])
+	object := []byte{'{'}
+	for rest[0] != '}' {
+		nameEnd := stringEnd(rest, 0)
+		name := rest[:nameEnd]
+		rest = rest[nameEnd:]
+		rest = rest[bytes.IndexByte(rest, ':')+1:]
+		end := valueEnd(rest)
+		value := bytes.TrimSpace(rest[:end])
+		if rest = rest[end:]; rest[0] == ',' {
+			rest = bytes.TrimSpace(rest[1:])
 		}
-	}()
-	return o.Deserializable.Deserialize(d)
+
+		member := schema.Member(string(unescape(name[1 : nameEnd-1])))
+		if member == nil {
+			continue
+		}
+		if member.Type() == smithy.ShapeTypeBlob && value[0] != 'n' {
+			if value[0] != '"' {
+				return nil, errUndecodable
+			}
+			blob, err := decodeBlob(value[1 : len(value)-1])
+			if err != nil {
+				return nil, err
+			}
+			clear(b[member])
+			b[member], value = blob, []byte(`""`)
+		}
+		if len(object) > 1 {
+			object = append(object, ',')
+		}
+		object = append(append(append(object, name...), ':'), value...)
+	}
+	return append(object, '}'), nil
+}
+
+// stringEnd returns the index after the JSON string that starts at data[i].
+func stringEnd(data []byte, i int) int {
+	for i++; data[i] != '"'; i++ {
+		if data[i] == '\\' {
+			i++
+		}
+	}
+	return i + 1
+}
+
+// valueEnd returns the index of the comma or the brace after the value of an
+// object member that data starts with.
+func valueEnd(data []byte) int {
+	for i, depth := 0, 0; ; i++ {
+		switch data[i] {
+		case '"':
+			i = stringEnd(data, i) - 1
+		case '{', '[':
+			depth++
+		case '}', ']':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+}
+
+// decodeBlob decodes the base64 text between the quotes of a JSON string.
+func decodeBlob(text []byte) ([]byte, error) {
+	if bytes.IndexByte(text, '\\') >= 0 {
+		text = unescape(text)
+		defer clear(text)
+	}
+	blob := make([]byte, base64.StdEncoding.DecodedLen(len(text)))
+	n, err := base64.StdEncoding.Decode(blob, text)
+	if err != nil {
+		clear(blob)
+		return nil, errUndecodable
+	}
+	return blob[:n], nil
+}
+
+// unescape returns a copy of the text between the quotes of a JSON string with
+// its escapes resolved. Half of a surrogate pair becomes U+FFFD, which is in no
+// base64 text and in no name of a member.
+func unescape(text []byte) []byte {
+	// An escape is never shorter than what it stands for.
+	plain := make([]byte, 0, len(text))
+	for i := 0; i < len(text); i++ {
+		if text[i] != '\\' {
+			plain = append(plain, text[i])
+			continue
+		}
+		i++
+		if text[i] == 'u' {
+			// json.Valid has checked the four digits.
+			r, _ := strconv.ParseUint(string(text[i+1:i+5]), 16, 16)
+			plain = utf8.AppendRune(plain, rune(r))
+			i += 4
+			continue
+		}
+		c := text[i]
+		if at := bytes.IndexByte([]byte("bfnrt"), c); at >= 0 {
+			c = "\b\f\n\r\t"[at]
+		}
+		plain = append(plain, c)
+	}
+	return plain
+}
+
+// blobOutput reads an output with its binary fields taken from blobs.
+type blobOutput struct {
+	smithy.Deserializable
+	blobs blobValues
+}
+
+func (o *blobOutput) Deserialize(d smithy.ShapeDeserializer) error {
+	return o.Deserializable.Deserialize(&blobDeserializer{ShapeDeserializer: d, blobs: o.blobs})
+}
+
+// blobDeserializer is the SDK's deserializer with the binary fields of blobs.
+type blobDeserializer struct {
+	smithy.ShapeDeserializer
+	blobs blobValues
+}
+
+func (d *blobDeserializer) ReadBlob(schema *smithy.Schema, v *[]byte) error {
+	if err := d.ShapeDeserializer.ReadBlob(schema, v); err != nil {
+		return err
+	}
+	if blob, ok := d.blobs[schema]; ok {
+		*v = blob
+	}
+	return nil
 }
 
 // blobField is a binary field of a request and the text that stands for it.

@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -31,6 +32,7 @@ import (
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/aws/smithy-go"
 	"github.com/aws/smithy-go/middleware"
@@ -204,4 +206,97 @@ func TestClient_LeavesNoKeyInPooledBuffers(t *testing.T) {
 			})
 		}
 	}
+}
+
+// staticKMS returns a client of the SDK without the backend's protection,
+// whose server gives answer to every request.
+func staticKMS(t *testing.T, answer string) *kms.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		if _, err := io.WriteString(w, answer); err != nil {
+			t.Errorf("write the answer: %v", err)
+		}
+	}))
+	t.Cleanup(server.Close)
+	return kms.New(kms.Options{
+		Region:       "us-east-1",
+		Credentials:  credentials.NewStaticCredentialsProvider("AKIASTATIC", "static-secret", ""),
+		BaseEndpoint: aws.String(server.URL),
+	})
+}
+
+// reusedBuffer is a protocol that hands the buffer it read the response into to
+// another user before it decodes the response.
+type reusedBuffer struct {
+	smithyhttp.ClientProtocol
+	buf []byte
+}
+
+func (b *reusedBuffer) DeserializeResponse(
+	ctx context.Context, schema *smithy.OperationSchema, types *smithy.TypeRegistry,
+	resp *smithyhttp.Response, out smithy.Deserializable,
+) error {
+	n, err := io.ReadFull(resp.Body, b.buf)
+	if !errors.Is(err, io.ErrUnexpectedEOF) {
+		return fmt.Errorf("read the response into one buffer: %w", err)
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(bytes.Clone(b.buf[:n])))
+	for i := range b.buf {
+		b.buf[i] = 'x'
+	}
+	return b.ClientProtocol.DeserializeResponse(ctx, schema, types, resp, out)
+}
+
+// TestClient_LeavesReadBuffersAlone gives the buffer of a finished Read to
+// another user, whose bytes must stay as they are.
+func TestClient_LeavesReadBuffersAlone(t *testing.T) {
+	client := staticKMS(t, `{"KeyId":"sealing-key","Plaintext":"c2VjcmV0"}`)
+	reused := &reusedBuffer{buf: make([]byte, 1024)}
+	out, err := client.Decrypt(context.Background(), &kms.DecryptInput{CiphertextBlob: []byte("sealed")},
+		func(o *kms.Options) {
+			reused.ClientProtocol = o.Protocol
+			o.Protocol = reused
+		}, withoutPooledSecrets)
+	require.NoError(t, err)
+	assert.Equal(t, "secret", string(out.Plaintext))
+	assert.Equal(t, strings.Repeat("x", len(reused.buf)), string(reused.buf), "the buffer of the other user is unchanged")
+}
+
+// TestClient_DecodesLikeTheSDK compares the output with the one of a client
+// without the protection.
+func TestClient_DecodesLikeTheSDK(t *testing.T) {
+	for name, answer := range map[string]string{
+		"no body":         ``,
+		"no member":       ` { } `,
+		"spaces":          " {\n\t\"KeyId\" : \"a,}]\" , \"Plaintext\" : \"c2VjcmV0\" }\r\n",
+		"escaped text":    `{"Plaintext":"\/\/\u002f\u002F\n","KeyId":"a\"\\b\u00e9"}`,
+		"escaped name":    `{"Pl\u0061intext":"c2VjcmV0"}`,
+		"two fields":      `{"CiphertextForRecipient":"c2Vj","KeyId":"a","Plaintext":"cmV0"}`,
+		"null":            `{"Plaintext":null,"KeyId":null}`,
+		"empty text":      `{"Plaintext":"","KeyId":""}`,
+		"given twice":     `{"Plaintext":"c2Vj","Plaintext":"cmV0"}`,
+		"unknown members": `{"x":{"Plaintext":["c2Vj",{"y":1}]},"KeyId":"a","plaintext":"c2Vj","z":-1.5e3}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			client := staticKMS(t, answer)
+			in := &kms.DecryptInput{CiphertextBlob: []byte("sealed")}
+			want, err := client.Decrypt(context.Background(), in)
+			require.NoError(t, err)
+			got, err := client.Decrypt(context.Background(), in, withoutPooledSecrets)
+			require.NoError(t, err)
+			want.ResultMetadata, got.ResultMetadata = middleware.Metadata{}, middleware.Metadata{}
+			assert.Equal(t, want, got)
+		})
+	}
+
+	t.Run("nested members", func(t *testing.T) {
+		client := staticKMS(t, `{"KeyMetadata":{"KeyId":"a","Description":"b","MultiRegion":false,"SigningAlgorithms":["ECDSA_SHA_256"]}}`)
+		in := &kms.DescribeKeyInput{KeyId: aws.String("a")}
+		want, err := client.DescribeKey(context.Background(), in)
+		require.NoError(t, err)
+		got, err := client.DescribeKey(context.Background(), in, withoutPooledSecrets)
+		require.NoError(t, err)
+		assert.Equal(t, want.KeyMetadata, got.KeyMetadata)
+	})
 }
