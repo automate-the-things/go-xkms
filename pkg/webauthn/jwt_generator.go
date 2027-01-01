@@ -16,12 +16,8 @@ package webauthn
 import (
 	"context"
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rsa"
 	"encoding/base64"
-	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -35,7 +31,7 @@ import (
 type DefaultJWTGenerator struct {
 	// key is the handle of the key that signs tokens
 	key crypto.Signer
-	// keyAttrs name the signature algorithm of key
+	// keyAttrs name the signature algorithm of key; the generator's own copy
 	keyAttrs *types.KeyAttributes
 	// publicKey is the key used to verify tokens (for validation)
 	publicKey crypto.PublicKey
@@ -53,10 +49,12 @@ type DefaultJWTGenerator struct {
 
 // JWTGeneratorConfig contains configuration for the JWT generator.
 type JWTGeneratorConfig struct {
-	// Signer is the handle of the key that signs tokens (required)
+	// Signer is the handle of the key that signs tokens (required); an RSA key
+	// has 2048 bits or more
 	Signer crypto.Signer
 	// KeyAttributes name the signature algorithm of Signer (required); an
-	// algorithm no JWT carries, or one Signer's key cannot make, is refused
+	// algorithm no JWT carries, or one Signer's key cannot make, is refused.
+	// They are copied: a later change to them has no effect
 	KeyAttributes *types.KeyAttributes
 	// PublicKey is the key used to verify tokens (optional, Signer's public key if not set)
 	PublicKey crypto.PublicKey
@@ -75,19 +73,26 @@ func NewDefaultJWTGenerator(config *JWTGeneratorConfig) (*DefaultJWTGenerator, e
 	if config == nil {
 		return nil, &errs.Message{Msg: "config is required"}
 	}
-	if config.Signer == nil {
+	if isNilSigner(config.Signer) {
 		return nil, &errs.Message{Msg: "signer is required"}
 	}
-	method, err := xkmsjwt.NewSigningMethodSigner(config.KeyAttributes)
+	// The generator keeps its own copy of what selects the algorithm, taken
+	// before the check: a later change to the caller's attributes cannot
+	// change what tokens are signed with.
+	var keyAttrs *types.KeyAttributes
+	if config.KeyAttributes != nil {
+		keyAttrs = &types.KeyAttributes{
+			SignatureAlgorithm: config.KeyAttributes.SignatureAlgorithm,
+			Hash:               config.KeyAttributes.Hash,
+		}
+	}
+	method, err := xkmsjwt.NewSigningMethodSigner(keyAttrs)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "key attributes cannot sign a token", Err: err}
 	}
 	signerPublic := config.Signer.Public()
-	if !keyFitsAlgorithm(signerPublic, xkmsjwt.Algorithm(method.Alg())) {
-		return nil, &errs.Wrapped{
-			Msg: fmt.Sprintf("a %T signer cannot sign %s", signerPublic, method.Alg()),
-			Err: xkmsjwt.ErrInvalidKey,
-		}
+	if err := method.CheckKey(signerPublic); err != nil {
+		return nil, &errs.Wrapped{Msg: "signer does not fit the key attributes", Err: err}
 	}
 
 	// Set defaults
@@ -113,7 +118,7 @@ func NewDefaultJWTGenerator(config *JWTGeneratorConfig) (*DefaultJWTGenerator, e
 
 	return &DefaultJWTGenerator{
 		key:       config.Signer,
-		keyAttrs:  config.KeyAttributes,
+		keyAttrs:  keyAttrs,
 		publicKey: publicKey,
 		issuer:    issuer,
 		audience:  audience,
@@ -123,28 +128,18 @@ func NewDefaultJWTGenerator(config *JWTGeneratorConfig) (*DefaultJWTGenerator, e
 	}, nil
 }
 
-// keyFitsAlgorithm reports whether the key of pub can make a signature of alg
-// (RFC 7518 Section 3.1: each ES* algorithm belongs to one curve).
-func keyFitsAlgorithm(pub crypto.PublicKey, alg xkmsjwt.Algorithm) bool {
-	switch key := pub.(type) {
-	case *rsa.PublicKey:
-		switch alg {
-		case xkmsjwt.RS256, xkmsjwt.RS384, xkmsjwt.RS512, xkmsjwt.PS256, xkmsjwt.PS384, xkmsjwt.PS512:
-			return true
-		}
-	case *ecdsa.PublicKey:
-		switch alg {
-		case xkmsjwt.ES256:
-			return key.Curve == elliptic.P256()
-		case xkmsjwt.ES384:
-			return key.Curve == elliptic.P384()
-		case xkmsjwt.ES512:
-			return key.Curve == elliptic.P521()
-		}
-	case ed25519.PublicKey:
-		return alg == xkmsjwt.EdDSA
+// isNilSigner reports whether signer is nil or holds a nil key, such as a nil
+// *ecdsa.PrivateKey, whose Public method would panic.
+func isNilSigner(signer crypto.Signer) bool {
+	if signer == nil {
+		return true
 	}
-	return false
+	switch v := reflect.ValueOf(signer); v.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
 }
 
 // GenerateToken creates a JWT for the authenticated user.
