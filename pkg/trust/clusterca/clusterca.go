@@ -308,7 +308,8 @@ func (p *Provisioner) expectedNodeURI() string {
 // returns the intermediates of a path that verified, leaf issuer first and
 // without the root: what a node presents behind its leaf. The caller passes
 // every intermediate it knows and presents no other, because two certificates
-// of one renewed intermediate both fit the leaf and only one may be valid.
+// of one renewed intermediate both fit the leaf and only one may be valid, or
+// only one may allow both sides of mutual TLS.
 func (p *Provisioner) verifyLeafAgainstAnchor(leaf *x509.Certificate, intermediates []*x509.Certificate, anchorPEM []byte) ([]*x509.Certificate, error) {
 	// Only the self-signed roots of the bundle are trust anchors; its
 	// intermediates are chain material, so a name constraint above an
@@ -321,13 +322,13 @@ func (p *Provisioner) verifyLeafAgainstAnchor(leaf *x509.Certificate, intermedia
 	for _, ic := range intermediates {
 		pool.AddCert(ic)
 	}
-	chains, err := leaf.Verify(x509.VerifyOptions{
+	chains, err := mutualTLSPaths(leaf, x509.VerifyOptions{
 		Roots:         roots,
 		Intermediates: pool,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
+		CurrentTime:   time.Now(),
 	})
 	if err != nil {
-		return nil, &ErrAnchorMismatch{Reason: err.Error()}
+		return nil, err
 	}
 
 	expected := p.expectedNodeURI()
@@ -339,6 +340,32 @@ func (p *Provisioner) verifyLeafAgainstAnchor(leaf *x509.Certificate, intermedia
 		got = append(got, u.String())
 	}
 	return nil, &ErrSPIFFEMismatch{Expected: expected, Got: got}
+}
+
+// mutualTLSPaths returns the paths from leaf to a root of opts that verify for
+// TLS client and for TLS server authentication: a node presents one chain on
+// both sides of cluster mTLS, and an intermediate can allow only one of them.
+func mutualTLSPaths(leaf *x509.Certificate, opts x509.VerifyOptions) ([][]*x509.Certificate, error) {
+	opts.KeyUsages = []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
+	paths, err := leaf.Verify(opts)
+	if err != nil {
+		return nil, &ErrAnchorMismatch{Reason: err.Error()}
+	}
+	// Verify accepts a path that fits any one of the listed usages, so each
+	// usage is verified alone.
+	for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth} {
+		opts.KeyUsages = []x509.ExtKeyUsage{usage}
+		usable, _ := leaf.Verify(opts) // no path on error, reported below
+		paths = slices.DeleteFunc(paths, func(path []*x509.Certificate) bool {
+			return !slices.ContainsFunc(usable, func(other []*x509.Certificate) bool {
+				return slices.EqualFunc(path, other, (*x509.Certificate).Equal)
+			})
+		})
+	}
+	if len(paths) == 0 {
+		return nil, &ErrAnchorMismatch{Reason: "the certificate has a path to the trust anchor, but no path allows both TLS client and TLS server authentication"}
+	}
+	return paths, nil
 }
 
 // longestValidPath returns the intermediates of the verified chain that stays

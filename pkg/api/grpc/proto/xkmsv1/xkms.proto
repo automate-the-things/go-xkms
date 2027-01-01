@@ -3746,6 +3746,9 @@ message IsRevokedResponse {
   bool revoked = 1;
   int32 reason = 2;
   string message = 3;
+  // revoked_at is the time of the revocation, unset while the certificate is
+  // not revoked.
+  google.protobuf.Timestamp revoked_at = 4;
 }
 
 // OfflineSigningRequest is the signing request of one child of an offline
