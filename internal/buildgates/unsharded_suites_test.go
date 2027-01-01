@@ -95,6 +95,7 @@ var unshardedSuites = map[string]string{
 	"integration-test-pkcs11-module-unix":          moduleSubset,
 	"integration-test-pkcs11-nitrokey":             device,
 	"integration-test-pkcs11-openssl4":             notYet,
+	"integration-test-pkcs11-optee":                "the CI job pkcs11-optee runs it; it needs its own 7 GB machine image and an arm64 cross compiler, which no shard has",
 	"integration-test-publicsurface":               "integration-test-public-surface-stability runs it, under the tag publicsurface that the pattern rule does not set",
 	"integration-test-rand-all":                    notYet,
 	"integration-test-rand-hardware":               notYet,
