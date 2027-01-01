@@ -173,12 +173,17 @@ func (tpm *TPM2) clearViaPlatform() error {
 // Each refused path is logged with its own typed error (ErrClearLockoutRefused,
 // ErrClearPlatformRefused) so the reason the next path was attempted is
 // visible; if ForceClear itself fails, its own error is returned directly,
-// since it is the last path attempted.
+// since it is the last path attempted. A TPM2 without a transport
+// (ErrTransportNotInitialized) refused nothing: the error is returned and no
+// further path is tried.
 func (tpm *TPM2) ClearForReprovision() (rebootRequired bool, err error) {
 	lockoutErr := tpm.Clear(nil)
 	if lockoutErr == nil {
 		tpm.logger.Info("tpm: cleared for reprovisioning via LOCKOUT hierarchy")
 		return false, nil
+	}
+	if errors.Is(lockoutErr, ErrTransportNotInitialized) {
+		return false, lockoutErr
 	}
 	tpm.logger.Debug("tpm: TPM2_Clear via LOCKOUT hierarchy refused, trying PLATFORM hierarchy",
 		slog.String("error", (&errs.Detail{Err: ErrClearLockoutRefused, Detail: lockoutErr.Error()}).Error()))
@@ -187,6 +192,9 @@ func (tpm *TPM2) ClearForReprovision() (rebootRequired bool, err error) {
 	if platformErr == nil {
 		tpm.logger.Info("tpm: cleared for reprovisioning via PLATFORM hierarchy")
 		return false, nil
+	}
+	if errors.Is(platformErr, ErrTransportNotInitialized) {
+		return false, platformErr
 	}
 	tpm.logger.Debug("tpm: TPM2_Clear via PLATFORM hierarchy refused, scheduling ForceClear via PPI",
 		slog.String("error", (&errs.Detail{Err: ErrClearPlatformRefused, Detail: platformErr.Error()}).Error()))
