@@ -11,34 +11,36 @@
 // 2. Commercial License
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
-// Package trustedca provides the main entry point for the Trusted CA library.
+// Package client provides the main entry point for the Trusted CA library.
 // It integrates ACME server functionality with multi-tenant support, using
 // go-qrdb for storage, and go-qrdb for authentication.
 //
 // Usage:
 //
-//	tca, err := trustedca.New(
-//	    trustedca.WithQRDB(datastore.Client()),
-//	    trustedca.WithAuthClient(authClient),
-//	    trustedca.WithConfig(config),
-//	    trustedca.WithMultiTenant(),
+//	tca, err := client.New(
+//	    client.WithQRDB(datastore.Client()),
+//	    client.WithAuthClient(authClient),
+//	    client.WithConfig(config),
+//	    client.WithMultiTenant(),
 //	)
 //	tca.Serve(ctx)
 package client
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/rsa"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
+	"strconv"
 	"sync"
 	"time"
 
@@ -108,8 +110,8 @@ type TrustedCA struct {
 	// Tenant rate limiting (#886): the per-tenant overall admission-control
 	// quota, shared across every account belonging to the same tenant.
 	// Meaningful only when multiTenant is true; zero (the default) leaves it
-	// disabled, matching rateLimitRequests/rateLimitInterval's own
-	// no-default, explicit-opt-in convention (WithRateLimit / WithTenantRateLimit).
+	// disabled until WithTenantRateLimit sets it, unlike the per-client limit
+	// above, which New defaults to 20 requests per second (WithRateLimit).
 	tenantRateLimitRequests int
 	tenantRateLimitInterval time.Duration
 	tenantRateLimiter       *server.TenantRateLimiter
@@ -365,11 +367,16 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	// that ran out of time left the run to this one, which has no deadline.
 	// The server goroutines are waited for last, once their servers are closed.
 	var servers sync.WaitGroup
+	// A keystore may read the listener key's password for each handshake.
+	var listenerKey *types.KeyAttributes
 	defer func() {
-		if endErr := tca.shutdownRun(context.Background(), gen); endErr != nil {
+		if endErr := tca.shutdownRun(context.Background(), gen, active); endErr != nil {
 			runErr = errors.Join(runErr, endErr)
 		}
 		servers.Wait()
+		if listenerKey != nil && listenerKey.Password != nil {
+			listenerKey.Password.Clear()
+		}
 	}()
 
 	// Determine HTTPS listen address
@@ -386,32 +393,30 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	if externalURL == "" {
 		externalURL = tca.config.ACME.ExternalURL
 	}
-	// certHost names the certificate the listeners present.
-	var certHost string
-	if externalURL != "" {
-		// The configuration is the caller's and may have changed since New
-		// validated it: nothing below publishes or logs an unchecked URL.
-		parsed, err := parseExternalURL("external URL", externalURL)
-		if err != nil {
-			return err
-		}
-		certHost = parsed.Hostname()
-	} else {
+	urlName := "external URL"
+	if externalURL == "" {
 		// No advertised URL was configured: derive one from the listen
 		// address so a wildcard bind advertises localhost and a named bind
 		// advertises its name, never a host glued to a raw bind address.
-		derived, deriveErr := AdvertisedURL("https", acmeListenAddr)
-		if deriveErr != nil {
-			return caerrors.InternalServerError("failed to derive external URL: %v", deriveErr)
+		derived, err := derivedURL(ctx, acmeListenAddr)
+		if err != nil {
+			return caerrors.InternalServerError("failed to derive external URL: %v", err)
 		}
 		externalURL = derived
-		if certHost, _, deriveErr = net.SplitHostPort(strings.TrimPrefix(derived, "https://")); deriveErr != nil {
-			return caerrors.InternalServerError("failed to derive the listener host: %v", deriveErr)
-		}
+		urlName = fmt.Sprintf("external URL derived from listen address %q", acmeListenAddr)
 	}
+	// The configuration is the caller's and may have changed since New
+	// validated it, and a listen address may hold what no URL can: nothing
+	// below publishes or logs an unchecked URL.
+	parsedURL, err := parseExternalURL(urlName, externalURL)
+	if err != nil {
+		return err
+	}
+	// certHost names the certificate the listeners present.
+	certHost := parsedURL.Hostname()
 
 	// Get TLS config from CA (TLS 1.3 enforced)
-	listenerKey, err := tca.listenerKeyAttributes(ctx, certHost)
+	listenerKey, err = tca.listenerKeyAttributes(ctx, certHost)
 	if err != nil {
 		return err
 	}
@@ -492,6 +497,12 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 		tca.logger.Info("audit trail enabled", slog.String("log_path", auditCfg.LogPath))
 	} else {
 		tca.logger.Warn("audit trail disabled: certificate issuance and revocation will not be recorded")
+	}
+
+	// A tenant's endorse-01 evidence waiver is changed through the admin
+	// service only by a caller the gate permits, and is recorded in this trail.
+	if tenants, ok := tca.adminService.(*admin.TenantAwareAdminService); ok {
+		tenants.SetEvidenceWaiverControl(admin.NewPermissionGate(tca.authorizer, tca.logger), auditLog)
 	}
 
 	// Build the CAA (RFC 8659) validator that order finalize consults before
@@ -776,6 +787,19 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 	}
 }
 
+// derivedURL returns the URL advertised for listenAddr. A listener accepts the
+// name of a service as its port, a URL only the number.
+func derivedURL(ctx context.Context, listenAddr string) (string, error) {
+	if host, service, err := net.SplitHostPort(listenAddr); err == nil && service != "" {
+		port, err := net.DefaultResolver.LookupPort(ctx, "tcp", service)
+		if err != nil {
+			return "", &AdvertisedURLError{ListenAddr: listenAddr, Err: err}
+		}
+		listenAddr = net.JoinHostPort(host, strconv.Itoa(port))
+	}
+	return AdvertisedURL("https", listenAddr)
+}
+
 // serveContextEndedMsg is logged when the context given to Serve has ended,
 // before the run is shut down.
 const serveContextEndedMsg = "context ended, stopping the ACME servers"
@@ -783,8 +807,9 @@ const serveContextEndedMsg = "context ended, stopping the ACME servers"
 // listenerKeyAttributes returns the attributes of the key behind the
 // certificate the CA holds for host, the name clients reach the listeners
 // under. The CA files a certificate under its common name, so that name is
-// host; the certificate tells the key's algorithm and the CA's own identity
-// the store that keeps it.
+// host; the certificate tells the key's algorithm, and the CA's keystore what
+// else the key is stored under (see storedListenerKey). The caller clears the
+// password the attributes carry.
 func (tca *TrustedCA) listenerKeyAttributes(ctx context.Context, host string) (*types.KeyAttributes, error) {
 	attrs := &types.KeyAttributes{
 		CN:        host,
@@ -795,8 +820,11 @@ func (tca *TrustedCA) listenerKeyAttributes(ctx context.Context, host string) (*
 		attrs.StoreType = identity.GetStoreType()
 	}
 	cert, err := tca.ca.Certificate(ctx, attrs)
-	if err != nil {
+	if errors.Is(err, ca.ErrCertificateNotFound) {
 		return nil, caerrors.TLSErrorCreate("the CA holds no listener certificate for %q: %v", host, err)
+	}
+	if err != nil {
+		return nil, caerrors.TLSErrorCreate("failed to look up the listener certificate for %q: %v", host, err)
 	}
 	attrs.KeyAlgorithm = cert.PublicKeyAlgorithm
 	switch pub := cert.PublicKey.(type) {
@@ -805,7 +833,92 @@ func (tca *TrustedCA) listenerKeyAttributes(ctx context.Context, host string) (*
 	case *rsa.PublicKey:
 		attrs.RSAAttributes = &types.RSAAttributes{KeySize: pub.N.BitLen()}
 	}
-	return attrs, nil
+	return tca.storedListenerKey(ctx, attrs, cert)
+}
+
+// storedListenerKey completes attrs with the tenant, the partition and the
+// store the CA's keystore lists the key of cert under, and with the key's
+// password (see listenerKeyPassword), which the caller clears. Several
+// tenants may hold a key under one name: the listener's is the one whose
+// public key the certificate carries. A keystore that lists no key of that
+// name leaves attrs as they are.
+func (tca *TrustedCA) storedListenerKey(ctx context.Context, attrs *types.KeyAttributes, cert *x509.Certificate) (*types.KeyAttributes, error) {
+	var candidates []*types.KeyAttributes
+	keys := tca.ca.KeyStore()
+	if keys != nil {
+		// A listing that failed in part still names the keys it reached.
+		listed, err := keys.ListKeys(ctx)
+		if err != nil {
+			tca.logger.Warn("the CA keystore could not list all keys", "error", err)
+		}
+		for _, key := range listed {
+			if key == nil || key.CN != attrs.CN || key.KeyType != attrs.KeyType || key.KeyAlgorithm != attrs.KeyAlgorithm {
+				continue
+			}
+			candidate := *attrs
+			candidate.TenantID, candidate.Partition = key.TenantID, key.Partition
+			// A keystore under a name of its own lists its keys with no known store.
+			if key.StoreType != "" && key.StoreType != types.StoreUnknown {
+				candidate.StoreType = key.StoreType
+			}
+			candidates = append(candidates, &candidate)
+		}
+	}
+	if len(candidates) == 0 {
+		return attrs, nil
+	}
+
+	var openErrs error
+	for _, candidate := range candidates {
+		password, err := tca.listenerKeyPassword(ctx, candidate)
+		if err != nil {
+			return nil, err
+		}
+		candidate.Password = password
+		key, err := keys.GetKey(ctx, candidate)
+		if err == nil && holdsPublicKey(key, cert.PublicKey) {
+			return candidate, nil
+		}
+		openErrs = errors.Join(openErrs, err)
+		if password != nil {
+			password.Clear()
+		}
+	}
+	if openErrs != nil {
+		return nil, caerrors.TLSErrorCreate("the key of the listener certificate for %q cannot be opened; "+
+			"a password-protected key is opened with the software keystore password of the CA's issuing identity: %v", attrs.CN, openErrs)
+	}
+	return nil, caerrors.TLSErrorCreate("no key the CA holds for %q belongs to its listener certificate", attrs.CN)
+}
+
+// holdsPublicKey reports whether pub is the public half of key.
+func holdsPublicKey(key crypto.PrivateKey, pub crypto.PublicKey) bool {
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return false
+	}
+	held, ok := signer.Public().(interface{ Equal(crypto.PublicKey) bool })
+	return ok && held.Equal(pub)
+}
+
+// listenerKeyPassword returns the password of the listener key key, or nil
+// when the CA's configuration holds none: the software keystore password of
+// the issuing identity, which stands in for every software key without a
+// password of its own. The identity's further keys are the CA's own, so their
+// passwords are not tried. No error holds a password.
+func (tca *TrustedCA) listenerKeyPassword(ctx context.Context, key *types.KeyAttributes) (types.Password, error) {
+	if key.StoreType != types.StoreSoftware {
+		return nil, nil
+	}
+	keystores := tca.ca.IssuingIdentity().Keystores
+	if keystores == nil || keystores.Software == nil {
+		return nil, nil
+	}
+	password, err := types.NewPasswordFromSecretValue(ctx, keystores.Software.Password)
+	if err != nil {
+		return nil, caerrors.TLSErrorCreate("failed to read the password of the listener key for %q: %v", key.CN, err)
+	}
+	return password, nil
 }
 
 // publish runs store under tca.mu if no Shutdown has run since the Serve
@@ -828,29 +941,31 @@ func (tca *TrustedCA) publish(gen uint64, store func()) bool {
 // the audit queries in progress and waits for the requests in progress. When
 // ctx ends first it returns an error and the run goes on without listeners,
 // its audit trail open, until the last handler has returned: Serve then ends
-// it and returns.
+// it and returns. An audit trail that does not close is reported by every call
+// that ends the run or waits for it, whichever of them closed the trail.
 func (tca *TrustedCA) Shutdown(ctx context.Context) error {
 	tca.mu.RLock()
-	gen := tca.shutdownGen
+	gen, run := tca.shutdownGen, tca.handlers
 	tca.mu.RUnlock()
-	return tca.shutdownRun(ctx, gen)
+	return tca.shutdownRun(ctx, gen, run)
 }
 
 // shutdownRun shuts the TrustedCA down only while gen, the generation a Serve
-// run recorded when it started, is still current. A run whose context is
-// cancelled after an external Shutdown already ended it returns nil without
-// touching the replacement run (#3118): a second shutdown would stop the
-// replacement's servers, or bump shutdownGen so its next publish fails and it
-// returns without serving.
+// run recorded when it started, is still current. run is that run, or nil if
+// there was none. A run whose context is cancelled after an external Shutdown
+// already ended it returns the result of that end without touching the
+// replacement run (#3118): a second shutdown would stop the replacement's
+// servers, or bump shutdownGen so its next publish fails and it returns
+// without serving.
 //
 // The waits for the handlers do not hold tca.mu, so another Shutdown keeps its
 // own deadline and Serve can refuse to start meanwhile. Whichever call sees
 // the last handler end finishes the run, once.
-func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64) error {
+func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64, run *runHandlers) error {
 	tca.mu.Lock()
 	if tca.shutdownGen != gen {
-		tca.mu.Unlock()
-		return nil
+		defer tca.mu.Unlock()
+		return run.result()
 	}
 	if !tca.started {
 		// No run, so no handler to wait for: at most the closed servers of an
@@ -879,31 +994,43 @@ func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64) error {
 	tca.mu.Lock()
 	defer tca.mu.Unlock()
 	if tca.shutdownGen != gen {
-		return serversErr
+		return errors.Join(serversErr, active.result())
 	}
 	return errors.Join(serversErr, tca.finishLocked())
 }
 
 // shutdownServers stops both servers, either of which may be nil, and waits
-// for their requests in progress until ctx ends.
+// for their requests in progress until ctx ends. Both stop at once: a request
+// one of them still handles does not keep the other's listener open.
 func shutdownServers(ctx context.Context, acmeServer, adminServer *http.Server) error {
-	var errs []error
+	var acmeErr, adminErr error
+	var stopping sync.WaitGroup
 	if acmeServer != nil {
-		if err := acmeServer.Shutdown(ctx); err != nil {
-			errs = append(errs, caerrors.InternalServerError("ACME server shutdown: %v", err))
-		}
+		stopping.Add(1)
+		go func() {
+			defer stopping.Done()
+			if err := acmeServer.Shutdown(ctx); err != nil {
+				acmeErr = caerrors.InternalServerError("ACME server shutdown: %v", err)
+			}
+		}()
 	}
 	if adminServer != nil {
-		if err := adminServer.Shutdown(ctx); err != nil {
-			errs = append(errs, caerrors.InternalServerError("admin server shutdown: %v", err))
-		}
+		stopping.Add(1)
+		go func() {
+			defer stopping.Done()
+			if err := adminServer.Shutdown(ctx); err != nil {
+				adminErr = caerrors.InternalServerError("admin server shutdown: %v", err)
+			}
+		}()
 	}
-	return errors.Join(errs...)
+	stopping.Wait()
+	return errors.Join(acmeErr, adminErr)
 }
 
 // finishLocked stops the tenant rate limiter and closes the audit querier and
-// the audit trail Serve published, and starts a new generation. The caller
-// holds tca.mu, and no handler of the run is left.
+// the audit trail Serve published, and starts a new generation. The result
+// stays with the run that ended, for its other callers. The caller holds
+// tca.mu, and no handler of the run is left.
 func (tca *TrustedCA) finishLocked() error {
 	if tca.tenantRateLimiter != nil {
 		tca.tenantRateLimiter.Stop()
@@ -925,6 +1052,10 @@ func (tca *TrustedCA) finishLocked() error {
 		tca.auditLog = nil
 	}
 
+	if tca.handlers != nil {
+		tca.handlers.closeErr = closeErr
+		tca.handlers = nil
+	}
 	tca.started = false
 	tca.stopping = false
 	tca.shutdownGen++
@@ -1075,6 +1206,18 @@ type runHandlers struct {
 	// idle is closed when active falls to zero. Each rise from zero makes a
 	// new one.
 	idle chan struct{}
+
+	// closeErr is what the end of the run failed with. TrustedCA.mu guards it.
+	closeErr error
+}
+
+// result returns what the end of the run failed with, nil if there was no
+// run. The caller holds TrustedCA.mu.
+func (h *runHandlers) result() error {
+	if h == nil {
+		return nil
+	}
+	return h.closeErr
 }
 
 // count returns next with its requests counted. A request that arrives after
