@@ -26,6 +26,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -266,6 +267,33 @@ func TestCertSaveChainCmd_StoresEveryCertificate(t *testing.T) {
 			require.Equal(t, -1, code, stderr)
 			assert.Equal(t, tc.want, chainSubjects(t, rec.chain))
 			assert.Contains(t, stdout, tc.count)
+		})
+	}
+}
+
+// The start of a version 3 certificate is known from the first 19 base64
+// characters on: they hold the 14 bytes up to the tag of the serial number.
+func TestCertSaveChainCmd_StartCutBeforeTheNextBlock(t *testing.T) {
+	leaf := makeSelfSignedCert(t, "leaf")
+	root := makeSelfSignedCert(t, "root")
+	start := base64.StdEncoding.EncodeToString([]byte{
+		0x30, 0x82, 0x03, 0x10, // Certificate
+		0x30, 0x82, 0x01, 0xf8, // the signed part
+		0xa0, 0x03, 0x02, 0x01, 0x02, // version 3
+		0x02, 0x10, 0x4a, 0x5b, 0x6c, 0x7d, 0x8e, 0x9f, // the serial number
+	})
+	for length := 16; length <= 26; length++ {
+		t.Run(strconv.Itoa(length), func(t *testing.T) {
+			rec, code, _, stderr := runSaveChain(t,
+				writeChainFile(t, "cut.pem", leaf, []byte(start[:length]+"\n"), root))
+			if length < 19 {
+				require.Equal(t, -1, code, stderr)
+				assert.Equal(t, []string{"leaf", "root"}, chainSubjects(t, rec.chain))
+				return
+			}
+			assert.Equal(t, 1, code)
+			assert.Contains(t, stderr, "cut.pem")
+			assert.Zero(t, rec.calls, "nothing is sent")
 		})
 	}
 }
