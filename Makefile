@@ -3981,9 +3981,10 @@ integration-test-trust-roots:
 .PHONY: integration-test-state-key-provider
 ## integration-test-state-key-provider: Run the OpenTofu state key provider suite: xkmsctl key state-provider on every transport and a pinned OpenTofu release (runs in devcontainer)
 # The suite builds xkmsd and xkmsctl itself and downloads the OpenTofu release
-# from GitHub when its cache does not hold it.
+# from GitHub when its cache does not hold it. Its tags are the ones it builds
+# the two programs with, so the three builds share their packages.
 integration-test-state-key-provider:
-	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/state-key-provider/... -timeout 10m,integration-test-state-key-provider)
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/state-key-provider/... -timeout 10m,integration-test-state-key-provider)
 
 .PHONY: integration-test-kubernetes-pki
 ## integration-test-kubernetes-pki: Run only the Kubernetes PKI tests of pkg/ca, with -race, under the kubernetes build tag (docs/kubernetes-pki); test-unit and coverage run them too, since TEST_TAGS carries kubernetes

@@ -4559,7 +4559,7 @@ jobs:
     # their suites, which both name integration-test-pkcs11-openssl: group 4
     # names it with openssl-all's other suites and group 5 compat-all's
     # others, so one make runs each once;
-    # challenges runs alone. integration-test-cli runs
+    # challenges runs with state-key-provider only. integration-test-cli runs
     # ./test/integration/api/... with the tags and compose stack of
     # integration-test-api-unix, -rest, -grpc and -quic, so those four do not
     # run again.
@@ -4575,7 +4575,11 @@ jobs:
     # setup (checkout, runner prep, image pull), and each group with a
     # PKCS#11 module suite (4, 5 and 6) builds libxkms_pkcs11.so once, about
     # 190 s. Estimated minutes with both: 1 8.8, 2 9.1, 3 9.2, 4 9.1, 5 9.1,
-    # 6 9.0, 7 (challenges alone) 5.3, 8 8.9, 9 (cli alone) 9.2; none over 10.
+    # 6 9.0, 7 (challenges) 5.3, 8 8.9, 9 (cli alone) 9.2; none over 10.
+    # state-key-provider (#3079) joined group 7, the shortest, after that run:
+    # 332 s from an empty build cache, measured on a busy shared host and not
+    # in CI, most of it the builds of its test binary, xkmsd and xkmsctl. That
+    # puts group 7 at about 10.8 and would put any other group over 14.
     # vtpm-instances (#2888) joined group 8 after that run and is not in its
     # estimate: its tests take about 3 s, plus one test binary build in the
     # devcontainer that initceremony has started there.
