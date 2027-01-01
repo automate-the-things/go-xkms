@@ -28,6 +28,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/keyuse"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -206,6 +207,11 @@ type VaultCredential struct {
 	// KeyRef records, at enrollment, where the client keeps a key factor's
 	// private key, so any client can find it again.
 	KeyRef VaultKeyRef
+
+	// Attestation is, at enrollment, the evidence that the factor's key can
+	// be used only with its PIN; nil when the client has none. The server
+	// verifies it and keeps its own finding, never the client's word.
+	Attestation *keyuse.Evidence
 }
 
 // VaultKeyRef is where a key factor's private key lives on the client: the
@@ -244,12 +250,14 @@ type VaultFactorInfo struct {
 
 // vaultFactor is a factor as stored: its public description, the KDF input
 // and the DEK wrapped under the factor's key. A passphrase factor's KDF input
-// is Derivation, which holds its salt; every other factor's is Salt.
+// is Derivation, which holds its salt; every other factor's is Salt. KeyUse
+// is what the server found in the factor's evidence, nil when none verified.
 type vaultFactor struct {
 	VaultFactorInfo
 	Salt       []byte                 `json:"salt,omitempty"`
 	Derivation *kdf.PasswordKeyParams `json:"derivation,omitempty"`
 	WrappedDEK []byte                 `json:"wrapped_dek"`
+	KeyUse     *keyUseRecord          `json:"key_use,omitempty"`
 }
 
 // validate checks a credential's shape for its type. Enrollment also needs

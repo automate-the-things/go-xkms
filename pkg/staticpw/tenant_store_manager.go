@@ -21,6 +21,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -67,6 +68,17 @@ type userSession struct {
 	ended bool
 	dek   []byte
 	names entryNames
+
+	// factor is the factor the session was opened with: the tenant's rule is
+	// asked about it at each call (entryGate).
+	factor *vaultFactor
+}
+
+// openedWith returns the factor the session was opened with.
+func (s *userSession) openedWith() *vaultFactor {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.factor
 }
 
 // end zeroes the DEK and the naming key derived from it. A store still
@@ -101,6 +113,16 @@ func (s *userSession) wrap(ctx context.Context, keyring *vaultKeyring, cred Vaul
 	return f, err
 }
 
+// rotated records that f replaced the factor old: a session opened with old
+// is from now on one opened with f.
+func (s *userSession) rotated(old, f *vaultFactor) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.factor != nil && s.factor.ID == old.ID {
+		s.factor = f
+	}
+}
+
 // tenantPasswordState holds one tenant's open personal sessions.
 type tenantPasswordState struct {
 	sessions sync.Map // subject -> *userSession
@@ -115,6 +137,16 @@ func (st *tenantPasswordState) endSessions() {
 		st.sessions.Delete(key)
 		return true
 	})
+}
+
+// endSession ends subject's session, zeroing its DEK, and reports whether one
+// was open.
+func (st *tenantPasswordState) endSession(subject string) bool {
+	val, open := st.sessions.LoadAndDelete(subject)
+	if open {
+		val.(*userSession).end()
+	}
+	return open
 }
 
 // session returns subject's open session, or nil.
@@ -164,6 +196,14 @@ type TenantPasswordStoreManager struct {
 	// passkeyRP is the WebAuthn relying party ID passkey factors are
 	// created for; empty disables passkey enrollment.
 	passkeyRP string
+
+	// factorRule returns a tenant's rule on the factors that open a vault;
+	// nil is FactorRuleAny for every tenant.
+	factorRule func(ctx context.Context, tenantID string) (FactorRule, error)
+
+	// makerRoots holds the authenticator makers' roots a key's evidence is
+	// verified against; nil verifies none.
+	makerRoots truststore.PurposeLister
 }
 
 // Option configures a TenantPasswordStoreManager.
@@ -277,7 +317,9 @@ func (m *TenantPasswordStoreManager) userState(ctx context.Context, tenantID, us
 // ResolveScopedStore returns the store userID sees in tenantID: the tenant's
 // shared entries, plus the user's personal entries while the user's personal
 // session is open. With the session locked, personal operations report
-// ErrStoreLocked and shared entries stay usable.
+// ErrStoreLocked and shared entries stay usable. With a session opened by a
+// factor the tenant's rule does not allow, personal operations report
+// ErrVaultFactorNotAllowed.
 //
 // An empty tenantID is a request without an identity and gets the
 // systemStore. An empty userID gets the shared entries only. Returns
@@ -308,7 +350,12 @@ func (m *TenantPasswordStoreManager) ResolveScopedStore(ctx context.Context, ten
 	if err != nil {
 		return nil, err
 	}
-	return NewScopedStore(shared, personal, userID)
+	store, err := NewScopedStore(shared, personal, userID)
+	if err != nil {
+		return nil, err
+	}
+	store.gate = m.entryGate(ctx, state.tenantID, session)
+	return store, nil
 }
 
 // VaultStatus returns userID's vault status in tenantID.
@@ -347,6 +394,9 @@ func (m *TenantPasswordStoreManager) factors(ctx context.Context, state *tenantV
 // DEK, which is held until LockUser or a seal. The recovery code does not
 // unlock; it recovers (RecoverVault).
 //
+// A factor the tenant's rule does not allow still opens a session, which can
+// only enroll one that is allowed.
+//
 // Returns ErrVaultNotInitialized when the user has no factor,
 // ErrVaultCredentialRejected when cred unwraps none, ErrStoreNotLocked when
 // the session is already open, and seal.ErrTenantSealed while sealed.
@@ -375,11 +425,16 @@ func (m *TenantPasswordStoreManager) UnlockUser(ctx context.Context, tenantID, u
 	if len(factors) == 0 {
 		return ErrVaultNotInitialized
 	}
-	dek, err := unwrapWith(ctx, keyring, factors, cred)
+	// The rule is asked at each call on the entries; a rule that cannot be
+	// read opens no session at all.
+	if _, err := m.factorPolicy(ctx, state.tenantID); err != nil {
+		return err
+	}
+	f, dek, err := unwrapWith(ctx, keyring, factors, cred)
 	if err != nil {
 		return err
 	}
-	return m.openSession(state, userID, dek)
+	return m.openSession(state, userID, f, dek)
 }
 
 // keyring returns userID's keyring and its factors.
@@ -395,10 +450,10 @@ func (m *TenantPasswordStoreManager) keyring(ctx context.Context, state *tenantV
 	return keyring, factors, nil
 }
 
-// unwrapWith returns the DEK the first factor matching cred unwraps. A
+// unwrapWith returns the first factor matching cred and the DEK it unwraps. A
 // passphrase factor that names no key derivation, or one this mode refuses, is
 // passed over, and is the reason returned when no other factor opens.
-func unwrapWith(ctx context.Context, keyring *vaultKeyring, factors []*vaultFactor, cred VaultCredential) ([]byte, error) {
+func unwrapWith(ctx context.Context, keyring *vaultKeyring, factors []*vaultFactor, cred VaultCredential) (*vaultFactor, []byte, error) {
 	refused := ErrVaultCredentialRejected
 	for _, f := range factors {
 		if f.Type != cred.Type {
@@ -418,14 +473,14 @@ func unwrapWith(ctx context.Context, keyring *vaultKeyring, factors []*vaultFact
 			refused = err
 			continue
 		}
-		return dek, err
+		return f, dek, err
 	}
-	return nil, refused
+	return nil, nil, refused
 }
 
 // openSession records userID's open session over dek, which it takes
-// ownership of.
-func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID string, dek []byte) error {
+// ownership of, opened with factor f.
+func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID string, f *vaultFactor, dek []byte) error {
 	// Entry IDs and marker paths are keyed by the DEK, so the tenant's
 	// store alone reveals no names or folders (see entryNames).
 	names, err := newPersonalNames(dek)
@@ -433,7 +488,7 @@ func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID strin
 		clear(dek)
 		return err
 	}
-	session := &userSession{dek: dek, names: names}
+	session := &userSession{dek: dek, names: names, factor: f}
 	if previous, loaded := state.sessions.Swap(userID, session); loaded {
 		previous.(*userSession).end()
 	}
@@ -448,6 +503,10 @@ func (m *TenantPasswordStoreManager) openSession(state *tenantView, userID strin
 // session and returns the recovery code (shown once). A later enrollment
 // needs the user's session open: it wraps the same DEK under cred, and the
 // DEK itself never changes.
+//
+// Returns ErrVaultFactorNotAllowed when the tenant's rule does not allow
+// cred. An enrollment in a session whose own factor is not allowed ends that
+// session: the user opens the vault with the new factor.
 func (m *TenantPasswordStoreManager) EnrollFactor(ctx context.Context, tenantID, userID string, cred VaultCredential) (*EnrollResult, error) {
 	if err := m.validateEnrollment(ctx, cred); err != nil {
 		return nil, err
@@ -472,15 +531,27 @@ func (m *TenantPasswordStoreManager) EnrollFactor(ctx context.Context, tenantID,
 	if session == nil {
 		return nil, ErrStoreLocked
 	}
+	policy, passes, err := m.sessionPolicy(ctx, state.tenantID, session)
+	if err != nil {
+		return nil, err
+	}
 	if err := checkUnique(factors, cred, nil); err != nil {
+		return nil, err
+	}
+	use, err := m.admit(ctx, policy, cred)
+	if err != nil {
 		return nil, err
 	}
 	f, err := session.wrap(ctx, keyring, cred)
 	if err != nil {
 		return nil, err
 	}
+	f.KeyUse = use
 	if err := keyring.put(ctx, f); err != nil {
 		return nil, err
+	}
+	if !passes {
+		state.endSession(userID)
 	}
 	return &EnrollResult{Factor: f.VaultFactorInfo}, nil
 }
@@ -488,6 +559,14 @@ func (m *TenantPasswordStoreManager) EnrollFactor(ctx context.Context, tenantID,
 // initVault mints userID's DEK and wraps it under cred and a new recovery
 // code, then opens the session.
 func (m *TenantPasswordStoreManager) initVault(ctx context.Context, state *tenantView, keyring *vaultKeyring, userID string, cred VaultCredential) (*EnrollResult, error) {
+	policy, err := m.factorPolicy(ctx, state.tenantID)
+	if err != nil {
+		return nil, err
+	}
+	use, err := m.admit(ctx, policy, cred)
+	if err != nil {
+		return nil, err
+	}
 	dek, err := randomBytes(dekLength)
 	if err != nil {
 		return nil, err
@@ -497,6 +576,7 @@ func (m *TenantPasswordStoreManager) initVault(ctx context.Context, state *tenan
 		clear(dek)
 		return nil, err
 	}
+	f.KeyUse = use
 	code, recovery, err := wrapRecovery(ctx, keyring, dek)
 	if err != nil {
 		clear(dek)
@@ -510,7 +590,7 @@ func (m *TenantPasswordStoreManager) initVault(ctx context.Context, state *tenan
 			return nil, err
 		}
 	}
-	if err := m.openSession(state, userID, dek); err != nil {
+	if err := m.openSession(state, userID, f, dek); err != nil {
 		return nil, err
 	}
 	return &EnrollResult{Factor: f.VaultFactorInfo, RecoveryCode: code}, nil
@@ -557,7 +637,8 @@ func checkUnique(factors []*vaultFactor, cred VaultCredential, replacing *vaultF
 
 // RotateFactor replaces factor id of userID with cred, a new secret of the
 // same type: the DEK is re-wrapped under cred and the old wrap removed. The
-// user's session must be open.
+// user's session must be open. The tenant's rule applies as at enrollment:
+// ErrVaultFactorNotAllowed when it does not allow cred or the session.
 func (m *TenantPasswordStoreManager) RotateFactor(ctx context.Context, tenantID, userID, id string, cred VaultCredential) (*EnrollResult, error) {
 	if err := m.validateEnrollment(ctx, cred); err != nil {
 		return nil, err
@@ -581,18 +662,31 @@ func (m *TenantPasswordStoreManager) RotateFactor(ctx context.Context, tenantID,
 	if old.Type != cred.Type {
 		return nil, ErrVaultInvalidCredential
 	}
+	policy, passes, err := m.sessionPolicy(ctx, state.tenantID, session)
+	if err != nil {
+		return nil, err
+	}
+	if !passes {
+		return nil, ErrVaultFactorNotAllowed
+	}
 	if err := checkUnique(factors, cred, old); err != nil {
+		return nil, err
+	}
+	use, err := m.admit(ctx, policy, cred)
+	if err != nil {
 		return nil, err
 	}
 	f, err := session.wrap(ctx, keyring, cred)
 	if err != nil {
 		return nil, err
 	}
+	f.KeyUse = use
 	// Write the new wrap before removing the old one: an interruption
 	// leaves one factor too many, never one too few.
 	if err := keyring.put(ctx, f); err != nil {
 		return nil, err
 	}
+	session.rotated(old, f)
 	if err := keyring.remove(ctx, old.ID); err != nil {
 		return nil, err
 	}
@@ -601,7 +695,8 @@ func (m *TenantPasswordStoreManager) RotateFactor(ctx context.Context, tenantID,
 
 // RemoveFactor removes factor id of userID. The user's session must be open,
 // the recovery factor cannot be removed, and the last passphrase or passkey
-// cannot be removed.
+// cannot be removed. Neither can the last factor the tenant's rule allows, and
+// a session the rule does not allow removes none (ErrVaultFactorNotAllowed).
 func (m *TenantPasswordStoreManager) RemoveFactor(ctx context.Context, tenantID, userID, id string) error {
 	state, err := m.userState(ctx, tenantID, userID)
 	if err != nil {
@@ -611,12 +706,19 @@ func (m *TenantPasswordStoreManager) RemoveFactor(ctx context.Context, tenantID,
 	mu.Lock()
 	defer mu.Unlock()
 
-	keyring, factors, _, err := m.openVault(ctx, state, userID)
+	keyring, factors, session, err := m.openVault(ctx, state, userID)
 	if err != nil {
 		return err
 	}
 	if _, err := managedFactor(factors, id); err != nil {
 		return err
+	}
+	policy, passes, err := m.sessionPolicy(ctx, state.tenantID, session)
+	if err != nil {
+		return err
+	}
+	if !passes {
+		return ErrVaultFactorNotAllowed
 	}
 	remaining := 0
 	for _, f := range factors {
@@ -624,7 +726,7 @@ func (m *TenantPasswordStoreManager) RemoveFactor(ctx context.Context, tenantID,
 			remaining++
 		}
 	}
-	if remaining == 0 {
+	if remaining == 0 || !policy.keepsPassing(factors, id) {
 		return ErrVaultLastFactor
 	}
 	return keyring.remove(ctx, id)
@@ -666,6 +768,10 @@ func managedFactor(factors []*vaultFactor, id string) (*vaultFactor, error) {
 // or passkey, when the user has lost the factors they had. The code is
 // one-time: it is replaced by a new one, returned in the result and shown
 // once. The personal session is opened.
+//
+// Where the tenant's rule does not let every factor open the vault, cred must
+// be one it allows (ErrVaultFactorNotAllowed, and the code stays valid), and
+// no session is left open: the user opens the vault with the new factor.
 func (m *TenantPasswordStoreManager) RecoverVault(ctx context.Context, tenantID, userID string, recoveryCode []byte, cred VaultCredential) (*EnrollResult, error) {
 	if err := m.validateEnrollment(ctx, cred); err != nil {
 		return nil, err
@@ -687,6 +793,10 @@ func (m *TenantPasswordStoreManager) RecoverVault(ctx context.Context, tenantID,
 	}
 	if len(factors) == 0 {
 		return nil, ErrVaultNotInitialized
+	}
+	policy, err := m.factorPolicy(ctx, state.tenantID)
+	if err != nil {
+		return nil, err
 	}
 	normalized := normalizeRecoveryCode(recoveryCode)
 	secret, err := secure.NewSecret(ctx, normalized)
@@ -712,12 +822,18 @@ func (m *TenantPasswordStoreManager) RecoverVault(ctx context.Context, tenantID,
 		clear(dek)
 		return nil, err
 	}
+	use, err := m.admit(ctx, policy, cred)
+	if err != nil {
+		clear(dek)
+		return nil, err
+	}
 
 	f, err := keyring.wrap(ctx, cred, dek)
 	if err != nil {
 		clear(dek)
 		return nil, err
 	}
+	f.KeyUse = use
 	code, recovery, err := wrapRecovery(ctx, keyring, dek)
 	if err != nil {
 		clear(dek)
@@ -734,7 +850,12 @@ func (m *TenantPasswordStoreManager) RecoverVault(ctx context.Context, tenantID,
 		clear(dek)
 		return nil, err
 	}
-	if err := m.openSession(state, userID, dek); err != nil {
+	if policy.rule != FactorRuleAny {
+		clear(dek)
+		state.endSession(userID)
+		return &EnrollResult{Factor: f.VaultFactorInfo, RecoveryCode: code}, nil
+	}
+	if err := m.openSession(state, userID, f, dek); err != nil {
 		return nil, err
 	}
 	return &EnrollResult{Factor: f.VaultFactorInfo, RecoveryCode: code}, nil
@@ -751,11 +872,9 @@ func (m *TenantPasswordStoreManager) LockUser(tenantID, userID string) error {
 	if err != nil {
 		return err
 	}
-	val, open := state.sessions.LoadAndDelete(userID)
-	if !open {
+	if !state.endSession(userID) {
 		return ErrStoreAlreadyLocked
 	}
-	val.(*userSession).end()
 	return nil
 }
 
@@ -774,7 +893,7 @@ func (m *TenantPasswordStoreManager) IsUserLocked(ctx context.Context, tenantID,
 
 // UserStoreStatus returns the status userID sees in tenantID. PasswordCount
 // counts the entries the user can read now: the shared entries, and the
-// personal ones while the session is open.
+// personal ones while the session is open and the tenant's rule allows it.
 func (m *TenantPasswordStoreManager) UserStoreStatus(ctx context.Context, tenantID, userID string) (*TenantStoreStatus, error) {
 	if userID != "" && !isValidUserID(userID) {
 		return nil, ErrInvalidUserID
