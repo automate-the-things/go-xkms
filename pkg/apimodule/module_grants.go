@@ -293,9 +293,15 @@ func devicePermissions() []qrdbsdk.Permission {
 // modulePermissions; Owner holds it through registration. No other role
 // holds it by default, and it carries no governance duty, so the Security
 // Officer cannot be granted it.
+//
+// It also returns acme_endorsements:waive_evidence, the permission to change a
+// tenant's WaiveEndorseEvidence setting (go-xkms#2819), with the same scope and
+// the same holders. The admin service checks it below the route gate, on top
+// of tenants:update.
 func endorsementPermissions() []qrdbsdk.Permission {
 	return []qrdbsdk.Permission{
 		qrdbsdk.Permission(auth.ResourceACMEEndorsements + ":" + auth.ActionApprove),
+		qrdbsdk.Permission(auth.ResourceACMEEndorsements + ":" + auth.ActionWaiveEvidence),
 	}
 }
 
