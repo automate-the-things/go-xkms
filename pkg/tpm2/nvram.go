@@ -1275,6 +1275,10 @@ func (tpm *TPM2) writeCertData(pub *tpm2.TPMSNVPublic, certDER []byte, authorize
 // with TPM_RC_BAD_AUTH even after the write under the SO PIN succeeded
 // (#1725). nvReadAuthorization picks the index-self path, and the owner with
 // empty auth only for an index without TPMA_NV_AUTHREAD.
+//
+// An index that is not defined is errCertIndexUndefined, with the TPM's
+// response as its cause. Only the read of the public area says so: the same
+// response to a later command is that command's failure.
 func (tpm *TPM2) readCertFromNVRAM(nvIndex tpm2.TPMHandle) ([]byte, error) {
 	tpm.logger.Debug("reading certificate from NV index",
 		slog.String("nv_index", fmt.Sprintf("0x%08X", nvIndex)))
@@ -1283,6 +1287,9 @@ func (tpm *TPM2) readCertFromNVRAM(nvIndex tpm2.TPMHandle) ([]byte, error) {
 	nvPubRsp, err := tpm2.NVReadPublic{
 		NVIndex: nvIndex,
 	}.Execute(tpm.transport)
+	if errors.Is(err, tpmRCHandle) {
+		return nil, &errs.Joined{Lead: errCertIndexUndefined, Cause: err}
+	}
 	if err != nil {
 		return nil, err
 	}

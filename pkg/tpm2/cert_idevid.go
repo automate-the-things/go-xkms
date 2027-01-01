@@ -18,6 +18,7 @@ import (
 	"errors"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 )
 
@@ -27,6 +28,10 @@ var (
 	ErrLAKCertNotFound        = errors.New("tpm: LAK certificate not found")
 	ErrCertPublicKeyMismatch  = errors.New("tpm: certificate public key does not match TPM key")
 	ErrCertStoreNotConfigured = errors.New("tpm: certificate store not configured")
+
+	// errCertIndexUndefined reports a certificate NV index the TPM does not
+	// have (readCertFromNVRAM).
+	errCertIndexUndefined = errors.New("tpm: certificate NV index is not defined")
 )
 
 // ProvisionIDevIDCert stores the IDevID certificate.
@@ -150,6 +155,9 @@ func (tpm *TPM2) ProvisionIAKCert(hierarchyAuth []byte, cert *x509.Certificate) 
 // IAKCertificate retrieves the IAK certificate.
 // If CertHandle is 0, the certificate is read from the certificate store.
 // If CertHandle is set, the certificate is read from TPM NVRAM.
+// ErrIAKCertNotFound says that the IAK has no certificate: the store holds
+// none, or the NV index is not defined. Every other error is a lookup that
+// failed.
 func (tpm *TPM2) IAKCertificate() (*x509.Certificate, error) {
 	if tpm.config.IAK == nil {
 		return nil, ErrNotConfigured
@@ -176,6 +184,9 @@ func (tpm *TPM2) IAKCertificate() (*x509.Certificate, error) {
 
 	defer tpm.lockSessions()()
 	certDER, err := tpm.readCertFromNVRAM(tpm2.TPMHandle(tpm.config.IAK.CertHandle))
+	if errors.Is(err, errCertIndexUndefined) {
+		return nil, &errs.Joined{Lead: ErrIAKCertNotFound, Cause: err}
+	}
 	if err != nil {
 		return nil, err
 	}
