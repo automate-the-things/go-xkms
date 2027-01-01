@@ -462,7 +462,7 @@ func MinimalInstallOptions() *InstallOptions {
 // When opts is nil, DefaultInstallOptions() is used, provisioning everything.
 func (tpm *TPM2) Install(soPIN types.Password, opts *InstallOptions) error {
 
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return ErrInstallTransportNotInitialized
 	}
 

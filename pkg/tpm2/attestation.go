@@ -85,7 +85,7 @@ func (tpm *TPM2) CertifyKey(
 	// known. certifyKeyAs makes the identical check for CertifyLAK and
 	// CertifyKeyWithLAK; it is repeated here only so this ordering holds
 	// before the signer is even resolved.
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return nil, ErrNotInitialized
 	}
 	iak, err := tpm.resolvedIAK()
@@ -111,7 +111,7 @@ func (tpm *TPM2) resolvedIAK() (*types.KeyAttributes, error) {
 	if tpm.iakAttrs != nil {
 		return tpm.iakAttrs, nil
 	}
-	if tpm.transport == nil || tpm.config == nil || tpm.config.IAK == nil {
+	if !tpm.connected() || tpm.config == nil || tpm.config.IAK == nil {
 		return nil, nil
 	}
 	iak, err := tpm.IAKAttributes()
@@ -170,7 +170,7 @@ func (tpm *TPM2) resolvedPublic(
 	if cached != nil {
 		return cached, nil
 	}
-	if !configured || tpm.transport == nil {
+	if !configured || !tpm.connected() {
 		return nil, notInit
 	}
 	attrs, err := resolve()
@@ -196,7 +196,7 @@ func (tpm *TPM2) certifyKeyAs(
 	nonce []byte,
 	backend store.KeyBackend) (*CertifyResult, error) {
 
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return nil, ErrNotInitialized
 	}
 

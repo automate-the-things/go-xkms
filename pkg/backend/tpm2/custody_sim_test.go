@@ -22,6 +22,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
@@ -278,6 +279,61 @@ func TestKeyCustodyLocalityOfTheOpenTransport(t *testing.T) {
 		t.Fatalf("Open on the simulator: %v", err)
 	}
 	check("after an open that succeeded")
+}
+
+// TestKeyCustodyRefusesAClosedTenantTPM: a tenant scope's TPM runs over a
+// transport its caller supplied. Once that TPM is closed its scope reports no
+// custody, though the transport it was given still answers.
+func TestKeyCustodyRefusesAClosedTenantTPM(t *testing.T) {
+	backend := simSigningBackend(t)
+	ctx := context.Background()
+	simTPM, ok := backend.tpm.(*pkgtpm2.TPM2)
+	if !ok {
+		t.Fatalf("backend TPM is %T, want *pkgtpm2.TPM2", backend.tpm)
+	}
+	cfg := *simTPM.Config()
+	module, err := pkgtpm2.NewTPM2(&pkgtpm2.Params{
+		Backend:   backend.keyBackend,
+		Config:    &cfg,
+		Logger:    slog.Default(),
+		Transport: simTPM.Transport(),
+	})
+	tenantTPM, ok := module.(*pkgtpm2.TPM2)
+	if !ok || tenantTPM == nil {
+		t.Fatalf("NewTPM2 over the simulator transport = %T, %v", module, err)
+	}
+	attrs := &types.KeyAttributes{
+		CN:            "custody-closed-tenant",
+		KeyAlgorithm:  x509.ECDSA,
+		KeyType:       types.KeyTypeEncryption,
+		StoreType:     types.StoreTPM2,
+		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+	}
+	if _, err := backend.GenerateKey(ctx, attrs); err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	backend.SetScopeProvider(&scopeTPMProvider{tpm: tenantTPM, keys: backend.keyBackend, parent: backend.srkAttrs})
+	t.Cleanup(func() { backend.SetScopeProvider(nil) })
+	tenant := *attrs
+	tenant.TenantID = "tenant-closed"
+	want := unlocatedReport(types.KeyNonExportable)
+	if got, err := backend.KeyCustody(ctx, &tenant); err != nil || got != want {
+		t.Fatalf("KeyCustody in the open tenant scope = %v, %v; want %v", got, err, want)
+	}
+
+	if err := tenantTPM.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	got, err := backend.KeyCustody(ctx, &tenant)
+	// The load of the key reports its cause as text.
+	if err == nil || !strings.Contains(err.Error(), pkgtpm2.ErrTransportNotInitialized.Error()) || got != (types.KeyCustodyReport{}) {
+		t.Fatalf("KeyCustody in the closed tenant scope = %v, %v; want ErrTransportNotInitialized", got, err)
+	}
+	// The transport the tenant's TPM was given is the backend's and open.
+	backend.SetScopeProvider(nil)
+	if got, err := backend.KeyCustody(ctx, attrs); err != nil || got != softwareReport(types.KeyNonExportable) {
+		t.Fatalf("KeyCustody on the backend's TPM = %v, %v; want %v", got, err, softwareReport(types.KeyNonExportable))
+	}
 }
 
 // TestKeyCustodyKindOfTheOpenTransport: a key on the open simulator is

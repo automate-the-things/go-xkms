@@ -134,7 +134,7 @@ func authProbeTemplate() tpm2.TPM2BPublic {
 // here means its flush is unconditional and lives entirely in our own defer,
 // independent of which path the probe command takes to return.
 func (tpm *TPM2) VerifyAuth(handle tpm2.TPMHandle, authValue []byte) error {
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return ErrTransportNotInitialized
 	}
 
@@ -228,7 +228,7 @@ func flushSessionWithRetry(close func() error) error {
 // material) and new auth, then evicts the old key and re-persists at the
 // same handle.
 func (tpm *TPM2) ChangeAuth(handle tpm2.TPMHandle, currentAuth, newAuth []byte) error {
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return ErrTransportNotInitialized
 	}
 	defer tpm.lockSessions()()
