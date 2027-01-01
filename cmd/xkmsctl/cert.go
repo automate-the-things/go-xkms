@@ -448,19 +448,28 @@ var pemLabelStarts = [][]byte{[]byte("CERT"), []byte("X509"), []byte("TRUSTED"),
 // before the BEGIN line, neither in base64 nor in binary. CR ends a line too:
 // pem.Decode does not see a block written with it.
 //
-// Base64 data is found in two ways. The start of a certificate is found by its
-// structure, at any line width and also when the rest is cut off. Data that
-// lost its start has no structure to look for: it is found by its amount, in
-// lines of pemDataWordLen characters or more. Not found is a piece without its
-// start that is shorter than pemDataLimit or in narrower lines, and a start
-// with other letters or digits inside its first certHeaderChars characters.
+// Base64 data is found in two ways, both in what withoutNames leaves of a line.
+// The start of a certificate is found by its structure, at any line width and
+// also when the rest is cut off. Data that lost its start has no structure to
+// look for: it is found by its amount, in lines of pemDataWordLen characters or
+// more.
+//
+// Not found is:
+//   - a piece without its start that is shorter than pemDataLimit, in narrower
+//     lines, or broken up by short words, digests, URLs or file names;
+//   - a start that is cut off before the tag of the serial number, which for
+//     version 3 takes up to 19 characters, or that has other letters or digits
+//     inside its first certHeaderChars characters;
+//   - data in the path, the query or the fragment of a URL: it is a part of the
+//     URL, whatever it holds;
+//   - a piece that reads as a file name by the rule of isFileName.
 func holdsOneBlock(text []byte) bool {
 	// Text has no NUL byte. A DER certificate and UTF-16 text do.
 	if bytes.IndexByte(text, 0) >= 0 {
 		return false
 	}
 	var begins, ends, data int
-	var chars []byte // the base64 characters before the BEGIN line
+	var chars []byte // the base64 characters before the BEGIN line, without names
 	for line := range bytes.FieldsFuncSeq(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		line = bytes.TrimSpace(line)
 		switch pemBoundaryWord(line) {
@@ -472,7 +481,8 @@ func holdsOneBlock(text []byte) bool {
 		if begins > 0 {
 			continue
 		}
-		if data = countPEMData(data, withoutNames(line)); data >= pemDataLimit {
+		line = withoutNames(line)
+		if data = countPEMData(data, line); data >= pemDataLimit {
 			return false
 		}
 		chars = base64Chars(chars, line)
