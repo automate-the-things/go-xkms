@@ -1,0 +1,1 @@
+- **`make show-backends` no longer marks i.MX EdgeLock as enabled (#2227).** With `WITH_IMX_EDGELOCK=1` the line now reads `✗ i.MX EdgeLock (tagged stub, no driver: xkmsd refuses it)`. That build carries the `imx_edgelock` tag but no driver, and its `xkmsd` refuses `default_backend: imxedgelock`.
