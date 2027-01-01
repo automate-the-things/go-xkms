@@ -121,6 +121,8 @@ func TestVerifyGCP_SignedTokenYieldsZone(t *testing.T) {
 		{name: "issuer's clock ahead", mutate: func(p map[string]any) { p["iat"] = testNow.Add(30 * time.Second).Unix() }, zone: "us-west1-a"},
 		{name: "not-before time in the past", mutate: func(p map[string]any) { p["nbf"] = testNow.Add(-time.Minute).Unix() }, zone: "us-west1-a"},
 		{name: "not-before time at the skew limit", mutate: func(p map[string]any) { p["nbf"] = testNow.Add(gcpClockSkew).Unix() }, zone: "us-west1-a"},
+		{name: "sub is not a string", mutate: func(p map[string]any) { p["sub"] = 1 }, zone: "us-west1-a"},
+		{name: "jti is not a string", mutate: func(p map[string]any) { p["jti"] = 1 }, zone: "us-west1-a"},
 		{name: "no zone stated", mutate: func(p map[string]any) {
 			p["google"] = map[string]any{"compute_engine": map[string]any{"instance_id": "1"}}
 		}},
