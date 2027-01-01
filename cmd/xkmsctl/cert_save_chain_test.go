@@ -154,6 +154,10 @@ const x509Text = `Certificate:
         78:89:9a:ab:bc:cd:de:ef:f0:01:12:23:34:45:56:67:78:89
 `
 
+// longDirectory is a path with more base64 characters in one run than the
+// command accepts as anything but a URL or a file name.
+const longDirectory = "/srv/publickeyinfrastructure/certificateauthorities/production/region1/northamerica/issuing/intermediate/2026/certificates/current"
+
 func TestCertSaveChainCmd_StoresEveryCertificate(t *testing.T) {
 	leaf := makeSelfSignedCert(t, "leaf")
 	intermediate := makeSelfSignedCert(t, "intermediate")
@@ -243,6 +247,19 @@ func TestCertSaveChainCmd_StoresEveryCertificate(t *testing.T) {
 			want:  []string{"leaf", "root"},
 			count: "(2 certificates)",
 		},
+		"long file names before a certificate": {
+			files: []string{writeChainFile(t, "names.pem", leaf,
+				[]byte("# from "+longDirectory+"/root.crt\n"+
+					"# and \""+longDirectory+"/"+strings.Repeat("0a", 32)+".pem\", file:"+longDirectory+"/x509v3-ca.pem.\n"), root)},
+			want:  []string{"leaf", "root"},
+			count: "(2 certificates)",
+		},
+		"a URL with a long path in quotes": {
+			files: []string{writeChainFile(t, "url.pem", leaf,
+				[]byte("source=\"https://[2001:db8::1]:8443"+longDirectory+"\", <http://192.0.2.1"+longDirectory+">\n"), root)},
+			want:  []string{"leaf", "root"},
+			count: "(2 certificates)",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec, code, stdout, stderr := runSaveChain(t, tc.files...)
@@ -292,6 +309,10 @@ func TestCertSaveChainCmd_RefusesWhatItCannotStore(t *testing.T) {
 	truncated := func(begin, end string) []byte {
 		return []byte(begin + "\n" + middleData[64:128] + "\n" + end + "\n")
 	}
+
+	// A piece of 128 characters that is not the start of its certificate. The
+	// bytes are fixed: no piece of a random key decides the test.
+	piece := strings.Repeat("BAMCA0gAMEUCIQDk7xWq9/mT2vYb5Zr8", 4)
 	versionOne := base64.StdEncoding.EncodeToString(withoutVersion(t, middleBlock.Bytes))
 
 	for name, parts := range map[string][][]byte{
@@ -330,6 +351,19 @@ func TestCertSaveChainCmd_RefusesWhatItCannotStore(t *testing.T) {
 		"no boundary lines, narrow, after a word":  {leaf, []byte("subject=intermediate\n"), wrapLines(middleData, 16), root},
 		"no boundary lines, narrow, commented out": {leaf, bytes.ReplaceAll(wrapLines(middleData, 16), []byte("\n"), []byte("\n# ")), []byte("\n"), root},
 		"no boundary lines, narrow, version 1":     {leaf, wrapLines(versionOne, 16), root},
+		"a piece with an ellipsis after it":        {leaf, []byte(piece + "...\n"), root},
+		"a piece with an ellipsis before it":       {leaf, []byte("..." + piece + "\n"), root},
+		"a piece with a period after each line":    {leaf, []byte(piece[:64] + ".\n" + piece[64:] + ".\n"), root},
+		"a piece with a file ending":               {leaf, []byte(piece + ".pem\n"), root},
+		"a piece as a directory":                   {leaf, []byte("/" + piece + "/root.pem\n"), root},
+		"a piece beside a file name":               {leaf, []byte("root.pem:" + piece + "\n"), root},
+		"a piece with :// after it":                {leaf, []byte(piece + "://\n"), root},
+		"a piece with :// before it":               {leaf, []byte("://" + piece + "\n"), root},
+		"a piece with a scheme before it":          {leaf, []byte("https://" + piece + "\n"), root},
+		"a piece joined to a URL":                  {leaf, []byte(piece + "https://example.com/a\n"), root},
+		"a piece in quotes before a URL":           {leaf, []byte("\"" + piece + "\",\"https://example.com/a\"\n"), root},
+		"a piece in quotes after a URL":            {leaf, []byte("\"https://example.com/a\",\"" + piece + "\"\n"), root},
+		"a piece where the port of a URL stands":   {leaf, []byte("https://example.com:" + piece + "\n"), root},
 	} {
 		t.Run(name, func(t *testing.T) {
 			good := writeChainFile(t, "good.pem", leaf)

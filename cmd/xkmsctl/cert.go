@@ -32,6 +32,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -471,14 +472,10 @@ func holdsOneBlock(text []byte) bool {
 		if begins > 0 {
 			continue
 		}
-		if data = countPEMData(data, line); data >= pemDataLimit {
+		if data = countPEMData(data, withoutNames(line)); data >= pemDataLimit {
 			return false
 		}
-		for _, c := range line {
-			if isBase64Char(rune(c)) {
-				chars = append(chars, c)
-			}
-		}
+		chars = base64Chars(chars, line)
 	}
 	return begins == 1 && ends == 1 && !holdsCertificateStart(chars)
 }
@@ -573,44 +570,106 @@ func derSequence(der []byte) (header, content int) {
 	return header, content
 }
 
-// countPEMData adds the base64 characters of line to count, the number that
-// the lines before it ended with, and returns the new number. It stops at
-// pemDataLimit. What is no PEM data starts the count again: a short word, a
-// digest in hexadecimal, and a URL or a file name, whose path is made of base64
-// characters too. So does padding, which ends a base64 value.
-func countPEMData(count int, line []byte) int {
-	for field := range bytes.FieldsSeq(line) {
-		if bytes.Contains(field, []byte("://")) || bytes.IndexByte(field, '.') >= 0 {
-			count = 0
-			continue
+var (
+	// resourceURL matches a URL up to the first character that ends one. Its
+	// group is the part up to the host and port. The scheme is a known one, and
+	// no base64 character stands before it. The host is a domain name with a
+	// dot, localhost or an IP address.
+	resourceURL = regexp.MustCompile(`(?i)((?:^|[^a-z0-9+/])(?:https?|ldaps?|ftp|spiffe)://` +
+		`(?:(?:[a-z0-9_-]+\.)+[a-z]{2,24}|localhost|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?)` +
+		`[/?#][a-z0-9+/=._~%?#&@:-]*`)
+
+	// pathWord matches a word that can be a file name with its path.
+	pathWord = regexp.MustCompile(`[A-Za-z0-9+/._~-]+`)
+)
+
+// withoutNames returns line without its URLs and file names, which are made of
+// base64 characters too. It is the one exemption from the search for
+// certificate data, and everything else stays in the line, also in the same
+// word: a period, "://" or a file ending beside data does not hide the data.
+//
+// Of a URL, as resourceURL defines it, the path, the query and the fragment are
+// removed. Of a file name, as isFileName defines it, the ending is kept. So
+// what stays of both ends in a short word, which is no PEM data.
+func withoutNames(line []byte) []byte {
+	line = resourceURL.ReplaceAll(line, []byte("$1"))
+	return pathWord.ReplaceAllFunc(line, func(word []byte) []byte {
+		if dot := bytes.LastIndexByte(bytes.TrimRight(word, "."), '.'); dot > 0 && isFileName(word[:dot], bytes.TrimRight(word[dot+1:], ".")) {
+			return word[dot:]
 		}
-		if count = countPEMField(count, field); count >= pemDataLimit {
-			return count
-		}
-	}
-	return count
+		return word
+	})
 }
 
-// countPEMField does the work of countPEMData for a field without white space.
-func countPEMField(count int, field []byte) int {
-	for len(field) > 0 {
-		n := bytes.IndexFunc(field, func(r rune) bool { return !isBase64Char(r) })
+// isFileName reports whether path and ending, the parts around the last period
+// of a word, are a file name, with or without directories. The ending has 1 to
+// 10 letters and digits. The path ends in a letter, a digit, "_" or "-", and
+// has no "+". Each run of letters and digits in it is a hexadecimal digest, or
+// is shorter than pemDataWordLen and has digits in two places at most, as
+// "x509v3" has. The path holds no start of a certificate. Base64 data has
+// digits everywhere, and a long piece of it does not pass. A file name that
+// does not pass either is counted as data.
+func isFileName(path, ending []byte) bool {
+	if len(ending) == 0 || len(ending) > 10 || bytes.ContainsFunc(ending, isNoAlphanumeric) {
+		return false
+	}
+	if last := path[len(path)-1]; last != '_' && last != '-' && isNoAlphanumeric(rune(last)) {
+		return false
+	}
+	if bytes.IndexByte(path, '+') >= 0 || holdsCertificateStart(base64Chars(nil, path)) {
+		return false
+	}
+	for run := range bytes.FieldsFuncSeq(path, isNoAlphanumeric) {
+		if isHexWord(run) {
+			continue
+		}
+		digits := len(bytes.FieldsFunc(run, func(r rune) bool { return r < '0' || r > '9' }))
+		if len(run) >= pemDataWordLen || digits > 2 {
+			return false
+		}
+	}
+	return true
+}
+
+// isNoAlphanumeric reports whether r is neither an ASCII letter nor a digit.
+func isNoAlphanumeric(r rune) bool {
+	return !isBase64Char(r) || r == '+' || r == '/'
+}
+
+// base64Chars appends the base64 characters of text to chars.
+func base64Chars(chars, text []byte) []byte {
+	for _, c := range text {
+		if isBase64Char(rune(c)) {
+			chars = append(chars, c)
+		}
+	}
+	return chars
+}
+
+// countPEMData adds the base64 characters of line to count, the number that
+// the lines before it ended with, and returns the new number. It stops at
+// pemDataLimit. What is no PEM data starts the count again: a short word and a
+// digest in hexadecimal. So does padding, which ends a base64 value. Other
+// punctuation and white space do not.
+func countPEMData(count int, line []byte) int {
+	for len(line) > 0 {
+		n := bytes.IndexFunc(line, func(r rune) bool { return !isBase64Char(r) })
 		switch n {
 		case 0:
-			if field[0] == '=' {
+			if line[0] == '=' {
 				count = 0
 			}
-			field = field[1:]
+			line = line[1:]
 			continue
 		case -1:
-			n = len(field)
+			n = len(line)
 		}
-		if n < pemDataWordLen || isHexWord(field[:n]) {
+		if n < pemDataWordLen || isHexWord(line[:n]) {
 			count = 0
 		} else if count += n; count >= pemDataLimit {
 			return count
 		}
-		field = field[n:]
+		line = line[n:]
 	}
 	return count
 }
