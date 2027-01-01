@@ -301,6 +301,19 @@ func wrapOperationError(fallback error, detail string, err error) error {
 	return &ErrOperationWrap{Sentinel: fallback, Detail: detail, Err: err}
 }
 
+// signingError classifies a signer's error. A signer that refuses the hash,
+// padding or salt length of the request (backend.ErrInvalidAlgorithm) refuses
+// what the caller asked for: that is a validation error with the signer's
+// reason, as policyRefusal answers. A capability refusal, a signature the
+// signer itself rejected (backend.ErrSignatureInvalid) and every other error
+// keep the classification of wrapOperationError.
+func signingError(err error) error {
+	if errors.Is(err, backend.ErrInvalidAlgorithm) && !errors.Is(err, backend.ErrSignatureInvalid) && !isBackendCapabilityRefusal(err) {
+		return &ErrValidation{Sentinel: err, Detail: err.Error()}
+	}
+	return wrapOperationError(ErrSigningFailed, "", err)
+}
+
 // Sign signs data using the specified key.
 // For Ed25519 keys, pure signing is used (no pre-hashing); a phone key refuses
 // a request that names a hash.
@@ -715,7 +728,7 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		}
 		sig, signErr := signEd25519Message(signer, rand.Reader, req.Data, requested)
 		if signErr != nil {
-			return nil, wrapOperationError(ErrSigningFailed, "", signErr)
+			return nil, signingError(signErr)
 		}
 		return &transport.SignResponse{
 			Signature: sig,
@@ -813,7 +826,7 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		sig, err = signer.Sign(rand.Reader, digest, opts)
 	}
 	if err != nil {
-		return nil, wrapOperationError(ErrSigningFailed, "", err)
+		return nil, signingError(err)
 	}
 	if err := checkECDSASignatureEncoding(sig, attrs.KeyAlgorithm, signer.Public()); err != nil {
 		return nil, &ErrOperationWrap{Sentinel: ErrSigningFailed, Err: err}
