@@ -830,3 +830,36 @@ func TestIntegrationTestFeatureTarget(t *testing.T) {
 		}
 	}
 }
+
+// TestStateKeySuiteRunsDirectForAFeature: the feature runner starts the state
+// key suite itself, since its worker cannot start the privileged devcontainer,
+// with the very command integration-test-state-key-provider runs in there.
+func TestStateKeySuiteRunsDirectForAFeature(t *testing.T) {
+	const suite = "./test/integration/state-key-provider/..."
+	direct, err := makeN("integration-test-feature", "FEATURE=state-key-provider")
+	if err != nil {
+		t.Fatalf("make -n integration-test-feature FEATURE=state-key-provider: %v\n%s", err, direct)
+	}
+	if strings.Contains(direct, "devcontainer") {
+		t.Errorf("make -n integration-test-feature FEATURE=state-key-provider must start no devcontainer:\n%s", direct)
+	}
+	command := ""
+	for _, line := range strings.Split(direct, "\n") {
+		if goTestCommand.MatchString(line) && strings.Contains(line, suite) {
+			command = strings.TrimSpace(line)
+		}
+	}
+	if command == "" {
+		t.Fatalf("make -n integration-test-feature FEATURE=state-key-provider prints no go test of %s:\n%s", suite, direct)
+	}
+	if !strings.Contains(command, " -count=1 ") {
+		t.Errorf("the state key suite must run with -count=1: %s", command)
+	}
+	target, err := makeN("integration-test-state-key-provider")
+	if err != nil || !strings.Contains(target, "up -d devcontainer") {
+		t.Errorf("make -n integration-test-state-key-provider must use the devcontainer; err %v:\n%s", err, target)
+	}
+	if !strings.Contains(target, command) {
+		t.Errorf("integration-test-state-key-provider does not run the feature runner's command %q:\n%s", command, target)
+	}
+}
