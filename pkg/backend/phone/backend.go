@@ -612,6 +612,12 @@ func mapKeyInfoToAttributes(info *pairingproto.KeyInfo) *types.KeyAttributes {
 	attrs.KeyAlgorithm = keyAlgo
 	attrs.ECCAttributes = eccAttrs
 	attrs.RSAAttributes = rsaAttrs
+	// An RSA key signs with one hash and padding only, which its key algorithm
+	// does not tell: carry them, so a caller learns the scheme from the listing.
+	if scheme, ok := phoneRSASchemes[info.Algorithm]; ok {
+		attrs.SignatureAlgorithm = scheme
+		attrs.Hash = phoneAlgorithmHashes[info.Algorithm]
+	}
 	// A symmetric key carries its AEAD, which the service reads to meter the
 	// key's encryptions against its safety limit.
 	if sym, ok := phoneAlgorithmToSymmetric[info.Algorithm]; ok {
@@ -663,6 +669,13 @@ var algorithmAttrMapping = map[string]algorithmInfo{
 	"PS384": {keyAlgorithm: x509.RSA},
 	"PS512": {keyAlgorithm: x509.RSA},
 	"EdDSA": {keyAlgorithm: x509.Ed25519},
+}
+
+// phoneRSASchemes maps each RSA algorithm of the phone protocol to the
+// signature scheme its keys are bound to.
+var phoneRSASchemes = map[string]x509.SignatureAlgorithm{
+	"RS256": x509.SHA256WithRSA, "RS384": x509.SHA384WithRSA, "RS512": x509.SHA512WithRSA,
+	"PS256": x509.SHA256WithRSAPSS, "PS384": x509.SHA384WithRSAPSS, "PS512": x509.SHA512WithRSAPSS,
 }
 
 // mapAlgorithmToAttributes converts a phone algorithm string and key size into

@@ -60,9 +60,9 @@ func (s *Server) allowNodeLocalPlaintextKeys() bool {
 // "passphrase" and "shamir" leave the node sealed at construction, and
 // initEmbeddedQRDBNode's serveSealedWindow blocks Server.New -- the same
 // place go-qrdb's own qrdbd daemon blocks in cmd/qrdbd's awaitUnseal --
-// until an operator completes `xkmsctl barrier unseal` (or `unseal-shares`)
-// against the sealed-window listener, or the configured timeout/shutdown
-// ends the wait. A remote datastore's barrier belongs to the remote qrdb
+// until an operator completes `qrdb barrier unseal` (or `quorum`, or the
+// equivalent API call) against the sealed-window listener, or the configured
+// timeout/shutdown ends the wait. A remote datastore's barrier belongs to the remote qrdb
 // server; this process builds none.
 func (s *Server) resolveNodeSeal() error {
 	res, err := embeddednode.ResolveNodeSealWithReader(s.config, s.logger, s.presealReader())

@@ -40,8 +40,10 @@ const (
 	// signerPath follows the tenant in the signer name.
 	signerPath = "/pod"
 
-	// reservedPrefix starts the signer names Kubernetes keeps for itself.
-	reservedPrefix = "kubernetes.io/"
+	// reservedPrefix starts every signer name Kubernetes keeps for itself. No
+	// slash ends it: the API reserves all names beginning with these letters,
+	// kubernetes.io.example/pod included (PodCertificateRequestSpec.SignerName).
+	reservedPrefix = "kubernetes.io"
 
 	// defaultMaxExpiration is the bound the API gives a request that names
 	// none (PodCertificateRequestSpec.MaxExpirationSeconds).
@@ -90,7 +92,9 @@ func Map(tenant string, pcr *certificatesv1.PodCertificateRequest) (*Request, er
 	// An empty namespace is refused here: ServiceID reads it as "default".
 	for _, field := range []struct{ name, value string }{
 		{"metadata.namespace", pcr.Namespace},
+		{"spec.podName", spec.PodName},
 		{"spec.podUID", string(spec.PodUID)},
+		{"spec.serviceAccountUID", string(spec.ServiceAccountUID)},
 		{"spec.nodeName", string(spec.NodeName)},
 		{"spec.nodeUID", string(spec.NodeUID)},
 	} {
