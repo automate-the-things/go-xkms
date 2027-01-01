@@ -306,7 +306,7 @@ func TestCryptoPolicySet_ClassChangeIsAudited(t *testing.T) {
 		"layer": "service", "scope": transport.CryptoPolicyScopeTenant, "target_tenant": "tenant-a",
 		"key-service-signature.class":          "none -> classical",
 		"key-service-signature.required_class": "none -> classical",
-		"key-service-signature.default":        "none -> " + string(types.SigECDSAWithSHA384),
+		"key-service-signature.default":        "(not set) -> " + string(types.SigECDSAWithSHA384),
 	}, events[1].Details)
 
 	_, err = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, &transport.CryptoPolicyDocument{DefaultClass: "hybrid"})
@@ -403,6 +403,35 @@ func TestCryptoPolicySet_LocalServiceClassChangeIsNamed(t *testing.T) {
 	events := classEvents(rec)
 	require.Len(t, events, 1)
 	assert.Equal(t, auth.LocalServiceSubject, events[0].Subject)
+}
+
+// TestCryptoPolicySet_DefaultNamedNoneIsAudited: "none" is a LUKS2 integrity
+// name, so setting it as the default, and clearing it, each leave an event
+// that tells it from a default not set.
+func TestCryptoPolicySet_DefaultNamedNoneIsAudited(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	field := string(cryptoagility.UseLUKS2Integrity) + ".default"
+	none := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{
+		{Use: string(cryptoagility.UseLUKS2Integrity), Default: "none"},
+	}}
+	for revision, step := range []struct {
+		doc  *transport.CryptoPolicyDocument
+		want string
+	}{
+		{none, "(not set) -> none"},
+		{&transport.CryptoPolicyDocument{}, "none -> (not set)"},
+	} {
+		_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, uint64(revision), step.doc)
+		require.NoError(t, err)
+		events := classEvents(rec)
+		require.Len(t, events, revision+1)
+		assert.Equal(t, step.want, events[revision].Details[field])
+	}
+	none.Uses[0].Default = unsetDefault
+	_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 2, none)
+	assert.ErrorIs(t, err, ErrInvalidCryptoPolicy, "no algorithm is named as an unset default is shown")
 }
 
 // classEventRefuser is an audit sink that fails for the class-change event

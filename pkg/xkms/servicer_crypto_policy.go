@@ -300,11 +300,16 @@ func (s *XKMSService) auditCryptoPolicyClass(ctx context.Context, req *transport
 	return audit.Emit(ctx, s.auditLogger, event)
 }
 
+// unsetDefault shows a default that is not set in an audit event. "none" is
+// itself a name a default can have (the LUKS2 integrity use); a name holds no
+// space, so this is never one.
+const unsetDefault = "(not set)"
+
 // cryptoPolicyClassChanges returns what a write changes of the classes and
 // the defaults of a policy: "default_class", and "<use>.class",
 // "<use>.required_class" and "<use>.default" for each use either policy
-// lists, with "none" for a value not set. It is empty for a write that
-// changes none of them.
+// lists, with "none" for a class not set and unsetDefault for a default not
+// set. It is empty for a write that changes none of them.
 func cryptoPolicyClassChanges(before, after *cryptoagility.Policy) map[string]string {
 	changes := make(map[string]string)
 	note := func(field, from, to string) {
@@ -316,29 +321,28 @@ func cryptoPolicyClassChanges(before, after *cryptoagility.Policy) map[string]st
 	settings := func(p *cryptoagility.Policy) map[cryptoagility.Use]cryptoagility.UsePolicy {
 		out := make(map[cryptoagility.Use]cryptoagility.UsePolicy, len(p.Uses))
 		for _, up := range p.Uses {
-			if up.Default == "" {
-				up.Default = "none"
-			}
 			out[up.Use] = up
 		}
 		return out
 	}
 	from, to := settings(before), settings(after)
 	for _, use := range cryptoagility.Uses() {
-		unset := cryptoagility.UsePolicy{Default: "none"}
-		b, ok := from[use]
-		if !ok {
-			b = unset
-		}
-		a, ok := to[use]
-		if !ok {
-			a = unset
-		}
+		b, a := from[use], to[use]
 		note(string(use)+".class", b.Class.String(), a.Class.String())
 		note(string(use)+".required_class", b.RequiredClass.String(), a.RequiredClass.String())
-		note(string(use)+".default", string(b.Default), string(a.Default))
+		if b.Default != a.Default {
+			note(string(use)+".default", defaultForEvent(b.Default), defaultForEvent(a.Default))
+		}
 	}
 	return changes
+}
+
+// defaultForEvent returns name as an audit event shows it.
+func defaultForEvent(name cryptoagility.Name) string {
+	if name == "" {
+		return unsetDefault
+	}
+	return string(name)
 }
 
 // CryptoPolicies returns the operator policy and the caller's tenant's
