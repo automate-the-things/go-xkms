@@ -15,6 +15,7 @@ package authenticator
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/fxamacker/cbor/v2"
 	"github.com/stretchr/testify/require"
@@ -198,6 +200,38 @@ func TestRequireResidentKey_SelectionProbeAnswered(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+// TestMakeCredential_SelectionOutlivesCancelledCommand cancels a CTAP selection
+// while one started by the Go method waits for its touch. The command ends; the
+// other selection still waits, and the touch answers it.
+func TestMakeCredential_SelectionOutlivesCancelledCommand(t *testing.T) {
+	h := newSelUPHandler()
+	auth := newSelectionTestAuthenticator(t, h, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	command := runAsync(ctx, auth, CmdMakeCredential, selMakeCredentialData(t, true))
+	h.waitStarted(t)
+	method := make(chan selResult, 1)
+	go func() {
+		_, err := auth.MakeCredential(protectCDH(), RelyingParty{ID: "example.com", Name: "Example"},
+			protectUser(), protectParams(), &MakeCredentialOptions{PINUVAuthParam: []byte{}})
+		method <- selResult{err: err}
+	}()
+	h.waitStarted(t)
+
+	cancel()
+	require.Equal(t, byte(StatusKeepaliveCancel), awaitStatus(t, command))
+	requireNoAnswer(t, method, "selection of the Go method after another command was cancelled")
+
+	h.decide <- selDecision{approve: true}
+	select {
+	case got := <-method:
+		require.ErrorIs(t, got.err, ErrPINNotSet)
+	case <-time.After(5 * time.Second):
+		t.Fatal("the touch did not answer the selection of the Go method")
 	}
 }
 
