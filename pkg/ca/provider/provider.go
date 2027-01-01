@@ -24,6 +24,7 @@ import (
 	"context"
 	"crypto/x509"
 	"math/big"
+	"time"
 )
 
 // OfflineSigningRequest is the signing request of one child of an offline
@@ -128,6 +129,12 @@ type CA interface {
 
 	// IsRevoked checks whether a certificate serial number is revoked.
 	IsRevoked(serial *big.Int) (bool, error)
+
+	// RevokedAt reports whether cert, known by its serial number, is
+	// revoked, and the time the revocation was recorded. The bool is false
+	// with a nil error only when the CA's store definitively has no
+	// revocation of it: a store that cannot answer is an error.
+	RevokedAt(ctx context.Context, cert *x509.Certificate) (time.Time, bool, error)
 
 	// Identity returns the CA's identity string (typically the CN).
 	Identity() string
