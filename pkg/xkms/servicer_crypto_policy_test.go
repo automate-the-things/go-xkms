@@ -33,6 +33,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
@@ -41,12 +43,14 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
-// newCryptoPolicyService returns a service over an in-memory policy store.
+// newCryptoPolicyService returns a service over an in-memory policy store
+// with an audit sink that keeps nothing.
 func newCryptoPolicyService(t *testing.T) *XKMSService {
 	t.Helper()
 	store, err := policystore.New(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	svc := &XKMSService{}
+	svc.SetAuditLogger(audittest.Discard{})
 	svc.SetCryptoPolicyStore(store)
 	return svc
 }
@@ -70,11 +74,13 @@ func setCryptoPolicy(ctx context.Context, svc *XKMSService, scope string, revisi
 func TestCryptoPolicy_RoundTrip(t *testing.T) {
 	svc := newCryptoPolicyService(t)
 	until := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
-	doc := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{
+	doc := &transport.CryptoPolicyDocument{DefaultClass: "hybrid", Uses: []transport.CryptoPolicyUse{{
 		Use:           string(cryptoagility.UseKeyServiceSignature),
 		Allowed:       []string{string(types.SigECDSAWithSHA384), string(types.SigECDSAWithSHA256)},
 		MinStrength:   128,
 		RequiredClass: "classical",
+		Class:         "classical",
+		Default:       string(types.SigECDSAWithSHA384),
 		Retired:       []transport.CryptoPolicyRetirement{{Name: string(types.SigECDSAWithSHA256), VerifyUntil: until}},
 	}}}
 
@@ -192,6 +198,12 @@ func TestCryptoPolicy_BadInput(t *testing.T) {
 		&transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: "no-such-use"}}})
 	_, cases["unknown class"] = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeOperator, 0,
 		&transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseKeyServiceSignature), RequiredClass: "quantum-ish"}}})
+	_, cases["unknown default class"] = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeOperator, 0,
+		&transport.CryptoPolicyDocument{DefaultClass: "quantum-ish"})
+	_, cases["unknown class of a use"] = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeOperator, 0,
+		&transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseKeyServiceSignature), Class: "quantum-ish"}}})
+	_, cases["default of another kind"] = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeOperator, 0,
+		&transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseKeyServiceSignature), Default: string(types.HashSHA256)}}})
 	_, cases["name of another kind"] = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeOperator, 0,
 		&transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{{Use: string(cryptoagility.UseKeyServiceSignature), Allowed: []string{string(types.HashSHA256)}}}})
 	for name, err := range cases {
@@ -200,6 +212,260 @@ func TestCryptoPolicy_BadInput(t *testing.T) {
 
 	_, err = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeOperator, 4, digestPolicy(types.HashSHA384))
 	assert.ErrorIs(t, err, policystore.ErrRevisionConflict, "a stale revision")
+}
+
+// signatureClassPolicy is a wire policy with one entry, for the key-service
+// signature use.
+func signatureClassPolicy(use transport.CryptoPolicyUse) *transport.CryptoPolicyDocument {
+	use.Use = string(cryptoagility.UseKeyServiceSignature)
+	return &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{use}}
+}
+
+// TestCryptoPolicySet_TenantClassAgainstARequiredClassRefused proves a tenant
+// policy whose class goes against the class the operator requires for a use
+// is refused when it is written, and one that keeps to it is stored.
+func TestCryptoPolicySet_TenantClassAgainstARequiredClassRefused(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0,
+		signatureClassPolicy(transport.CryptoPolicyUse{RequiredClass: "hybrid"}))
+	require.NoError(t, err)
+
+	ctx := tenantCtx("tenant-a")
+	for name, doc := range map[string]*transport.CryptoPolicyDocument{
+		"class of the use":          signatureClassPolicy(transport.CryptoPolicyUse{Class: "classical"}),
+		"default class":             {DefaultClass: "classical"},
+		"required class of the use": signatureClassPolicy(transport.CryptoPolicyUse{RequiredClass: "classical"}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, doc)
+			require.ErrorIs(t, err, policystore.ErrWiderThanOperator)
+			assert.ErrorIs(t, err, ErrInvalidCryptoPolicy, "the caller's error")
+			got, err := svc.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: transport.CryptoPolicyScopeTenant})
+			require.NoError(t, err)
+			assert.Zero(t, got.Revision, "the refused policy was not written")
+		})
+	}
+
+	apart := signatureClassPolicy(transport.CryptoPolicyUse{Class: "hybrid"})
+	apart.DefaultClass = "classical"
+	set, err := setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, apart)
+	require.NoError(t, err, "a default class beside the required class of the use it is set apart from")
+	assert.Equal(t, apart, set.Policy)
+}
+
+// classEvents returns the class-change events rec holds.
+func classEvents(rec *audittest.Recorder) []*audit.Event {
+	var out []*audit.Event
+	for _, ev := range rec.Events() {
+		if ev.Action == auditActionCryptoPolicyClass {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// TestCryptoPolicySet_ClassChangeIsAudited proves a write that changes a
+// class or the default of a use leaves one event with the identity that made
+// it and what changed, and that a write that changes none, or is refused,
+// leaves none.
+func TestCryptoPolicySet_ClassChangeIsAudited(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	t.Cleanup(func() { svc.SetAuditLogger(nil) })
+
+	_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 0, digestPolicy(types.HashSHA384))
+	require.NoError(t, err)
+	require.Empty(t, classEvents(rec), "an allow-list is not a class")
+
+	operator := digestPolicy(types.HashSHA384)
+	operator.DefaultClass = "classical"
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 1, operator)
+	require.NoError(t, err)
+	events := classEvents(rec)
+	require.Len(t, events, 1)
+	assert.Equal(t, "so@example.com", events[0].Subject)
+	assert.Equal(t, auth.ResourceCryptoPolicy, events[0].Resource)
+	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+	assert.Equal(t, map[string]string{
+		"layer": "service", "scope": transport.CryptoPolicyScopeOperator, "default_class": "none -> classical",
+	}, events[0].Details)
+
+	_, err = setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 2, operator)
+	require.NoError(t, err)
+	assert.Len(t, classEvents(rec), 1, "the same classes written again")
+
+	ctx := tenantCtx("tenant-a")
+	_, err = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0,
+		signatureClassPolicy(transport.CryptoPolicyUse{RequiredClass: "classical", Class: "classical", Default: string(types.SigECDSAWithSHA384)}))
+	require.NoError(t, err)
+	events = classEvents(rec)
+	require.Len(t, events, 2)
+	assert.Equal(t, "user@tenant-a", events[1].Subject)
+	assert.Equal(t, map[string]string{
+		"layer": "service", "scope": transport.CryptoPolicyScopeTenant, "target_tenant": "tenant-a",
+		"key-service-signature.class":          "none -> classical",
+		"key-service-signature.required_class": "none -> classical",
+		"key-service-signature.default":        "(not set) -> " + string(types.SigECDSAWithSHA384),
+	}, events[1].Details)
+
+	_, err = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 0, &transport.CryptoPolicyDocument{DefaultClass: "hybrid"})
+	require.ErrorIs(t, err, policystore.ErrRevisionConflict)
+	_, err = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 1, digestPolicy(types.HashSHA256))
+	require.ErrorIs(t, err, policystore.ErrWiderThanOperator)
+	assert.Len(t, classEvents(rec), 2, "a refused write changed no class")
+
+	_, err = setCryptoPolicy(ctx, svc, transport.CryptoPolicyScopeTenant, 1, &transport.CryptoPolicyDocument{})
+	require.NoError(t, err)
+	events = classEvents(rec)
+	require.Len(t, events, 3, "clearing a class changes it")
+	assert.Equal(t, "classical -> none", events[2].Details["key-service-signature.class"])
+}
+
+// TestCryptoPolicySet_RevisionNotReadIsRefusedBeforeTheWrite: a write for a
+// revision the policy has not reached is refused where its changes are
+// compared, so a writer that commits that revision meanwhile cannot make
+// the store take a class change no event records.
+func TestCryptoPolicySet_RevisionNotReadIsRefusedBeforeTheWrite(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	next := &cryptoagility.Policy{DefaultClass: cryptoagility.ClassPostQuantum}
+	for scope, tenant := range map[string]string{
+		transport.CryptoPolicyScopeOperator: "",
+		transport.CryptoPolicyScopeTenant:   "tenant-a",
+	} {
+		t.Run(scope, func(t *testing.T) {
+			req := &transport.CryptoPolicySetRequest{Scope: scope, Revision: 1}
+			err := svc.auditCryptoPolicyClass(systemCtx(), req, tenant, &policystore.Record{}, next)
+			require.ErrorIs(t, err, policystore.ErrRevisionConflict)
+
+			// The caller sees the error the store gives for a stale revision.
+			store, serr := svc.cryptoPolicyStore()
+			require.NoError(t, serr)
+			if tenant == "" {
+				_, serr = store.PutOperator(systemCtx(), 1, next)
+			} else {
+				_, serr = store.PutTenant(systemCtx(), tenant, 1, next)
+			}
+			assert.EqualError(t, err, serr.Error())
+		})
+	}
+	assert.Empty(t, classEvents(rec))
+}
+
+// TestCryptoPolicySet_ClassChangeNeedsASinkAndAnIdentity: a write that
+// changes a class or a default is refused before the store is written when
+// no event could record it or name who made it, and a write that changes
+// neither is taken as before.
+func TestCryptoPolicySet_ClassChangeNeedsASinkAndAnIdentity(t *testing.T) {
+	nameless := auth.WithIdentity(context.Background(), &auth.Identity{})
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		sink qrdbsdk.NodeAuditLogger
+		want error
+	}{
+		"no sink":                     {ctx: systemCtx(), want: ErrNotConfigured},
+		"no identity":                 {ctx: context.Background(), sink: audittest.Discard{}, want: auth.ErrUnauthenticated},
+		"an identity with no subject": {ctx: nameless, sink: audittest.Discard{}, want: auth.ErrUnauthenticated},
+	} {
+		for _, scope := range []string{transport.CryptoPolicyScopeOperator, transport.CryptoPolicyScopeTenant} {
+			t.Run(name+"/"+scope, func(t *testing.T) {
+				svc := newCryptoPolicyService(t)
+				svc.SetAuditLogger(tc.sink)
+				for _, doc := range []*transport.CryptoPolicyDocument{
+					{DefaultClass: "classical"},
+					signatureClassPolicy(transport.CryptoPolicyUse{Default: string(types.SigECDSAWithSHA384)}),
+				} {
+					_, err := setCryptoPolicy(tc.ctx, svc, scope, 0, doc)
+					require.ErrorIs(t, err, tc.want)
+					got, err := svc.CryptoPolicyGet(tc.ctx, &transport.CryptoPolicyRequest{Scope: scope})
+					require.NoError(t, err)
+					assert.Zero(t, got.Revision, "the refused policy was not written")
+				}
+				_, err := setCryptoPolicy(tc.ctx, svc, scope, 0, digestPolicy(types.HashSHA384))
+				assert.NoError(t, err, "an allow-list changes no class")
+			})
+		}
+	}
+}
+
+// TestCryptoPolicySet_LocalServiceClassChangeIsNamed: the service's own
+// in-process work carries no identity and is recorded under the local
+// service's name.
+func TestCryptoPolicySet_LocalServiceClassChangeIsNamed(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	_, err := setCryptoPolicy(auth.WithLocalCaller(context.Background()), svc, transport.CryptoPolicyScopeOperator, 0,
+		&transport.CryptoPolicyDocument{DefaultClass: "classical"})
+	require.NoError(t, err)
+	events := classEvents(rec)
+	require.Len(t, events, 1)
+	assert.Equal(t, auth.LocalServiceSubject, events[0].Subject)
+}
+
+// TestCryptoPolicySet_DefaultNamedNoneIsAudited: "none" is a LUKS2 integrity
+// name, so setting it as the default, and clearing it, each leave an event
+// that tells it from a default not set.
+func TestCryptoPolicySet_DefaultNamedNoneIsAudited(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	field := string(cryptoagility.UseLUKS2Integrity) + ".default"
+	none := &transport.CryptoPolicyDocument{Uses: []transport.CryptoPolicyUse{
+		{Use: string(cryptoagility.UseLUKS2Integrity), Default: "none"},
+	}}
+	for revision, step := range []struct {
+		doc  *transport.CryptoPolicyDocument
+		want string
+	}{
+		{none, "(not set) -> none"},
+		{&transport.CryptoPolicyDocument{}, "none -> (not set)"},
+	} {
+		_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, uint64(revision), step.doc)
+		require.NoError(t, err)
+		events := classEvents(rec)
+		require.Len(t, events, revision+1)
+		assert.Equal(t, step.want, events[revision].Details[field])
+	}
+	none.Uses[0].Default = unsetDefault
+	_, err := setCryptoPolicy(systemCtx(), svc, transport.CryptoPolicyScopeOperator, 2, none)
+	assert.ErrorIs(t, err, ErrInvalidCryptoPolicy, "no algorithm is named as an unset default is shown")
+}
+
+// classEventRefuser is an audit sink that fails for the class-change event
+// and keeps every other one.
+type classEventRefuser struct {
+	audittest.Recorder
+	err error
+}
+
+func (r *classEventRefuser) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) error {
+	if ev.Action == auditActionCryptoPolicyClass {
+		return r.err
+	}
+	return r.Recorder.Emit(ctx, ev)
+}
+
+// TestCryptoPolicySet_UnauditedClassChangeIsNotWritten proves a class change
+// whose audit event fails is not stored, in either scope.
+func TestCryptoPolicySet_UnauditedClassChangeIsNotWritten(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	sinkDown := errors.New("sink down")
+	svc.SetAuditLogger(&classEventRefuser{err: sinkDown})
+	t.Cleanup(func() { svc.SetAuditLogger(nil) })
+
+	for scope, ctx := range map[string]context.Context{
+		transport.CryptoPolicyScopeOperator: systemCtx(),
+		transport.CryptoPolicyScopeTenant:   tenantCtx("tenant-a"),
+	} {
+		_, err := setCryptoPolicy(ctx, svc, scope, 0, &transport.CryptoPolicyDocument{DefaultClass: "classical"})
+		require.ErrorIs(t, err, sinkDown, scope)
+		got, err := svc.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: scope})
+		require.NoError(t, err)
+		assert.Zero(t, got.Revision, scope)
+	}
 }
 
 func TestCryptoPolicy_NotConfigured(t *testing.T) {

@@ -594,26 +594,37 @@ func withoutMinStrength(p *cryptoagility.Policy, use cryptoagility.Use) *cryptoa
 
 // defaultSignatureHash is the hash an RSA or ECDSA signature request that
 // names none is made and verified under (contract §4), among the SHA-2
-// schemes the key can sign with on b (backendSignatureNames): SHA-256, the
-// default with no policy, while the policies permit it, so a governed and
-// an ungoverned call agree whenever they can; otherwise the name Choose
-// takes from the schemes the policies allow, so an omitted hash is not
-// refused while the policies allow the key another. Sign and Verify both
-// resolve an omitted hash here, and Sign reports the hash it signed under.
-// ok is false when the policies allow none.
-func defaultSignatureHash(b Backend, attrs *types.KeyAttributes, pss bool, operator, tenant *cryptoagility.Policy) (crypto.Hash, bool) {
+// schemes the key can sign with on b (backendSignatureNames). Where a
+// policy sets one of the key's schemes as the use's default, it is the name
+// Choose takes: that default, or the one that stands in for it when the
+// policies or b exclude it. Where none does it is SHA-256, the default with
+// no policy, while the policies permit it, so a governed and an ungoverned
+// call agree whenever they can; otherwise it is the name Choose takes from
+// the schemes the policies allow, so an omitted hash is not refused while
+// the policies allow the key another. A digest the caller built (digest) is
+// SHA-256 while the policies permit it, whatever default is set: the caller
+// has hashed already, and a default cannot change what the digest is. Sign
+// and Verify both resolve an omitted hash here, and Sign reports the hash it
+// signed under. ok is false when the policies allow none.
+func defaultSignatureHash(b Backend, attrs *types.KeyAttributes, pss, digest bool, operator, tenant *cryptoagility.Policy) (crypto.Hash, bool) {
 	runs, limited := backendSignatureNames(b, attrs)
 	byName := make(map[cryptoagility.Name]crypto.Hash)
 	var names []cryptoagility.Name
+	defaultSet := false
 	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
 		name := signatureName(attrs, h, pss)
+		for _, p := range []*cryptoagility.Policy{operator, tenant} {
+			defaultSet = defaultSet || (name != "" && p != nil && slices.ContainsFunc(p.Uses, func(up cryptoagility.UsePolicy) bool {
+				return up.Use == cryptoagility.UseKeyServiceSignature && up.Default == name
+			}))
+		}
 		if name == "" || (limited && !slices.Contains(runs, name)) {
 			continue
 		}
 		byName[name] = h
 		names = append(names, name)
 	}
-	if def := signatureName(attrs, crypto.SHA256, pss); byName[def] == crypto.SHA256 &&
+	if def := signatureName(attrs, crypto.SHA256, pss); (digest || !defaultSet) && byName[def] == crypto.SHA256 &&
 		cryptoagility.Permit(cryptoagility.UseKeyServiceSignature, def, operator, tenant) == nil {
 		return crypto.SHA256, true
 	}
@@ -688,6 +699,8 @@ type signatureRequest struct {
 	data          []byte
 	// variant is an Ed25519ph or Ed25519ctx request.
 	variant bool
+	// digest marks data as a digest the caller built.
+	digest bool
 }
 
 // judgedSigner is the signer a governed sign request was judged on and the
@@ -738,7 +751,7 @@ func (s *XKMSService) permitSignature(ctx context.Context, k *versionedKey, r si
 		// key on its backend (defaultSignatureHash), not a fixed default
 		// the policies may exclude or the backend cannot sign with.
 		if pss, err := parseSignaturePadding(r.padding, attrs.KeyAlgorithm); err == nil {
-			if h, ok := defaultSignatureHash(k.backend, attrs, pss, nameOperator, nameTenant); ok {
+			if h, ok := defaultSignatureHash(k.backend, attrs, pss, r.digest, nameOperator, nameTenant); ok {
 				chosen = h.String()
 				r.hash = chosen
 			}
@@ -790,12 +803,12 @@ func (s *XKMSService) permitVerifyKey(ctx context.Context, attrs *types.KeyAttri
 // changed was made under, and, when the policies govern the call and their
 // default for the key differs (defaultSignatureHash), under that default
 // too, so a signature Sign made with an omitted hash verifies with an
-// omitted hash. "" is the SHA-256 default.
+// omitted hash. A digest the caller built is tried under one hash, the one
+// its length fits: that default when it is as long, else SHA-256. "" is the
+// SHA-256 default.
 func (s *XKMSService) verifyHashes(ctx context.Context, b Backend, attrs *types.KeyAttributes, pub crypto.PublicKey, req *transport.VerifyRequest) []string {
 	plain := []string{req.Hash}
-	if req.Hash != "" || req.DataIsDigest || attrs == nil {
-		// A caller-built digest has the length of the hash that made it;
-		// only SHA-256 is its default.
+	if req.Hash != "" || attrs == nil {
 		return plain
 	}
 	if q := attrs.QuantumAttributes; q != nil && q.Algorithm != "" {
@@ -814,9 +827,15 @@ func (s *XKMSService) verifyHashes(ctx context.Context, b Backend, attrs *types.
 		return plain
 	}
 	nameOperator, nameTenant := keyRatedPolicies(cryptoagility.UseKeyServiceSignature, keyAttrs, operator, tenant)
-	h, ok := defaultSignatureHash(b, keyAttrs, pss, nameOperator, nameTenant)
+	h, ok := defaultSignatureHash(b, keyAttrs, pss, req.DataIsDigest, nameOperator, nameTenant)
 	if !ok || h == crypto.SHA256 {
 		return plain
+	}
+	if req.DataIsDigest {
+		if len(req.Data) != h.Size() {
+			return plain
+		}
+		return []string{h.String()}
 	}
 	return []string{"", h.String()}
 }

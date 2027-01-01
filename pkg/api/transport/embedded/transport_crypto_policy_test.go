@@ -15,6 +15,7 @@ package embedded
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -26,6 +27,9 @@ func (m *mockService) CryptoPolicyGet(_ context.Context, req *transport.CryptoPo
 	if m.shouldFail {
 		return nil, errMock
 	}
+	if m.cryptoPolicy != nil {
+		return m.cryptoPolicy, nil
+	}
 	return &transport.CryptoPolicy{Scope: req.Scope}, nil
 }
 
@@ -33,7 +37,8 @@ func (m *mockService) CryptoPolicySet(_ context.Context, req *transport.CryptoPo
 	if m.shouldFail {
 		return nil, errMock
 	}
-	return &transport.CryptoPolicy{Scope: req.Scope, Revision: req.Revision + 1, Policy: req.Policy}, nil
+	m.cryptoPolicy = &transport.CryptoPolicy{Scope: req.Scope, Tenant: req.Tenant, Revision: req.Revision + 1, Policy: req.Policy}
+	return m.cryptoPolicy, nil
 }
 
 // cryptoPolicyCalls returns one call per crypto-policy method of svc.
@@ -65,6 +70,44 @@ func TestCryptoPolicy_PassesThrough(t *testing.T) {
 	for name, call := range cryptoPolicyCalls(context.Background(), failing) {
 		t.Run(name+" fails", func(t *testing.T) { assert.ErrorIs(t, call(), errMock) })
 	}
+}
+
+// fullCryptoPolicy is a policy with every field of the document set.
+func fullCryptoPolicy() *transport.CryptoPolicyDocument {
+	return &transport.CryptoPolicyDocument{
+		DefaultClass: "hybrid",
+		Uses: []transport.CryptoPolicyUse{{
+			Use:           "key-service-signature",
+			Allowed:       []string{"ECDSA-SHA384", "ECDSA-SHA256"},
+			MinStrength:   128,
+			MinRSAModulus: 3072,
+			MinHashOutput: 256,
+			RequiredClass: "classical",
+			Class:         "classical",
+			Default:       "ECDSA-SHA384",
+			Retired: []transport.CryptoPolicyRetirement{
+				{Name: "ECDSA-SHA256", VerifyUntil: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)},
+			},
+		}},
+	}
+}
+
+// TestCryptoPolicy_RoundTrip proves every field of a policy crosses the
+// embedded transport unchanged, in a set request and in a policy read back.
+func TestCryptoPolicy_RoundTrip(t *testing.T) {
+	tr, err := New(&mockService{})
+	require.NoError(t, err)
+	ctx := context.Background()
+	doc := fullCryptoPolicy()
+
+	set, err := tr.CryptoPolicySet(ctx, &transport.CryptoPolicySetRequest{Scope: "tenant", Tenant: "acme", Revision: 4, Policy: doc})
+	require.NoError(t, err)
+	want := &transport.CryptoPolicy{Scope: "tenant", Tenant: "acme", Revision: 5, Policy: doc}
+	assert.Equal(t, want, set)
+
+	got, err := tr.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{Scope: "tenant", Tenant: "acme"})
+	require.NoError(t, err)
+	assert.Equal(t, want, got)
 }
 
 // TestCryptoPolicy_NotConnected proves every crypto-policy method refuses once

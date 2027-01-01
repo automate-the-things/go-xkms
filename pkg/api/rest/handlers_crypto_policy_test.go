@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -26,6 +27,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -68,6 +70,7 @@ func newCryptoPolicyRESTService(t *testing.T) *xkms.XKMSService {
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetCryptoPolicyStore(store)
+	svc.SetAuditLogger(audittest.Discard{})
 	return svc
 }
 
@@ -114,6 +117,35 @@ func TestCryptoPolicyREST_RoundTrip(t *testing.T) {
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
 	assert.Equal(t, transport.CryptoPolicyScopeOperator, got.Scope)
 	assert.Equal(t, []string{"SHA-384", "SHA-512"}, got.Policy.Uses[0].Allowed)
+}
+
+// TestCryptoPolicyREST_RoundTripsEveryField proves the routes store and
+// return every field of a policy unchanged.
+func TestCryptoPolicyREST_RoundTripsEveryField(t *testing.T) {
+	svc := newCryptoPolicyRESTService(t)
+	sys := qrdbsdk.SystemTenantID
+	req := transport.CryptoPolicySetRequest{
+		Scope: transport.CryptoPolicyScopeOperator,
+		Policy: &transport.CryptoPolicyDocument{DefaultClass: "hybrid", Uses: []transport.CryptoPolicyUse{{
+			Use: "key-service-signature", Allowed: []string{"ECDSA-SHA384", "ECDSA-SHA256"}, MinStrength: 128,
+			MinRSAModulus: 3072, MinHashOutput: 256, RequiredClass: "classical", Class: "classical", Default: "ECDSA-SHA384",
+			Retired: []transport.CryptoPolicyRetirement{{Name: "ECDSA-SHA256", VerifyUntil: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)}},
+		}}},
+	}
+	body, err := json.Marshal(req)
+	require.NoError(t, err)
+	want := transport.CryptoPolicy{Scope: req.Scope, Revision: 1, Policy: req.Policy}
+
+	for _, call := range []struct{ method, path, body string }{
+		{http.MethodPut, "/api/v1/crypto-policy", string(body)},
+		{http.MethodGet, "/api/v1/crypto-policy?scope=operator", ""},
+	} {
+		w := serveCryptoPolicy(t, svc, sys, call.method, call.path, call.body)
+		require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+		var got transport.CryptoPolicy
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &got))
+		assert.Equal(t, want, got, call.method)
+	}
 }
 
 // TestCryptoPolicyREST_RefusesUnknownFields proves a misspelled field is

@@ -158,9 +158,9 @@ var CryptoPolicySentinelClasses = []SentinelClass{
 	{xkms.ErrNilRequest, ClassInvalidArgument},
 	{xkms.ErrInvalidCryptoPolicy, ClassInvalidArgument},
 	{policystore.ErrRevisionConflict, ClassFailedPrecondition},
-	// A caller reaching another tenant's policy, or a tenant writing the
-	// operator's, is refused with xkms.TenantBindingError, which unwraps to
-	// go-qrdb's unknown-tenant sentinel.
+	{auth.ErrUnauthenticated, ClassUnauthenticated}, // a class change without a caller
+	// Another tenant's policy, or the operator's written by a tenant, is
+	// refused with xkms.TenantBindingError, which unwraps to this sentinel.
 	{qrdbsdk.ErrTenantMissing, ClassNotFound},
 }
 

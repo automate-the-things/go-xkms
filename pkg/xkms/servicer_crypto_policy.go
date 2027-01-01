@@ -17,10 +17,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
@@ -138,7 +140,9 @@ func (s *XKMSService) CryptoPolicyGet(ctx context.Context, req *transport.Crypto
 // A tenant policy naming something the operator's does not allow is
 // refused; the operator policy is written even when it narrows a tenant's
 // below what that tenant wrote, because the allowed set of every call
-// applies both (cryptoagility.Allowed).
+// applies both (cryptoagility.Allowed). A write that changes a class or the
+// default of a use is audited as such with the identity that made it
+// (auditCryptoPolicyClass).
 func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
 	if req == nil {
 		return nil, ErrNilRequest
@@ -171,6 +175,13 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err := s.refuseCryptoPolicyLockout(ctx, policy, storedPolicy(system)); err != nil {
 			return nil, err
 		}
+		current, err := store.Operator(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.auditCryptoPolicyClass(ctx, req, "", current, policy); err != nil {
+			return nil, err
+		}
 		rec, err := store.PutOperator(ctx, req.Revision, policy)
 		if err != nil {
 			return nil, cryptoPolicyWriteError(err)
@@ -190,20 +201,32 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		if err != nil {
 			return nil, err
 		}
+		if err := policy.Validate(); err != nil {
+			return nil, cryptoPolicyWriteError(err)
+		}
+		op, err := store.Operator(ctx)
+		if err != nil {
+			return nil, err
+		}
 		if qrdbsdk.IsSystemTenant(tenant) {
 			// The system tenant's own policy judges the service's system
 			// callers, so it may no more lock out the CA or sealing key
 			// than the operator policy may.
-			if err := policy.Validate(); err != nil {
-				return nil, cryptoPolicyWriteError(err)
-			}
-			op, err := store.Operator(ctx)
-			if err != nil {
-				return nil, err
-			}
 			if err := s.refuseCryptoPolicyLockout(ctx, storedPolicy(op), policy); err != nil {
 				return nil, err
 			}
+		}
+		// PutTenant judges the policy again, fenced on the operator
+		// revision; a policy it would refuse is not audited as a change.
+		if err := policystore.Within(policy, &op.Policy); err != nil {
+			return nil, cryptoPolicyWriteError(err)
+		}
+		current, err := store.Tenant(ctx, tenant)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.auditCryptoPolicyClass(ctx, req, tenant, current, policy); err != nil {
+			return nil, err
 		}
 		rec, err := store.PutTenant(ctx, tenant, req.Revision, policy)
 		if err != nil {
@@ -213,6 +236,113 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 		return cryptoPolicyToTransport(req.Scope, tenant, rec), nil
 	}
 	return nil, unknownCryptoPolicyScope(req.Scope)
+}
+
+// auditActionCryptoPolicyClass is the audit action of a crypto policy write
+// that changes a class or the default of a use.
+const auditActionCryptoPolicyClass = "crypto_policy:class:set"
+
+var (
+	// errCryptoPolicyClassUnaudited refuses a class change on a service
+	// with no audit sink to record it.
+	errCryptoPolicyClassUnaudited = fmt.Errorf("%w: an audit sink is required to change a class or a default of a crypto policy", ErrNotConfigured)
+	// errCryptoPolicyClassUnidentified refuses a class change by a caller
+	// the event could not name.
+	errCryptoPolicyClassUnidentified = fmt.Errorf("%w: changing a class or a default of a crypto policy needs a caller identity", auth.ErrUnauthenticated)
+)
+
+// auditCryptoPolicyClass records the classes and defaults a policy write
+// changes (contract §4), each as "old -> new", beside the authorization
+// event of the call. It is emitted before the write, so a sink that fails
+// refuses the write and no change goes unrecorded; a write that another one
+// overtakes after the event is refused and leaves the event behind. A write
+// at another revision than the one read is refused here with the store's
+// conflict: the store could reach that revision before the write does, and
+// would then take a change that was never compared or recorded.
+//
+// A change that cannot be recorded is refused as well: with no sink
+// (errCryptoPolicyClassUnaudited), and with no caller to name
+// (errCryptoPolicyClassUnidentified). The service's own in-process work,
+// which carries no identity, is named auth.LocalServiceSubject when its
+// context is marked with auth.WithLocalCaller.
+func (s *XKMSService) auditCryptoPolicyClass(ctx context.Context, req *transport.CryptoPolicySetRequest, tenant string, current *policystore.Record, next *cryptoagility.Policy) error {
+	if current.Revision != req.Revision {
+		name := "operator"
+		if tenant != "" {
+			name = "tenant/" + tenant
+		}
+		return fmt.Errorf("%w: %s is at revision %d, not %d", policystore.ErrRevisionConflict, name, current.Revision, req.Revision)
+	}
+	details := cryptoPolicyClassChanges(&current.Policy, next)
+	if len(details) == 0 {
+		return nil
+	}
+	if s.auditLogger == nil {
+		return errCryptoPolicyClassUnaudited
+	}
+	subject := auth.AuditActor(ctx)
+	if subject == "" {
+		return errCryptoPolicyClassUnidentified
+	}
+	details["layer"] = "service"
+	details["scope"] = req.Scope
+	if tenant != "" {
+		details["target_tenant"] = tenant
+	}
+	event := &audit.Event{
+		Timestamp: time.Now(),
+		Subject:   subject,
+		Action:    auditActionCryptoPolicyClass,
+		Resource:  auth.ResourceCryptoPolicy,
+		Outcome:   audit.OutcomeAllow,
+		Details:   details,
+	}
+	return audit.Emit(ctx, s.auditLogger, event)
+}
+
+// unsetDefault shows a default that is not set in an audit event. "none" is
+// itself a name a default can have (the LUKS2 integrity use); a name holds no
+// space, so this is never one.
+const unsetDefault = "(not set)"
+
+// cryptoPolicyClassChanges returns what a write changes of the classes and
+// the defaults of a policy: "default_class", and "<use>.class",
+// "<use>.required_class" and "<use>.default" for each use either policy
+// lists, with "none" for a class not set and unsetDefault for a default not
+// set. It is empty for a write that changes none of them.
+func cryptoPolicyClassChanges(before, after *cryptoagility.Policy) map[string]string {
+	changes := make(map[string]string)
+	note := func(field, from, to string) {
+		if from != to {
+			changes[field] = from + " -> " + to
+		}
+	}
+	note("default_class", before.DefaultClass.String(), after.DefaultClass.String())
+	settings := func(p *cryptoagility.Policy) map[cryptoagility.Use]cryptoagility.UsePolicy {
+		out := make(map[cryptoagility.Use]cryptoagility.UsePolicy, len(p.Uses))
+		for _, up := range p.Uses {
+			out[up.Use] = up
+		}
+		return out
+	}
+	from, to := settings(before), settings(after)
+	for _, use := range cryptoagility.Uses() {
+		b, a := from[use], to[use]
+		note(string(use)+".class", b.Class.String(), a.Class.String())
+		note(string(use)+".required_class", b.RequiredClass.String(), a.RequiredClass.String())
+		if b.Default != a.Default {
+			note(string(use)+".default", defaultForEvent(b.Default), defaultForEvent(a.Default))
+		}
+	}
+	return changes
+}
+
+// defaultForEvent returns name as an audit event shows it.
+func defaultForEvent(name cryptoagility.Name) string {
+	if name == "" {
+		return unsetDefault
+	}
+	return string(name)
 }
 
 // CryptoPolicies returns the operator policy and the caller's tenant's
@@ -302,9 +432,17 @@ func cryptoPolicyFromTransport(doc *transport.CryptoPolicyDocument) (*cryptoagil
 	if doc == nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidCryptoPolicy, policystore.ErrNilPolicy)
 	}
-	p := &cryptoagility.Policy{}
+	defaultClass, err := cryptoagility.ParseClass(doc.DefaultClass)
+	if err != nil {
+		return nil, fmt.Errorf("%w: default class: %w", ErrInvalidCryptoPolicy, err)
+	}
+	p := &cryptoagility.Policy{DefaultClass: defaultClass}
 	for _, u := range doc.Uses {
-		class, err := cryptoagility.ParseClass(u.RequiredClass)
+		required, err := cryptoagility.ParseClass(u.RequiredClass)
+		if err != nil {
+			return nil, fmt.Errorf("%w: use %s: %w", ErrInvalidCryptoPolicy, u.Use, err)
+		}
+		class, err := cryptoagility.ParseClass(u.Class)
 		if err != nil {
 			return nil, fmt.Errorf("%w: use %s: %w", ErrInvalidCryptoPolicy, u.Use, err)
 		}
@@ -313,7 +451,9 @@ func cryptoPolicyFromTransport(doc *transport.CryptoPolicyDocument) (*cryptoagil
 			MinStrength:   u.MinStrength,
 			MinRSAModulus: u.MinRSAModulus,
 			MinHashOutput: u.MinHashOutput,
-			RequiredClass: class,
+			RequiredClass: required,
+			Class:         class,
+			Default:       cryptoagility.Name(u.Default),
 		}
 		for _, n := range u.Allowed {
 			up.Allowed = append(up.Allowed, cryptoagility.Name(n))
@@ -326,18 +466,26 @@ func cryptoPolicyFromTransport(doc *transport.CryptoPolicyDocument) (*cryptoagil
 	return p, nil
 }
 
+// cryptoClassToTransport names a class on the wire, empty for ClassNone.
+func cryptoClassToTransport(class cryptoagility.Class) string {
+	if class == cryptoagility.ClassNone {
+		return ""
+	}
+	return class.String()
+}
+
 // cryptoPolicyToTransport converts a stored policy to its wire form.
 func cryptoPolicyToTransport(scope, tenant string, rec *policystore.Record) *transport.CryptoPolicy {
-	doc := &transport.CryptoPolicyDocument{}
+	doc := &transport.CryptoPolicyDocument{DefaultClass: cryptoClassToTransport(rec.Policy.DefaultClass)}
 	for _, up := range rec.Policy.Uses {
 		u := transport.CryptoPolicyUse{
 			Use:           string(up.Use),
 			MinStrength:   up.MinStrength,
 			MinRSAModulus: up.MinRSAModulus,
 			MinHashOutput: up.MinHashOutput,
-		}
-		if up.RequiredClass != cryptoagility.ClassNone {
-			u.RequiredClass = up.RequiredClass.String()
+			RequiredClass: cryptoClassToTransport(up.RequiredClass),
+			Class:         cryptoClassToTransport(up.Class),
+			Default:       string(up.Default),
 		}
 		for _, n := range up.Allowed {
 			u.Allowed = append(u.Allowed, string(n))

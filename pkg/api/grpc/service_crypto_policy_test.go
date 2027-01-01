@@ -13,6 +13,7 @@
 package grpc
 
 import (
+	"context"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -36,6 +38,7 @@ func newCryptoPolicyGRPC(t *testing.T) *Service {
 	require.NoError(t, err)
 	svc := &xkms.XKMSService{}
 	svc.SetCryptoPolicyStore(store)
+	svc.SetAuditLogger(audittest.Discard{})
 	return NewService(nil, nil, svc)
 }
 
@@ -60,11 +63,15 @@ func TestCryptoPolicyGRPC_RoundTrip(t *testing.T) {
 
 	set, err := s.CryptoPolicySet(sys, &pb.CryptoPolicySetRequest{
 		Scope: "operator",
-		Policy: &pb.CryptoPolicyDocument{Uses: []*pb.CryptoPolicyUse{{
+		Policy: &pb.CryptoPolicyDocument{DefaultClass: "hybrid", Uses: []*pb.CryptoPolicyUse{{
 			Use:           "key-service-signature",
 			Allowed:       []string{"ECDSA-SHA384", "ECDSA-SHA256"},
 			MinStrength:   128,
+			MinRsaModulus: 3072,
+			MinHashOutput: 256,
 			RequiredClass: "classical",
+			Class:         "classical",
+			Default:       "ECDSA-SHA384",
 			Retired:       []*pb.CryptoPolicyRetirement{{Name: "ECDSA-SHA256", VerifyUntil: timestamppb.New(until)}},
 		}}},
 	})
@@ -78,7 +85,12 @@ func TestCryptoPolicyGRPC_RoundTrip(t *testing.T) {
 	assert.Equal(t, "key-service-signature", use.GetUse())
 	assert.Equal(t, []string{"ECDSA-SHA384", "ECDSA-SHA256"}, use.GetAllowed())
 	assert.Equal(t, int32(128), use.GetMinStrength())
+	assert.Equal(t, int32(3072), use.GetMinRsaModulus())
+	assert.Equal(t, int32(256), use.GetMinHashOutput())
 	assert.Equal(t, "classical", use.GetRequiredClass())
+	assert.Equal(t, "classical", use.GetClass())
+	assert.Equal(t, "ECDSA-SHA384", use.GetDefault())
+	assert.Equal(t, "hybrid", got.GetPolicy().GetDefaultClass())
 	require.Len(t, use.GetRetired(), 1)
 	assert.True(t, until.Equal(use.GetRetired()[0].GetVerifyUntil().AsTime()))
 
@@ -119,6 +131,17 @@ func TestCryptoPolicyGRPC_MapsErrors(t *testing.T) {
 			assert.Equal(t, tt.want, status.Code(tt.err), "%v", tt.err)
 		})
 	}
+}
+
+// TestCryptoPolicyGRPC_ClassChangeNeedsACaller proves a class change by a
+// caller with no identity answers Unauthenticated, not Internal.
+func TestCryptoPolicyGRPC_ClassChangeNeedsACaller(t *testing.T) {
+	s := newCryptoPolicyGRPC(t)
+	_, err := s.CryptoPolicySet(context.Background(), &pb.CryptoPolicySetRequest{
+		Scope:  "operator",
+		Policy: &pb.CryptoPolicyDocument{DefaultClass: "classical"},
+	})
+	assert.Equal(t, codes.Unauthenticated, status.Code(err), "%v", err)
 }
 
 // TestCryptoPolicyGRPC_Unavailable proves an unwired store, or no service at
