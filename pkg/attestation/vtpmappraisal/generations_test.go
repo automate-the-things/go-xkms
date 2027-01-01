@@ -772,6 +772,35 @@ func TestGenerations_RecordReportsACancelledRead(t *testing.T) {
 	}
 }
 
+// A record found where testVM's belongs but naming another VM is refused:
+// the storage key is a hash, and only the natural key says whose it is.
+func TestGenerations_RecordOfAnotherVMUnderTheKeyIsRefused(t *testing.T) {
+	own, err := generationKey(testVM())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*VMRef){
+		"another tenant": func(vm *VMRef) { vm.Tenant = "globex" },
+		"another VM":     func(vm *VMRef) { vm.VMID = "vm-2" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			other := testVM()
+			change(&other)
+			key, err := generationKey(other)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plain := storedForm(t, 1, "7")
+			value := bytes.Replace(plain, []byte(own), []byte(key), 1)
+			if bytes.Equal(value, plain) {
+				t.Fatalf("the stored form does not hold the key %q", own)
+			}
+			r, kv := openStored(t, value)
+			wantRefusedInPlace(t, r, kv, value, ErrGenerationStore)
+		})
+	}
+}
+
 func TestAppraise_GenerationFromTheRecord(t *testing.T) {
 	w := newWorld(t)
 	r := newGenerationRecords(t, testutil.NewMemoryDAOFactory())
