@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -92,6 +93,62 @@ func TestACMEConfigValidate_ExternalURLShape(t *testing.T) {
 // TestServe_ChecksTheExternalURLOfEachRun proves a run neither publishes nor
 // logs an acme.external_url that was changed after New to one New refuses,
 // and that a change to a valid URL reaches the next run.
+// TestExternalURL_ZoneIsTheCause proves Validate, New and Serve keep
+// ErrAdvertisedURLZone as the cause of a refused zone, under the type and the
+// text of their own error, and name it for no other percent sign.
+func TestExternalURL_ZoneIsTheCause(t *testing.T) {
+	const refused = " must not include an IPv6 zone or another percent sign in its host"
+	newTCA := func(cfg *TrustedCAConfig, opts ...Option) (*TrustedCA, error) {
+		return New(append([]Option{WithCA(newMockCA()), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg)}, opts...)...)
+	}
+	serve := func(t *testing.T, change func(*TCAACMEConfig)) error {
+		t.Helper()
+		tca, err := newTCA(validConfig())
+		require.NoError(t, err)
+		change(&tca.Config().ACME)
+		// A Serve that starts nonetheless ends with this context.
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		return tca.Serve(ctx)
+	}
+	for _, tt := range []struct {
+		name, url string
+		zone      bool
+	}{
+		{"zone", "https://[fe80::1%25eth0]:8443", true},
+		{"zone that reads as an escape", "https://[fe80::1%251]:8443", true},
+		{"another percent sign", "https://ca%25a.example.com", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := validConfig()
+			cfg.ACME.ExternalURL = tt.url
+			_, newErr := newTCA(validConfig(), WithExternalURL(tt.url))
+			_, configErr := newTCA(cfg)
+			for source, err := range map[string]error{
+				"Validate":                   cfg.Validate(),
+				"New with the configuration": configErr,
+				"New with WithExternalURL":   newErr,
+				"Serve":                      serve(t, func(acme *TCAACMEConfig) { acme.ExternalURL = tt.url }),
+			} {
+				require.ErrorIs(t, err, caerrors.Malformed, source)
+				assert.ErrorContains(t, err, refused, source)
+				assert.Equal(t, tt.zone, errors.Is(err, ErrAdvertisedURLZone), source)
+			}
+		})
+	}
+
+	t.Run("derived from the listen address", func(t *testing.T) {
+		const listenAddr = "[fe80::1%eth0]:8443"
+		err := serve(t, func(acme *TCAACMEConfig) { acme.ExternalURL, acme.HTTPSAddr = "", listenAddr })
+		require.ErrorIs(t, err, caerrors.InternalServer)
+		require.ErrorIs(t, err, ErrAdvertisedURLZone)
+		var derived *AdvertisedURLError
+		require.ErrorAs(t, err, &derived)
+		assert.Equal(t, listenAddr, derived.ListenAddr)
+		assert.EqualError(t, err, "failed to derive external URL: "+derived.Error())
+	})
+}
+
 func TestServe_ChecksTheExternalURLOfEachRun(t *testing.T) {
 	cfg := validConfig()
 	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))

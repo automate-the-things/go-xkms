@@ -14,6 +14,7 @@
 package client
 
 import (
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -339,9 +340,14 @@ func parseExternalURL(name, raw string) (*url.URL, error) {
 	if parsed.Hostname() == "" {
 		return nil, errors.MalformedError("%s must include a host", name)
 	}
-	// Hostname is decoded, so a zone follows a single percent sign.
-	if strings.Contains(parsed.Hostname(), "%") {
-		return nil, errors.MalformedError("%s must not include an IPv6 zone or another percent sign in its host", name)
+	// Hostname is decoded, so a zone follows a single percent sign. Another
+	// percent sign has no cause of its own.
+	if address, _, found := strings.Cut(parsed.Hostname(), "%"); found {
+		var cause error
+		if ip, err := netip.ParseAddr(address); err == nil && ip.Is6() {
+			cause = ErrAdvertisedURLZone
+		}
+		return nil, errors.Wrap(errors.Malformed, cause, "%s must not include an IPv6 zone or another percent sign in its host", name)
 	}
 	if parsed.User != nil {
 		return nil, errors.MalformedError("%s must not include a user", name)
