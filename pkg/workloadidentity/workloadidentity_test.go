@@ -644,9 +644,9 @@ func TestDecide_ClockSetBackDuringTheDecision(t *testing.T) {
 	}
 }
 
-// The clock may also move while the result is read the second time: its times
-// are judged by a reading made after that.
-func TestDecide_ClockMovesDuringTheSecondRead(t *testing.T) {
+// The clock may also move while the result is read the last time: its times are
+// judged by a reading made after that.
+func TestDecide_ClockMovesDuringTheLastRead(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		// evidence is the time of the evidence and the appraisal, and move how
@@ -669,7 +669,7 @@ func TestDecide_ClockMovesDuringTheSecondRead(t *testing.T) {
 			now, reads := testNow, 0
 			gate := NewGate(
 				storeFunc(func(string, string) (Result, error) {
-					if reads++; reads == 2 {
+					if reads++; reads == 3 {
 						now = testNow.Add(tc.move)
 					}
 					return res, nil
@@ -678,8 +678,8 @@ func TestDecide_ClockMovesDuringTheSecondRead(t *testing.T) {
 				WithClock(func() time.Time { return now }),
 			)
 			g, err := gate.Decide(context.Background(), attestedRequest())
-			if reads != 2 {
-				t.Fatalf("the result was read %d times, want 2", reads)
+			if reads != 3 {
+				t.Fatalf("the result was read %d times, want 3", reads)
 			}
 			if !tc.refused {
 				if err != nil {
@@ -749,6 +749,89 @@ func TestDecide_ReleaseWithdrawnDuringTheSecondRead(t *testing.T) {
 	}
 }
 
+// What happens to the result while the signed set gives its last answer decides
+// too: the set's answer counts only for a result that stayed the same around it.
+func TestDecide_ResultChangesDuringTheLastSignedCall(t *testing.T) {
+	boom := errors.New("store down")
+	_, unknown := NewGate(fakeResults{}, fakeReleases{}, testClock()).Decide(context.Background(), attestedRequest())
+	for _, tc := range []struct {
+		name string
+		// change is made to the result, newer takes its place and err is the
+		// store's, all during the last call; withdrawn is that call's answer.
+		change    func(*Result)
+		newer     bool
+		err       error
+		withdrawn bool
+		want      error
+		text      string
+	}{
+		{name: "nothing happens"},
+		{name: "put on hold", change: func(r *Result) { r.Affirming = false }, want: ErrSVIDAttestationNotAffirming},
+		{name: "put on hold, and the release withdrawn", change: func(r *Result) { r.Affirming = false }, withdrawn: true, want: ErrSVIDAttestationNotAffirming},
+		{name: "superseded", newer: true, want: ErrSVIDAttestationNotAffirming, text: unknown.Error()},
+		{name: "the store fails", err: boom, want: ErrAppraisalUnavailable},
+		{name: "the entry is gone", change: func(r *Result) { r.LogEntries = r.LogEntries[:1] }, want: ErrSVIDLogValueAbsent},
+		{name: "the entry is no longer listed", change: func(r *Result) { r.LogEntries[1].Listed = false }, want: ErrSVIDLogValueAbsent},
+		{name: "other registers in the same buffer", change: func(r *Result) { copy(r.LogRegisters.Digest, otherValue[:]) }, want: ErrSVIDAttestationNotAffirming},
+		{name: "another appraisal time", change: func(r *Result) { r.AppraisedAt = r.AppraisedAt.Add(time.Second) }, want: ErrSVIDAttestationNotAffirming},
+		{name: "the release withdrawn", withdrawn: true, want: ErrSVIDReleaseNotSigned},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := affirming()
+			res.LogRegisters.Digest = bytes.Clone(registers[:])
+			history := resultHistory{testNode: {res}}
+			var storeErr error
+			reads, calls := 0, 0
+			gate := NewGate(
+				storeFunc(func(node, id string) (Result, error) {
+					reads++
+					if storeErr != nil {
+						return Result{}, storeErr
+					}
+					return history.Result(context.Background(), node, id)
+				}),
+				releasesFunc(func(entry LogEntry, service string) (bool, error) {
+					if calls++; calls != 2 {
+						return fakeReleases{sets: webSet()}.Signed(context.Background(), entry, service)
+					}
+					storeErr = tc.err
+					if tc.change != nil {
+						// The log is copied: the slice of an earlier read stays as it was.
+						now := history[testNode][0]
+						now.LogEntries = append([]LogEntry(nil), now.LogEntries...)
+						tc.change(&now)
+						history[testNode] = []Result{now}
+					}
+					if tc.newer {
+						newer := affirming()
+						newer.ID = "res-2"
+						history[testNode] = append(history[testNode], newer)
+					}
+					return !tc.withdrawn, nil
+				}),
+				testClock(),
+			)
+			g, err := gate.Decide(context.Background(), attestedRequest())
+			if calls != 2 || reads != 3 {
+				t.Fatalf("the set was asked %d times and the result read %d times, want 2 and 3", calls, reads)
+			}
+			if tc.want == nil {
+				if err != nil {
+					t.Fatalf("Decide: %v", err)
+				}
+				return
+			}
+			wantRefusal(t, g, err, tc.want)
+			if errors.Is(err, ErrSVIDEvidenceTooOld) || errors.Is(err, ErrResultNotFound) {
+				t.Errorf("the refusal says more than it may: %v", err)
+			}
+			if tc.text != "" && err.Error() != tc.text {
+				t.Errorf("refusal = %q, want the one for an unknown result %q", err, tc.text)
+			}
+		})
+	}
+}
+
 // releasesFunc is a Releases of one function.
 type releasesFunc func(entry LogEntry, service string) (bool, error)
 
@@ -787,6 +870,41 @@ func TestDecide_ResultStoreReusesItsBuffer(t *testing.T) {
 			}
 			wantRefusal(t, g, err, ErrSVIDLogValueAbsent)
 		})
+	}
+}
+
+// The grant keeps its own copy of the register digest: a store that writes the
+// next result into the same buffer does not change the certificate's evidence.
+func TestDecide_GrantOutlivesTheStoresBuffer(t *testing.T) {
+	buffer := bytes.Clone(registers[:])
+	store := storeFunc(func(node, id string) (Result, error) {
+		res := affirming()
+		res.Node, res.ID = node, id
+		digest := registers
+		if node == otherNode {
+			digest = otherValue
+		}
+		copy(buffer, digest[:])
+		res.LogRegisters.Digest = buffer
+		return res, nil
+	})
+	g, err := NewGate(store, fakeReleases{sets: webSet()}, testClock()).Decide(context.Background(), attestedRequest())
+	if err != nil {
+		t.Fatalf("Decide: %v", err)
+	}
+	before, err := g.Extensions()
+	if err != nil || len(before) != 1 {
+		t.Fatalf("Extensions = %v, %v", before, err)
+	}
+	if _, err := store.Result(context.Background(), otherNode, "res-2"); err != nil {
+		t.Fatalf("read another result: %v", err)
+	}
+	after, err := g.Extensions()
+	if err != nil || len(after) != 1 {
+		t.Fatalf("Extensions after another result was read = %v, %v", after, err)
+	}
+	if !bytes.Equal(before[0].Value, after[0].Value) || !bytes.Equal(g.Evidence.PCRDigest, registers[:]) {
+		t.Fatalf("the evidence changed with the store's buffer: digest %x, want %x", g.Evidence.PCRDigest, registers)
 	}
 }
 

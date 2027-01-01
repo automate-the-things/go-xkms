@@ -16,6 +16,7 @@ package appraisal
 import (
 	"bytes"
 	"crypto"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
@@ -1051,8 +1052,10 @@ func relabel(e appraisaltest.IMAEntry) appraisaltest.IMAEntry {
 
 // TestAppraise_TemplateNameNeverChangesTheVerdict: the quote covers an
 // entry's data, not its template name, and ima-sig and ima-buf data have the
-// same fields. The name written over with the other gives the same verdict,
-// and an entry whose data fits a file and a buffer alike never affirms.
+// same fields. The name written over with the other never changes what the
+// entry is compared with, and it refuses the list where the data show the
+// change. An entry whose data fits a file and a buffer alike has the same
+// verdict under both names, and never affirms.
 func TestAppraise_TemplateNameNeverChangesTheVerdict(t *testing.T) {
 	const signedPath, inFolder = "/usr/bin/signed", "/var/lib/data/x"
 	signature := []byte{0x03, 0x02, 0x04, 0x01}
@@ -1089,20 +1092,200 @@ func TestAppraise_TemplateNameNeverChangesTheVerdict(t *testing.T) {
 			if !bytes.Equal(pcr10, same) || bytes.Equal(list, relabelled) {
 				t.Fatal("the relabelled list must differ and reach the same register value")
 			}
-			for _, l := range [][]byte{list, relabelled} {
+			undecided := strings.HasPrefix(name, "either")
+			for i, l := range [][]byte{list, relabelled} {
+				outcome, contradicted := tc.outcome, i == 1 && !undecided
+				if contradicted {
+					outcome = AppraisalForged
+				}
 				result := w.appraiseIMA(t, withPCR(10, pcr10), l, nonce, nonce)
 				check, m := findCheck(result, AppraisalCheckIMALog), result.IMAMeasurements
-				if check.Outcome != tc.outcome || result.Verified != (tc.outcome == AppraisalPass) {
-					t.Fatalf("ima-log = %+v, verified = %t; want %s", check, result.Verified, tc.outcome)
+				if check.Outcome != outcome || result.Verified != (outcome == AppraisalPass) {
+					t.Fatalf("ima-log = %+v, verified = %t; want %s", check, result.Verified, outcome)
+				}
+				if got := strings.Contains(check.Reason, "the template name contradicts the entry's own data: "+strconv.Quote(tc.entry.Path)); got != contradicted {
+					t.Fatalf("reason = %q; names the contradiction = %t, want %t", check.Reason, got, contradicted)
 				}
 				if m.Matched != len(imaTestFiles)+tc.matched || m.Excused != tc.excused || !slices.Equal(m.Forged, tc.forged) || !slices.Equal(m.Unknown, tc.unknown) {
 					t.Fatalf("measurements = %+v; want %d matched beside the test files, %d excused, forged %q, unknown %q", m, tc.matched, tc.excused, tc.forged, tc.unknown)
 				}
-				if ambiguous := strings.Contains(check.Reason, "could be a file or a measured buffer"); ambiguous != strings.HasPrefix(name, "either") {
+				if got := strings.Contains(check.Reason, "could be a file or a measured buffer"); got != undecided && !contradicted {
 					t.Fatalf("reason = %q", check.Reason)
 				}
 			}
 		})
+	}
+}
+
+// TestAppraise_ContradictedTemplateIsRefusedWithoutReferenceValues: the
+// contradiction is in the list itself, so a proven list is refused for it on
+// its boot_aggregate too, and with no signed file to compare. An unanchored
+// list proves nothing: it stays unanchored and the contradiction is named.
+func TestAppraise_ContradictedTemplateIsRefusedWithoutReferenceValues(t *testing.T) {
+	const contradiction = "the template name contradicts the entry's own data: "
+	nonce := []byte("ima-nonce")
+	boot := appraisaltest.IMABootAggregate(imaBoot())
+	boot.Template = evidence.IMATemplateBuf
+	list, pcr10 := appraisaltest.IMAList(append([]appraisaltest.IMAEntry{boot}, imaEntries()...)...)
+	result := newIMAWorld(t, imaBoot()).appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check := findCheck(result, AppraisalCheckIMALog)
+	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, contradiction+`"boot_aggregate"`) || result.Verified {
+		t.Fatalf("ima-log = %+v, verified = %t; want forged naming boot_aggregate", check, result.Verified)
+	}
+
+	cmdline := relabel(appraisaltest.IMABuffer("kexec-cmdline", []byte("quiet")))
+	list, pcr10 = genuineIMAList(cmdline)
+	w := newIMAWorldFiles(t, withPCR(10, pcr10), nil)
+	check = findCheck(w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce), AppraisalCheckIMALog)
+	if check.Outcome != AppraisalForged || !strings.Contains(check.Reason, contradiction+`"kexec-cmdline"`) {
+		t.Fatalf("no file policy: ima-log = %+v, want forged naming the buffer", check)
+	}
+
+	for name, signed := range map[string]map[string][]byte{"files signed": imaTestFiles, "no file policy": nil} {
+		result = newIMAWorldFiles(t, imaBoot(), signed).appraiseIMA(t, imaBoot(), list, nonce, nonce)
+		check = findCheck(result, AppraisalCheckIMALog)
+		if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unanchored") || !strings.Contains(check.Reason, contradiction+`"kexec-cmdline"`) || result.Verified {
+			t.Fatalf("unanchored, %s: ima-log = %+v, verified = %t; want absent naming the buffer", name, check, result.Verified)
+		}
+	}
+}
+
+// TestAppraise_BufferOverTheSignatureLimitIsDecided: Linux bounds an extended
+// attribute, and so a signature, to 64 KiB. A buffer that begins as one is
+// judged when it is a byte longer, and undecided at the limit.
+func TestAppraise_BufferOverTheSignatureLimitIsDecided(t *testing.T) {
+	const name = "kexec-cmdline"
+	nonce := []byte("ima-nonce")
+	atLimit := append([]byte{imaXattrDigsig}, bytes.Repeat([]byte{'a'}, 64<<10-1)...)
+	over := append(bytes.Clone(atLimit), 'a')
+	altered := append(bytes.Clone(atLimit), 'b')
+	for test, tc := range map[string]struct {
+		signed, buffer  []byte
+		outcome         AppraisalOutcome
+		matched         int
+		forged, unknown []string
+	}{
+		"over the limit":          {over, over, AppraisalPass, 1, nil, nil},
+		"over the limit, altered": {over, altered, AppraisalForged, 0, []string{name}, nil},
+		"at the limit":            {atLimit, atLimit, AppraisalAbsent, 0, nil, []string{name}},
+	} {
+		t.Run(test, func(t *testing.T) {
+			w := newIMAWorldFiles(t, imaBoot(), withBuffers(map[string][]byte{name: tc.signed}))
+			list, pcr10 := genuineIMAList(appraisaltest.IMABuffer(name, tc.buffer))
+			result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+			check, m := findCheck(result, AppraisalCheckIMALog), result.IMAMeasurements
+			if check.Outcome != tc.outcome || result.Verified != (tc.outcome == AppraisalPass) {
+				t.Fatalf("ima-log = %+v, verified = %t; want %s", check, result.Verified, tc.outcome)
+			}
+			if m.Matched != len(imaTestFiles)+tc.matched || !slices.Equal(m.Forged, tc.forged) || !slices.Equal(m.Unknown, tc.unknown) {
+				t.Fatalf("measurements = %+v; want %d matched beside the test files, forged %q, unknown %q", m, tc.matched, tc.forged, tc.unknown)
+			}
+		})
+	}
+}
+
+// TestAppraise_UndecidedEntryIsNotCalledUnlisted: an entry whose data fits a
+// file and a buffer alike is not looked up, so the check never says that the
+// signed reference values do not list it.
+func TestAppraise_UndecidedEntryIsNotCalledUnlisted(t *testing.T) {
+	const undecided = `entries that could be a file or a measured buffer by their data, so they were not looked up in the signed reference values: "either"`
+	signature := []byte{imaXattrDigsig, 2}
+	nonce := []byte("ima-nonce")
+	w := newIMAWorldFiles(t, imaBoot(), withBuffers(map[string][]byte{"either": signature}))
+	either := appraisaltest.IMABuffer("either", signature)
+
+	list, pcr10 := genuineIMAList(either)
+	check := findCheck(w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce), AppraisalCheckIMALog)
+	if check.Outcome != AppraisalAbsent || check.Reason != undecided {
+		t.Fatalf("ima-log = %+v, want absent: %s", check, undecided)
+	}
+
+	list, pcr10 = genuineIMAList(either, appraisaltest.IMABuffer(".ima", []byte("key")))
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check = findCheck(result, AppraisalCheckIMALog)
+	if want := `files or buffers the signed reference values do not list: ".ima"; ` + undecided; check.Outcome != AppraisalAbsent || check.Reason != want {
+		t.Fatalf("ima-log = %+v, want absent: %s", check, want)
+	}
+	if m := result.IMAMeasurements; !slices.Equal(m.Unknown, []string{"either", ".ima"}) {
+		t.Fatalf("unknown = %q, want both entries", m.Unknown)
+	}
+
+	check = findCheck(w.appraiseIMA(t, imaBoot(), list, nonce, nonce), AppraisalCheckIMALog)
+	if want := ", 1 do not; 1 could be a file or a measured buffer by their data and were not looked up"; check.Outcome != AppraisalAbsent || !strings.HasSuffix(check.Reason, want) {
+		t.Fatalf("unanchored: ima-log = %+v, want absent ending in %q", check, want)
+	}
+}
+
+// parseIMAEntry parses a list of one entry with the template data fields.
+func parseIMAEntry(t *testing.T, template string, fields ...[]byte) *evidence.IMAEntry {
+	t.Helper()
+	field := func(b []byte) []byte {
+		return append(binary.LittleEndian.AppendUint32(nil, uint32(len(b))), b...)
+	}
+	var data []byte
+	for _, f := range fields {
+		data = append(data, field(f)...)
+	}
+	h := crypto.SHA1.New()
+	h.Write(data)
+	list := binary.LittleEndian.AppendUint32(nil, evidence.IMAPCR)
+	list = slices.Concat(list, h.Sum(nil), field([]byte(template)), field(data))
+	log, err := evidence.ParseIMA(list)
+	if err != nil {
+		t.Fatalf("%s: ParseIMA: %v", template, err)
+	}
+	return &log.Entries[0]
+}
+
+// TestIMA_KindIsReadFromTheQuotedData: what an entry measures is read from
+// its template data, so the template name, which the quote does not cover,
+// never changes it.
+func TestIMA_KindIsReadFromTheQuotedData(t *testing.T) {
+	sum := func(b []byte) []byte { s := sha256.Sum256(b); return s[:] }
+	signature := []byte{0x03, 0x02, 0x04, 0x01}
+	atLimit := append([]byte{0x03}, make([]byte, 64<<10-1)...)
+	over := append(bytes.Clone(atLimit), 0)
+	path := []byte("/usr/bin/bash\x00")
+	for name, tc := range map[string]struct {
+		algo          string
+		digest, field []byte
+		want          imaKind
+	}{
+		"file, no signature":          {"sha256", sum([]byte("bash")), nil, imaKindFile},
+		"empty file, no signature":    {"sha256", sum(nil), nil, imaKindFile},
+		"signed file":                 {"sha256", sum([]byte("bash")), signature, imaKindFile},
+		"buffer":                      {"sha256", sum([]byte("quiet")), []byte("quiet"), imaKindBuffer},
+		"either, IMA signature":       {"sha256", sum(signature), signature, imaKindUndecided},
+		"either, EVM signature":       {"sha256", sum([]byte{5, 2}), []byte{5, 2}, imaKindUndecided},
+		"either, fs-verity signature": {"sha256", sum([]byte{6, 2}), []byte{6, 2}, imaKindUndecided},
+		"either, longest signature":   {"sha256", sum(atLimit), atLimit, imaKindUndecided},
+		"buffer over a signature":     {"sha256", sum(over), over, imaKindBuffer},
+		// The digest cannot be computed again, so it excludes no buffer.
+		"unknown algorithm, signature": {"sm3", sum([]byte("bash")), signature, imaKindUndecided},
+		"unknown algorithm, buffer":    {"sm3", sum([]byte("quiet")), []byte("quiet"), imaKindBuffer},
+		"unknown algorithm, no field":  {"sm3", sum([]byte("bash")), nil, imaKindFile},
+	} {
+		t.Run(name, func(t *testing.T) {
+			digest := append([]byte(tc.algo+":\x00"), tc.digest...)
+			for _, template := range []string{evidence.IMATemplateSig, evidence.IMATemplateBuf} {
+				if got := imaEntryKind(parseIMAEntry(t, template, digest, path, tc.field)); got != tc.want {
+					t.Errorf("%s: kind = %d, want %d", template, got, tc.want)
+				}
+			}
+		})
+	}
+
+	digest := append([]byte("sha256:\x00"), sum([]byte("bash"))...)
+	for template, fields := range map[string][][]byte{
+		evidence.IMATemplateNG:     {digest, path},
+		evidence.IMATemplateModsig: {digest, path, signature, digest, []byte("pkcs7")},
+	} {
+		if got := imaEntryKind(parseIMAEntry(t, template, fields...)); got != imaKindFile {
+			t.Errorf("%s: kind = %d, want a file", template, got)
+		}
+	}
+	if got := imaEntryKind(&evidence.IMAEntry{Template: "other"}); got != imaKindUndecided {
+		t.Errorf("another template: kind = %d, want undecided", got)
 	}
 }
 
