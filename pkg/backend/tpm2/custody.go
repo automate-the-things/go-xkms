@@ -50,20 +50,20 @@ var (
 	errCustodyKeyAlgorithm = errors.New("tpm2: key custody refused: the key algorithm does not match the TPM object")
 )
 
-// loadedInSoftware reports whether the TPM t, which loaded a key, holds it
-// in software. A TPM configured for the simulator or a TCP simulator
-// address holds it in software. Any other TPM has no known
-// provenance and is refused with errCustodyProvenance: a TPM character
-// device is no evidence of hardware, since a VM backed by a software TPM
+// loadedInSoftware reports whether the TPM that loaded a key over open holds
+// it in software. The simulator and a TPM at a TCP address do. Any other TPM
+// has no known provenance and is refused with errCustodyProvenance: a TPM
+// character device is no evidence of hardware, since a VM backed by a software TPM
 // exposes an ordinary /dev/tpm0 or /dev/tpmrm0 to its guest, and opening the
 // path proves nothing about what answers on it. Hardware custody needs
 // trusted evidence of the connected TPM's hardware provenance (an endorsement
 // key certified by a TPM manufacturer, proven held by this TPM), which this
 // backend does not gather, so no TPM is reported as holding a key in
-// hardware. A caller-supplied transport (a tenant vTPM's, whose Config copies
-// the physical TPM's) and a TPM without a Config are refused alike.
-func loadedInSoftware(t pkgtpm2.TrustedPlatformModule) (bool, error) {
-	if cfg := t.Config(); cfg != nil && (cfg.UseSimulator || cfg.CommandAddress != "") {
+// hardware. What was open is asked, not the TPM's Config, which is the
+// caller's to change and may name another endpoint by now. A transport that
+// states nothing is refused alike.
+func loadedInSoftware(open openTransport) (bool, error) {
+	if open.software {
 		return true, nil
 	}
 	return false, errCustodyProvenance
@@ -142,8 +142,8 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	// A key kept at attrs' PersistentHandle is judged from the object at
 	// that handle, the one DeleteKey evicts (see persistentCustody).
 	if handle := persistentHandle(attrs); handle != 0 {
-		return b.locatedCustody(b.tpm, func() (types.KeyCustodyReport, error) {
-			return b.persistentCustody(attrs, handle)
+		return b.locatedCustody(b.tpm, func(open openTransport) (types.KeyCustodyReport, error) {
+			return b.persistentCustody(attrs, handle, open)
 		})
 	}
 	if namesPersistentHandle(attrs) {
@@ -154,8 +154,8 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	return b.locatedCustody(scope.tpm, func() (types.KeyCustodyReport, error) {
-		return scopeCustody(scope, attrs)
+	return b.locatedCustody(scope.tpm, func(open openTransport) (types.KeyCustodyReport, error) {
+		return scopeCustody(scope, attrs, open)
 	})
 }
 
@@ -163,34 +163,46 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 // locality of the transport that carried it. The transport is read before
 // and after the query rather than pinned: the query's commands go through
 // t's live transport, which a pin would deadlock against a waiting open.
-func (b *Backend) locatedCustody(t pkgtpm2.TrustedPlatformModule, query func() (types.KeyCustodyReport, error)) (types.KeyCustodyReport, error) {
-	generation, sameHost := openTransport(t)
-	report, err := query()
+func (b *Backend) locatedCustody(t pkgtpm2.TrustedPlatformModule, query func(openTransport) (types.KeyCustodyReport, error)) (types.KeyCustodyReport, error) {
+	open := openTransportOf(t)
+	report, err := query(open)
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	if now, _ := openTransport(t); now != generation {
+	if openTransportOf(t).generation != open.generation {
 		return types.KeyCustodyReport{}, errCustodyTransportReplaced
 	}
-	report.Locality = b.tpmLocality(t, sameHost)
+	report.Locality = b.tpmLocality(t, open.sameHost)
 	return report, nil
 }
 
-// openTransport returns the generation of the transport t has open now, and
-// whether that transport ends on this host, as t recorded it when it got it.
-// A closed transport, and one that states neither, has generation zero and
-// an unknown place.
-func openTransport(t pkgtpm2.TrustedPlatformModule) (generation uint64, sameHost bool) {
-	o, ok := t.Transport().(interface{ Opened() (uint64, bool) })
+// openTransport is what a TPM recorded of a transport when it got it.
+type openTransport struct {
+	// generation tells the transport from every other one. It is zero for a
+	// closed transport and for one that states nothing of itself.
+	generation uint64
+	// sameHost says the transport is known to end on this host.
+	sameHost bool
+	// software says the TPM it reaches is known to hold keys in software.
+	software bool
+}
+
+// openTransportOf returns the record of the transport t has open now. It is
+// the zero record when t's transport is closed or keeps none.
+func openTransportOf(t pkgtpm2.TrustedPlatformModule) openTransport {
+	o, ok := t.Transport().(interface {
+		Opened() (generation uint64, sameHost, software bool)
+	})
 	if !ok {
-		return 0, false
+		return openTransport{}
 	}
-	return o.Opened()
+	generation, sameHost, software := o.Opened()
+	return openTransport{generation: generation, sameHost: sameHost, software: software}
 }
 
 // scopeCustody reports the custody of the key attrs names in scope, and
 // closes scope. A scope that does not close gives no report.
-func scopeCustody(scope *keyScope, attrs *types.KeyAttributes) (report types.KeyCustodyReport, err error) {
+func scopeCustody(scope *keyScope, attrs *types.KeyAttributes, open openTransport) (report types.KeyCustodyReport, err error) {
 	defer func() {
 		if err = errors.Join(err, scope.close()); err != nil {
 			report = types.KeyCustodyReport{}
@@ -220,20 +232,20 @@ func scopeCustody(scope *keyScope, attrs *types.KeyAttributes) (report types.Key
 	if !deletesAs(attrs.KeyAlgorithm, pub) {
 		return types.KeyCustodyReport{}, &errs.Detail{Err: errCustodyKeyAlgorithm, Detail: fmt.Sprintf("key algorithm %v for a TPM object of type 0x%04x", attrs.KeyAlgorithm, uint16(pub.Type))}
 	}
-	return objectCustody(pub, scope.tpm)
+	return objectCustody(pub, open)
 }
 
-// objectCustody reports the custody of a TPM object loaded by t from its
+// objectCustody reports the custody of a TPM object loaded over open from its
 // public area. An object without fixedTPM and sensitiveDataOrigin had a copy
-// outside the TPM and is exportable whatever t is. A sealed data object (see
+// outside the TPM and is exportable whatever the TPM is. A sealed data object (see
 // sealedData) is exportable too: TPM2_Unseal returns its sensitive area to
 // any holder of its authorization, and DeleteKey unseals it into process
 // memory before it deletes the blobs. An exportable object is reported in
 // software, the weakest class, since nothing rules it out. Only a key the
-// TPM never releases needs t's provenance (see loadedInSoftware). The
-// locality is left unknown: t does not say who opened its transport, which
-// only the backend knows (see tpmLocality).
-func objectCustody(pub tpm2.TPMTPublic, t pkgtpm2.TrustedPlatformModule) (types.KeyCustodyReport, error) {
+// TPM never releases needs the TPM's provenance (see loadedInSoftware). The
+// locality is left unknown: open does not say who opened it, which only the
+// backend knows (see tpmLocality).
+func objectCustody(pub tpm2.TPMTPublic, open openTransport) (types.KeyCustodyReport, error) {
 	report := types.KeyCustodyReport{
 		StorageClass:  types.StorageSoftware,
 		Locality:      types.KeyLocalityUnknown,
@@ -243,7 +255,7 @@ func objectCustody(pub tpm2.TPMTPublic, t pkgtpm2.TrustedPlatformModule) (types.
 	if !a.FixedTPM || !a.SensitiveDataOrigin || sealedData(pub) {
 		return report, nil
 	}
-	if _, err := loadedInSoftware(t); err != nil {
+	if _, err := loadedInSoftware(open); err != nil {
 		return types.KeyCustodyReport{}, err
 	}
 	report.Exportability = types.KeyNonExportable
