@@ -73,6 +73,17 @@ func signedDocument() Config {
 	return reference(cryptoagility.UseSignedDocument, ecdsa256, ecdsa384, mldsa65, hybrid)
 }
 
+// keyReleaseWrap is the reference over the one suite pkg/keyrelease has.
+func keyReleaseWrap() Config {
+	c := reference(cryptoagility.UseKeyReleaseWrap, "DHKEM-P-256/HKDF-SHA-256/AES-256-GCM")
+	c.Other = "DHKEM-P-384/HKDF-SHA-384/AES-256-GCM"
+	c.Absent = map[cryptoagility.Class]string{
+		cryptoagility.ClassPostQuantum: "not built",
+		cryptoagility.ClassHybrid:      "not built",
+	}
+	return c
+}
+
 func TestRun_ReferencePasses(t *testing.T) {
 	t.Run("every class", func(t *testing.T) { Run(t, signedDocument()) })
 	t.Run("names of no class", func(t *testing.T) {
@@ -88,6 +99,7 @@ func TestRun_ReferencePasses(t *testing.T) {
 		}
 		Run(t, c)
 	})
+	t.Run("one suite, the second named by the fixture", func(t *testing.T) { Run(t, keyReleaseWrap()) })
 	t.Run("a default of its own", func(t *testing.T) {
 		c := signedDocument()
 		choose := c.Choice.Choose
@@ -406,7 +418,17 @@ func TestConfig_ValidateRefusesWhatCannotRun(t *testing.T) {
 		"no Choice and no reason":     func(c *Config) { c.Choice = nil },
 		"a Choice that cannot choose": func(c *Config) { c.Choice = &Choice{} },
 		"a suite with no second suite": func(c *Config) {
-			*c = reference(cryptoagility.UseKeyReleaseWrap, cryptoagility.UseKeyReleaseWrap.Defaults()...)
+			*c = keyReleaseWrap()
+			c.Other = ""
+		},
+		"a second name that is no suite": func(c *Config) {
+			*c = keyReleaseWrap()
+			c.Other = "DHKEM-P-384"
+		},
+		"a second name of another use": func(c *Config) { c.Other = "AES-256-GCM" },
+		"a second name that is supported": func(c *Config) {
+			*c = keyReleaseWrap()
+			c.Other = c.Names[0]
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -416,6 +438,7 @@ func TestConfig_ValidateRefusesWhatCannotRun(t *testing.T) {
 		})
 	}
 	assert.NoError(t, signedDocument().validate())
+	assert.NoError(t, keyReleaseWrap().validate())
 }
 
 type (

@@ -62,15 +62,17 @@ type Choice struct {
 }
 
 // Config describes the implementation under test. Run calls Make, Verify and
-// Choose one at a time, each with the policies in force for that call. A use
-// needs a second name to write a policy with: where Names has one name, the
-// policy that leaves it out allows another name of the use, and Run fails
-// when the use has none.
+// Choose one at a time, each with the policies in force for that call.
 type Config struct {
 	// Use is the use it implements.
 	Use cryptoagility.Use
 	// Names are the names it supports for the use.
 	Names []cryptoagility.Name
+	// Other is a name of the use that Names does not have. Where Names has
+	// one name, the policy that leaves it out allows Other; empty is a name
+	// of the identifier tables. Those list no key-encapsulation suite, so an
+	// implementation of one suite sets it.
+	Other cryptoagility.Name
 	// Absent gives, per class no name of Names has, the reason. A use whose
 	// names have no class (an AEAD) needs none.
 	Absent map[cryptoagility.Class]string
@@ -143,6 +145,14 @@ func (c Config) validate() error {
 	if len(c.Names) == 0 {
 		return fmt.Errorf("use %s: Names is empty", c.Use)
 	}
+	if c.Other != "" {
+		if _, err := c.Use.KindOf(c.Other); err != nil {
+			return fmt.Errorf("use %s: Other: %w", c.Use, err)
+		}
+		if slices.Contains(c.Names, c.Other) {
+			return fmt.Errorf("use %s: Other %q is one of Names", c.Use, c.Other)
+		}
+	}
 	for _, n := range c.Names {
 		if _, err := c.Use.KindOf(n); err != nil {
 			return err
@@ -172,19 +182,22 @@ func (c Config) now() time.Time {
 }
 
 // other returns a name of the use that is not name: a supported one, or
-// else one of the identifier tables.
+// else Config.Other, or else one of the identifier tables.
 func (c Config) other(name cryptoagility.Name) (cryptoagility.Name, error) {
 	for _, n := range c.Names {
 		if n != name {
 			return n, nil
 		}
 	}
+	if c.Other != "" {
+		return c.Other, nil
+	}
 	for _, id := range append(cryptoagility.Identifiers(), cryptoagility.FormatIdentifiers()...) {
 		if _, err := c.Use.KindOf(id.Name); err == nil && id.Name != name {
 			return id.Name, nil
 		}
 	}
-	return "", fmt.Errorf("use %s: no second name beside %q to write a policy with", c.Use, name)
+	return "", fmt.Errorf("use %s: no second name beside %q to write a policy with: set Other", c.Use, name)
 }
 
 // allow is a policy that allows only the names for the use.
