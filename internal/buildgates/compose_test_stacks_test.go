@@ -580,8 +580,6 @@ var (
 	commandPrefix = regexp.MustCompile(`^(--.*|\w+=.*|[{!]|if|then|elif|else|do|while|until|env|exec|sudo)$`)
 )
 
-// aptInstalls reports whether a command is an apt install with the package
-// among its package arguments.
 // aptOption reads an option word of apt: whether it leaves the package out of
 // the image, and whether it takes the next word as its value. Short options can
 // share a word. One that takes a value ends them: what follows it is the value.
@@ -601,6 +599,8 @@ func aptOption(w string) (dry, value bool) {
 	return false, false
 }
 
+// aptInstalls reports whether a command is an apt install with the package
+// among its package arguments.
 func aptInstalls(command []string, pkg string) bool {
 	for len(command) > 0 && commandPrefix.MatchString(command[0]) {
 		command = command[1:]
