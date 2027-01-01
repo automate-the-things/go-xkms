@@ -937,10 +937,11 @@ does not state is absent.
 
 - **Bound to the quote.** With a document the quote's qualifying data is
   `placement.Binding` over the nonce and the document, in the hash of the
-  register bank the quote selects, as in the attested key release. The machine
-  that signed the quote therefore held this document when it answered this
-  nonce. A quote bound to another document, or to the plain nonce, fails the
-  `quote` check. Without a document the qualifying data stays the plain nonce.
+  register bank the quote selects, as in the attested key release. The quote
+  commits to this document and this nonce. That shows the document is fresh,
+  not that it was issued to the machine whose TPM signed the quote. A quote
+  bound to another document, or to the plain nonce, fails the `quote` check.
+  Without a document the qualifying data stays the plain nonce.
 - **After the quote only.** The document is judged once the `quote` check has
   passed. Otherwise the outcome is `absent` and no claim is stated.
 - **Never part of the verdict.** The document's outcome is no check. It changes
