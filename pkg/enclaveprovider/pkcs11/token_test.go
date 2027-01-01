@@ -100,15 +100,34 @@ func TestOpen_TokenExchangedBeforeTheLogin(t *testing.T) {
 		})
 	}
 
-	t.Run("removed", func(t *testing.T) {
+	secondLook := func(t *testing.T, answer ulong) error {
 		m := newFake()
 		m.before = func(f function) {
 			if f == fnOpenSession {
-				m.tokens[0].infoAnswers = ckrTokenNotPresent
+				m.tokens[0].infoAnswers = answer
 			}
 		}
-		require.True(t, failedWith(refuseFake(t, m, fakeConfig(t)), ckrTokenNotPresent))
+		err := refuseFake(t, m, fakeConfig(t))
+		require.NotZero(t, m.calls[fnOpenSession])
 		require.Zero(t, m.calls[fnLogin])
+		var failed *TokenError
+		require.ErrorAs(t, err, &failed)
+		require.Equal(t, TokenError{Function: "C_GetTokenInfo", Value: uint64(answer)}, *failed)
+		return err
+	}
+	for name, answer := range map[string]ulong{"removed": ckrTokenNotPresent, "not recognized": ckrTokenNotRecognized} {
+		t.Run(name, func(t *testing.T) {
+			err := secondLook(t, answer)
+			require.ErrorIs(t, err, ErrTokenNotFound)
+			var selection *TokenSelectionError
+			require.ErrorAs(t, err, &selection)
+			require.Equal(t, fakeLabel, selection.Label)
+			require.Equal(t, fakeSerial, selection.Serial)
+		})
+	}
+	t.Run("another failure", func(t *testing.T) {
+		err := secondLook(t, 0x30) // CKR_DEVICE_ERROR
+		require.NotErrorIs(t, err, ErrTokenNotFound)
 	})
 }
 

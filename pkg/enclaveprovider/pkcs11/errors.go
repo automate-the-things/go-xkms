@@ -120,11 +120,15 @@ var (
 // its slot, or asks for another login, once its sessions are open.
 var errTokenChanged = fmt.Errorf("%w: it was exchanged or changed after it was found", ErrTokenNotFound)
 
+// errTokenGone is the reason when the slot of the token that was found holds no
+// token any more, or none the module recognizes, once its sessions are open.
+var errTokenGone = fmt.Errorf("%w: it was removed after it was found", ErrTokenNotFound)
+
 // TokenSelectionError reports that not exactly one token matches, or that the
-// one that did was exchanged before the login.
+// one that did was exchanged or removed before the login.
 type TokenSelectionError struct {
 	// Label and Serial are what was looked for. An empty one was not. Where the
-	// token was exchanged, they are those of the token that was found.
+	// token was exchanged or removed, they are those of the token that was found.
 	Label, Serial string
 	// Reason is [ErrTokenNotFound], an error that wraps it, or
 	// [ErrTokenAmbiguous].
