@@ -1,6 +1,6 @@
 # Host Embedding — API
 
-> **Status: NORMATIVE** · Feature: `host-embedding` · Repo: `go-xkms` · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Feature: `host-embedding` · Repo: `go-xkms` · Last verified: 2026-12-29
 
 Host embedding adds no wire endpoints. It makes the existing xkms surfaces
 answer on a host that mounts the `xkms` ServiceModule:
@@ -46,6 +46,33 @@ module, err := xkmssdk.NewServiceModule(resolveXKMSService,
 )
 serverOpts = append(serverOpts, qrdbsdk.WithModule(module))
 ```
+
+### Secrets
+
+A host that starts the node with `sdk/go/hostnode` stores its secrets in the
+node's credential store through `Secrets()`:
+
+```go
+node, err := hostnode.Start(cfg)
+// ...
+ctx = qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, caller.TenantID), caller)
+secrets := node.Secrets() // nil when the datastore is remote
+err = secrets.CredentialStore(ctx, "db-password", value)
+
+buf, err := secrets.CredentialRetrieveBuffer(ctx, "db-password") // *xkmssdk.SecretsBuffer
+if err != nil {
+    return err
+}
+defer buf.Destroy()
+err = buf.WithBytes(func(value []byte) error { return connect(value) })
+```
+
+The context names the caller: its tenant picks the store, and go-qrdb checks
+its identity. A call without an identity, with an identity of another tenant,
+or without the `credentials:*` permission of the verb is refused. A tenant
+that has no barrier of its own has no store, and go-qrdb's error says so. The
+names are in
+[`../platform-secrets/api.md`](../platform-secrets/api.md#the-secrets-service-in-go).
 
 ### SDK packages for a host
 

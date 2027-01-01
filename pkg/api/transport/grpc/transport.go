@@ -195,11 +195,11 @@ func (t *Transport) Connect(ctx context.Context) error {
 	t.client = pb.NewKeystoreServiceClient(conn)
 
 	// Test connection with health check
-	_, err = t.Health(ctx)
-	if err != nil {
+	if _, err = t.Health(ctx); err != nil {
 		if closeErr := t.conn.Close(); closeErr != nil {
 			log.Printf("failed to close gRPC connection after health check failure: %v", closeErr)
 		}
+		t.conn, t.client = nil, nil
 		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 

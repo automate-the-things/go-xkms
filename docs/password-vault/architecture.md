@@ -316,7 +316,7 @@ one.
    `PasswordVaultRecover`. These are the `transport.Client` verbs
    (`pkg/api/transport/client.go:512`-`528`), sent verbatim as the USB
    transport sends its other password methods
-   (`pkg/api/transport/usb/transport.go:88`-`96`).
+   (`pkg/api/transport/usb/transport.go:89`-`97`).
 2. **USB vault traffic is in the product.** The desktop caller is the xkey
    CLI. Its vault commands already take a `PasswordStoreClientService`
    (`go-xkey/cmd/xkey/cmd/password.go:105`-`117`), which the USB transport
@@ -326,7 +326,7 @@ one.
    `sdk/go/transport/usb`. Without that scheme the methods would have no
    caller, which is the gap #15 reported.
 3. **A real vault on the phone, not a gate.** The USB transport proxies to
-   the phone's embedded xkmsd (`pkg/api/transport/usb/transport.go:80`-`82`).
+   the phone's embedded xkmsd (`pkg/api/transport/usb/transport.go:81`-`83`).
    That xkmsd runs `pkg/staticpw`'s personal vault unchanged: a random
    32-byte DEK (`pkg/staticpw/vault.go:108`) seals the user's entries. The
    DEK is wrapped once per factor with AES-256-GCM under a KEK derived from
@@ -366,11 +366,12 @@ one.
    unknown factor or malformed secret gets `ErrVaultInvalidCredential`.
 7. **The recovery code is `pkg/staticpw`'s.** It is 20 random bytes
    (160 bits, `vault.go:110`), base32 without padding, in groups of four
-   joined by `-` (`vault.go:598`-`613`). It is read case-insensitively,
-   with `-` and spaces ignored (`vault.go:617`-`626`). It is one-time,
+   joined by `-` (`vault.go:598`-`618`). It is read case-insensitively,
+   with `-` and spaces ignored (`vault.go:622`-`631`). It is one-time,
    and the KEK is `HKDF-SHA256(code, salt, "xkms/staticpw/vault/v1/recovery")`
    (`vault.go:116`). A code minted on a server and one minted on the phone
-   have the same format.
+   have the same format, which the desktop checks on the code of an
+   enrollment or a recovery (`staticpw.ParseRecoveryCode`).
 
 ### JSON-RPC error code ranges
 

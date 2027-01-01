@@ -89,7 +89,7 @@ Rejected alternatives:
 | Hardware and cloud strategies | `pkg/seal/strategy_{tpm2,pkcs11,cloud,software}.go` | go-xkms |
 | Cloud KMS strategy composition (shared by `xkmsd` and `xkey`, go-xkms#757) | `pkg/seal/cloud_provision.go` | go-xkms |
 | PKCS#11 strategy composition from a sealed PIN (shared by `xkmsd` and `xkey`, go-xkms#677) | `pkg/pkcs11strategy` | go-xkms |
-| Pre-barrier secret store (the PKCS#11 PIN, the Vault token) | `pkg/preseal` | go-xkms |
+| Pre-barrier secret store (the PKCS#11 PIN, the Vault token, a cloud seal's credential) | `pkg/preseal` | go-xkms |
 | Node seal resolution and injection | `pkg/embeddednode` (`ResolveNodeSeal`, `NodeSealOptions`, `node_seal_*.go`) | go-xkms |
 | Barrier type aliases, xkms-storage guard, CAS put | `pkg/seal/barrier_adapter.go`, `barrier_putifabsent.go`, `barrier_compareandswap.go`, `barrier_compareanddelete.go`, `barrier_guardedbatch.go` | go-xkms |
 | Hardware encryptor | `pkg/seal/hardware_encryptor.go` | go-xkms |
@@ -172,9 +172,11 @@ Transit token, before the barrier, or anything stored behind it, is open.
 These secrets live in the pre-barrier secret store
 (`pkg/preseal`). The store is a platform store (`seal.PlatformStore`) over
 a go-qrdb file engine in `<datastore>/preseal`, beside the barriered
-datastore and never inside it. Every record is sealed by
-`seal.PlatformPolicySealer` under the Platform SRK and the built-in platform
-PCR policy. The TPM releases a secret only on the machine that sealed it, and
+datastore and never inside it. A TPM object holds at most 128 bytes, and a
+cloud credential is longer, so every record holds its secret under a random
+wrapping key of its own (AES-256-GCM, bound to the entry's name).
+`seal.PlatformPolicySealer` seals that key under the Platform SRK and the
+built-in platform PCR policy. The TPM releases a secret only on the machine that sealed it, and
 only while the platform PCRs match. No operator is involved, so a `pkcs11` or
 `vault` node boots unattended exactly as a `tpm2` node does.
 
@@ -192,6 +194,12 @@ boot:          embeddednode.ResolveNodeSeal (barrier.strategy: vault)
                  → the Transit SealingStrategy seals the qrdb node
 ```
 
+A cloud seal (`awskms`, `gcpkms`, `azurekv`) takes its credential from the same
+store when its `credential_source` is `preseal`. With `instance` it uses the
+identity the provider gives the machine and needs no stored secret. The seal
+runs before the credential service, so it has no other source, and a
+configuration that names neither does not start.
+
 xkey's `barrier init --strategy pkcs11` seals into its own store
 (`<data-dir>/preseal`), and its unseal takes the same
 `BuildWithSealedPIN` path through `sdk/go`.
@@ -205,7 +213,9 @@ Rejected alternatives:
   resolves through the credential service, which needs the open barrier.
   Using it would be a cycle.
 - **A second sealed store.** Rejected: `pkg/preseal` composes the existing
-  platform store and platform-policy sealer instead of adding a new format.
+  platform store, platform-policy sealer and `pkg/crypto/aesgcm`.
+- **A short secret in the TPM object, a long one under a wrapping key.**
+  Rejected: two formats to read for no gain. Every entry has the same form.
 
 ## Trust boundaries
 
