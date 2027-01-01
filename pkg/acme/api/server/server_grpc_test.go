@@ -18,6 +18,7 @@ package server
 import (
 	"context"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"testing"
@@ -25,8 +26,46 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/grpc"
 )
+
+// awaitListener returns once address accepts a connection on network, and
+// closes that connection. It fails the test if startGRPC returns first, with
+// what it returned, or if no connection is accepted within the limit. An empty
+// address means that the listener is not open yet.
+func awaitListener(t *testing.T, result <-chan error, network string, address func() string) {
+	t.Helper()
+
+	var lastErr error
+	deadline := time.Now().Add(startGRPCReturnLimit)
+	for time.Now().Before(deadline) {
+		select {
+		case err := <-result:
+			require.FailNow(t, "startGRPC returned before its listener accepted a connection", "error: %v", err)
+		default:
+		}
+		if addr := address(); addr != "" {
+			conn, err := net.DialTimeout(network, addr, time.Second)
+			if err == nil {
+				require.NoError(t, conn.Close())
+				return
+			}
+			lastErr = err
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	require.FailNow(t, "the gRPC listener accepted no connection", "last dial error: %v", lastErr)
+}
+
+// grpcTCPAddress returns the address the TCP listener is bound to, or an empty
+// string while it is not open.
+func grpcTCPAddress(server *MultiProtocolServer) string {
+	server.mu.RLock()
+	defer server.mu.RUnlock()
+	if server.grpcListener == nil {
+		return ""
+	}
+	return server.grpcListener.Addr().String()
+}
 
 // TestGRPC_InvalidTCPAddress tests starting gRPC with an invalid TCP address.
 func TestGRPC_InvalidTCPAddress(t *testing.T) {
@@ -75,7 +114,8 @@ func TestGRPC_InvalidUnixPath(t *testing.T) {
 	assert.Contains(t, err.Error(), "failed to listen on gRPC Unix socket")
 }
 
-// TestGRPC_StaleSocketRemovalError tests that stale socket removal doesn't fail startup.
+// TestGRPC_StaleSocketRemovalError tests that a stale file at the socket path
+// is replaced and that the server serves there.
 func TestGRPC_StaleSocketRemovalError(t *testing.T) {
 	mockAdmin := &mockAdminService{}
 
@@ -86,7 +126,7 @@ func TestGRPC_StaleSocketRemovalError(t *testing.T) {
 	// Create a stale regular file (not socket)
 	f, err := os.Create(unixSocketPath)
 	require.NoError(t, err)
-	f.Close()
+	require.NoError(t, f.Close())
 
 	config := &ServerConfig{
 		RESTAddr:        "",
@@ -103,36 +143,17 @@ func TestGRPC_StaleSocketRemovalError(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start gRPC - should succeed after removing the stale file
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- server.startGRPC(context.Background())
-	}()
+	result := runStartGRPC(server)
+	awaitListener(t, result, "unix", func() string { return unixSocketPath })
+	awaitServing(t, "unix:"+unixSocketPath)
 
-	// Poll for the gRPC Unix server field to be assigned instead of sleeping
-	// a fixed duration. Unlike the other tests in this file, a nil result
-	// here is a tolerated outcome (socket creation may still fail), so this
-	// uses a bounded poll rather than require.Eventually.
-	var grpcUnixServer *grpc.Server
-	deadline := time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		server.mu.RLock()
-		grpcUnixServer = server.grpcUnixServer
-		server.mu.RUnlock()
-		if grpcUnixServer != nil {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	server.mu.RLock()
+	grpcUnixServer := server.grpcUnixServer
+	server.mu.RUnlock()
 
-	if grpcUnixServer == nil {
-		// The test may fail to create socket, but that's acceptable
-		// The key point is that stale file removal was attempted
-		t.Log("gRPC Unix server not created, possibly due to socket creation failure")
-		return
-	}
-
-	// Stop the server
+	// Stop the server, and wait for its end before the directory is removed
 	grpcUnixServer.Stop()
+	require.NoError(t, awaitStartGRPC(t, result))
 }
 
 // TestDefaultConfig_Values tests the DefaultConfig function.
@@ -169,26 +190,19 @@ func TestGRPC_ServerCreation(t *testing.T) {
 	server, err := NewMultiProtocolServer(config, mockAdmin, mockTenant, &mockAuthHandler{})
 	require.NoError(t, err)
 
-	// Start gRPC in goroutine
-	go func() {
-		_ = server.startGRPC(context.Background())
-	}()
-
-	// Wait for the gRPC server field to be assigned instead of sleeping a
-	// fixed duration: under a loaded scheduler the goroutine may not have run
-	// yet within a short sleep.
-	require.Eventually(t, func() bool {
-		server.mu.RLock()
-		defer server.mu.RUnlock()
-		return server.grpcServer != nil
-	}, 10*time.Second, 10*time.Millisecond, "gRPC server was not created")
+	// Start gRPC and wait until the listener accepts a connection
+	result := runStartGRPC(server)
+	awaitListener(t, result, "tcp", func() string { return grpcTCPAddress(server) })
 
 	server.mu.RLock()
 	grpcServer := server.grpcServer
 	server.mu.RUnlock()
 
-	// Stop immediately
+	require.NotNil(t, grpcServer, "gRPC server was not created")
+
+	// Stop the server and wait for its end
 	grpcServer.Stop()
+	require.NoError(t, awaitStartGRPC(t, result))
 }
 
 // TestGRPC_UnixServerCreation tests that gRPC Unix socket server is created correctly.
@@ -213,18 +227,9 @@ func TestGRPC_UnixServerCreation(t *testing.T) {
 	server, err := NewMultiProtocolServer(config, mockAdmin, nil, &mockAuthHandler{})
 	require.NoError(t, err)
 
-	// Start gRPC in goroutine
-	go func() {
-		_ = server.startGRPC(context.Background())
-	}()
-
-	// Wait for the Unix listener to actually bind instead of sleeping a fixed
-	// duration: under a loaded scheduler the goroutine may not have reached
-	// net.ListenUnix within a short sleep.
-	require.Eventually(t, func() bool {
-		_, statErr := os.Stat(unixSocketPath)
-		return statErr == nil
-	}, 10*time.Second, 10*time.Millisecond, "gRPC Unix socket file was not created")
+	// Start gRPC and wait until the socket accepts a connection
+	result := runStartGRPC(server)
+	awaitListener(t, result, "unix", func() string { return unixSocketPath })
 
 	// Verify gRPC Unix server was created
 	server.mu.RLock()
@@ -233,8 +238,9 @@ func TestGRPC_UnixServerCreation(t *testing.T) {
 
 	require.NotNil(t, grpcUnixServer)
 
-	// Stop immediately
+	// Stop the server, and wait for its end before the directory is removed
 	grpcUnixServer.Stop()
+	require.NoError(t, awaitStartGRPC(t, result))
 }
 
 // TestGRPC_TLSServerCreation tests that gRPC server with TLS is created correctly.
@@ -256,25 +262,19 @@ func TestGRPC_TLSServerCreation(t *testing.T) {
 	server, err := NewMultiProtocolServer(config, mockAdmin, nil, &mockAuthHandler{})
 	require.NoError(t, err)
 
-	// Start gRPC in goroutine
-	go func() {
-		_ = server.startGRPC(context.Background())
-	}()
-
-	// Wait for the gRPC server field to be assigned instead of sleeping a
-	// fixed duration.
-	require.Eventually(t, func() bool {
-		server.mu.RLock()
-		defer server.mu.RUnlock()
-		return server.grpcServer != nil
-	}, 10*time.Second, 10*time.Millisecond, "gRPC server was not created")
+	// Start gRPC and wait until the listener accepts a connection
+	result := runStartGRPC(server)
+	awaitListener(t, result, "tcp", func() string { return grpcTCPAddress(server) })
 
 	server.mu.RLock()
 	grpcServer := server.grpcServer
 	server.mu.RUnlock()
 
-	// Stop immediately
+	require.NotNil(t, grpcServer, "gRPC server was not created")
+
+	// Stop the server and wait for its end
 	grpcServer.Stop()
+	require.NoError(t, awaitStartGRPC(t, result))
 }
 
 // TestGRPC_NilRoleMapping tests that default role mapping is used when nil.
@@ -294,23 +294,17 @@ func TestGRPC_NilRoleMapping(t *testing.T) {
 	server, err := NewMultiProtocolServer(config, mockAdmin, nil, &mockAuthHandler{})
 	require.NoError(t, err)
 
-	// Start gRPC in goroutine
-	go func() {
-		_ = server.startGRPC(context.Background())
-	}()
-
-	// Wait for the gRPC server field to be assigned instead of sleeping a
-	// fixed duration (meaning default role mapping worked once assigned).
-	require.Eventually(t, func() bool {
-		server.mu.RLock()
-		defer server.mu.RUnlock()
-		return server.grpcServer != nil
-	}, 10*time.Second, 10*time.Millisecond, "gRPC server was not created")
+	// Start gRPC and wait until the listener accepts a connection
+	result := runStartGRPC(server)
+	awaitListener(t, result, "tcp", func() string { return grpcTCPAddress(server) })
 
 	server.mu.RLock()
 	grpcServer := server.grpcServer
 	server.mu.RUnlock()
 
-	// Stop immediately
+	require.NotNil(t, grpcServer, "gRPC server was not created")
+
+	// Stop the server and wait for its end
 	grpcServer.Stop()
+	require.NoError(t, awaitStartGRPC(t, result))
 }
