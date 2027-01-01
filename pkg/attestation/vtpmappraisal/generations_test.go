@@ -749,6 +749,29 @@ func TestGenerations_EmptyRecordIsNotAbsent(t *testing.T) {
 	})
 }
 
+// A read that fails as the context ends reports the context's error, also
+// when the store returns one of its own.
+func TestGenerations_RecordReportsACancelledRead(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	value := storedForm(t, 1, "7")
+	kv := &storeReads{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+	if err := kv.Put(ctx, storedGenerationKey, value); err != nil {
+		t.Fatal(err)
+	}
+	kv.get = func(context.Context, string) ([]byte, error) {
+		cancel()
+		return nil, errStoreDown
+	}
+	r := newGenerationRecords(t, dao.NewStoreFactory(kv))
+	if err := r.Record(ctx, testVM(), 8); !errors.Is(err, ErrGenerationStore) || !errors.Is(err, context.Canceled) {
+		t.Errorf("Record = %v, want %v with %v", err, ErrGenerationStore, context.Canceled)
+	}
+	if _, stored := storedGeneration(t, kv.MemoryKVStore); !bytes.Equal(stored, value) {
+		t.Errorf("after Record the store holds %s, want %s", stored, value)
+	}
+}
+
 func TestAppraise_GenerationFromTheRecord(t *testing.T) {
 	w := newWorld(t)
 	r := newGenerationRecords(t, testutil.NewMemoryDAOFactory())
