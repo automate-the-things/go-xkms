@@ -776,6 +776,8 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   reaches its deadline with one in progress returns an error and leaves the run
   without listeners but with its audit trail open, so that request can still
   record its outcome.
+  One that reaches its deadline while the audit trail closes returns an error
+  too, also when it started the close, which goes on without it.
   `Serve` ends the run and returns once the last handler has returned, and
   until then another `Serve` returns `ErrAlreadyStarted` (#1667).
 - **The listener key's password lasts as long as the run's connections.** A

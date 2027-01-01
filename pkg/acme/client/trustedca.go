@@ -959,9 +959,10 @@ func (tca *TrustedCA) publish(gen uint64, store func()) bool {
 // the audit queries in progress and waits for the requests in progress. When
 // ctx ends first it returns an error and the run goes on without listeners,
 // its audit trail open, until the last handler has returned: Serve then ends
-// it and returns. An audit trail that does not close is reported by every call
-// that ends the run or waits for it, whichever of them closed the trail, also
-// by one that arrives while the trail closes.
+// it and returns. When ctx ends while the audit trail closes, it returns an
+// error as well and the close goes on. An audit trail that does not close is
+// reported by every call that waits for the end of the run, also by one that
+// arrives while the trail closes.
 func (tca *TrustedCA) Shutdown(ctx context.Context) error {
 	tca.mu.RLock()
 	gen, run := tca.shutdownGen, tca.handlers
@@ -1013,11 +1014,11 @@ func (tca *TrustedCA) shutdownRun(ctx context.Context, gen uint64, run *runHandl
 	return errors.Join(serversErr, tca.finish(ctx, gen, active))
 }
 
-// finish ends run, no handler of which is left, or waits until ctx ends for
-// the call that does, and returns what the end failed with. tca.mu is not held
-// while the audit trail closes: the run stays the current one until its result
-// is stored, so a Shutdown that arrives meanwhile finds it and returns the
-// same result.
+// finish ends run, no handler of which is left, and returns what the end failed
+// with. The first call starts the end, which no call's context stops; every
+// call waits for it until its own ctx ends. tca.mu is not held while the audit
+// trail closes: the run stays the current one until its result is stored, so a
+// Shutdown that arrives meanwhile finds it and returns the same result.
 func (tca *TrustedCA) finish(ctx context.Context, gen uint64, run *runHandlers) error {
 	tca.mu.Lock()
 	if tca.shutdownGen != gen {
@@ -1028,28 +1029,28 @@ func (tca *TrustedCA) finish(ctx context.Context, gen uint64, run *runHandlers) 
 		defer tca.mu.Unlock()
 		return tca.endLocked(tca.detachLocked()())
 	}
-	if finished := run.finished; finished != nil {
-		tca.mu.Unlock()
-		select {
-		case <-finished:
-		case <-ctx.Done():
-			return caerrors.InternalServerError("the run is still being closed: %v", ctx.Err())
-		}
-		tca.mu.RLock()
-		defer tca.mu.RUnlock()
-		return run.result()
+	if run.finished == nil {
+		run.finished = make(chan struct{})
+		release := tca.detachLocked()
+		go func() {
+			closeErr := release()
+			tca.mu.Lock()
+			defer tca.mu.Unlock()
+			defer close(run.finished)
+			_ = tca.endLocked(closeErr) // result returns it to every call
+		}()
 	}
-	finished := make(chan struct{})
-	run.finished = finished
-	release := tca.detachLocked()
+	finished := run.finished
 	tca.mu.Unlock()
 
-	closeErr := release()
-
-	tca.mu.Lock()
-	defer tca.mu.Unlock()
-	defer close(finished)
-	return tca.endLocked(closeErr)
+	select {
+	case <-finished:
+	case <-ctx.Done():
+		return caerrors.InternalServerError("the run is still being closed: %v", ctx.Err())
+	}
+	tca.mu.RLock()
+	defer tca.mu.RUnlock()
+	return run.result()
 }
 
 // shutdownServers stops both servers, either of which may be nil, and waits
