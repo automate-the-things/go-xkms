@@ -143,6 +143,42 @@ backend registered under a store-type keyword reports that same keyword from
 real kind instead of the `unknown` segment `ParseStoreType(backendName)` used
 to produce.
 
+## Where a key lives when nobody names a store
+
+Planned ([plan 4500](../plans/4500.md)). One rule places every key whose store
+nobody named: what seals a store, the certificate authority of a cluster, and
+every new key. The strongest place comes first:
+
+| Order | Store | Why there |
+|---|---|---|
+| 1 | TPM of the machine | the key cannot leave the chip, and the machine's owner holds it |
+| 2 | PKCS#11 module | the key stays in the module, and its owner holds the module |
+| 3 | Vault server | the key is on a server the owner runs or chose |
+| 4 | cloud key service | the provider holds the key |
+| 5 | virtual TPM | the host of the virtual machine holds the key |
+| 6 | software | the key is as safe as the store that holds it |
+
+- **It takes the first store that can hold the kind of key and that every node
+  in need of the key can reach.** What a store can hold is what it declares in
+  `types.Capabilities`, for each operation and key shape: the algorithm with its
+  size or curve, whether a key of that shape may be exportable, and sealing.
+  Slice 2 of the plan makes each declaration say what the store does, and the
+  conformance suite holds it to that. A TPM serves one machine, so it holds a node's own seal
+  and no key the members of a cluster share.
+- **A store seals a node only when its own credential opens before the store it
+  seals does.** A module's PIN and a Vault token are in the pre-barrier store,
+  which a TPM of the machine opens, a virtual one included.
+- **A module, a Vault server and a cloud service count once they are
+  configured.** A configured store that does not answer stops the start.
+- **It picks once and records the choice**, with the store's identity and what
+  it passed over. A recorded store that is gone stops the node with a typed
+  error. No other store takes its place.
+- **A name wins.** A store named in the configuration or in a request is used as
+  named.
+- **It never picks an algorithm.** That is the agility contract's
+  ([`../crypto-agility/engineering.md`](../crypto-agility/engineering.md)). Each
+  key of a hybrid is placed by itself.
+
 ## Data flow
 
 Backends are resolved, not constructed, per request:
@@ -165,16 +201,18 @@ the material is held under the barrier and decrypted only for the operation.
 - **Credentials never live in this repo.** Cloud backends read provider
   credentials from the server's environment; PKCS#11 and TPM2 take PINs through
   the PIN backends. Infrastructure deployment configs are never copied here.
-- **`SecurityLevel` is advisory ordering, not enforcement** — 0 software,
+- **`SecurityLevel` is ordering, not enforcement** — 0 software,
   1 cloud and
-  Vault, 2 PKCS#11 and phone, 3 TPM2. Use it to sort a picker, never to authorize.
+  Vault, 2 PKCS#11 and phone, 3 TPM2. It sorts a picker and orders the rule
+  above. It never authorizes.
 - **Import ≠ export.** Azure Key Vault supports `Import` and deliberately not
   `Export`. Treat the pair as independent.
 
 ## What this feature deliberately does not do
 
-- It does not choose a backend for you. Composition — which backend each crypto
-  site in a product uses — is go-quicbaas's decision, one layer up.
+- It does not overrule a named backend. Composition — which backend each crypto
+  site in a product uses — is go-quicbaas's decision, one layer up. Where nobody
+  names one, the rule above decides.
 - It does not store anything itself. Metadata and blobs go through
   `go-qrdb/sdk/go` and go-objstore.
 - It does not add a database surface. go-xkms is not a database server product.

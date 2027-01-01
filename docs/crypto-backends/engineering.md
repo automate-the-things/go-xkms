@@ -287,6 +287,10 @@ Two consequences follow directly from this table:
   the same: a configured `default_backend` that is not loaded stops start-up
   with `ErrDefaultBackendNotFound`.
 
+  Planned ([plan 4500](../plans/4500.md)): `default_backend: auto`, the default,
+  asks the rule of [`architecture.md`](architecture.md#where-a-key-lives-when-nobody-names-a-store)
+  for each kind of key, and the recorded choice holds at every later start.
+
 - **A listing never renames a key's algorithm.** `PKCS8Backend.ListKeys`
   reconstructs attributes from the storage identifier: an `x25519` key is
   listed with `X25519Attributes` set and `KeyAlgorithm` unset (the shape

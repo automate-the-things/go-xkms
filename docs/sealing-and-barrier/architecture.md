@@ -57,15 +57,19 @@ StrategyPassphrase = qrdbsdk.StrategyPassphrase  // go-quicraft (L1)
 StrategyNone       = qrdbsdk.StrategyNone        // go-quicraft (L1)
 ```
 
-**"There is no implicit preference-order default — strategy selection is always
-explicit."** That sentence is in the source, and it is the design decision that
-matters most here. A barrier that silently picked the best available strategy
-would mean a node that lost its TPM came back up protected by a passphrase, with
-nothing in the logs to say the deployment's security posture had changed.
+**A strategy is chosen once, and the choice is recorded.** That is the design
+decision that matters most here. The operator names the strategy, or leaves it
+to `seal.strategy: auto` (planned, [plan 4500](../plans/4500.md)). `auto` asks
+the one rule for where a key lives
+([`../crypto-backends/architecture.md`](../crypto-backends/architecture.md#where-a-key-lives-when-nobody-names-a-store)),
+which takes the strongest store present at the first start. The sealed root key
+names the strategy, and every later start opens with that one. A node that lost
+its TPM therefore stops and names the missing store. It never comes back up
+protected by a passphrase with nobody told.
 
-`autodetect.go` exists and is opt-in: `ProbeStrategies` reports what is
-available and `BuildBestStrategy` builds from it. A caller that wants
-autodetection asks for it.
+`autodetect.go` serves a caller that lists or probes strategies:
+`ProbeStrategies` reports what is available and `BuildBestStrategy` builds from
+it.
 
 Rejected alternatives:
 
@@ -76,7 +80,9 @@ Rejected alternatives:
   strategies the node could not take (pkcs11 and the cloud KMS strategies),
   and wrapped the node's registry in an xkms type. Every strategy is now a
   node seal, so there is one barrier and it is go-qrdb's, unwrapped.
-- **Defaulting to the strongest available strategy.** Rejected — see above.
+- **Choosing the strongest available strategy again at every start.** Rejected:
+  a store that disappeared would be replaced by a weaker one unnoticed. The
+  strongest store is chosen once, at the first start, and recorded.
 - **One strategy interface per hardware type.** Rejected: `SealingStrategy` is
   qrdb's single seam, and every implementation satisfies it.
 
@@ -220,10 +226,9 @@ Rejected alternatives:
   disables barrier encryption entirely. These are not interchangeable.
 - **`none` exists and means what it says.** It is legitimate for development and
   a disaster in production.
-- **Explicit selection, always.** Nothing here falls back. A deployment that
-  cannot open its configured strategy fails to unseal — which is the correct
-  behaviour, because the alternative is coming up in a weaker posture nobody
-  noticed.
+- **Nothing falls back.** A deployment that cannot open its strategy, named or
+  recorded, fails to unseal — which is the correct behaviour, because the
+  alternative is coming up in a weaker posture nobody noticed.
 - **Shamir custody is qrdb's.** go-xkms neither holds nor distributes shares;
   holders and the quorum are go-qrdb's holder/quorum model.
 - **Per-tenant barriers isolate tenants from each other**, not from the
@@ -329,7 +334,8 @@ Rejected alternatives:
 
 - **It does not own the barrier, the registry, Shamir custody, the ceremony,
   firstboot or bootstrap.** All go-qrdb's; go-xkms implements seams.
-- **It does not choose a strategy for you.**
+- **It does not rank the stores itself.** `auto` asks the one rule of
+  [`../crypto-backends/`](../crypto-backends/architecture.md).
 - **It does not implement `none` or `passphrase`** — those are go-quicraft's.
 - **It is not a general secret store.** The platform store
   ([`../platform-secrets/`](../platform-secrets/architecture.md)) is a narrow surface for platform-owned secrets.

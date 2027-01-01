@@ -430,9 +430,10 @@ rejects is a `ProcessInspectionOptOutError` rather than either answer
 
 ## Invariants
 
-- **Strategy selection is always explicit.** The source states it:
-  *"There is no implicit preference-order default."* Do not add one. A silent
-  downgrade is the failure mode this rule exists to prevent.
+- **A strategy is named, or chosen once and recorded.** `seal.strategy: auto`
+  (planned, [plan 4500](../plans/4500.md)) chooses at the first start only. A
+  later start opens with the recorded strategy or stops. A silent downgrade is
+  the failure mode this rule exists to prevent.
 - **Autodetection is a caller's request, not a default.** `ProbeStrategies` and
   `BuildBestStrategy` are called deliberately.
 - **A conditional write through the barrier is decided by the store under it.**
