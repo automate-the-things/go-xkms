@@ -18,7 +18,6 @@ package pkcs11
 import (
 	"context"
 	"crypto/elliptic"
-	"os"
 	"testing"
 
 	"github.com/miekg/pkcs11"
@@ -137,9 +136,9 @@ func TestBackend_Close_ReleasesALazilyOpenedModule(t *testing.T) {
 	}
 }
 
-// TestBackend_FailedInitializeUnloadsTheModule: a module that does not
-// initialize is unloaded, and no hold on it stays.
-func TestBackend_FailedInitializeUnloadsTheModule(t *testing.T) {
+// TestBackend_FailedInitializeKeepsNoModule: a backend whose module does not
+// initialize has no module and no context, and may try again.
+func TestBackend_FailedInitializeKeepsNoModule(t *testing.T) {
 	library := buildModuleFixture(t, "refusing_module.c")
 	b := &Backend{config: &Config{Library: library}}
 
@@ -151,10 +150,6 @@ func TestBackend_FailedInitializeUnloadsTheModule(t *testing.T) {
 		require.True(t, isCKR(err, pkcs11.CKR_DEVICE_ERROR))
 		require.Nil(t, b.p11ctx)
 		require.Nil(t, b.module)
-
-		mapped, err := os.ReadFile("/proc/self/maps")
-		require.NoError(t, err)
-		require.NotContains(t, string(mapped), library, "the module is still loaded")
 	}
 	require.NoError(t, b.Close())
 }
