@@ -28,13 +28,15 @@ var (
 	ErrNotHardwareBacked = errors.New("dispersal: manifest key backend is not hardware-backed")
 
 	// ErrCustodyUnknown is returned when the manifest key's backend does not
-	// report the key's own custody: it reports none, or cannot tell. The
-	// caller's attributes are not evidence.
+	// report the key's own custody: it reports none, cannot tell, or names a
+	// storage class this package does not know. The caller's attributes are
+	// not evidence.
 	ErrCustodyUnknown = errors.New("dispersal: backend gives no record that the manifest key is not exportable")
 
 	// ErrCustodyUnproven is returned when the custody claims given for the
-	// manifest key are missing, are about another key, or are not of class
-	// measured. A backend's report is not a claim of any class.
+	// manifest key are missing, are about another key, are not of class
+	// measured, or leave its exportability or storage class open. A backend's report is not a claim of any class, and claims
+	// come only from a verification, which go-xkms does not run yet.
 	ErrCustodyUnproven = errors.New("dispersal: manifest key custody is not proven by measured claims")
 
 	// ErrManifestKeyMismatch is returned when the manifest key's public half

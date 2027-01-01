@@ -119,6 +119,17 @@ type deviceAttestServer struct {
 // POSTs, so the device needs no listener and no address.
 func startDeviceAttestServer(t *testing.T, issuerCert *x509.Certificate, issuerKey crypto.Signer, verifier deviceattest01.AttestationVerifier) *deviceAttestServer {
 	t.Helper()
+	return startAttestingServer(t, issuerCert, issuerKey, func(p *handlers.Params) {
+		p.AttestingVerifiers = map[string]common.AttestingVerifier{
+			common.ChallengeTypeDeviceAttest01: handlers.NewDeviceAttestVerifier(verifier),
+		}
+	})
+}
+
+// startAttestingServer serves the real handlers over TLS, issuing from the
+// root issuerCert/issuerKey; tweak sets the attestation challenges offered.
+func startAttestingServer(t *testing.T, issuerCert *x509.Certificate, issuerKey crypto.Signer, tweak func(*handlers.Params)) *deviceAttestServer {
+	t.Helper()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
@@ -137,17 +148,16 @@ func startDeviceAttestServer(t *testing.T, issuerCert *x509.Certificate, issuerK
 	server.StartTLS()
 	t.Cleanup(server.Close)
 
-	service, err := handlers.NewRestService(&handlers.Params{
+	params := &handlers.Params{
 		BaseRESTURI:    server.URL,
 		CA:             &attestingCA{MockCertificateAuthority: mockCA, cert: issuerCert, key: issuerKey, issued: issued},
 		CAAIdentities:  []string{"acme.test"},
 		ChallengeMap:   map[string]common.ChallengeVerifierFunc{},
 		Logger:         logger,
 		StorageFactory: factory,
-		AttestingVerifiers: map[string]common.AttestingVerifier{
-			common.ChallengeTypeDeviceAttest01: handlers.NewDeviceAttestVerifier(verifier),
-		},
-	})
+	}
+	tweak(params)
+	service, err := handlers.NewRestService(params)
 	require.NoError(t, err)
 	rest := service.(*handlers.RestService)
 

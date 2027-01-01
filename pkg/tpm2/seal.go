@@ -301,9 +301,10 @@ func (tpm *TPM2) unsealKeyInternal(
 	closer = guardSession(closer).close
 	defer tpm.closeSession(closer, "unseal parent")
 
-	// The deferred close is not the one a normal return relies on: the
-	// session needs to be flushed as soon as possible to prevent too many
-	// sessions open at one time causing TPM_RC_SESSION_MEMORY
+	// The parent session is flushed right after the load attempt below, whether
+	// it succeeds or fails, to free its session slot: the sessions opened next
+	// could otherwise fail with TPM_RC_SESSION_MEMORY. The deferred close
+	// covers a panic before that flush.
 
 	// Load the key pair from disk using the parent session
 	sealKey, err := tpm.loadKeyPairLocked(keyAttrs, &session, backend)
@@ -414,9 +415,10 @@ func (tpm *TPM2) unsealFromBlobs(
 		return nil, err
 	}
 
-	// The deferred close is not the one a normal return relies on: the
-	// session needs to be flushed as soon as possible to prevent too many
-	// sessions open at one time causing TPM_RC_SESSION_MEMORY
+	// The parent session is flushed right after the load attempt below, whether
+	// it succeeds or fails, to free its session slot: the sessions opened next
+	// could otherwise fail with TPM_RC_SESSION_MEMORY. The deferred close
+	// covers a panic before that flush.
 
 	// Load the key pair from provided blobs
 	sealKey, err := tpm.loadKeyPairFromBlobsLocked(keyAttrs, &session, tpmPublic, tpmPrivate)

@@ -66,7 +66,9 @@ type DevIDDelegation struct {
 	Digest []byte
 
 	// Satisfy executes, in policySession, the policy assertions that bring
-	// the session's policyDigest to Digest.
+	// the session's policyDigest to Digest. It must send its commands through
+	// t only: it runs while its caller holds the operation lock of the TPM2,
+	// so an operation of that TPM2 called here waits for the lock forever.
 	Satisfy func(t transport.TPM, policySession tpm2.TPMHandle) error
 }
 
@@ -404,6 +406,9 @@ func (tpm *TPM2) writeDevIDDelegationPolicyLocked(
 // the key policy. The result authorizes the key for whatever the Delegation
 // Policy admits; the TPM refuses it for anything else. The caller must invoke
 // the returned closer once the command has executed.
+//
+// It holds the operation lock while it calls delegation.Satisfy, which must
+// therefore use only the transport it is given (see DevIDDelegation).
 func (tpm *TPM2) DevIDDelegatedSession(
 	kind DevIDKeyKind,
 	nameAlg tpm2.TPMAlgID,
@@ -458,6 +463,16 @@ func (tpm *TPM2) devidDelegatedSessionLocked(
 	})
 }
 
+// devidHandle returns the handle at which an IDevID signs: the one PersistKey
+// kept it at, which wins as for any other key, or else the one its
+// configuration names.
+func devidHandle(attrs *types.TPMAttributes) tpm2.TPMHandle {
+	if attrs.PersistentHandle != 0 {
+		return attrs.PersistentHandle
+	}
+	return attrs.Handle
+}
+
 // devidPlatformDelegatedSession is the session createKeySession hands out for
 // an IDevID or IAK whose configuration asks for platform binding and whose
 // authValue is empty: the platform Delegation Policy satisfied against the
@@ -471,10 +486,11 @@ func (tpm *TPM2) devidPlatformDelegatedSession(
 	if keyAttrs.TPMAttributes == nil {
 		return nil, nil, ErrInvalidKeyAttributes
 	}
-	rsp, err := tpm2.ReadPublic{ObjectHandle: keyAttrs.TPMAttributes.Handle}.Execute(tpm.transport)
+	handle := devidHandle(keyAttrs.TPMAttributes)
+	rsp, err := tpm2.ReadPublic{ObjectHandle: handle}.Execute(tpm.transport)
 	if err != nil {
 		return nil, nil, &errs.Detail{Err: ErrDevIDPolicySession,
-			Detail: fmt.Sprintf("ReadPublic 0x%08x: %v", uint32(keyAttrs.TPMAttributes.Handle), err)}
+			Detail: fmt.Sprintf("ReadPublic 0x%08x: %v", uint32(handle), err)}
 	}
 	public, err := rsp.OutPublic.Contents()
 	if err != nil {
