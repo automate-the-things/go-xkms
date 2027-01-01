@@ -108,11 +108,11 @@ func (d *failing) CompareAndSwap(ctx context.Context, expected, next *generation
 	return d.GenericDAO.CompareAndSwap(ctx, expected, next)
 }
 
-func (d *failing) Delete(ctx context.Context, e *generationEntity) error {
+func (d *failing) DeleteIfMatch(ctx context.Context, e *generationEntity) (bool, error) {
 	if d.op == "delete" {
-		return errStoreDown
+		return false, errStoreDown
 	}
-	return d.GenericDAO.Delete(ctx, e)
+	return d.GenericDAO.DeleteIfMatch(ctx, e)
 }
 
 func TestGenerations_RecordThenRead(t *testing.T) {
@@ -212,16 +212,46 @@ func TestGenerations_RecordLosingToAHigherOneIsRefused(t *testing.T) {
 	}
 }
 
-// A Record that loses every attempt reports that it wrote nothing.
+// A Record that loses to smaller writes is judged again until it wins, and
+// one whose context ends while it still loses reports that it wrote nothing.
 func TestGenerations_RecordThatNeverWinsFails(t *testing.T) {
-	daos := testutil.NewMemoryDAOFactory()
-	other, r := newGenerationRecords(t, daos), newGenerationRecords(t, daos)
-	var n uint64
-	r.records = &interleaved{GenericDAO: r.records, afterRead: func() { n++; mustRecord(t, other, testVM(), n) }}
-	if err := r.Record(context.Background(), testVM(), 1000); !errors.Is(err, ErrGenerationStore) {
-		t.Fatalf("Record = %v, want %v", err, ErrGenerationStore)
-	}
-	wantGeneration(t, other, testVM(), maxGenerationAttempts)
+	const smaller, high = 200, 1000
+	t.Run("the smaller writes stop", func(t *testing.T) {
+		daos := testutil.NewMemoryDAOFactory()
+		other, r := newGenerationRecords(t, daos), newGenerationRecords(t, daos)
+		var n uint64
+		r.records = &interleaved{GenericDAO: r.records, afterRead: func() {
+			if n < smaller {
+				n++
+				mustRecord(t, other, testVM(), n)
+			}
+		}}
+		if err := r.Record(context.Background(), testVM(), high); err != nil {
+			t.Fatalf("Record: %v", err)
+		}
+		if n != smaller {
+			t.Fatalf("Record lost to %d writes, want %d", n, smaller)
+		}
+		wantGeneration(t, other, testVM(), high)
+	})
+	t.Run("the context ends", func(t *testing.T) {
+		daos := testutil.NewMemoryDAOFactory()
+		other, r := newGenerationRecords(t, daos), newGenerationRecords(t, daos)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var n uint64
+		r.records = &interleaved{GenericDAO: r.records, afterRead: func() {
+			n++
+			mustRecord(t, other, testVM(), n)
+			if n == smaller {
+				cancel()
+			}
+		}}
+		if err := r.Record(ctx, testVM(), high); !errors.Is(err, ErrGenerationStore) || !errors.Is(err, context.Canceled) {
+			t.Fatalf("Record = %v, want %v with %v", err, ErrGenerationStore, context.Canceled)
+		}
+		wantGeneration(t, other, testVM(), smaller)
+	})
 }
 
 func TestGenerations_ForgetRemovesTheRecord(t *testing.T) {
@@ -242,6 +272,58 @@ func TestGenerations_ForgetRemovesTheRecord(t *testing.T) {
 	wantGeneration(t, r, kept, 4)
 }
 
+// What another caller does between Forget's read and its delete is kept: a
+// VM that was forgotten and started again keeps its new record.
+func TestGenerations_ForgetRemovesOnlyWhatItRead(t *testing.T) {
+	forget := func(t *testing.T, r *GenerationRecords) {
+		t.Helper()
+		if err := r.Forget(context.Background(), testVM()); err != nil {
+			t.Fatalf("Forget: %v", err)
+		}
+	}
+	for name, c := range map[string]struct {
+		between func(t *testing.T, other *GenerationRecords, store *failing)
+		want    []error
+		left    uint64
+	}{
+		"forgotten and started again": {func(t *testing.T, other *GenerationRecords, _ *failing) {
+			forget(t, other)
+			mustRecord(t, other, testVM(), 1)
+		}, []error{ErrGenerationStore}, 1},
+		"started once more": {func(t *testing.T, other *GenerationRecords, _ *failing) {
+			mustRecord(t, other, testVM(), 6)
+		}, []error{ErrGenerationStore}, 6},
+		"forgotten": {func(t *testing.T, other *GenerationRecords, _ *failing) {
+			forget(t, other)
+		}, nil, 0},
+		"changed, then the store fails": {func(t *testing.T, other *GenerationRecords, store *failing) {
+			mustRecord(t, other, testVM(), 6)
+			store.op = "read"
+		}, []error{ErrGenerationStore, errStoreDown}, 6},
+	} {
+		t.Run(name, func(t *testing.T) {
+			daos := testutil.NewMemoryDAOFactory()
+			other, r := newGenerationRecords(t, daos), newGenerationRecords(t, daos)
+			mustRecord(t, other, testVM(), 5)
+			store := &failing{GenericDAO: r.records}
+			var once sync.Once
+			r.records = &interleaved{GenericDAO: store, afterRead: func() {
+				once.Do(func() { c.between(t, other, store) })
+			}}
+			err := r.Forget(context.Background(), testVM())
+			if len(c.want) == 0 && err != nil {
+				t.Errorf("Forget: %v", err)
+			}
+			for _, want := range c.want {
+				if !errors.Is(err, want) {
+					t.Errorf("Forget = %v, want %v", err, want)
+				}
+			}
+			wantGeneration(t, other, testVM(), c.left)
+		})
+	}
+}
+
 func TestGenerations_IncompleteInputRefused(t *testing.T) {
 	r := newGenerationRecords(t, testutil.NewMemoryDAOFactory())
 	ctx := context.Background()
@@ -249,11 +331,12 @@ func TestGenerations_IncompleteInputRefused(t *testing.T) {
 		t.Errorf("Record of generation 0 = %v, want %v", err, ErrGenerationInvalid)
 	}
 	for name, change := range map[string]func(*VMRef){
-		"no tenant":            func(vm *VMRef) { vm.Tenant = "" },
-		"tenant with a slash":  func(vm *VMRef) { vm.Tenant = "acme/x" },
-		"no host EK digest":    func(vm *VMRef) { vm.HostEKDigest = VMRef{}.HostEKDigest },
-		"no VM ID":             func(vm *VMRef) { vm.VMID = "" },
-		"VM ID not valid text": func(vm *VMRef) { vm.VMID = "vm-\xff" },
+		"no tenant":             func(vm *VMRef) { vm.Tenant = "" },
+		"tenant with a slash":   func(vm *VMRef) { vm.Tenant = "acme/x" },
+		"tenant not valid text": func(vm *VMRef) { vm.Tenant = "acme\xff" },
+		"no host EK digest":     func(vm *VMRef) { vm.HostEKDigest = VMRef{}.HostEKDigest },
+		"no VM ID":              func(vm *VMRef) { vm.VMID = "" },
+		"VM ID not valid text":  func(vm *VMRef) { vm.VMID = "vm-\xff" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			vm := testVM()
@@ -330,7 +413,7 @@ func storedGeneration(t *testing.T, kv *qrdbsdk.MemoryKVStore) (key string, valu
 }
 
 // The stored form is a public surface (docs/release/compatibility.md): the
-// golden is written byte for byte and read back, and a record of another
+// golden is written byte for byte under its key and read back from there, and a record of another
 // format version, or with no generation, is refused rather than overwritten
 // or taken as absent.
 func TestGenerations_StoredFormGolden(t *testing.T) {
@@ -341,9 +424,16 @@ func TestGenerations_StoredFormGolden(t *testing.T) {
 	}
 	golden = bytes.TrimSpace(golden)
 
+	// key is where format version 1 keeps testVM's record, as a literal: a
+	// record under another key is lost to every member that looks here.
+	const key = "vtpm_generations/11969420966035647452"
+
 	kv := qrdbsdk.NewMemoryKVStore()
 	mustRecord(t, newGenerationRecords(t, dao.NewStoreFactory(kv)), testVM(), 7)
-	key, written := storedGeneration(t, kv)
+	writtenKey, written := storedGeneration(t, kv)
+	if writtenKey != key {
+		t.Errorf("stored key = %q, want %q", writtenKey, key)
+	}
 	if !bytes.Equal(written, golden) {
 		t.Fatalf("stored record = %s\nwant %s", written, golden)
 	}
@@ -359,9 +449,10 @@ func TestGenerations_StoredFormGolden(t *testing.T) {
 	wantGeneration(t, open(t, golden), testVM(), 7)
 
 	for name, change := range map[string][2]string{
-		"later format version": {`"format_version":1`, `"format_version":2`},
-		"no format version":    {`"format_version":1,`, ``},
-		"no generation":        {`"generation":7`, `"generation":0`},
+		"later format version":                  {`"format_version":1`, `"format_version":2`},
+		"later format version with a new field": {`"format_version":1`, `"format_version":2,"boots":3`},
+		"no format version":                     {`"format_version":1,`, ``},
+		"no generation":                         {`"generation":7`, `"generation":0`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			altered := bytes.Replace(golden, []byte(change[0]), []byte(change[1]), 1)

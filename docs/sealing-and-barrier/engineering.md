@@ -228,7 +228,7 @@ type ResolvedNodeSeal struct {
 	Close    func() error
 }
 
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error)
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error)
 func NodeSealOptions(res ResolvedNodeSeal) ([]qrdbnode.NodeOption, []qrdbserver.ServerOption, error)
 const CloudNodeSealSubdir = "node-seal"
 ```
@@ -237,7 +237,8 @@ const CloudNodeSealSubdir = "node-seal"
 `barrier.enabled`. It builds the configured strategy: `tpm2` from the
 platform TPM, `pkcs11` with the PIN released from the pre-barrier store,
 the cloud strategies from their backend over
-`<datastore.path>/node-seal/<strategy>`, and `vault` with its token released
+`<datastore.path>/node-seal/<strategy>` with the credential of the named
+source (see "Cloud seal credential" below), and `vault` with its token released
 from the pre-barrier store. `none`, `passphrase` and `shamir` leave
 `Strategy` nil; go-qrdb builds those itself. A cloud strategy not compiled
 into the binary (its build tag is absent) is a `*NodeSealError`.
@@ -286,9 +287,10 @@ xkms's sealers. The platform sealed-secret store is built on it
 `sealed.Backend` wraps any `storage.Backend` and seals each value with a
 `types.Sealer`; keys stay in the clear so `List` and `Exists` need no unseal.
 It encrypts values, not a volume — for the volume see [`../luks/`](../luks/).
-Production callers: the platform store over a `PlatformSealer`
-(`pkg/compose/builders.go:360`) and the pre-barrier store over the PCR-policy
-TPM sealer (`pkg/preseal/store.go:97`).
+Production caller: the platform store over a `PlatformSealer`
+(`pkg/compose/builders.go:360`). The pre-barrier store does not use it, because
+its records are longer than a TPM object (see
+[Configuration](#configuration)).
 
 - `New(inner, sealer, sealOpts)` wraps `ErrSealerNotAvailable` when `inner`
   or `sealer` is nil, and returns it when `sealer.CanSeal()` is false, so a
@@ -565,12 +567,59 @@ Per-strategy credentials:
 |---|---|
 | `tpm2` | platform/TPM authorization, plus PCR policy where configured |
 | `pkcs11` | the token user PIN; for the node seal and xkey's barrier, the PIN sealed in the pre-barrier store (see below) |
-| `awskms` / `gcpkms` / `azurekv` / `vault` | the provider's own ambient credential chain by default, from the **process's** environment — `xkmsd`'s or `xkey`'s, whichever builds the strategy (go-xkms#757); an explicit credential is a `*types.SecretValue` config reference, never a literal |
+| `awskms` / `gcpkms` / `azurekv` in `xkmsd` | the source `backends.<strategy>.credential_source` names, and no other (see below) |
+| `awskms` / `gcpkms` / `azurekv` in `xkey`, and `vault` | the provider's own ambient credential chain by default, from the **process's** environment (go-xkms#757); an explicit credential is a `*types.SecretValue` config reference, never a literal |
 | `passphrase` | a passphrase |
 | `shamir` | M-of-N shares |
 | `none` | none — encryption disabled |
 
 A TPM2 sealed object is bound to a named TPM policy (`pkg/tpm2/policy`, [`../tpm-policies/`](../tpm-policies/)) through `SealRequest.TPMPolicy`.
+
+**Cloud seal credential.** `backends.<awskms|gcpkms|azurekv>.credential_source`
+names where the node seal (`barrier.strategy`) and the platform secret store
+(`credentials.seal_strategy`) of that provider take their credential. It has no
+default. The section's other credential keys and the environment of the process
+are not read for a seal.
+
+| Value | Credential |
+|---|---|
+| `instance` | the identity the provider gives the machine, from its metadata service (`cloudidentity.NewInstanceSource`): the EC2 instance role over IMDSv2, the service account attached to the VM, or the managed identity of the Azure VM |
+| `preseal` | the secret `platform/<strategy>-credential` in the pre-barrier store, released by this machine's TPM |
+| absent, or any other | the start is refused with an error that names the setting (`*embeddednode.NodeSealError`, or `*ErrPlatformStoreStrategyUnavailable` for the platform secret store) |
+
+What `preseal` expects under each name:
+
+| Name | Content |
+|---|---|
+| `platform/awskms-credential` | JSON with `access_key_id`, `secret_access_key` and, if there is one, `session_token` |
+| `platform/gcpkms-credential` | the service account's JSON key file |
+| `platform/azurekv-credential` | JSON with `tenant_id`, `client_id` and `client_secret` |
+
+No `xkmsd` verb stores these. A program does, through `OpenPreseal` and `Put`
+(`sdk/go/preseal.go`), on the machine that will boot and while `xkmsd` is
+stopped.
+
+Limits of `instance`:
+
+- A Google token has the access scopes the VM was created with; they must
+  include `cloud-platform` or `cloudkms`.
+- On Azure, a VM with several user-assigned identities and no system-assigned
+  one is refused, because no setting picks one of them.
+- A metadata service that refuses or does not answer fails the start. The
+  request is not repeated.
+
+The seal serves the running node too (tenant barriers, the platform secret
+store), so its credential is needed after the unseal. A stored AWS key is
+released again for each request and not kept. Tokens and instance credentials
+are kept in memory until they expire or the node closes.
+
+Reading the pre-barrier store needs the TPM, and a TPM in use cannot be opened
+a second time. A server therefore reads over the connection it already holds,
+whether the node seal, the platform secret store or the `tpm2` key backend
+opened it, and opens the TPM for one read only while it holds none
+(`heldTPM`, `pkg/server/held_tpm.go`). It passes that reader to
+`ResolveNodeSeal` as `readSecret`. A caller that passes none gets a reader that
+opens the TPM for each read, which fails while its process has the TPM open.
 
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`
@@ -596,6 +645,22 @@ xkey's barrier takes the same path through
 `PlatformSRKAttributes()`. `New` refuses a TPM with no enrolled Platform SRK
 (`*PlatformSRKError`), because go-xkms seals under no other parent.
 
+A TPM object holds at most 128 bytes, and a cloud credential document is
+longer. So `Put` draws a random 32-byte wrapping key, encrypts the secret under
+it with AES-256-GCM (`pkg/crypto/aesgcm`), and has the TPM seal only the key.
+Every entry, short or long, has this one form, a JSON record under
+`platform-store/<name>`:
+
+| Field | Content |
+|---|---|
+| `wrapping_key` | the `types.SealedData` of the wrapping key |
+| `secret` | nonce, ciphertext and tag; the entry's name is additional authenticated data |
+
+A record that was changed or cut, or that was stored under another name, is
+refused, and so is a secret the TPM sealed directly. Each `Put` takes a new
+wrapping key and replaces both fields in one write. `Put` and `Get` wipe the
+wrapping key before they return. The secret belongs to the caller, who wipes it.
+
 | Error | When |
 |---|---|
 | `ErrTPMRequired`, `ErrRecordsRequired`, `ErrDirRequired` | a nil TPM, a nil record backend, or an empty directory |
@@ -605,14 +670,16 @@ xkey's barrier takes the same path through
 | `*SealError` | the TPM refuses to seal |
 | `*NotFoundError` | `Get` of a name that was never sealed |
 | `*RefusedError` | the TPM refuses to release: the platform PCRs, or the TPM, differ from the ones it was sealed under |
-| `*UnsealError` | any other unseal failure |
+| `*UnsealError` | any other unseal failure, such as a damaged record or the record of another name |
 | `pkcs11strategy.ErrPINSourceRequired` | `BuildWithSealedPIN` with a nil store |
 | `*pkcs11strategy.BuildError` | the release, or the login with the released PIN, failed; the cause is kept |
 | `*embeddednode.NodeSealError` | wraps every node-seal failure, including `backends.pkcs11` not being set |
 
 Tests:
-- `pkg/preseal/store_simulator_test.go` covers the round trip and refusal
-  after a PCR change, on the simulator.
+- `pkg/preseal/store_simulator_test.go` covers the round trip, also of each
+  cloud provider's credential document, and refusal after a PCR change, on the
+  simulator. `pkg/preseal/store_test.go` covers damaged records and the wipe of
+  the wrapping key.
 - `pkg/pkcs11strategy/sealed_pin_test.go` and `builder_softhsm_test.go`
   cover the release, the wipe and a SoftHSM login.
 - `pkg/embeddednode/node_seal_pkcs11_*_test.go` covers the node seal.

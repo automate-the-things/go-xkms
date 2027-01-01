@@ -165,6 +165,42 @@ the message. Its `Sign`, which is given a digest, is refused with
 `phone.ErrDigestNotSupported` before anything is sent. Ed25519 has no hash and
 signs through either.
 
+A request the phone would sign as something else is refused with
+`backend.ErrInvalidAlgorithm` before anything is sent:
+
+- **A hash named for an Ed25519 key.** The Sign servicer and `xkms.Sign` hand
+  the caller's hash to a phone key, which refuses it. An omitted hash, or
+  `NONE`, signs. `xkmsctl key sign` names `sha256` unless told otherwise, so an
+  Ed25519 phone key needs `--hash none`. For an Ed25519 key of any other
+  backend a named hash still does not apply: the signature is pure Ed25519, and
+  only `pre_hash` selects Ed25519ph.
+- **An RSA-PSS salt length other than the hash's.** `local.sign` has no field
+  for it, and the phone's salt is as long as the hash. The hash's own length
+  and `rsa.PSSSaltLengthEqualsHash` sign. So does zero: it is both
+  `rsa.PSSSaltLengthAuto` and what a request that omits `salt_length` becomes
+  on every path, so the two cannot be told apart. For a phone key it means the
+  phone's salt, not the largest that fits; a verifier that detects the length,
+  or expects the hash's, accepts the signature.
+
+- **PSS options for a key that is no PS key.** An RS, ES or Ed25519 key refuses
+  them, whatever salt length they name.
+
+The Sign servicer answers `backend.ErrInvalidAlgorithm`, from this backend or
+another, as a validation error with the reason: REST 400, gRPC
+`InvalidArgument`, MCP invalid params. The phone's own refusal of an algorithm
+is answered the same way. A failure of the phone or of the connection, or a
+reply signed with another algorithm, stays an internal error.
+
+The phone's PS256, PS384 and PS512 keys list as RSA. The attributes of a listed
+RSA key carry its hash and its signature algorithm, so they say which keys sign
+with PSS only; a PKCS#1 v1.5 request for one, the default padding, is refused.
+
+A phone key signs under one name. The Sign servicer gives a request that names
+no hash the hash of the key's algorithm (SHA-384 for PS384 and for a P-384
+key), and Verify tries it too. The `key-service-signature` policy judges that name: a
+policy that forbids it refuses the key, whatever else it allows. A new phone
+RSA key is judged as the RS256, RS384 or RS512 key it becomes.
+
 These paths hand the message on, so they sign with a phone key: `crypto/x509`
 certificates and requests, `xkms.Sign`, the Sign servicer, the `xkms.Signer`
 handles, `SystemKeySigner`, `ca.CA`, PIV slot signing of a payload the caller
@@ -288,6 +324,10 @@ Two consequences follow directly from this table:
 - **GCP resolves the live primary key version** at backend initialization, and
   Azure, Vault and GCP signers **pin the resolved version** at construction time
   so version rotations do not cause unexpected signing key changes mid-request.
+  A key handle from the composite keystore resolves its signer on every `Sign`
+  and compares the signer's public key with its own first: after a rotation the
+  old handle returns an error matching `backend.ErrKeyNotFound`, and the caller
+  gets the key again for a handle to the new one (`pkg/opaque/key.go`).
 - **AWS signers honour per-call hash and padding configuration,** including PKCS#1
   v1.5 (non-OAEP padding), because the calling code may have explicit algorithm
   requirements.
@@ -767,8 +807,13 @@ session pool and PIN handling are in
 
 | Surface | Keys |
 |---|---|
-| `xkmsd` | `enabled`, `region`, `access_key`, `secret_key`, `endpoint`, `key_id` (`pkg/config/config.go:1276`) |
+| `xkmsd` | `enabled`, `region`, `access_key`, `secret_key`, `endpoint`, `key_id`, `credential_source` (`pkg/config/config.go:1276`) |
 | SDK | `region`, `access_key_id`, `secret_access_key`, `session_token`, `credential_source`, `endpoint`, `key_id`, `key_storage`, `cert_storage` (`pkg/xkms/register_awskms.go`) |
+
+In `xkmsd`, `credential_source` of this and of the two sections below is
+`instance` or `preseal` and serves only a seal
+([`../sealing-and-barrier/engineering.md`](../sealing-and-barrier/engineering.md)
+§"Cloud seal credential"). The backend itself does not read it.
 
 `key_id` names an existing CMK for the barrier seal key. It accepts a key ID,
 key ARN, alias name or alias ARN.
@@ -805,7 +850,7 @@ SHA-1 when the OAEP options ask for it. AWS KMS has no PKCS#1 v1.5 decryption.
 
 | Surface | Keys |
 |---|---|
-| `xkmsd` | `enabled`, `project_id`, `location`, `key_ring`, `credentials_file` (`pkg/config/config.go:1296`) |
+| `xkmsd` | `enabled`, `project_id`, `location`, `key_ring`, `credentials_file`, `credential_source` (`pkg/config/config.go:1303`) |
 | SDK | `project_id`, `location_id`, `key_ring_id`, `credentials_file`, `credential_source`, `endpoint`, `insecure`, `key_storage`, `cert_storage` (`pkg/xkms/register_gcpkms.go`) |
 
 `Validate` (`pkg/backend/gcpkms/config.go:98`) checks the following:
@@ -848,7 +893,7 @@ the decrypter options.
 
 | Surface | Keys |
 |---|---|
-| `xkmsd` | `enabled`, `vault_url`, `tenant_id`, `client_id`, `client_secret`, `allow_local_vault_url` (`pkg/config/config.go:1305`) |
+| `xkmsd` | `enabled`, `vault_url`, `tenant_id`, `client_id`, `client_secret`, `allow_local_vault_url`, `credential_source` (`pkg/config/config.go:1319`) |
 | SDK | `vault_url`, `tenant_id`, `client_id`, `client_secret`, `credential_source`, `allow_local_vault_url`, `key_storage`, `cert_storage` (`pkg/xkms/register_azurekv.go`) |
 
 `Validate` (`pkg/backend/azurekv/config.go:90`) requires a well-formed
