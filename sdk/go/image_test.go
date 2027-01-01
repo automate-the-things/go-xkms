@@ -22,9 +22,20 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/image"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -102,6 +113,217 @@ func TestImageConstructorsRefuseThroughTheSDK(t *testing.T) {
 	reference, err := xkms.ParseImageReference("gcr.io/MyImage:v1")
 	assert.Nil(t, reference)
 	assert.ErrorIs(t, err, xkms.ErrImageInvalidReference)
+}
+
+// tpmKey is an xkms.ImageKMSSigner over a test key, opaque and naming a TPM
+// store as a go-xkms backend signer does.
+type tpmKey struct{ key crypto.Signer }
+
+func (k tpmKey) Public() crypto.PublicKey { return k.key.Public() }
+
+func (k tpmKey) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return k.key.Sign(random, digest, opts)
+}
+
+func (k tpmKey) KMSKey() kmsprovenance.Key { return kmsprovenance.New(xkms.StoreTPM2, k) }
+
+// packageRepository is the one repository a packageRegistry serves.
+const packageRepository = "plugins/demo"
+
+// packageRegistry is an in-memory OCI distribution registry of
+// packageRepository, without the referrers API.
+type packageRegistry struct {
+	t         *testing.T
+	mu        sync.Mutex
+	manifests map[string][]byte // by tag and by digest
+	blobs     map[string][]byte // by digest
+}
+
+// newPackageRegistry serves a packageRegistry over TLS and returns it, its
+// host:port and a client that trusts it.
+func newPackageRegistry(t *testing.T) (*packageRegistry, string, xkms.ImageRegistryClient) {
+	t.Helper()
+	r := &packageRegistry{t: t, manifests: map[string][]byte{}, blobs: map[string][]byte{}}
+	base := "/v2/" + packageRepository
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+base+"/manifests/{reference}", func(w http.ResponseWriter, req *http.Request) {
+		r.serve(w, req, r.manifests, req.PathValue("reference"))
+	})
+	mux.HandleFunc("PUT "+base+"/manifests/{reference}", func(w http.ResponseWriter, req *http.Request) {
+		r.store(w, req, r.manifests, req.PathValue("reference"))
+	})
+	mux.HandleFunc("GET "+base+"/blobs/{digest}", func(w http.ResponseWriter, req *http.Request) {
+		r.serve(w, req, r.blobs, req.PathValue("digest"))
+	})
+	mux.HandleFunc("POST "+base+"/blobs/uploads/{$}", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Location", base+"/blobs/uploads/session")
+		w.WriteHeader(http.StatusAccepted)
+	})
+	mux.HandleFunc("PUT "+base+"/blobs/uploads/session", func(w http.ResponseWriter, req *http.Request) {
+		r.store(w, req, r.blobs, req.URL.Query().Get("digest"))
+	})
+	server := httptest.NewTLSServer(mux)
+	t.Cleanup(server.Close)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(server.Certificate())
+	client, err := xkms.NewImageRegistryClient(&xkms.ImageRegistryOptions{RootCAs: roots})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, client.Close()) })
+	return r, strings.TrimPrefix(server.URL, "https://"), client
+}
+
+// serve answers with the content held under name.
+func (r *packageRegistry) serve(w http.ResponseWriter, req *http.Request, held map[string][]byte, name string) {
+	r.mu.Lock()
+	content, ok := held[name]
+	r.mu.Unlock()
+	if !ok {
+		http.NotFound(w, req)
+		return
+	}
+	_, err := w.Write(content)
+	assert.NoError(r.t, err)
+}
+
+// store holds the request body under name and under its digest.
+func (r *packageRegistry) store(w http.ResponseWriter, req *http.Request, held map[string][]byte, name string) {
+	content, err := io.ReadAll(req.Body)
+	assert.NoError(r.t, err)
+	r.mu.Lock()
+	held[name] = content
+	held["sha256:"+sha256Hex(content)] = content
+	r.mu.Unlock()
+	w.WriteHeader(http.StatusCreated)
+}
+
+// sha256Hex returns the hex SHA-256 digest of content.
+func sha256Hex(content []byte) string {
+	digest := sha256.Sum256(content)
+	return hex.EncodeToString(digest[:])
+}
+
+// newPackageSigner returns a TPM-held key, its code-signing certificate and
+// the root that issued it.
+func newPackageSigner(t *testing.T) (signer tpmKey, certificate, root *x509.Certificate) {
+	t.Helper()
+	rootKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+
+	notBefore, notAfter := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	rootTemplate := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "package test root"},
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, rootKey.Public(), rootKey)
+	require.NoError(t, err)
+	root, err = x509.ParseCertificate(der)
+	require.NoError(t, err)
+
+	der, err = x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "package signer"},
+		NotBefore:    notBefore,
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+	}, root, key.Public(), rootKey)
+	require.NoError(t, err)
+	certificate, err = x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return tpmKey{key: key}, certificate, root
+}
+
+// packageLogRecorder is an xkms.ImageLogAppender recording every log name and
+// entry it is given.
+type packageLogRecorder struct {
+	logs    []string
+	entries []map[string]any
+}
+
+var _ xkms.ImageLogAppender = (*packageLogRecorder)(nil)
+
+func (r *packageLogRecorder) Append(_ context.Context, log string, entry []byte) error {
+	var fields map[string]any
+	if err := json.Unmarshal(entry, &fields); err != nil {
+		return err
+	}
+	r.logs = append(r.logs, log)
+	r.entries = append(r.entries, fields)
+	return nil
+}
+
+// TestImagePackageSignedAndVerifiedThroughTheSDK proves an SDK consumer signs
+// and verifies a package, an OCI artifact manifest, with the image signer and
+// verifier, and that the signature is entered once in the image signing log
+// under the package's manifest digest.
+func TestImagePackageSignedAndVerifiedThroughTheSDK(t *testing.T) {
+	registry, host, client := newPackageRegistry(t)
+	layer := []byte("package layer")
+	manifest, err := json.Marshal(map[string]any{
+		"schemaVersion": 2,
+		"mediaType":     image.MediaTypeOCIManifest,
+		"artifactType":  "application/vnd.example.plugin.v1+json",
+		"config":        xkms.ImageDescriptor{MediaType: image.MediaTypeEmptyJSON, Digest: "sha256:" + sha256Hex([]byte("{}")), Size: 2},
+		"layers": []xkms.ImageDescriptor{{
+			MediaType: "application/vnd.example.plugin.layer.v1.tar+gzip",
+			Digest:    "sha256:" + sha256Hex(layer),
+			Size:      int64(len(layer)),
+		}},
+	})
+	require.NoError(t, err)
+	registry.mu.Lock()
+	registry.manifests["v1"] = manifest
+	registry.manifests["sha256:"+sha256Hex(manifest)] = manifest
+	registry.mu.Unlock()
+	ref := host + "/" + packageRepository + ":v1"
+
+	key, certificate, root := newPackageSigner(t)
+	verifier, err := xkms.NewImageVerifier(&xkms.ImageVerifierConfig[purpose]{
+		Registry:    client,
+		Roots:       rootStore{roots: []*x509.Certificate{root}},
+		Purpose:     "image-signer",
+		Revocations: revocations{},
+	})
+	require.NoError(t, err)
+	_, err = verifier.VerifyImage(t.Context(), ref)
+	require.ErrorIs(t, err, xkms.ErrImageNoAttestation, "an unsigned package is refused")
+
+	log := &packageLogRecorder{}
+	signer, err := xkms.NewImageSigner(&xkms.ImageSignerConfig{
+		Signer:      key,
+		Certificate: certificate,
+		Chain:       []*x509.Certificate{root},
+		Registry:    client,
+		Log:         log,
+	})
+	require.NoError(t, err)
+	signed, err := signer.SignImage(t.Context(), ref, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "sha256:"+sha256Hex(manifest), signed.Digest)
+	require.Equal(t, []string{tlog.LogImageSigning}, log.logs, "one entry, in the image signing log")
+	assert.Equal(t, map[string]any{
+		"kind":            tlog.KindImageSigned,
+		"image_digest":    "sha256:" + sha256Hex(manifest),
+		"envelope_sha256": sha256Hex(signed.Envelope),
+		"signer":          sha256Hex(certificate.Raw),
+	}, log.entries[0], "the entry names the package's manifest digest")
+
+	verified, err := verifier.VerifyImage(t.Context(), ref)
+	require.NoError(t, err)
+	assert.Equal(t, signed.Digest, verified.Digest)
+	assert.True(t, certificate.Equal(verified.Certificate))
+	assert.Equal(t, []xkms.ImageStatementSubject{{
+		Name:   host + "/" + packageRepository,
+		Digest: map[string]string{"sha256": sha256Hex(manifest)},
+	}}, verified.Statement.Subject, "the subject is the artifact's manifest")
 }
 
 func TestParseImageReference(t *testing.T) {
