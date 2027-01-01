@@ -190,62 +190,68 @@ accepts the default chain when none matches; `DefaultChainOption`, `:55`).
 #### Challenge resolver and DNS solver
 
 `ChallengeResolver` (`pkg/acme/client/resolver.go`) maps challenge types to
-`ChallengeSolver`s (`:76-90`: `Type`, `Solve(ctx, domain, challenge,
+`ChallengeSolver`s (`:75-89`: `Type`, `Solve(ctx, domain, challenge,
 keyAuth)`, `Cleanup(ctx, domain, challenge)`). `NewChallengeResolver`
-(`:149-159`) starts with no solvers and the preference order `dns-01`,
+(`:148-158`) starts with no solvers and the preference order `dns-01`,
 `http-01`, `tls-alpn-01`.
 
-- `RegisterSolver` (`:163`) replaces an existing solver for the type;
-  `RegisterSolverStrict` (`:181`) refuses it. `UnregisterSolver`,
+- `RegisterSolver` (`:162`) replaces an existing solver for the type;
+  `RegisterSolverStrict` (`:180`) refuses it. `UnregisterSolver`,
   `GetSolver`, `HasSolver`, `ListSolvers`, `SolverCount`,
   `SetPreferences` / `GetPreferences` manage the set.
-- `SelectChallenge` (`:285`) picks the most preferred challenge in the
-  authorization that has a solver. `Solve(ctx, authz, keyAuth)` (`:335`)
+- `SelectChallenge` (`:284`) picks the most preferred challenge in the
+  authorization that has a solver. `Solve(ctx, authz, keyAuth)` (`:334`)
   selects, solves and returns the challenge for the caller to accept.
-  `SolveWithCleanup(ctx, authz, keyAuth, afterSolve)` (`:481`) runs
+  `SolveWithCleanup(ctx, authz, keyAuth, afterSolve)` (`:469`) runs
   `afterSolve` (typically accept-and-wait) and then cleans up.
-  `Cleanup` (`:514`), `Close` (`:546`), `IsClosed` (`:562`).
+  `Cleanup` (`:504`), `Close` (`:536`), `IsClosed` (`:552`).
 - When solving fails, `Solve` and `SolveWithCleanup` clean up what the solver
   had set up by then. These cleanups run even when the caller's context has
-  ended, for at most 30 s (`challengeCleanupTimeout`, `:31`). After a failed
+  ended, for at most 30 s (`challengeCleanupTimeout`, `:30`). After a failed
   solve, the rollback `DNSSolver` makes itself counts towards the same 30 s. A
   failed cleanup is joined into the returned error. What `afterSolve` changes in
   the authorization or the challenge does not change what is cleaned up.
 - The resolver keeps the solver of each challenge until its cleanup succeeded.
   `Cleanup` goes to that solver even if it was replaced or unregistered since,
   and can be called again after a failure. When a challenge was solved again
-  before its cleanup, `Cleanup` goes to every solver that was used, and a retry
-  to those that failed. A setup of one `DNSSolver` is told apart from a later
-  one for the same challenge, so that the cleanup of the first leaves the record
-  of the second. `Close` drops the registered
+  before its cleanup, each setup is kept: `Cleanup` asks the solver of each, also
+  when one solver made several, and a retry goes to the setups that failed. A
+  `DNSSolver` tells its setups apart, so that the cleanup of the first leaves the
+  record of the second. Each cleanup call gets its own copy of the challenge,
+  payload included. `Close` drops the registered
   solvers but not these, so an outstanding challenge can still be cleaned up;
   `Close` itself cleans nothing up.
-- Errors are the sentinels at `:34-45` and `*ChallengeCleanupError` (`:51`).
+- Errors are the sentinels at `:33-44` and `*ChallengeCleanupError` (`:50`).
 
 `DNSSolver` (`dns_solver.go`) is the `dns-01` `ChallengeSolver` over a DNS
-provider: `NewDNSSolver(provider, opts...)` (`:144`), with
-`WithPropagationWait` (fixed wait after `Present`; none by default, `:72`),
-`WithPropagationCheck` (poll until the record resolves, `:81`) and
-`WithNameservers` (`:90`). `WithRecordTTL` (`:97`) is stored but has no
+provider: `NewDNSSolver(provider, opts...)` (`:158`), with
+`WithPropagationWait` (fixed wait after `Present`; none by default, `:73`),
+`WithPropagationCheck` (poll until the record resolves, `:82`) and
+`WithNameservers` (`:91`). `WithRecordTTL` (`:98`) is stored but has no
 effect: `Provider.Present` takes no TTL, so each provider applies its own.
-`ComputeDNS01ChallengeValue` (`:474`) is the RFC 8555 §8.4 TXT value.
-A `Solve` (`:181`) that fails, in `Present` or while it waits for propagation,
-has the provider delete the record before it returns, also when the caller's
-context has ended. A record stays tracked until the provider reports that it
-deleted it, so after a failed deletion `Cleanup` (`:366`) can be called for it.
+`ComputeDNS01ChallengeValue` (`:525`) is the RFC 8555 §8.4 TXT value.
+A `Solve` (`:195`) that fails, in `Present` or while it waits for propagation,
+gives the record up before it returns, also when the caller's context has ended.
+Setups that need the same record name and value share the record, and the
+provider deletes it when the last of them gives it up. A record stays tracked
+until the provider reports that it deleted it, so after a failed deletion
+`Cleanup` (`:422`) can be called for it. A `Cleanup` that does not come from a
+resolver covers every value tracked for the domain and token, except those that
+a resolver's setup owns.
 That the record is gone rests on the provider's answer: the solver does not
 query the DNS to confirm it. The provider is asked to create or delete one
-record at a time per domain and token; a caller that has to wait ends with its
-context, and other records do not wait.
-`WrapPreCheck` (`:540`) runs a check after the record is placed and before
+record, by its name and value, at a time; a caller that has to wait ends with
+its context, and other records do not wait.
+`WrapPreCheck` (`:592`) runs a check after the record is placed and before
 `Solve` returns; `CheckDNSFromAuthoritative`, `CheckDNSFromPublic` and
-`CheckDNSFromNameservers` (`:730,754,779`) build one. A pre-check that does not
-pass in time removes the record, also when the caller's context has ended, and
+`CheckDNSFromNameservers` (`:782,806,831`) build one. A pre-check that does not
+pass in time gives the record up, also when the caller's context has ended, and
 the error names what the last check reported. When the caller's context ended
 during a wait, the error matches `context.Canceled` or
-`context.DeadlineExceeded`, and `AllowFailure` does not turn it into a success.
-Errors: `:35-41`,
-`*DNSCleanupError` (`:46`).
+`context.DeadlineExceeded`, and neither `AllowFailure` nor a check that succeeds
+after that turns it into a success.
+Errors: `:36-42`,
+`*DNSCleanupError` (`:47`).
 
 `NewChallengeResolver` and `DNSSolver` have no caller outside tests.
 
@@ -330,19 +336,20 @@ client service's DNS-01 setup above (`pkg/acme/client/service/dns01_provider.go:
 its own; the SDK re-exports it as `acme.NewHTTP01Responder`,
 `HTTP01Responder`, `HTTP01ResponderConfig` and the responder's typed errors (`sdk/go/acme/http01_responder.go:72-97`).
 
-- `ResponderConfig` (`:100`): `Addr`, `KeyAuth`, `ReadTimeout` (5 s),
+- `ResponderConfig` (`:99`): `Addr`, `KeyAuth`, `ReadTimeout` (5 s),
   `WriteTimeout` (10 s), `IdleTimeout` (120 s), `ShutdownTimeout` (15 s)
-  (`:44-53`).
-- `NewResponder` (`:165`) refuses an empty `Addr` or `KeyAuth`
+  (`:43-52`).
+- `NewResponder` (`:164`) refuses an empty `Addr` or `KeyAuth`
   (`ResponderConfigError`), turns a bare port into `:port`, and binds before
   returning, so a bind failure is a `ResponderBindError` at construction.
-  `Addr()` (`:223`) reports the bound address.
-- `Shutdown(ctx)` (`:252`) applies `ShutdownTimeout` when the context has no
+  `Addr()` (`:222`) reports the bound address.
+- `Shutdown(ctx)` (`:253`) applies `ShutdownTimeout` when the context has no
   deadline; after a successful stop it is a no-op returning nil. A failed
   shutdown returns `ResponderShutdownError` and does not mark the responder
   stopped, so `Shutdown` can be retried.
-  `Close()` (`:281`) does not wait for requests, but it waits, for at most
-  `ShutdownTimeout`, until the address is free to be bound again.
+  `Close()` (`:280`) does not wait for requests and interrupts a `Shutdown` that
+  still does. It waits, for at most `ShutdownTimeout` from the call, until the
+  address is free to be bound again.
 
 #### enroll-01 client endpoints
 
@@ -1534,9 +1541,9 @@ final certificate is signed, and finalize moves the order to `invalid`. Audit
 fails closed here as for the other stages.
 
 **The CT problem document.** `issuanceProblem`
-(`pkg/acme/server/handlers/order_finalize.go:2391`) maps
+(`pkg/acme/server/handlers/order_finalize.go:2395`) maps
 `ErrCertificateTransparency` to `certificateTransparencyProblem`
-(`order_finalize.go:2411`). RFC 8555 §6.7 has no CT type: the CSR is sound
+(`order_finalize.go:2415`). RFC 8555 §6.7 has no CT type: the CSR is sound
 and the CA could not obtain the SCTs it embeds, so the type is
 `serverInternal`. The detail names the unmet requirement and adds whether a
 log refused or timed out. It never includes a log's URL or error:
