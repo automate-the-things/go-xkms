@@ -340,7 +340,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 			return nil, &ErrOperationWrap{Sentinel: ErrKeyStoreChanged, Err: fmt.Errorf("backend %q reports store %q, the caller checked %q", validation.SanitizeForLog(req.Backend), got, validation.SanitizeForLog(req.KeyStore))}
 		}
 	}
-	judged, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0})
+	judged, err := s.permitSignature(ctx, k, signatureRequest{hash: req.Hash, padding: req.Padding, data: req.Data, variant: req.PreHash || len(req.Context) > 0, digest: req.DataIsDigest})
 	if err != nil {
 		return nil, s.refuseSign(ctx, k, err)
 	}
@@ -1040,7 +1040,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 			if err != nil {
 				return keyVersionList(checked...), err
 			}
-			for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
+			for i, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
 				tried := withVerifyHash(req, hash)
 				if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
 					if !isPolicyRefusal(err) {
@@ -1063,9 +1063,9 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 				}
 				// The policy default an omitted hash also tries
 				// (verifyHashes) answers only when it verifies: a signature
-				// it does not verify keeps the answer of the request's own
-				// hash, a refusal included.
-				if first == nil && hash == req.Hash {
+				// it does not verify keeps the answer of the first hash
+				// tried, a refusal included.
+				if first == nil && i == 0 {
 					first = result
 				}
 			}

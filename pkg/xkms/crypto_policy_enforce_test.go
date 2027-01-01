@@ -19,8 +19,11 @@ import (
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"crypto/rand"
+	"crypto/sha256"
+	"crypto/sha512"
 	"crypto/x509"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -825,6 +828,104 @@ func TestEnforce_SignOmittedHashFollowsTheDefaultSet(t *testing.T) {
 				require.True(t, got.Valid, "hash %q", hash)
 			}
 		})
+	}
+}
+
+// TestEnforce_SuppliedDigestWithNoHash: a digest the caller built and names
+// no hash for is signed under SHA-256 while the policies permit it, whatever
+// default they set, and under the hash they choose where they exclude it. A
+// verify request that names none accepts each digest Sign accepted.
+func TestEnforce_SuppliedDigestWithNoHash(t *testing.T) {
+	message := []byte("d")
+	d256, d384 := sha256.Sum256(message), sha512.Sum384(message)
+	for _, key := range []struct {
+		desc, algorithm, curve, padding string
+		size                            int
+		sha256, sha384                  types.SignatureAlgorithmName
+	}{
+		{desc: "ECDSA", algorithm: "ecdsa", curve: string(types.CurveP384), sha256: types.SigECDSAWithSHA256, sha384: types.SigECDSAWithSHA384},
+		{desc: "RSA", algorithm: "rsa", size: 2048, sha256: types.SigSHA256WithRSA, sha384: types.SigSHA384WithRSA},
+		{desc: "RSA-PSS", algorithm: "rsa", size: 2048, padding: "PSS", sha256: types.SigSHA256WithRSAPSS, sha384: types.SigSHA384WithRSAPSS},
+	} {
+		name256, name384 := cryptoagility.Name(key.sha256), cryptoagility.Name(key.sha384)
+		for _, tc := range []struct {
+			desc            string
+			policy          cryptoagility.UsePolicy
+			digest, refused []byte
+			want            string
+		}{
+			{
+				"a SHA-384 default that permits SHA-256",
+				cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name256, name384}, Default: name384},
+				d256[:], d384[:], "SHA-256",
+			},
+			{
+				"SHA-256 excluded",
+				cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{name384}},
+				d384[:], d256[:], "SHA-384",
+			},
+			{
+				"SHA-256 retired, still in its grace period",
+				cryptoagility.UsePolicy{
+					Allowed: []cryptoagility.Name{name256, name384},
+					Retired: []cryptoagility.Retirement{{Name: name256, VerifyUntil: time.Now().Add(time.Hour)}},
+				},
+				d384[:], d256[:], "SHA-384",
+			},
+		} {
+			t.Run(key.desc+"/"+tc.desc, func(t *testing.T) {
+				ctx := context.Background()
+				e := newPolicyEnforcer(t)
+				_, err := e.svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
+					Backend: "software", KeyID: "signer", KeyType: "signing", Algorithm: key.algorithm, Curve: key.curve, KeySize: key.size,
+				})
+				require.NoError(t, err)
+				signDigest := func(digest []byte) (*transport.SignResponse, error) {
+					return e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: digest, DataIsDigest: true, Padding: key.padding})
+				}
+				verifyDigest := func(digest, signature []byte) (*transport.VerifyResponse, error) {
+					return e.svc.Verify(ctx, &transport.VerifyRequest{Backend: "software", KeyID: "signer", Data: digest, DataIsDigest: true, Padding: key.padding, Signature: signature})
+				}
+				before, err := signDigest(d256[:])
+				require.NoError(t, err, "no policy governs the call yet")
+
+				tc.policy.Use = cryptoagility.UseKeyServiceSignature
+				e.putOperatorPolicy(t, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{tc.policy}})
+
+				resp, err := signDigest(tc.digest)
+				require.NoError(t, err)
+				require.Equal(t, tc.want, resp.Hash)
+				got, err := verifyDigest(tc.digest, resp.Signature)
+				require.NoError(t, err)
+				require.True(t, got.Valid, "Verify accepts the digest Sign accepted")
+
+				_, err = signDigest(tc.refused)
+				require.Error(t, err, "a digest of another length is not signed")
+
+				// The digest is right and the signature is another digest's.
+				other := slices.Clone(tc.digest)
+				other[0] ^= 1
+				got, err = verifyDigest(other, resp.Signature)
+				require.NoError(t, err)
+				require.NotNil(t, got, "a signature that does not verify is answered")
+				require.False(t, got.Valid)
+
+				// A signature made before the policy verifies while the
+				// policy lets SHA-256 verify.
+				got, err = verifyDigest(d256[:], before.Signature)
+				if len(tc.policy.Allowed) == 1 {
+					require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+				} else {
+					require.NoError(t, err)
+					require.True(t, got.Valid)
+				}
+
+				// A message still takes the policies' choice.
+				msg, err := e.svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: message, Padding: key.padding})
+				require.NoError(t, err)
+				require.Equal(t, "SHA-384", msg.Hash)
+			})
+		}
 	}
 }
 
