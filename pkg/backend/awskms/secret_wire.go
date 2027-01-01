@@ -47,7 +47,7 @@ const (
 	// backend asks for describes a key: the AWS KMS API allows a description of
 	// 8192 characters, which take up to 12 bytes each as JSON escapes, so 96
 	// KiB. The other 32 KiB are for the rest of that response, and are more than
-	// the import token of 6144 bytes and the public key of 8192 bytes that
+	// the import token of 6144 bytes and the public key of 4096 bytes that
 	// GetParametersForImport returns take as base64 text.
 	maxResponseSize = 128 * 1024
 )
@@ -65,7 +65,6 @@ func withoutPooledSecrets(o *kms.Options) {
 	})
 }
 
-// requestBodyKey is the context key of the requestBody of an operation.
 // protectedClient returns client with withoutPooledSecrets, which it adds only
 // to a client of the SDK that does not have it yet. Every other option stays as
 // the caller's client has it. Any other KMSClient is returned as it is.
@@ -85,6 +84,7 @@ func protectedClient(client KMSClient) KMSClient {
 	})
 }
 
+// requestBodyKey is the context key of the requestBody of an operation.
 type requestBodyKey struct{}
 
 // wipeRequestBody clears the request body when the operation is over, which is
