@@ -124,9 +124,7 @@ func TestCLICryptoPolicyRefusesKeyOnEveryTransport(t *testing.T) {
 				"--key-algorithm", "rsa",
 				"--key-size", "2048",
 				"--key-dir", keyDir)
-			if err == nil {
-				t.Fatalf("[%s] RSA key generated under a policy that allows no RSA signature\nstdout: %s", proto, stdout)
-			}
+			requireRefused(t, err, fmt.Sprintf("[%s] RSA key generation under a policy that allows no RSA signature must be refused\nstdout: %s", proto, stdout))
 			// The refusal is the policy's, carried as a validation
 			// error, not an internal fault or an argument parse failure.
 			if !strings.Contains(stderr, "no allowed algorithm") {

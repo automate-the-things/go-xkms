@@ -30,6 +30,8 @@ import (
 	"time"
 
 	"github.com/google/go-tpm/tpm2"
+
+	evid "github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 )
 
 // fixtureNow is the clock every test pins the verifier to, so certificate
@@ -113,6 +115,7 @@ func selfSign(t *testing.T, tmpl *x509.Certificate, key *ecdsa.PrivateKey) *x509
 // akCertOptions shape an issued attestation-key certificate.
 type akCertOptions struct {
 	unrestricted bool
+	virtual      bool
 	notAfter     time.Time
 	issuer       *x509.Certificate
 	issuerKey    crypto.Signer
@@ -134,6 +137,9 @@ func (ca *testCA) issueAK(t *testing.T, pub crypto.PublicKey, opts akCertOptions
 	}
 	if !opts.unrestricted {
 		tmpl.Policies = []x509.OID{oidTCGVerifiedTPMRestrictedX509}
+	}
+	if opts.virtual {
+		tmpl.Policies = append(tmpl.Policies, evid.OIDVirtualTPMPolicy)
 	}
 	issuer, issuerKey := ca.intermediate, crypto.Signer(ca.intermediateKey)
 	if opts.issuer != nil {
