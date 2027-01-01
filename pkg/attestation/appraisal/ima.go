@@ -33,7 +33,9 @@ import (
 // reference values (docs/plans/3213.md). An entry of a measured buffer names
 // no file: it is compared with the signed buffer names only, and no signed
 // folder excuses it. Which of the two an entry measures is read from its
-// quoted data, never from the list's template name (evidence.IMAEntry.Kind).
+// quoted data, never from the list's template name (imaEntryKind). A name those
+// data contradict (imaTemplateContradicts), and data that are neither a file's
+// nor a buffer's, refuse an anchored list.
 //
 // The list is anchored only when a verified quote selects register 10, the
 // register is not at its reset value, and the list replays to it. Then the
@@ -74,6 +76,97 @@ const (
 // 0 to 7 and, for any bank but SHA-1, 8 and 9
 // (security/integrity/ima/ima_crypto.c, ima_calc_boot_aggregate_tfm).
 const imaBootRegisters = 10
+
+// The signatures the kernel records in a sig field: it takes them from an
+// extended attribute, whose first byte is its type
+// (security/integrity/integrity.h, enum evm_ima_xattr_type) and whose size
+// Linux bounds (include/uapi/linux/limits.h, XATTR_SIZE_MAX). An attribute of
+// another type, a plain digest for one, is not recorded: the field stays empty
+// (security/integrity/ima/ima_template_lib.c, ima_eventsig_init and
+// ima_eventevmsig_init).
+const (
+	imaXattrDigsig         = 3 // EVM_IMA_XATTR_DIGSIG
+	imaXattrPortableDigsig = 5 // EVM_XATTR_PORTABLE_DIGSIG
+	imaXattrVerityDigsig   = 6 // IMA_VERITY_DIGSIG
+	imaMaxXattrSize        = 64 << 10
+)
+
+// imaKind is what an entry measures, a file or a buffer, as far as its data
+// show it.
+type imaKind int
+
+const (
+	// imaKindUndecided: the entry's data fits a file and a buffer alike.
+	imaKindUndecided imaKind = iota
+	imaKindFile
+	imaKindBuffer
+	// imaKindNeither: the entry's data fits neither, so the kernel did not
+	// record it.
+	imaKindNeither
+)
+
+// imaEntryKind reports what the entry measures, from its template data alone.
+// The list's template name is not covered by the quote, and ima-sig and
+// ima-buf data have the same three fields, so either name can be written over
+// the other; the result is the same under both. The two readings are decided
+// apart. The field fits a file when it is empty or a signature
+// (imaMaxXattrSize and the types beside it). It fits a buffer when it is not
+// empty, since the kernel records no empty buffer, and its digest is the
+// entry's own; a digest this process cannot compute rules no buffer out. An
+// entry both fit is imaKindUndecided, one neither fits imaKindNeither. The
+// other templates have field counts of their own and measure files.
+func imaEntryKind(e *evidence.IMAEntry) imaKind {
+	var field []byte
+	switch e.Template {
+	case evidence.IMATemplateNG, evidence.IMATemplateModsig:
+		return imaKindFile
+	case evidence.IMATemplateSig:
+		field = e.Signature
+	case evidence.IMATemplateBuf:
+		field = e.Buffer
+	default:
+		return imaKindUndecided
+	}
+	if len(field) == 0 {
+		return imaKindFile
+	}
+	file := false
+	switch field[0] {
+	case imaXattrDigsig, imaXattrPortableDigsig, imaXattrVerityDigsig:
+		file = len(field) <= imaMaxXattrSize
+	}
+	buffer := true
+	if e.FileHash.Available() {
+		h := e.FileHash.New()
+		h.Write(field)
+		buffer = bytes.Equal(h.Sum(nil), e.FileDigest)
+	}
+	switch {
+	case file && buffer:
+		return imaKindUndecided
+	case file:
+		return imaKindFile
+	case buffer:
+		return imaKindBuffer
+	}
+	return imaKindNeither
+}
+
+// imaTemplateContradicts reports whether the entry's data show that its
+// template name was written over: under ima-sig a measured buffer, under
+// ima-buf a file's signature. A file with an empty third field contradicts
+// neither name, since a measurement rule may name the template its files are
+// recorded under (template=). An undecided entry contradicts neither name
+// either, and one of imaKindNeither is refused whatever its name.
+func imaTemplateContradicts(e *evidence.IMAEntry, kind imaKind) bool {
+	switch e.Template {
+	case evidence.IMATemplateSig:
+		return kind == imaKindBuffer
+	case evidence.IMATemplateBuf:
+		return kind == imaKindFile && len(e.Buffer) > 0
+	}
+	return false
+}
 
 // maxIMANamedPaths bounds each list of paths an appraisal names: a busy
 // host lists more files than a result should carry, and the counts carry
@@ -139,7 +232,9 @@ type IMAMeasurements struct {
 	// files the signed reference values do not list (or list under several
 	// paths the recorded name may stand for, with digests the entry matches
 	// only some of) and entries whose data does not show whether they
-	// measure a file or a buffer, Uncompared files whose
+	// measure a file or a buffer, because it fits both or neither (these are
+	// never looked up, so they are named whatever reference values there
+	// are), Uncompared files whose
 	// digest algorithm they state no digest in. Each names at most 32
 	// paths; Omitted counts the paths left out. Every path an appraisal
 	// names is in its imaPath form: each '%' and each byte that is not
@@ -325,9 +420,21 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 		if first && a.judged {
 			m.BootAggregate = imaBootMissing
 		}
+		// A violation's data is not proven, so it contradicts no name; the
+		// kernel records one for a file only.
+		kind := imaKindFile
+		if !e.Violation {
+			kind = imaEntryKind(e)
+			switch {
+			case kind == imaKindNeither:
+				c.neither.add(e.Path)
+			case imaTemplateContradicts(e, kind):
+				c.contradicted.add(e.Path)
+			}
+		}
 		// A buffer's name is chosen by whoever has it measured (a keyring's
 		// description, for one), so a buffer is never the boot_aggregate.
-		if first && e.Path == imaBootAggregate && !e.Violation && e.Kind() == evidence.IMAKindFile {
+		if first && e.Path == imaBootAggregate && !e.Violation && kind == imaKindFile {
 			first = false
 			if a.judged {
 				m.BootAggregate = a.bootAggregate(e)
@@ -335,32 +442,33 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 			continue
 		}
 		first = false
-		c.file(e, byName, excusing)
+		c.file(e, kind, byName, excusing)
 	}
 
 	switch {
 	case !a.judged:
 		if refs != "" {
 			reason := a.unanchored + "; " + refs
-			if c.compareBuffers {
+			switch {
+			case c.compareBuffers:
 				reason += c.summary()
+			case c.undecided.total > 0:
+				reason += "; " + c.undecidedReason()
 			}
-			return absentCheck(AppraisalCheckIMALog, reason)
+			return absentCheck(AppraisalCheckIMALog, strings.Join(append([]string{reason}, c.refusals()...), "; "))
 		}
-		return absentCheck(AppraisalCheckIMALog, a.unanchored+c.summary())
-	case m.BootAggregate == imaBootDiffers || c.forged > 0:
-		var reason string
+		return absentCheck(AppraisalCheckIMALog, strings.Join(append([]string{a.unanchored + c.summary()}, c.refusals()...), "; "))
+	case m.BootAggregate == imaBootDiffers || c.contradicted.total > 0 || c.neither.total > 0 || c.forged > 0:
+		var parts []string
 		if m.BootAggregate == imaBootDiffers {
-			reason = "boot_aggregate does not match the quoted registers 0 to 9"
+			parts = append(parts, "boot_aggregate does not match the quoted registers 0 to 9")
 		}
+		parts = append(parts, c.refusals()...)
 		if c.forged > 0 {
-			if reason != "" {
-				reason += "; "
-			}
-			reason += "files or buffers differ from the signed reference values: " + namePaths(m.Forged, c.forged)
+			parts = append(parts, "files or buffers differ from the signed reference values: "+namePaths(m.Forged, c.forged))
 		}
-		return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: reason}
-	case refs != "" || m.BootAggregate != imaBootMatched || c.files == 0 || c.unknown > 0 || c.uncompared > 0 || c.violations > 0 || m.OtherRegister > 0:
+		return AppraisalCheck{Name: AppraisalCheckIMALog, Outcome: AppraisalForged, Reason: strings.Join(parts, "; ")}
+	case refs != "" || m.BootAggregate != imaBootMatched || c.files == 0 || c.unlisted.total > 0 || c.undecided.total > 0 || c.uncompared > 0 || c.violations > 0 || m.OtherRegister > 0:
 		var parts []string
 		if refs != "" {
 			parts = append(parts, refs)
@@ -376,11 +484,11 @@ func (a *imaAppraisal) judge(manifest *refvalue.Manifest, result *AttestationRes
 		case imaBootNotCompared:
 			parts = append(parts, "boot_aggregate was not compared (its digest is not in the quoted bank, or the quote lacks one of registers 0 to 9), so nothing ties the list to the quoted boot")
 		}
-		if c.unknown > 0 {
-			parts = append(parts, "files or buffers the signed reference values do not list: "+namePaths(m.Unknown, c.unknown))
+		if c.unlisted.total > 0 {
+			parts = append(parts, "files or buffers the signed reference values do not list: "+c.unlisted.String())
 		}
-		if c.ambiguous > 0 {
-			parts = append(parts, "of these, "+strconv.Itoa(c.ambiguous)+" could be a file or a measured buffer by their data, so neither kind of signed entry judges them")
+		if c.undecided.total > 0 {
+			parts = append(parts, c.undecidedReason())
 		}
 		if c.uncompared > 0 {
 			parts = append(parts, "files or buffers without a signed digest in their algorithm: "+namePaths(m.Uncompared, c.uncompared))
@@ -475,14 +583,20 @@ func (a *imaAppraisal) bootAggregate(e *evidence.IMAEntry) string {
 
 // imaCounts counts the compared files by outcome.
 type imaCounts struct {
-	m                                       *IMAMeasurements
-	forged, unknown, uncompared, violations int
+	m                              *IMAMeasurements
+	forged, uncompared, violations int
+	// unlisted are the entries looked up without one signed answer, and
+	// undecided those whose data fits a file and a buffer alike, which are
+	// not looked up, whatever reference values there are; m.Unknown names both.
+	unlisted, undecided imaNamed
+	// contradicted are the entries whose data contradicts their template
+	// name; each is also compared as what its data show. neither are those
+	// whose data fits neither a file nor a buffer: they are not looked up, and
+	// m.Unknown names them too.
+	contradicted, neither imaNamed
 	// files is the number of file entries compared after boot_aggregate;
 	// a buffer is no file, so it is not counted.
 	files int
-	// ambiguous is the number of unknown entries whose data fits a file and
-	// a buffer alike.
-	ambiguous int
 	// compareFiles and compareBuffers say which entries there are signed
 	// reference values to compare with; compareFiles implies compareBuffers.
 	compareFiles, compareBuffers bool
@@ -490,11 +604,53 @@ type imaCounts struct {
 	named map[*[]string]int
 }
 
-// file compares one entry, of a file or of a measured buffer, with the
-// signed files, buffers and folders. An entry of a kind there are no signed
-// reference values for (compareFiles, compareBuffers) is not judged; the
-// violations, which the quote proves, always are.
-func (c *imaCounts) file(e *evidence.IMAEntry, files map[imaKey][]refvalue.File, folders map[string]bool) {
+// imaNamed counts entries a check's reason names, and holds the paths of the
+// first maxIMAReasonPaths of them.
+type imaNamed struct {
+	paths []string
+	total int
+}
+
+func (n *imaNamed) add(path string) {
+	n.total++
+	if len(n.paths) < maxIMAReasonPaths {
+		n.paths = append(n.paths, imaPath(path))
+	}
+}
+
+func (n *imaNamed) String() string { return namePaths(n.paths, n.total) }
+
+// refusals names the entries the kernel did not record as the list gives them,
+// one reason for each kind of fault: those whose data contradicts their
+// template name, and those whose data fits neither a file nor a buffer.
+func (c *imaCounts) refusals() []string {
+	var parts []string
+	if c.contradicted.total > 0 {
+		parts = append(parts, "the template name contradicts the entry's own data: "+c.contradicted.String())
+	}
+	if c.neither.total > 0 {
+		parts = append(parts, "the entry's own data is neither a file's nor a measured buffer's: "+c.neither.String())
+	}
+	return parts
+}
+
+// undecidedReason names the entries whose data fits a file and a buffer
+// alike. It speaks of the signed reference values only when there are some to
+// look an entry up in.
+func (c *imaCounts) undecidedReason() string {
+	reason := "entries that could be a file or a measured buffer by their data"
+	if c.compareBuffers {
+		reason += ", so they were not looked up in the signed reference values"
+	}
+	return reason + ": " + c.undecided.String()
+}
+
+// file compares one entry, of a file or of a measured buffer as kind says,
+// with the signed files, buffers and folders. A file or a buffer there are no signed
+// reference values for (compareFiles, compareBuffers) is not judged. The
+// violations, which the quote proves, always are, and an entry whose data does
+// not show one kind is always named in m.Unknown.
+func (c *imaCounts) file(e *evidence.IMAEntry, kind imaKind, files map[imaKey][]refvalue.File, folders map[string]bool) {
 	m := c.m
 	if e.Violation {
 		// The kernel records a violation for a file only.
@@ -504,27 +660,28 @@ func (c *imaCounts) file(e *evidence.IMAEntry, files map[imaKey][]refvalue.File,
 		c.name(&m.ViolationPathsListed, e.Path)
 		return
 	}
-	kind := e.Kind()
-	buffer := kind == evidence.IMAKindBuffer
+	buffer := kind == imaKindBuffer
 	switch kind {
-	case evidence.IMAKindFile:
+	case imaKindFile:
 		c.files++
 		if !c.compareFiles {
 			return
 		}
-	case evidence.IMAKindBuffer:
+	case imaKindBuffer:
 		if !c.compareBuffers {
 			return
 		}
+	case imaKindNeither:
+		// Nothing signed describes it, even when its digest is a signed
+		// file's: judge refuses the list for it.
+		c.name(&m.Unknown, e.Path)
+		return
 	default:
 		// Read as a file and as a buffer the entry has two verdicts: a
 		// signed key or folder of one kind never judges the other. Neither
 		// affirms it.
-		if c.compareBuffers {
-			c.ambiguous++
-			c.unknown++
-			c.name(&m.Unknown, e.Path)
-		}
+		c.undecided.add(e.Path)
+		c.name(&m.Unknown, e.Path)
 		return
 	}
 	candidates := files[imaKey{name: e.Path, buffer: buffer}]
@@ -534,7 +691,7 @@ func (c *imaCounts) file(e *evidence.IMAEntry, files map[imaKey][]refvalue.File,
 			m.Excused++
 			return
 		}
-		c.unknown++
+		c.unlisted.add(e.Path)
 		c.name(&m.Unknown, e.Path)
 		return
 	}
@@ -569,7 +726,7 @@ func (c *imaCounts) file(e *evidence.IMAEntry, files map[imaKey][]refvalue.File,
 		c.uncompared++
 		c.name(&m.Uncompared, e.Path)
 	default:
-		c.unknown++
+		c.unlisted.add(e.Path)
 		c.name(&m.Unknown, e.Path)
 	}
 }
@@ -595,8 +752,11 @@ func (c *imaCounts) summary() string {
 	if m.Excused > 0 {
 		s += ", " + strconv.Itoa(m.Excused) + " are in signed folders"
 	}
-	if c.forged+c.unknown+c.uncompared+c.violations > 0 {
-		s += ", " + strconv.Itoa(c.forged+c.unknown+c.uncompared+c.violations) + " do not"
+	if n := c.forged + c.unlisted.total + c.uncompared + c.violations; n > 0 {
+		s += ", " + strconv.Itoa(n) + " do not"
+	}
+	if c.undecided.total > 0 {
+		s += "; " + strconv.Itoa(c.undecided.total) + " could be a file or a measured buffer by their data and were not looked up"
 	}
 	if !m.Unanchored && m.Unjudged > 0 {
 		s += "; " + strconv.Itoa(m.Unjudged) + " entries after the quoted value are not judged"

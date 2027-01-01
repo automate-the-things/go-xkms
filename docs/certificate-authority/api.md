@@ -127,7 +127,7 @@ from two in-process Go paths, one for a TPM and one for a vTPM:
 | Capability | REST | gRPC / Unix | QUIC | MCP | Embedded | Auth / permission |
 |---|---|---|---|---|---|---|
 | Issue AK certificate from a bare public key: disabled, because a public key is no TPM-residency proof (go-xkms#3013, #3140). No listener serves it, so it is answered as an unknown method on every transport, whatever the caller's permissions. Use the two device enrollment calls below | `POST /api/v1/ca/tcg/ak` is not registered: 404 or 405, as any absent route | `IssueAKCertificate` is declared in xkms.v1 but not registered: `Unimplemented`, as an unknown RPC | same as REST | not offered | `IssueAKCertificate` returns `transport.ErrMethodNotFound`, connected or not | — |
-| Issue AK certificate after credential activation against a verified EK | **MISSING** | **MISSING** | **MISSING** | **MISSING** | **MISSING** — in process only, `(*ca.CA).BeginAKActivation` then `CompleteAKActivation` (`pkg/ca/tcg_ak_activation.go`) | — |
+| Issue AK certificate after credential activation against a verified EK. The EK of a virtual TPM is verified against this CA's endorsement intermediate alone, for the request's tenant, which the request must name and the CA must have recorded, and its AK certificate carries the virtual TPM policy. A name stored for another tenant is refused with `ErrCertificateAlreadyExists` ([engineering](engineering.md)) | **MISSING** | **MISSING** | **MISSING** | **MISSING** | **MISSING** — in process only, `(*ca.CA).BeginAKActivation` then `CompleteAKActivation` (`pkg/ca/tcg_ak_activation.go`) | — |
 | Sign TCG CSR | `POST /api/v1/ca/tcg/sign-csr` | `SignTCGCSR` | same as REST | `xkms.ca.tcg.sign-csr` | `SignTCGCSR` | `certs:issue` |
 | Enroll device (returns an activation challenge, no certificate) | `POST /api/v1/ca/tcg/enroll` | `EnrollDevice` | same as REST | `xkms.ca.tcg.enroll` | `EnrollDevice` | `certs:issue` |
 | Complete device enrollment (verifies the activated secret, then issues IAK and IDevID) | `POST /api/v1/ca/tcg/enroll/complete` | `CompleteDeviceEnrollment` | same as REST | `xkms.ca.tcg.enroll-complete` | `CompleteDeviceEnrollment` | `certs:issue` |
@@ -318,7 +318,8 @@ that enrols fleet agents. `user` needs nothing beyond the route's gate.
 
 ### Key binding is in-process only
 
-The `code-signing` profile is issuable on every transport: its CSR checks
+The `code-signing` and `document-signing` profiles are issuable on every
+transport: their CSR checks
 (`ErrSubjectNotCommonNameOnly`, `ErrSubjectAltNameNotPermitted`,
 `ErrCARequestNotPermitted`, `ErrKeyUsageNotPermitted`,
 `ErrExtKeyUsageNotPermitted`) run on the CSR alone. Binding the certificate to
