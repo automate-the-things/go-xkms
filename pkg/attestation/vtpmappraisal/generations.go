@@ -296,9 +296,9 @@ func (r *GenerationRecords) Generation(ctx context.Context, vm VMRef) (generatio
 // generation 1. A VM without a record is no error, also when another call
 // removes it first. Only the contents Forget read are removed: a record
 // whose contents changed since stays, and the error is ErrGenerationStore. A
-// VM forgotten and started again in between keeps its new record only when
-// its generation differs from the one read: at the same generation the new
-// record has the same contents, and is removed.
+// VM forgotten and started again in between keeps its new record unless that
+// is byte for byte identical to the one read: an identical record is removed,
+// and one at the same generation stored in other bytes stays.
 func (r *GenerationRecords) Forget(ctx context.Context, vm VMRef) error {
 	key, err := generationKey(vm)
 	if err != nil {
