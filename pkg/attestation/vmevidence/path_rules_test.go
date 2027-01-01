@@ -175,6 +175,47 @@ func TestAppraiseSNP_ListOfAnotherProduct(t *testing.T) {
 	}
 }
 
+// failingReads is a cache whose read of one product's lists fails.
+type failingReads struct {
+	fakeCollateral
+	product string
+}
+
+func (c failingReads) Snapshot(context.Context) (vmevidence.SNPCollateral, error) { return c, nil }
+
+func (c failingReads) AMDCRLs(ctx context.Context, product string) ([][]byte, error) {
+	if product == c.product {
+		return nil, errStoreDown
+	}
+	return c.fakeCollateral.AMDCRLs(ctx, product)
+}
+
+// The accepted path ends at ARK-Milan, whose list is valid. That the cache
+// holds no list of ARK-Genoa, where the other path ends, refuses nothing; that
+// it cannot say what it holds refuses the report.
+func TestAppraiseSNP_ReadOfAnotherProduct(t *testing.T) {
+	milan, genoa := twoProducts(t)
+	arkKey, _ := amdKeys(t)
+	report := snpReportWith(t, milan, boundData(t), withHostData)
+	// The tenant's view holds Milan's list alone, so Milan's path is the
+	// accepted one.
+	v := rootsVerifier(t, listView(t, listOf(t, milan.ark, arkKey)), milan.ark, genoa.ark)
+	chain := [][]byte{milan.leaf.Raw, milan.ask.Raw, genoa.ask.Raw}
+	c := collateralFor(t, milan)
+
+	got, err := v.AppraiseSNP(context.Background(), c, report, chain, testBinding(), snpReference())
+	if err != nil {
+		t.Fatalf("no list of Genoa: AppraiseSNP: %v", err)
+	}
+	if got.Product != "Milan" {
+		t.Fatalf("Product = %q, want Milan", got.Product)
+	}
+	got, err = v.AppraiseSNP(context.Background(), failingReads{c, "Genoa"}, report, chain, testBinding(), snpReference())
+	if !errors.Is(err, vmevidence.ErrCollateral) || !errors.Is(err, errStoreDown) || got != nil {
+		t.Fatalf("a failed read of Genoa's lists: AppraiseSNP = %+v, %v, want ErrCollateral", got, err)
+	}
+}
+
 // A root of the store named "ARK-" names no product. It anchors nothing, so a
 // second path to it neither stops the path to ARK-Milan nor hides what a list
 // says of that one.
