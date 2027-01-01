@@ -2533,11 +2533,14 @@ jobs:
       # step above) names and nothing else names a scope
       # (lint_scope_test.go), so lint takes no GO_LINT_PKGS and annotates no
       # ci-scope.
+      # GOMEMLIMIT bounds golangci-lint's heap, which otherwise grows to the
+      # container's memory limit. It is a soft limit, and make passes it on to
+      # every command of the target.
       - name: make lint
         if: ${{ !cancelled() && env.TOOLCHAIN_IMAGE != '' && matrix.part != 'checks' }}   # CUSTOMIZE (go-xkms): one half per part
         env:
           PART: ${{ matrix.part }}
-        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$GO_BUILD_TAGS'"
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make lint LINT_PART=${PART#lint-} GO_BUILD_TAGS='$GO_BUILD_TAGS' GOMEMLIMIT=8GiB"
       # >>> CUSTOMIZE (go-xkms #2961): make vet runs in the lint part whose
       # golangci-lint passes warmed its build cache, never on a cold cache in
       # checks. LINT_PART splits make vet's module and tag passes as it splits
