@@ -73,7 +73,8 @@ func stackDocs(files []string, content map[string]string) ([]*yaml.Node, error) 
 
 // resolveAliases returns a copy of n without aliases and merge keys. Each use
 // of an anchor gets a copy of its own, so that a tag applied to one user leaves
-// the others alone. within holds the anchors n is part of.
+// the others alone. A second merge key in a mapping is an error, as any key
+// that is there twice. within holds the anchors n is part of.
 func resolveAliases(n *yaml.Node, within []*yaml.Node) (*yaml.Node, error) {
 	if n.Kind == yaml.AliasNode {
 		if slices.Contains(within, n.Alias) {
@@ -85,7 +86,14 @@ func resolveAliases(n *yaml.Node, within []*yaml.Node) (*yaml.Node, error) {
 	resolved.Anchor = ""
 	resolved.Content = nil
 	var merges []*yaml.Node
+	mergeLine := 0 // the line of the mapping's merge key
 	for i, e := range n.Content {
+		if n.Kind == yaml.MappingNode && i%2 == 0 && e.Kind == yaml.ScalarNode && e.Value == "<<" {
+			if mergeLine != 0 {
+				return nil, fmt.Errorf("line %d: the mapping has a merge key already, on line %d", e.Line, mergeLine)
+			}
+			mergeLine = e.Line
+		}
 		merged := n.Kind == yaml.MappingNode && n.Content[i-i%2].Tag == "!!merge"
 		if merged && i%2 == 0 {
 			continue
@@ -826,15 +834,19 @@ func TestComposeStackTagBelowAnAlias(t *testing.T) {
 		})
 	}
 	for _, c := range []struct {
-		name, base string
+		name, base, line string
 	}{
-		{"an anchor that holds itself", "services: {s: &s {build: ., environment: *s}}"},
-		{"an anchor that merges itself", "services: {s: &s {<<: *s}}"},
-		{"a merge of a word", "services: {s: {<<: x}}"},
+		{"an anchor that holds itself", "services: {s: &s {build: ., environment: *s}}", "line 1:"},
+		{"an anchor that merges itself", "services: {s: &s {<<: *s}}", "line 1:"},
+		{"a merge of a word", "services: {s: {<<: x}}", "line 1:"},
+		{"two merge keys", common + "services:\n  s:\n    <<: *common\n    <<: {restart: 'no'}\n", "line 5:"},
+		{"two merge keys in an anchor", common + "x-more: &more\n  <<: *common\n  <<: {restart: 'no'}\nservices: {s: *more}", "line 4:"},
+		{"a merge key and the same key in quotes", common + "services:\n  s:\n    <<: *common\n    '<<': {restart: 'no'}\n", "line 5:"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if _, _, err := testStackProblems([]string{"base"}, map[string]string{"base": c.base}, lib); err == nil {
-				t.Error("got no error")
+			_, _, err := testStackProblems([]string{"base"}, map[string]string{"base": c.base}, lib)
+			if err == nil || !strings.Contains(err.Error(), c.line) {
+				t.Errorf("got error %v; want one that names %q", err, c.line)
 			}
 		})
 	}
