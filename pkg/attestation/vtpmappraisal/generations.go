@@ -108,8 +108,7 @@ func (d *generationDAO) GetByNaturalKey(ctx context.Context, key string) (*gener
 	ctx, cancel := generationStoreContext(ctx)
 	defer cancel()
 	id := d.ids.IDForValue(key)
-	stored, err := d.kv.Get(ctx, generationStoreKey(id))
-	// Some stores answer an absent key with an error, others with no value.
+	stored, err := d.get(ctx, generationStoreKey(id))
 	if qrdbsdk.IsNotFound(err) || err == nil && stored == nil {
 		return nil, qrdbsdk.DAONotFoundError{EntityType: generationsEntityType, ID: id}
 	}
@@ -125,6 +124,29 @@ func (d *generationDAO) GetByNaturalKey(ctx context.Context, key string) (*gener
 	}
 	e.ID, e.stored = id, bytes.Clone(stored)
 	return e, nil
+}
+
+// get returns the value under key, and no value without an error only when
+// the store holds none. Some stores answer an absent key with an error and others with
+// no value, which may also be how they answer an empty one.
+func (d *generationDAO) get(ctx context.Context, key string) ([]byte, error) {
+	stored, err := d.kv.Get(ctx, key)
+	if err != nil || stored != nil {
+		return stored, err
+	}
+	exists, err := d.kv.Exists(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("confirm that %s is absent: %w", key, err)
+	}
+	if !exists {
+		return nil, nil
+	}
+	// A record written since the first read has a value now.
+	stored, err = d.kv.Get(ctx, key)
+	if err == nil && stored == nil {
+		return nil, fmt.Errorf("%s is stored without a value", key)
+	}
+	return stored, err
 }
 
 // CompareAndSwap stores next while the store holds the bytes expected was
