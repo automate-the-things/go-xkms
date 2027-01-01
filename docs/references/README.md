@@ -121,12 +121,11 @@ RFC 5246. TLS itself is RFC 9846.
       2.23.133.2.23 to tcgCredentialSpecification and 2.23.133.2.25 to
       tcgCredentialType;
     - tcg-at-platformManufacturer, tcg-at-platformModel and
-      tcg-at-platformVersion are used under 2.23.133.2.4 to 2.23.133.2.6,
-      which the TCG OID Registry, Version 1.00 (20 December 2024), lists as
-      deprecated, with 2.23.133.5.1.1, 5.1.2, 5.1.4 and 5.1.5 in their place;
-      the Credential Profiles for TPM Family 1.2 (next entry) registered them. They stay: a device's model is
-      carried under its identifier (the project owner's decision, company
-      ruling 2424).
+      tcg-at-platformVersion under 2.23.133.2.4 to 2.23.133.2.6 are
+      deprecated in the TCG OID Registry, Version 1.00 (20 December 2024),
+      which names 2.23.133.5.1.1, 5.1.2, 5.1.4 and 5.1.5 in their place;
+      `docs/plans/4116.md`, decision S11, moves to those (the project owner's
+      decision, company ruling 2461).
   - TCG "Credential Profiles For TPM Family 1.2; Level 2", Specification
     Version 1.2 Revision 8, 3 July 2013, Published. Not kept here: its licence
     page allows copies "for internal use only". Read it at
@@ -135,8 +134,8 @@ RFC 5246. TLS itself is RFC 9846.
     `0e2e29fe37a9774224bcfe7c412a51e9a444a75e08df77fad61a56395d0abe30`. §5
     registers tcg-at-platformManufacturer, tcg-at-platformModel and
     tcg-at-platformVersion as attributes 4, 5 and 6 of 2.23.133.2, and §3.1.4
-    gives each a UTF8String with a value of the manufacturer's. `pkg/ca` writes
-    a device's model under the second (`CreatePlatformModelExtension`).
+    gives each a UTF8String with a value of the manufacturer's. It is the
+    source of the identifiers the registry has since deprecated.
   - `TCG-TPM-v2.0-Provisioning-Guidance-v1.0-r1.0.pdf` — TCG "TCG TPM v2.0
     Provisioning Guidance", Version 1.0 Revision 1.0, 15 March 2017,
     Published: the TCG guidance on the TPM provisioning roles and the
