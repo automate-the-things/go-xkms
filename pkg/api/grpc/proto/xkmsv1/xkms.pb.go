@@ -2774,8 +2774,9 @@ func (x *RotateKeyResponse) GetCertificateReissueRequired() bool {
 
 // OTAImageKeyRequest names the OTA image-signing key of one trusted-firmware
 // board, to create, rotate or export. The fields after algorithm are those of
-// a key pair (an ES256 key and an HSS/LMS key used together); the service
-// refuses a request that sets one of them, as it makes no pair yet.
+// a key pair (an ES256 key and an HSS/LMS key used together). One that is
+// present, with its zero value too, asks for a pair, which the service
+// refuses, as it makes no pair yet.
 type OTAImageKeyRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// board_id is 1-63 of a-z, 0-9 and single inner hyphens.
@@ -2784,14 +2785,14 @@ type OTAImageKeyRequest struct {
 	// algorithm must be "ES256"; empty selects it.
 	Algorithm string `protobuf:"bytes,3,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
 	// post_quantum_backend names the backend that holds a pair's HSS/LMS key.
-	PostQuantumBackend string `protobuf:"bytes,4,opt,name=post_quantum_backend,json=postQuantumBackend,proto3" json:"post_quantum_backend,omitempty"`
+	PostQuantumBackend *string `protobuf:"bytes,4,opt,name=post_quantum_backend,json=postQuantumBackend,proto3,oneof" json:"post_quantum_backend,omitempty"`
 	// hss_levels is the number of LMS trees in the HSS key (RFC 8554 section 6).
-	HssLevels uint32 `protobuf:"varint,5,opt,name=hss_levels,json=hssLevels,proto3" json:"hss_levels,omitempty"`
+	HssLevels *uint32 `protobuf:"varint,5,opt,name=hss_levels,json=hssLevels,proto3,oneof" json:"hss_levels,omitempty"`
 	// lms_type names the LMS parameter set, "LMS_SHA256_M32_H20" for example.
-	LmsType string `protobuf:"bytes,6,opt,name=lms_type,json=lmsType,proto3" json:"lms_type,omitempty"`
+	LmsType *string `protobuf:"bytes,6,opt,name=lms_type,json=lmsType,proto3,oneof" json:"lms_type,omitempty"`
 	// lmots_type names the LM-OTS parameter set, "LMOTS_SHA256_N32_W8" for
 	// example.
-	LmotsType     string `protobuf:"bytes,7,opt,name=lmots_type,json=lmotsType,proto3" json:"lmots_type,omitempty"`
+	LmotsType     *string `protobuf:"bytes,7,opt,name=lmots_type,json=lmotsType,proto3,oneof" json:"lmots_type,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2848,29 +2849,29 @@ func (x *OTAImageKeyRequest) GetAlgorithm() string {
 }
 
 func (x *OTAImageKeyRequest) GetPostQuantumBackend() string {
-	if x != nil {
-		return x.PostQuantumBackend
+	if x != nil && x.PostQuantumBackend != nil {
+		return *x.PostQuantumBackend
 	}
 	return ""
 }
 
 func (x *OTAImageKeyRequest) GetHssLevels() uint32 {
-	if x != nil {
-		return x.HssLevels
+	if x != nil && x.HssLevels != nil {
+		return *x.HssLevels
 	}
 	return 0
 }
 
 func (x *OTAImageKeyRequest) GetLmsType() string {
-	if x != nil {
-		return x.LmsType
+	if x != nil && x.LmsType != nil {
+		return *x.LmsType
 	}
 	return ""
 }
 
 func (x *OTAImageKeyRequest) GetLmotsType() string {
-	if x != nil {
-		return x.LmotsType
+	if x != nil && x.LmotsType != nil {
+		return *x.LmotsType
 	}
 	return ""
 }
@@ -2992,8 +2993,9 @@ type SignOTAImageRequest struct {
 	// data_is_digest states that data is already the image's SHA-256 digest.
 	DataIsDigest bool `protobuf:"varint,4,opt,name=data_is_digest,json=dataIsDigest,proto3" json:"data_is_digest,omitempty"`
 	// post_quantum_data is what the HSS/LMS key of a pair signs. The service
-	// refuses a request that sets it, as it makes no pair yet.
-	PostQuantumData []byte `protobuf:"bytes,5,opt,name=post_quantum_data,json=postQuantumData,proto3" json:"post_quantum_data,omitempty"`
+	// refuses a request in which it is present, empty too, as it makes no pair
+	// yet.
+	PostQuantumData []byte `protobuf:"bytes,5,opt,name=post_quantum_data,json=postQuantumData,proto3,oneof" json:"post_quantum_data,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -31569,17 +31571,21 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"rotated_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\trotatedAt\x12\x1f\n" +
 	"\vkey_version\x18\x06 \x01(\rR\n" +
 	"keyVersion\x12@\n" +
-	"\x1ccertificate_reissue_required\x18\a \x01(\bR\x1acertificateReissueRequired\"\xf2\x01\n" +
+	"\x1ccertificate_reissue_required\x18\a \x01(\bR\x1acertificateReissueRequired\"\xca\x02\n" +
 	"\x12OTAImageKeyRequest\x12\x19\n" +
 	"\bboard_id\x18\x01 \x01(\tR\aboardId\x12\x18\n" +
 	"\abackend\x18\x02 \x01(\tR\abackend\x12\x1c\n" +
-	"\talgorithm\x18\x03 \x01(\tR\talgorithm\x120\n" +
-	"\x14post_quantum_backend\x18\x04 \x01(\tR\x12postQuantumBackend\x12\x1d\n" +
+	"\talgorithm\x18\x03 \x01(\tR\talgorithm\x125\n" +
+	"\x14post_quantum_backend\x18\x04 \x01(\tH\x00R\x12postQuantumBackend\x88\x01\x01\x12\"\n" +
 	"\n" +
-	"hss_levels\x18\x05 \x01(\rR\thssLevels\x12\x19\n" +
-	"\blms_type\x18\x06 \x01(\tR\almsType\x12\x1d\n" +
+	"hss_levels\x18\x05 \x01(\rH\x01R\thssLevels\x88\x01\x01\x12\x1e\n" +
+	"\blms_type\x18\x06 \x01(\tH\x02R\almsType\x88\x01\x01\x12\"\n" +
 	"\n" +
-	"lmots_type\x18\a \x01(\tR\tlmotsType\"\x8f\x02\n" +
+	"lmots_type\x18\a \x01(\tH\x03R\tlmotsType\x88\x01\x01B\x17\n" +
+	"\x15_post_quantum_backendB\r\n" +
+	"\v_hss_levelsB\v\n" +
+	"\t_lms_typeB\r\n" +
+	"\v_lmots_type\"\x8f\x02\n" +
 	"\x19OTAImagePublicKeyResponse\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x19\n" +
 	"\bboard_id\x18\x02 \x01(\tR\aboardId\x12\x18\n" +
@@ -31588,13 +31594,14 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\bcose_key\x18\x05 \x01(\fR\acoseKey\x12\x1c\n" +
 	"\talgorithm\x18\x06 \x01(\tR\talgorithm\x12(\n" +
 	"\x10post_quantum_raw\x18\a \x01(\fR\x0epostQuantumRaw\x121\n" +
-	"\x15post_quantum_cose_key\x18\b \x01(\fR\x12postQuantumCoseKey\"\xb0\x01\n" +
+	"\x15post_quantum_cose_key\x18\b \x01(\fR\x12postQuantumCoseKey\"\xcb\x01\n" +
 	"\x13SignOTAImageRequest\x12\x19\n" +
 	"\bboard_id\x18\x01 \x01(\tR\aboardId\x12\x18\n" +
 	"\abackend\x18\x02 \x01(\tR\abackend\x12\x12\n" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12$\n" +
-	"\x0edata_is_digest\x18\x04 \x01(\bR\fdataIsDigest\x12*\n" +
-	"\x11post_quantum_data\x18\x05 \x01(\fR\x0fpostQuantumData\"\xbd\x01\n" +
+	"\x0edata_is_digest\x18\x04 \x01(\bR\fdataIsDigest\x12/\n" +
+	"\x11post_quantum_data\x18\x05 \x01(\fH\x00R\x0fpostQuantumData\x88\x01\x01B\x14\n" +
+	"\x12_post_quantum_data\"\xbd\x01\n" +
 	"\x14OTAImageSignResponse\x12\x1c\n" +
 	"\tsignature\x18\x01 \x01(\fR\tsignature\x12\x1f\n" +
 	"\vkey_version\x18\x02 \x01(\rR\n" +
@@ -35313,6 +35320,8 @@ func file_pkg_api_grpc_proto_xkmsv1_xkms_proto_init() {
 	if File_pkg_api_grpc_proto_xkmsv1_xkms_proto != nil {
 		return
 	}
+	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[37].OneofWrappers = []any{}
+	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[39].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[105].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[182].OneofWrappers = []any{}
 	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[295].OneofWrappers = []any{}

@@ -146,18 +146,30 @@ func (s *otaPairService) SignOTAImage(_ context.Context, req *transport.OTAImage
 }
 
 func TestOTAImageKey_Embedded_PairFields(t *testing.T) {
+	t.Run("values", func(t *testing.T) {
+		checkOTAPairFields(t, "pq-store", 3, "LMS_SHA256_M32_H10", "LMOTS_SHA256_N32_W4", []byte("post-quantum-data"))
+	})
+	t.Run("zero values", func(t *testing.T) {
+		checkOTAPairFields(t, "", 0, "", "", []byte{})
+	})
+}
+
+// checkOTAPairFields sends every field of a pair, with the values given,
+// and checks that each one arrives, and that each field of the answer does.
+func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, lmotsType string, pqData []byte) {
+	t.Helper()
 	ctx := context.Background()
 	newKeyRequest := func() *transport.OTAImageKeyRequest {
 		return &transport.OTAImageKeyRequest{
 			Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
-			PostQuantumBackend: "pq-store", HSSLevels: 3,
-			LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
+			PostQuantumBackend: &pqBackend, HSSLevels: &levels,
+			LMSType: &lmsType, LMOTSType: &lmotsType,
 		}
 	}
 	newSignRequest := func() *transport.OTAImageSignRequest {
 		return &transport.OTAImageSignRequest{
 			Backend: "software", BoardID: "cm4", Data: []byte("classical-digest"),
-			DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+			DataIsDigest: true, PostQuantumData: pqData,
 		}
 	}
 	newPublicKey := func() *transport.OTAImagePublicKeyResponse {

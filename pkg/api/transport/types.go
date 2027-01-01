@@ -651,22 +651,23 @@ type RotateKeyRequest struct {
 
 // OTAImageKeyRequest names the OTA image-signing key of one trusted-firmware
 // board, to create, rotate or export. The fields after Algorithm are those of
-// a key pair (an ES256 key and an HSS/LMS key used together); the service
-// refuses a request that sets one of them, as it makes no pair yet.
+// a key pair (an ES256 key and an HSS/LMS key used together). Each is left out
+// when it is nil; one that is set, its zero value too, asks for a pair, which
+// the service refuses, as it makes no pair yet.
 type OTAImageKeyRequest struct {
 	Backend string `json:"backend"`
 	BoardID string `json:"board_id"`
 	// Algorithm must be ES256; empty selects it.
 	Algorithm string `json:"algorithm,omitempty"`
 	// PostQuantumBackend names the backend that holds a pair's HSS/LMS key.
-	PostQuantumBackend string `json:"post_quantum_backend,omitempty"`
+	PostQuantumBackend *string `json:"post_quantum_backend,omitzero"`
 	// HSSLevels is the number of LMS trees in the HSS key (RFC 8554 section 6).
-	HSSLevels uint32 `json:"hss_levels,omitempty"`
+	HSSLevels *uint32 `json:"hss_levels,omitzero"`
 	// LMSType names the LMS parameter set, "LMS_SHA256_M32_H20" for example.
-	LMSType string `json:"lms_type,omitempty"`
+	LMSType *string `json:"lms_type,omitzero"`
 	// LMOTSType names the LM-OTS parameter set, "LMOTS_SHA256_N32_W8" for
 	// example.
-	LMOTSType string `json:"lmots_type,omitempty"`
+	LMOTSType *string `json:"lmots_type,omitzero"`
 }
 
 // OTAImagePublicKeyResponse is the public half of a board's current OTA
@@ -696,9 +697,10 @@ type OTAImageSignRequest struct {
 	Data    []byte `json:"data"`
 	// DataIsDigest states that Data is already the image's SHA-256 digest.
 	DataIsDigest bool `json:"data_is_digest,omitempty"`
-	// PostQuantumData is what the HSS/LMS key of a pair signs. The service
-	// refuses a request that sets it, as it makes no pair yet.
-	PostQuantumData []byte `json:"post_quantum_data,omitempty"`
+	// PostQuantumData is what the HSS/LMS key of a pair signs. It is left out
+	// when it is nil. The service refuses a request that sets it, to an empty
+	// value too, as it makes no pair yet.
+	PostQuantumData []byte `json:"post_quantum_data,omitzero"`
 }
 
 // OTAImageSignResponse is the signature over an OTA image. Its fields up to

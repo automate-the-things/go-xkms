@@ -281,10 +281,11 @@ func TestOTAImageKeyHandlers_BoardKeyIsPerTenant(t *testing.T) {
 // from the body, or the query of an export, to the service, and that each
 // field of a pair's answer has its name in the response.
 func TestOTAImageKeyHandlers_PairFields(t *testing.T) {
+	pqBackend, levels, lmsType, lmotsType := "pq-store", uint32(3), "LMS_SHA256_M32_H10", "LMOTS_SHA256_N32_W4"
 	wantKey := &transport.OTAImageKeyRequest{
 		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
-		PostQuantumBackend: "pq-store", HSSLevels: 3,
-		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
+		PostQuantumBackend: &pqBackend, HSSLevels: &levels,
+		LMSType: &lmsType, LMOTSType: &lmotsType,
 	}
 
 	var keyBody OTAImageKeyRequest
@@ -361,28 +362,37 @@ func TestOTAImageKeyHandlers_PairRefused(t *testing.T) {
 	w = export(url.Values{"algorithm": {"ES256"}})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 
-	for name, value := range map[string]any{
-		"algorithm":            "ECDSA-SHA256+HSS-LMS",
-		"post_quantum_backend": "pq-store",
-		"hss_levels":           3,
-		"lms_type":             "LMS_SHA256_M32_H10",
-		"lmots_type":           "LMOTS_SHA256_N32_W4",
+	for _, tc := range []struct {
+		name  string
+		value any
+	}{
+		{"algorithm", "ECDSA-SHA256+HSS-LMS"},
+		{"post_quantum_backend", "pq-store"},
+		{"post_quantum_backend", ""},
+		{"hss_levels", 3},
+		{"hss_levels", 0},
+		{"lms_type", "LMS_SHA256_M32_H10"},
+		{"lms_type", ""},
+		{"lmots_type", "LMOTS_SHA256_N32_W4"},
+		{"lmots_type", ""},
 	} {
-		t.Run(name, func(t *testing.T) {
-			body := map[string]any{"backend": crossTenantSource, name: value}
+		t.Run(fmt.Sprintf("%s=%v", tc.name, tc.value), func(t *testing.T) {
+			body := map[string]any{"backend": crossTenantSource, tc.name: tc.value}
 			for _, path := range []string{"/api/v1/ota-image-keys/new-board", base + "/rotate"} {
 				w := serveOTA(t, router, path, body)
 				assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 			}
-			w := export(url.Values{name: {fmt.Sprint(value)}})
+			w := export(url.Values{tc.name: {fmt.Sprint(tc.value)}})
 			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 		})
 	}
 
 	w = export(url.Values{"hss_levels": {"three"}})
 	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
-	w = serveOTA(t, router, base+"/sign", OTAImageSignRequest{
-		Backend: crossTenantSource, Data: []byte("image"), PostQuantumData: []byte("image"),
-	})
-	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	for _, data := range [][]byte{[]byte("image"), {}} {
+		w = serveOTA(t, router, base+"/sign", map[string]any{
+			"backend": crossTenantSource, "data": []byte("image"), "post_quantum_data": data,
+		})
+		assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	}
 }

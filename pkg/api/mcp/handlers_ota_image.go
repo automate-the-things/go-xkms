@@ -27,12 +27,12 @@ type OTAImageKeyParams struct {
 	Backend string `json:"backend"`
 	// Algorithm is "ES256" or empty; any other value is refused.
 	Algorithm string `json:"algorithm,omitempty"`
-	// The fields of a key pair. The service refuses a request that sets one
-	// (transport.OTAImageKeyRequest).
-	PostQuantumBackend string `json:"post_quantum_backend,omitempty"`
-	HSSLevels          uint32 `json:"hss_levels,omitempty"`
-	LMSType            string `json:"lms_type,omitempty"`
-	LMOTSType          string `json:"lmots_type,omitempty"`
+	// The fields of a key pair, nil when the caller left them out. The service
+	// refuses a request that sets one (transport.OTAImageKeyRequest).
+	PostQuantumBackend *string `json:"post_quantum_backend,omitzero"`
+	HSSLevels          *uint32 `json:"hss_levels,omitzero"`
+	LMSType            *string `json:"lms_type,omitzero"`
+	LMOTSType          *string `json:"lmots_type,omitzero"`
 }
 
 // serviceRequest returns the service's form of p.
@@ -55,9 +55,9 @@ type OTAImageSignParams struct {
 	Data    []byte `json:"data"`
 	// DataIsDigest states that Data is already the SHA-256 digest.
 	DataIsDigest bool `json:"data_is_digest,omitempty"`
-	// PostQuantumData is what the HSS/LMS key of a pair signs. The service
-	// refuses a request that sets it.
-	PostQuantumData []byte `json:"post_quantum_data,omitempty"`
+	// PostQuantumData is what the HSS/LMS key of a pair signs, nil when
+	// the caller left it out. The service refuses a request that sets it.
+	PostQuantumData []byte `json:"post_quantum_data,omitzero"`
 }
 
 // serviceRequest returns the service's form of p.
