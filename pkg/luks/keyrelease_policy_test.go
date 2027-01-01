@@ -94,6 +94,78 @@ func TestNegotiateCryptoPolicy(t *testing.T) {
 	}
 }
 
+// krDefault sets name as the default of use, within allowed.
+func krDefault(use cryptoagility.Use, name cryptoagility.Name, allowed ...cryptoagility.Name) cryptoagility.UsePolicy {
+	return cryptoagility.UsePolicy{Use: use, Default: name, Allowed: allowed}
+}
+
+// A parameter the caller leaves out takes the default a policy sets for its
+// use, where the format takes it; one the caller gives is never replaced.
+func TestNegotiateCryptoPolicyDefaults(t *testing.T) {
+	const cbc = "aes-cbc-essiv:sha256"
+	cipher, size, kdf := cryptoagility.UseLUKS2Cipher, cryptoagility.UseLUKS2KeySize, cryptoagility.UseLUKS2KDF
+	given := VolumeParams{Cipher: DefaultVolumeCipher, KeySize: 512, KDF: krKDF()}
+	tests := []struct {
+		name             string
+		params           VolumeParams
+		operator, tenant *cryptoagility.Policy
+		cipher           string
+		keySize          int
+	}{
+		{name: "cipher, with a size it runs with", params: VolumeParams{KDF: krKDF()}, operator: krCryptoPolicy(krDefault(cipher, cbc)), cipher: cbc, keySize: 256},
+		{name: "key size", params: VolumeParams{KDF: krKDF()}, operator: krCryptoPolicy(krDefault(size, "256")), cipher: DefaultVolumeCipher, keySize: 256},
+		{name: "the tenant's before the operator's", params: VolumeParams{KDF: krKDF()}, operator: krCryptoPolicy(krDefault(size, "512")), tenant: krCryptoPolicy(krDefault(size, "256")), cipher: DefaultVolumeCipher, keySize: 256},
+		{name: "the operator's where the tenant sets none", params: VolumeParams{KDF: krKDF()}, operator: krCryptoPolicy(krDefault(size, "256")), tenant: krAllow(size, "256", "512"), cipher: DefaultVolumeCipher, keySize: 256},
+		{name: "a default outside the allowed set", params: VolumeParams{KDF: krKDF()}, operator: krCryptoPolicy(krDefault(size, "256", "512")), cipher: DefaultVolumeCipher, keySize: 512},
+		{name: "a cipher the integrity mode does not take", params: VolumeParams{Integrity: IntegrityHMACSHA256, KDF: krKDF()}, operator: krCryptoPolicy(krDefault(cipher, cbc)), cipher: DefaultVolumeCipher, keySize: 512},
+		{name: "a given cipher is kept", params: VolumeParams{Cipher: DefaultVolumeCipher, KDF: krKDF()}, operator: krCryptoPolicy(krDefault(cipher, cbc), krDefault(size, "256")), cipher: DefaultVolumeCipher, keySize: 256},
+		{name: "given parameters are kept", params: given, operator: krCryptoPolicy(krDefault(cipher, cbc), krDefault(size, "256"), krDefault(kdf, "argon2id")), cipher: DefaultVolumeCipher, keySize: 512},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.params.Negotiate(VolumePolicy{OperatorPolicy: tt.operator, TenantPolicy: tt.tenant})
+			require.NoError(t, err)
+			assert.Equal(t, tt.cipher, got.Cipher)
+			assert.Equal(t, tt.keySize, got.KeySize)
+			assert.Equal(t, krKDF(), got.KDF)
+		})
+	}
+}
+
+// The header of a new volume, and the keyslot of a rotated credential, hold
+// the defaults a policy sets for the parameters the caller leaves out.
+func TestCryptoPolicyDefaultsReachTheHeader(t *testing.T) {
+	if !runUnderFIPS140(t, "off") {
+		return
+	}
+	const cbc = "aes-cbc-essiv:sha256"
+	ctx := context.Background()
+	svc := newKRService(t)
+	svc.addKey("vol-key-1")
+	svc.addKey("vol-key-2")
+	node := newKRNode(t, true)
+	v := krVolume(t)
+	policy := krCryptoPolicy(
+		krDefault(cryptoagility.UseLUKS2Cipher, cbc),
+		krDefault(cryptoagility.UseLUKS2KeySize, "256"),
+		krDefault(cryptoagility.UseLUKS2KDF, "pbkdf2"),
+	)
+	open := luks2.KDFParams{IterTime: time.Millisecond} // no KDF named, a short calibration
+	enr, err := FormatWithRelease(ctx, v, krProvider(t, svc, node, "vol-key-1"), VolumeParams{KDF: open}, VolumePolicy{OperatorPolicy: policy})
+	require.NoError(t, err)
+	assert.Equal(t, luks2.KDFPBKDF2, krStoredKDF(t, v, enr.Keyslot.ID).Type, "format")
+	h, err := v.Header(ctx)
+	require.NoError(t, err)
+	require.Len(t, h.Segments(), 1)
+	assert.Equal(t, cbc, h.Segments()[0].Encryption)
+	require.Len(t, h.Keyslots(), 1)
+	assert.Equal(t, 32, h.Keyslots()[0].KeySize, "bytes of the volume key")
+
+	enr, err = RotateRelease(ctx, v, krProvider(t, svc, node, "vol-key-2"), open, policy)
+	require.NoError(t, err)
+	assert.Equal(t, luks2.KDFPBKDF2, krStoredKDF(t, v, enr.Keyslot.ID).Type, "rotate")
+}
+
 // Policies that leave no value both allow do not fall back to everything.
 func TestNegotiateCryptoPolicyEmptyIntersection(t *testing.T) {
 	_, err := VolumeParams{KDF: krKDF()}.Negotiate(VolumePolicy{

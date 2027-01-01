@@ -34,7 +34,8 @@ import (
 )
 
 // The values a volume is formatted with when the caller states none and a
-// policy limits them, in order of preference: the format's default first. The
+// policy limits them, in order of preference after a default a policy sets:
+// the format's default first. The
 // ciphers are those that go with each integrity mode.
 var (
 	volumeCiphers = map[string][]string{
@@ -81,6 +82,23 @@ func listed(policies []*cryptoagility.Policy, uses ...cryptoagility.Use) bool {
 			return cryptoagility.ListsUse(use, p, nil)
 		})
 	})
+}
+
+// setDefaults returns the defaults the policies set for use, the tenant's
+// before the operator's: policies holds the operator's first.
+func setDefaults(policies []*cryptoagility.Policy, use cryptoagility.Use) []string {
+	var names []string
+	for _, p := range slices.Backward(policies) {
+		if p == nil {
+			continue
+		}
+		for _, up := range p.Uses {
+			if up.Use == use && up.Default != "" {
+				names = append(names, string(up.Default))
+			}
+		}
+	}
+	return names
 }
 
 // volumeKey is a volume key of bits bits, so the policies rate AES-XTS by
@@ -131,8 +149,8 @@ func permitCipher(cipher string, bits int, openedAt time.Time, policies []*crypt
 }
 
 // chooseKDF returns kdf for a new keyslot: a KDF the caller names must be
-// allowed, and one it leaves open is the default, or the next KDF the
-// policies allow. An Argon2 cost with no KDF names argon2id, as in go-luks2.
+// allowed, and one it leaves open is the default the policies set, else
+// go-luks2's default, or the next KDF the policies allow. An Argon2 cost with no KDF names argon2id, as in go-luks2.
 // An allowed default keeps its empty type, because go-luks2 gives a default
 // PBKDF2 another hash than a named one. A KDF go-luks2 cannot write a keyslot
 // with, one the FIPS mode does not approve for example, is refused here,
@@ -148,12 +166,21 @@ func chooseKDF(kdf luks2.KDFParams, policies []*cryptoagility.Policy) (luks2.KDF
 	candidates := []luks2.KDFParams{kdf}
 	standard := luks2.DefaultKDFType()
 	if kdf.Type == "" {
-		for _, t := range volumeKDFs {
-			if t != standard {
-				candidate := kdf
-				candidate.Type = t
-				candidates = append(candidates, candidate)
+		var kdfs []luks2.KDFType
+		for _, name := range setDefaults(policies, cryptoagility.UseLUKS2KDF) {
+			kdfs = append(kdfs, luks2.KDFType(name))
+		}
+		kdfs = append(append(kdfs, standard), volumeKDFs...)
+		candidates = nil
+		for i, t := range kdfs {
+			if slices.Contains(kdfs[:i], t) {
+				continue
 			}
+			candidate := kdf
+			if t != standard {
+				candidate.Type = t
+			}
+			candidates = append(candidates, candidate)
 		}
 	}
 	var errs []error
@@ -175,9 +202,9 @@ func chooseKDF(kdf luks2.KDFParams, policies []*cryptoagility.Policy) (luks2.KDF
 }
 
 // choose resolves the parameters of a new volume under the policies: a value
-// the caller states must be allowed, and one it leaves open is the default,
-// or the next value the policies allow that formats a volume with the
-// others. A parameter no policy limits stays as it is. p names its integrity
+// the caller states must be allowed, and one it leaves open is the default
+// the policies set, else the format's default, or the next value the
+// policies allow that formats a volume with the others. A parameter no policy limits stays as it is. p names its integrity
 // mode, which is never replaced.
 func (p VolumeParams) choose(policies []*cryptoagility.Policy) (VolumeParams, error) {
 	if err := validatePolicies(policies); err != nil {
@@ -196,10 +223,18 @@ func (p VolumeParams) choose(policies []*cryptoagility.Policy) (VolumeParams, er
 	}
 	ciphers, sizes := []string{p.Cipher}, []int{p.KeySize}
 	if p.Cipher == "" {
-		ciphers = volumeCiphers[p.Integrity]
+		ciphers = slices.Concat(setDefaults(policies, cryptoagility.UseLUKS2Cipher), volumeCiphers[p.Integrity])
 	}
 	if p.KeySize == 0 {
-		sizes = volumeKeySizes
+		sizes = nil
+		for _, name := range setDefaults(policies, cryptoagility.UseLUKS2KeySize) {
+			bits, err := strconv.Atoi(name)
+			if err != nil {
+				return VolumeParams{}, fmt.Errorf("%w: key size %q: %w", ErrAlgorithmNotAllowed, name, err)
+			}
+			sizes = append(sizes, bits)
+		}
+		sizes = append(sizes, volumeKeySizes...)
 	}
 	var errs []error
 	for _, cipher := range ciphers {
