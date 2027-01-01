@@ -789,6 +789,45 @@ func TestEnforce_SignOmittedHashKeepsSHA256WhenAllowed(t *testing.T) {
 	require.True(t, got.Valid, "the omitted hash was signed as SHA-256")
 }
 
+// TestEnforce_SignOmittedHashFollowsTheDefaultSet: a sign request that
+// names no hash takes the default a policy sets for the use, also while the
+// policies allow SHA-256, and a verify request that names none takes it too.
+func TestEnforce_SignOmittedHashFollowsTheDefaultSet(t *testing.T) {
+	sha256, sha384, sha512 := cryptoagility.Name(types.SigECDSAWithSHA256), cryptoagility.Name(types.SigECDSAWithSHA384), cryptoagility.Name(types.SigECDSAWithSHA512)
+	for _, tc := range []struct {
+		desc    string
+		def     cryptoagility.Name
+		allowed []cryptoagility.Name
+		want    string
+	}{
+		{"both hashes allowed", sha384, []cryptoagility.Name{sha256, sha384}, "SHA-384"},
+		{"no allow-list", sha384, nil, "SHA-384"},
+		{"SHA-256 set", sha256, []cryptoagility.Name{sha256, sha384}, "SHA-256"},
+		{"a default outside the allow-list", sha384, []cryptoagility.Name{sha256, sha512}, "SHA-512"},
+		{"a default another key signs with", cryptoagility.Name(types.SigSHA384WithRSA), nil, "SHA-256"},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			e := newPolicyEnforcer(t)
+			_, err := e.svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
+				Backend: "software", KeyID: "p384", KeyType: "signing", Algorithm: "ecdsa", Curve: string(types.CurveP384),
+			})
+			require.NoError(t, err)
+			e.putOperatorPolicy(t, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+				{Use: cryptoagility.UseKeyServiceSignature, Allowed: tc.allowed, Default: tc.def},
+			}})
+
+			resp, err := e.svc.Sign(context.Background(), &transport.SignRequest{Backend: "software", KeyID: "p384", Data: []byte("d")})
+			require.NoError(t, err)
+			require.Equal(t, tc.want, resp.Hash)
+			for _, hash := range []string{"", tc.want} {
+				got, err := e.svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "software", KeyID: "p384", Data: []byte("d"), Hash: hash, Signature: resp.Signature})
+				require.NoError(t, err, "hash %q", hash)
+				require.True(t, got.Valid, "hash %q", hash)
+			}
+		})
+	}
+}
+
 // TestEnforce_SignOmittedHashIsOneTheBackendSigns: Azure Key Vault signs a
 // P-256 key only with SHA-256, so a policy that limits strength but names
 // no scheme defaults an omitted hash to SHA-256, not to a stronger hash the

@@ -594,26 +594,35 @@ func withoutMinStrength(p *cryptoagility.Policy, use cryptoagility.Use) *cryptoa
 
 // defaultSignatureHash is the hash an RSA or ECDSA signature request that
 // names none is made and verified under (contract §4), among the SHA-2
-// schemes the key can sign with on b (backendSignatureNames): SHA-256, the
-// default with no policy, while the policies permit it, so a governed and
-// an ungoverned call agree whenever they can; otherwise the name Choose
-// takes from the schemes the policies allow, so an omitted hash is not
-// refused while the policies allow the key another. Sign and Verify both
+// schemes the key can sign with on b (backendSignatureNames). Where a
+// policy sets one of the key's schemes as the use's default, it is the name
+// Choose takes: that default, or the one that stands in for it when the
+// policies or b exclude it. Where none does it is SHA-256, the default with
+// no policy, while the policies permit it, so a governed and an ungoverned
+// call agree whenever they can; otherwise it is the name Choose takes from
+// the schemes the policies allow, so an omitted hash is not refused while
+// the policies allow the key another. Sign and Verify both
 // resolve an omitted hash here, and Sign reports the hash it signed under.
 // ok is false when the policies allow none.
 func defaultSignatureHash(b Backend, attrs *types.KeyAttributes, pss bool, operator, tenant *cryptoagility.Policy) (crypto.Hash, bool) {
 	runs, limited := backendSignatureNames(b, attrs)
 	byName := make(map[cryptoagility.Name]crypto.Hash)
 	var names []cryptoagility.Name
+	defaultSet := false
 	for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
 		name := signatureName(attrs, h, pss)
+		for _, p := range []*cryptoagility.Policy{operator, tenant} {
+			defaultSet = defaultSet || (name != "" && p != nil && slices.ContainsFunc(p.Uses, func(up cryptoagility.UsePolicy) bool {
+				return up.Use == cryptoagility.UseKeyServiceSignature && up.Default == name
+			}))
+		}
 		if name == "" || (limited && !slices.Contains(runs, name)) {
 			continue
 		}
 		byName[name] = h
 		names = append(names, name)
 	}
-	if def := signatureName(attrs, crypto.SHA256, pss); byName[def] == crypto.SHA256 &&
+	if def := signatureName(attrs, crypto.SHA256, pss); !defaultSet && byName[def] == crypto.SHA256 &&
 		cryptoagility.Permit(cryptoagility.UseKeyServiceSignature, def, operator, tenant) == nil {
 		return crypto.SHA256, true
 	}
