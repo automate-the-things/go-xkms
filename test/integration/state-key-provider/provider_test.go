@@ -777,9 +777,13 @@ func TestOpenTofu(t *testing.T) {
 	oldVersion := sealedUnder(statePath, first)
 	assertOutput(first)
 
-	if stdout, stderr, err := xkmsctl(tr, nil, "key", "rotate", id, "--backend", "software", "--key-type", "aes"); err != nil {
-		t.Fatalf("key rotate %s: %v\nstdout: %s\nstderr: %s", id, err, stdout, stderr)
+	rotate := func() {
+		t.Helper()
+		if stdout, stderr, err := xkmsctl(tr, nil, "key", "rotate", id, "--backend", "software", "--key-type", "aes"); err != nil {
+			t.Fatalf("key rotate %s: %v\nstdout: %s\nstderr: %s", id, err, stdout, stderr)
+		}
 	}
+	rotate()
 
 	// The same stack after the rotation: the state written under the old
 	// key version still opens, and the next apply wraps under the new one.
@@ -848,4 +852,23 @@ func TestOpenTofu(t *testing.T) {
 	}
 	setKeyVersion(stateVersion)
 	assertOutput(third)
+
+	// A plan saved before a rotation applies after it with the stack
+	// unchanged: the plan and the state both open under the old key version,
+	// and the state the apply writes is wrapped under the new one.
+	fourth := "tofu-secret-four-" + id
+	oldPlanPath := filepath.Join(dir, "tfplan-before-rotation")
+	run("plan", "-input=false", "-no-color", "-out="+oldPlanPath, "-var", "secret="+fourth)
+	if got := sealedUnder(oldPlanPath, fourth); got != stateVersion {
+		t.Fatalf("the plan made before the rotation is wrapped under key version %d, want %d", got, stateVersion)
+	}
+	rotate()
+	if got := sealedUnder(oldPlanPath, fourth); got != stateVersion {
+		t.Fatalf("the rotation alone moved the plan from key version %d to %d", stateVersion, got)
+	}
+	run("apply", "-input=false", "-no-color", "-auto-approve", oldPlanPath)
+	if got := sealedUnder(statePath, fourth); got <= stateVersion {
+		t.Fatalf("after the old plan the state is wrapped under key version %d, want above %d", got, stateVersion)
+	}
+	assertOutput(fourth)
 }

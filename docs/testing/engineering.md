@@ -126,8 +126,10 @@ for f in $(scripts/touched-features origin/main HEAD); do
 done
 ```
 
-`integration-test-feature` (`Makefile:6223`) runs `integration-test-$(FEATURE)`,
-the explicit rule when there is one, else the pattern rule; it fails on a missing
+`integration-test-feature` (`Makefile:6457`) runs `integration-test-$(FEATURE)`,
+the explicit rule when there is one, else the pattern rule. A feature with an
+`integration_feature_direct.<feature>` command in the `Makefile` runs that
+command instead (`state-key-provider`, below). The target fails on a missing
 `FEATURE` or a name that is neither a feature nor an explicit
 `integration-test-<name>` rule. The worker has Docker but no devices (no
 `/dev/tpm*`, no USB tokens, no `--privileged`); swtpm, SoftHSM and plain
@@ -153,6 +155,15 @@ and cannot start on a worker. With `SUITE_BUILD=` empty (the CI shards and
 instead, through `test/integration/virtual-tpm-appraisal/docker-compose.yml`,
 because those runners need no Go of their own.
 `internal/buildgates/virtual_tpm_suite_direct_test.go` holds both forms.
+
+`state-key-provider` needs no device and no Docker either, only Go and, when its
+cache does not hold the OpenTofu release, access to GitHub.
+`make integration-test-feature FEATURE=state-key-provider` runs its `go test`
+command on the worker. `make integration-test-state-key-provider`, which
+integration shard 7 uses, runs the same command in the devcontainer. Both pass
+`-count=1`, so neither reports a cached result.
+`TestStateKeySuiteRunsDirectForAFeature` in
+`internal/buildgates/integration_targets_test.go` holds both forms.
 
 ## Testing Guides
 
