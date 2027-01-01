@@ -197,6 +197,7 @@ var aliasValues = []struct {
 	{"ErrResultsConfig", ErrResultsConfig, xkmsappraisal.ErrResultsConfig},
 	{"ErrSigningKeyRefused", ErrSigningKeyRefused, xkmsappraisal.ErrSigningKeyRefused},
 	{"ErrStoreUnavailable", ErrStoreUnavailable, xkmsappraisal.ErrStoreUnavailable},
+	{"ErrUnsupportedResultFormat", ErrUnsupportedResultFormat, xkmsappraisal.ErrUnsupportedResultFormat},
 	{"EvidenceRefusedCode", EvidenceRefusedCode, xkmsappraisal.EvidenceRefusedCode},
 	{"LaunchCoverageSinceBoot", LaunchCoverageSinceBoot, xkmsappraisal.LaunchCoverageSinceBoot},
 	{"LaunchCoverageSinceReset", LaunchCoverageSinceReset, xkmsappraisal.LaunchCoverageSinceReset},
