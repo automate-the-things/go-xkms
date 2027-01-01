@@ -880,8 +880,9 @@ func (tca *TrustedCA) storedListenerKey(ctx context.Context, attrs *types.KeyAtt
 		return attrs, nil
 	}
 	if len(candidates) == 0 {
-		// The keystore may hold the key nonetheless: the software one cannot
-		// list a key whose name holds colons, as an IPv6 address does.
+		// The keystore may hold the key nonetheless: the software one lists a
+		// key whose name holds colons, as an IPv6 address does, under that name
+		// only while it has a record of the key.
 		candidate := *attrs
 		candidates = append(candidates, &candidate)
 	}

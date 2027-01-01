@@ -15,6 +15,7 @@ package pkcs8
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/ecdh"
@@ -898,6 +899,36 @@ func parseStorageKeyID(id string) storageKeyID {
 	}
 }
 
+// parseScopedStorageKeyID splits an identifier whose tenant and partition are
+// known, so that every colon after them that does not end the store, the key
+// type or the name belongs to the name. It reports false when id does not carry
+// that scope.
+func parseScopedStorageKeyID(id, tenant, partition string) (storageKeyID, bool) {
+	rest := id
+	for _, scope := range []string{tenant, partition} {
+		if scope == "" {
+			continue
+		}
+		after, found := strings.CutPrefix(rest, scope+":")
+		if !found {
+			return storageKeyID{}, false
+		}
+		rest = after
+	}
+	parts := strings.Split(rest, ":")
+	if len(parts) < 4 {
+		return storageKeyID{}, false
+	}
+	return storageKeyID{
+		TenantID:  tenant,
+		Partition: partition,
+		StoreType: parts[0],
+		KeyType:   parts[1],
+		CN:        strings.Join(parts[2:len(parts)-1], ":"),
+		Algorithm: parts[len(parts)-1],
+	}, true
+}
+
 // ListKeys returns attributes for all keys managed by this backend.
 // Returns an empty slice if no keys exist.
 //
@@ -1121,8 +1152,9 @@ func (b *PKCS8Backend) listAttributes(ctx context.Context, keyIDs []string) ([]*
 
 		// Overlay the persisted record. It is authoritative for the tenant and
 		// the partition, which the identifier's own parse cannot distinguish
-		// from each other; a key with no readable record keeps whatever the
-		// identifier parse produced.
+		// from each other, nor from a part of a name that holds colons, as an
+		// IPv6 address does: the identifier is read again with both. A key with
+		// no readable record keeps whatever the identifier parse produced.
 		metadata, err := b.loadKeyMetadata(ctx, id, metadataPath(id))
 		if err != nil {
 			return nil, err
@@ -1140,6 +1172,11 @@ func (b *PKCS8Backend) listAttributes(ctx context.Context, keyIDs []string) ([]*
 			attr.Exportable = metadata.Exportable
 			attr.TenantID = metadata.TenantID
 			attr.Partition = types.Partition(metadata.Partition)
+			if scoped, ok := parseScopedStorageKeyID(id, metadata.TenantID, metadata.Partition); ok {
+				attr.CN = scoped.CN
+				attr.StoreType = types.ParseStoreType(scoped.StoreType)
+				attr.KeyType = cmp.Or(types.ParseKeyType(scoped.KeyType), types.KeyTypeTLS)
+			}
 			if metadata.Hash != 0 {
 				attr.Hash = crypto.Hash(metadata.Hash)
 			}

@@ -1108,9 +1108,10 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 		tenant    string
 		partition types.Partition
 		protected bool
-		keystore  string // the software keystore password the CA is configured with
-		unstated  bool   // the keystore lists no purpose
-		host      string // the listener's name when it is not the constant one
+		keystore  string          // the software keystore password the CA is configured with
+		unstated  bool            // the keystore lists no purpose
+		beside    types.Partition // the partition of another tenant's key of the same name
+		host      string          // the listener's name when it is not the constant one
 		wantErr   string
 	}{
 		{name: "tenant", tenant: "tenant-a"},
@@ -1118,9 +1119,13 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 		{name: "keystore that lists no purpose", tenant: "tenant-a", unstated: true},
 		{name: "protected key", protected: true, keystore: password},
 		{name: "protected key of a tenant and partition", tenant: "tenant-a", partition: "listeners", protected: true, keystore: password},
-		{name: "key the keystore cannot list", host: "::1"},
-		{name: "protected key the keystore cannot list", host: "::1", protected: true, keystore: password},
-		{name: "wrong password for a key the keystore cannot list", host: "::1", protected: true, keystore: "another-s3cret", wantErr: "a password-protected key is opened with"},
+		{name: "IPv6 key", host: "::1"},
+		{name: "protected IPv6 key", host: "::1", protected: true, keystore: password},
+		{name: "protected IPv6 key of a tenant", host: "::1", tenant: "tenant-a", protected: true, keystore: password},
+		{name: "protected IPv6 key of a partition", host: "::1", partition: "listeners", protected: true, keystore: password},
+		{name: "protected IPv6 key of a tenant and partition", host: "::1", tenant: "tenant-a", partition: "listeners", protected: true, keystore: password},
+		{name: "protected IPv6 key beside one of a tenant and partition", host: "::1", protected: true, keystore: password, beside: "listeners"},
+		{name: "wrong password for an IPv6 key", host: "::1", protected: true, keystore: "another-s3cret", wantErr: "a password-protected key is opened with"},
 		{name: "no password configured", protected: true, wantErr: "a password-protected key is opened with"},
 		{name: "wrong password configured", protected: true, keystore: "another-s3cret", wantErr: "a password-protected key is opened with"},
 	} {
@@ -1151,7 +1156,9 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 				key.Password = keyPassword
 			}
 			// Another tenant's key under the same name is not the listener's.
-			_, err := authority.KeyStore().GenerateECDSA(context.Background(), newKey("tenant-other"))
+			other := newKey("tenant-other")
+			other.Partition = tt.beside
+			_, err := authority.KeyStore().GenerateECDSA(context.Background(), other)
 			require.NoError(t, err)
 			issued := storeListenerCert(t, authority, host, key)
 
