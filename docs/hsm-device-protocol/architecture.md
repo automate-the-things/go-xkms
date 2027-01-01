@@ -59,12 +59,12 @@ Nothing device-specific. The device node is an ordinary xkmsd:
 | `hsm-self-defence` | consumes | this row: the responses run on the device node |
 | `ele-cross-domain-lock` | consumes | this row |
 
-## Open
+## Planned
 
-- How a host xkmsd uses a device node's keys (a key backend, cluster
-  membership, the escrow federation client, or clients calling the device
-  directly) is an owner question; see [plans/1573.md](../plans/1573.md),
-  Owner questions Q1.
-- How a host finds a direct-attached device node on the link (static
-  configuration or discovery) is owner question Q2.
-- The go-trusted-platform provisioning seam has no issue number yet (Q3).
+- A host xkmsd uses a device node's keys through a key backend, `hsmdevice`,
+  that calls the device node's service API over mutual TLS
+  ([plans/1573.md](../plans/1573.md), slice 2).
+- The device node's address is configuration, for a network and a
+  direct-attached device alike. There is no discovery.
+- The device node's certificate comes from go-trusted-platform row
+  `hsm-device-lifecycle` (automate-the-things/go-trusted-platform#886).
