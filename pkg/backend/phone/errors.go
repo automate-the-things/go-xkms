@@ -62,6 +62,11 @@ var (
 	// ErrUnsupportedAlgorithm indicates the requested algorithm is not supported by the phone.
 	ErrUnsupportedAlgorithm = errors.New("phone backend: unsupported algorithm")
 
+	// ErrHardwareBackingUnavailable indicates the phone cannot make a key of
+	// the requested algorithm in its hardware. No key was made: the backend
+	// does not ask for a software-held key instead.
+	ErrHardwareBackingUnavailable = errors.New("phone backend: hardware-held key not available for the algorithm")
+
 	// ErrOperationTimeout indicates the phone did not respond within the timeout.
 	ErrOperationTimeout = errors.New("phone backend: operation timeout")
 
@@ -147,7 +152,9 @@ var (
 	ErrChainVerificationFailed = errors.New("phone backend: certificate chain verification failed")
 
 	// ErrInsufficientSecurityLevel indicates the attestation security level reported
-	// by the phone is below the configured minimum requirement.
+	// by the phone is below the configured minimum requirement, or that an ML-DSA
+	// key is not reported in hardware and the caller did not ask for a
+	// software-held key.
 	ErrInsufficientSecurityLevel = errors.New("phone backend: security level below minimum")
 
 	// ErrInvalidCertificate indicates a DER-encoded certificate could not be parsed.

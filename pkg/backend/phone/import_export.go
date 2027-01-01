@@ -50,6 +50,13 @@ func (b *Backend) ExportPublicKey(ctx context.Context, attrs *types.KeyAttribute
 		return nil, ErrInvalidResponse
 	}
 
+	// An older phone may not name the key's algorithm.
+	if result.Algorithm != "" {
+		if err := checkNamedAlgorithm(attrs, result.Algorithm); err != nil {
+			return nil, err
+		}
+	}
+
 	return result.PublicKey, nil
 }
 

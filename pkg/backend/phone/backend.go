@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
@@ -54,8 +55,9 @@ func (f SenderFunc) SendRequest(ctx context.Context, req *pairingproto.Request) 
 // It proxies cryptographic operations to the phone via Noise-encrypted JSON-RPC
 // using the local.* protocol methods defined in the xkey phone protocol.
 //
-// Private keys never leave the phone's secure hardware (TEE/StrongBox).
-// The backend only receives public keys and signature/decryption results.
+// Private keys never leave the phone: they are held in its secure hardware
+// (TEE/StrongBox), except an ML-DSA key the caller asked to be held in
+// software (see GenerateKey). The backend only receives public keys and signature/decryption results.
 type Backend struct {
 	config   *Config
 	sender   Sender
@@ -81,6 +83,12 @@ var algorithmMapping = map[x509.PublicKeyAlgorithm]map[string]string{
 	},
 	x509.Ed25519: {
 		"": "EdDSA",
+	},
+	// ML-DSA (FIPS 204), keyed by the QuantumAttributes parameter set (#2405).
+	x509.MLDSA: {
+		string(types.QuantumAlgorithmMLDSA44): pairingproto.AlgorithmMLDSA44,
+		string(types.QuantumAlgorithmMLDSA65): pairingproto.AlgorithmMLDSA65,
+		string(types.QuantumAlgorithmMLDSA87): pairingproto.AlgorithmMLDSA87,
 	},
 }
 
@@ -229,6 +237,7 @@ func (b *Backend) Capabilities() types.Capabilities {
 		Export:              false,
 		KeyAgreement:        true,
 		Attestation:         true,
+		QuantumSigning:      true,
 		SecurityLevel:       types.SecurityLevelHigh,
 		// The key algorithms of algorithmMapping and the AEADs of
 		// symmetricAlgorithmMapping.
@@ -236,6 +245,9 @@ func (b *Backend) Capabilities() types.Capabilities {
 			RSAKeySizes: []int{types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096},
 			ECDSACurves: phoneSupportedCurves,
 			Ed25519:     true,
+			MLDSA: []types.QuantumAlgorithm{
+				types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65, types.QuantumAlgorithmMLDSA87,
+			},
 			Symmetric: []types.SymmetricAlgorithm{
 				types.SymmetricAES128GCM, types.SymmetricAES192GCM, types.SymmetricAES256GCM,
 				types.SymmetricChaCha20Poly1305, types.SymmetricXChaCha20Poly1305,
@@ -248,6 +260,12 @@ func (b *Backend) Capabilities() types.Capabilities {
 // The private key remains in the phone's TEE/StrongBox and is never exported.
 // The returned crypto.PrivateKey is a phoneSigner that caches the public key
 // and proxies Sign calls to the phone via JSON-RPC.
+//
+// An ML-DSA key is asked for in hardware, unless attrs.AttestLevel is
+// types.AttestLevelSoftware, which asks for a software-held key. A phone that
+// cannot make the set in hardware is answered with
+// ErrHardwareBackingUnavailable, and no software key is asked for in its
+// place. A key held elsewhere than asked is refused (checkMLDSABacking).
 func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	if b.closed.Load() {
 		return nil, ErrBackendClosed
@@ -271,12 +289,26 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 		params.KeySizeBits = attrs.RSAAttributes.KeySize
 	}
 
+	_, isMLDSA := mldsaParameters(algorithm)
+	if isMLDSA {
+		params.KeyBacking = pairingproto.KeyBackingHardware
+		if attrs.AttestLevel == types.AttestLevelSoftware {
+			params.KeyBacking = pairingproto.KeyBackingSoftware
+		}
+	}
+
 	ctx, cancel := context.WithTimeout(ctx, b.config.RequestTimeout)
 	defer cancel()
 
-	resp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGenerateKey, params)
+	resp, err := b.exchangeLocalRequest(ctx, pairingproto.MethodLocalGenerateKey, params)
 	if err != nil {
 		return nil, err
+	}
+	if resp.Error != nil {
+		if params.KeyBacking == pairingproto.KeyBackingHardware && resp.Error.Code == pairingproto.ErrorCodeFeatureUnavailable {
+			return nil, &errs.Joined{Lead: ErrHardwareBackingUnavailable, Cause: pairingproto.ErrFeatureNotConfigured}
+		}
+		return nil, mapRPCError(resp.Error)
 	}
 
 	result, err := pairingproto.DecodeResult[pairingproto.LocalGenerateKeyResult](resp)
@@ -284,7 +316,18 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 		return nil, ErrInvalidResponse
 	}
 
-	pubKey, err := parsePublicKey(result.PublicKeyDER, result.Algorithm)
+	if isMLDSA {
+		if err := checkMLDSABacking(attrs, phoneAttestLevel(result.SecurityLevel, false)); err != nil {
+			return nil, err
+		}
+	}
+
+	// The phone must return a key of the requested algorithm.
+	if result.Algorithm != "" && result.Algorithm != algorithm {
+		return nil, ErrInvalidResponse
+	}
+
+	pubKey, err := parsePublicKey(result.PublicKeyDER, algorithm)
 	if err != nil {
 		return nil, err
 	}
@@ -295,6 +338,12 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 // GetKey retrieves an existing key from the phone by querying its metadata
 // and public key. The returned crypto.PrivateKey is a phoneSigner that proxies
 // sign operations to the phone.
+//
+// An ML-DSA key held in software is returned only for attrs whose AttestLevel
+// is types.AttestLevelSoftware, as ListKeys reports it. A request that names
+// an algorithm gets a key of it only, for ML-DSA one of the parameter set it
+// names; any other key is refused with ErrInvalidResponse. Signer and Decrypter
+// follow the same rules.
 func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	if b.closed.Load() {
 		return nil, ErrBackendClosed
@@ -303,6 +352,18 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, ErrInvalidConfig
 	}
 
+	algorithm, pubKey, err := b.resolveKey(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+
+	return newPhoneSigner(b, attrs.CN, algorithm, pubKey), nil
+}
+
+// resolveKey asks the phone for the key attrs name and returns its phone
+// algorithm and public key. It refuses an ML-DSA key held elsewhere than attrs
+// ask and a key of another algorithm than attrs name.
+func (b *Backend) resolveKey(ctx context.Context, attrs *types.KeyAttributes) (string, crypto.PublicKey, error) {
 	ctx, cancel := context.WithTimeout(ctx, b.config.RequestTimeout)
 	defer cancel()
 
@@ -311,12 +372,22 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		KeyID: attrs.CN,
 	})
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	keyInfo, err := pairingproto.DecodeResult[pairingproto.LocalGetKeyInfoResult](infoResp)
 	if err != nil {
-		return nil, ErrInvalidResponse
+		return "", nil, ErrInvalidResponse
+	}
+
+	if _, isMLDSA := mldsaParameters(keyInfo.Algorithm); isMLDSA {
+		if err := checkMLDSABacking(attrs, phoneAttestLevel(keyInfo.SecurityLevel, keyInfo.StrongBoxBacked)); err != nil {
+			return "", nil, err
+		}
+	}
+
+	if err := checkNamedAlgorithm(attrs, keyInfo.Algorithm); err != nil {
+		return "", nil, err
 	}
 
 	// Retrieve the public key in DER format.
@@ -325,20 +396,24 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		Format: "der",
 	})
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
 	pubResult, err := pairingproto.DecodeResult[pairingproto.LocalGetPublicKeyResult](pubResp)
 	if err != nil {
-		return nil, ErrInvalidResponse
+		return "", nil, ErrInvalidResponse
 	}
 
 	pubKey, err := parsePublicKey(pubResult.PublicKey, keyInfo.Algorithm)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 
-	return newPhoneSigner(b, attrs.CN, keyInfo.Algorithm, pubKey), nil
+	if err := checkNamedFamily(attrs, pubKey); err != nil {
+		return "", nil, err
+	}
+
+	return keyInfo.Algorithm, pubKey, nil
 }
 
 // DeleteKey removes a key from the phone's hardware keystore.
@@ -372,7 +447,39 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) err
 	return nil
 }
 
-// ListKeys returns metadata for all keys stored on the phone.
+// HardwareMLDSA asks the phone which ML-DSA parameter sets it makes in
+// hardware. The list is empty for a phone that makes none, or that does not
+// say. Capabilities, which asks no phone, declares every set the backend
+// knows.
+func (b *Backend) HardwareMLDSA(ctx context.Context) ([]types.QuantumAlgorithm, error) {
+	if b.closed.Load() {
+		return nil, ErrBackendClosed
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, b.config.RequestTimeout)
+	defer cancel()
+
+	resp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetCapabilities, nil)
+	if err != nil {
+		return nil, err
+	}
+	caps, err := pairingproto.DecodeResult[pairingproto.LocalGetCapabilitiesResult](resp)
+	if err != nil {
+		return nil, ErrInvalidResponse
+	}
+
+	var sets []types.QuantumAlgorithm
+	for _, name := range caps.HardwareAlgorithms {
+		if set := algorithmAttrMapping[name].quantum; set != "" {
+			sets = append(sets, set)
+		}
+	}
+	return sets, nil
+}
+
+// ListKeys returns metadata for all keys stored on the phone. AttestLevel says
+// where the phone reports each key held; it is unset when the phone does not
+// say.
 func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
 	if b.closed.Load() {
 		return nil, ErrBackendClosed
@@ -434,42 +541,12 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 		return nil, ErrInvalidConfig
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, b.config.RequestTimeout)
-	defer cancel()
-
-	// Retrieve key info to get the algorithm.
-	infoResp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetKeyInfo, &pairingproto.LocalGetKeyInfoParams{
-		KeyID: attrs.CN,
-	})
+	algorithm, pubKey, err := b.resolveKey(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}
 
-	keyInfo, err := pairingproto.DecodeResult[pairingproto.LocalGetKeyInfoResult](infoResp)
-	if err != nil {
-		return nil, ErrInvalidResponse
-	}
-
-	// Retrieve the public key in DER format.
-	pubResp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGetPublicKey, &pairingproto.LocalGetPublicKeyParams{
-		KeyID:  attrs.CN,
-		Format: "der",
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	pubResult, err := pairingproto.DecodeResult[pairingproto.LocalGetPublicKeyResult](pubResp)
-	if err != nil {
-		return nil, ErrInvalidResponse
-	}
-
-	pubKey, err := parsePublicKey(pubResult.PublicKey, keyInfo.Algorithm)
-	if err != nil {
-		return nil, err
-	}
-
-	return newPhoneDecrypter(b, attrs.CN, keyInfo.Algorithm, pubKey), nil
+	return newPhoneDecrypter(b, attrs.CN, algorithm, pubKey), nil
 }
 
 // RotateKey is not supported by the phone backend. Keys stored in hardware
@@ -541,12 +618,27 @@ func (b *Backend) exchangeLocalRequest(ctx context.Context, method string, param
 // mapAlgorithm converts KeyAttributes algorithm and curve information into
 // the JSON-RPC algorithm string expected by the phone protocol.
 func mapAlgorithm(attrs *types.KeyAttributes) (string, error) {
-	curves, ok := algorithmMapping[attrs.KeyAlgorithm]
+	keyAlgorithm := attrs.KeyAlgorithm
+	if attrs.QuantumAttributes != nil {
+		// A quantum key is named by its parameter set; KeyAlgorithm may be unset.
+		keyAlgorithm = x509.MLDSA
+	}
+	curves, ok := algorithmMapping[keyAlgorithm]
 	if !ok {
 		return "", ErrUnsupportedAlgorithm
 	}
 
-	switch attrs.KeyAlgorithm {
+	switch keyAlgorithm {
+	case x509.MLDSA:
+		if attrs.QuantumAttributes == nil {
+			return "", ErrUnsupportedAlgorithm
+		}
+		algo, found := curves[string(attrs.QuantumAttributes.Algorithm)]
+		if !found {
+			return "", ErrUnsupportedAlgorithm
+		}
+		return algo, nil
+
 	case x509.ECDSA:
 		if attrs.ECCAttributes == nil || attrs.ECCAttributes.Curve == nil {
 			return "", ErrUnsupportedAlgorithm
@@ -579,7 +671,9 @@ func mapAlgorithm(attrs *types.KeyAttributes) (string, error) {
 }
 
 // parsePublicKey parses a DER-encoded public key into a crypto.PublicKey.
-// It supports ECDSA, RSA, and Ed25519 key types.
+// It supports ECDSA, RSA, Ed25519 and ML-DSA key types. An ML-DSA algorithm
+// takes only an ML-DSA key of its parameter set, and an ML-DSA key only its own
+// algorithm.
 func parsePublicKey(derBytes []byte, algorithm string) (crypto.PublicKey, error) {
 	if len(derBytes) == 0 {
 		return nil, ErrInvalidPublicKey
@@ -591,6 +685,10 @@ func parsePublicKey(derBytes []byte, algorithm string) (crypto.PublicKey, error)
 	}
 
 	// Validate that the parsed key type is consistent with the algorithm.
+	params, isMLDSA := mldsaParameters(algorithm)
+	if pk, ok := pubKey.(*mldsa.PublicKey); ok != isMLDSA || (ok && pk.Parameters() != params) {
+		return nil, ErrInvalidPublicKey
+	}
 	switch pubKey.(type) {
 	case *ecdsa.PublicKey, *rsa.PublicKey:
 		return pubKey, nil
@@ -612,6 +710,10 @@ func mapKeyInfoToAttributes(info *pairingproto.KeyInfo) *types.KeyAttributes {
 	attrs.KeyAlgorithm = keyAlgo
 	attrs.ECCAttributes = eccAttrs
 	attrs.RSAAttributes = rsaAttrs
+	if set := algorithmAttrMapping[info.Algorithm].quantum; set != "" {
+		attrs.QuantumAttributes = &types.QuantumAttributes{Algorithm: set}
+	}
+	attrs.AttestLevel = phoneAttestLevel(info.SecurityLevel, info.StrongBoxBacked)
 	// An RSA key signs with one hash and padding only, which its key algorithm
 	// does not tell: carry them, so a caller learns the scheme from the listing.
 	if scheme, ok := phoneRSASchemes[info.Algorithm]; ok {
@@ -649,11 +751,13 @@ func mapKeyType(keyType string) types.KeyType {
 	return types.KeyTypeSigning // Default to signing for unrecognized types.
 }
 
-// algorithmInfo pairs a key algorithm with its optional elliptic curve for
+// algorithmInfo pairs a key algorithm with its optional elliptic curve or
+// ML-DSA parameter set for
 // reverse-mapping phone protocol algorithm strings to types.KeyAttributes fields.
 type algorithmInfo struct {
 	keyAlgorithm x509.PublicKeyAlgorithm
 	curve        elliptic.Curve
+	quantum      types.QuantumAlgorithm
 }
 
 // algorithmAttrMapping provides O(1) constant-time lookup for algorithm strings
@@ -669,6 +773,59 @@ var algorithmAttrMapping = map[string]algorithmInfo{
 	"PS384": {keyAlgorithm: x509.RSA},
 	"PS512": {keyAlgorithm: x509.RSA},
 	"EdDSA": {keyAlgorithm: x509.Ed25519},
+
+	pairingproto.AlgorithmMLDSA44: {keyAlgorithm: x509.MLDSA, quantum: types.QuantumAlgorithmMLDSA44},
+	pairingproto.AlgorithmMLDSA65: {keyAlgorithm: x509.MLDSA, quantum: types.QuantumAlgorithmMLDSA65},
+	pairingproto.AlgorithmMLDSA87: {keyAlgorithm: x509.MLDSA, quantum: types.QuantumAlgorithmMLDSA87},
+}
+
+// mldsaParameters returns the crypto/mldsa parameter set of a phone ML-DSA
+// algorithm name, and false for any other algorithm.
+func mldsaParameters(algorithm string) (mldsa.Parameters, bool) {
+	switch algorithm {
+	case pairingproto.AlgorithmMLDSA44:
+		return mldsa.MLDSA44(), true
+	case pairingproto.AlgorithmMLDSA65:
+		return mldsa.MLDSA65(), true
+	case pairingproto.AlgorithmMLDSA87:
+		return mldsa.MLDSA87(), true
+	default:
+		return mldsa.Parameters{}, false
+	}
+}
+
+// phoneAttestLevel maps the security level the phone reports for a key to
+// where the key is held. An older phone reports only the StrongBox flag. It is
+// empty when the phone does not say, or names a level not known here.
+func phoneAttestLevel(securityLevel string, strongBox bool) types.AttestLevel {
+	switch securityLevel {
+	case "tee", pairingproto.SecurityLevelTEE, pairingproto.SecurityLevelStrongBox:
+		return types.AttestLevelHardware
+	case pairingproto.SecurityLevelSoftware:
+		return types.AttestLevelSoftware
+	case "":
+		if strongBox {
+			return types.AttestLevelHardware
+		}
+	}
+	return ""
+}
+
+// checkMLDSABacking refuses an ML-DSA key held elsewhere than attrs ask:
+// ErrInsufficientSecurityLevel for one not reported in hardware, unless attrs
+// ask for a software-held key, and then ErrInvalidResponse for one not
+// reported in software.
+func checkMLDSABacking(attrs *types.KeyAttributes, held types.AttestLevel) error {
+	if attrs.AttestLevel == types.AttestLevelSoftware {
+		if held != types.AttestLevelSoftware {
+			return ErrInvalidResponse
+		}
+		return nil
+	}
+	if !held.IsHardware() {
+		return ErrInsufficientSecurityLevel
+	}
+	return nil
 }
 
 // phoneRSASchemes maps each RSA algorithm of the phone protocol to the

@@ -20,6 +20,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -112,6 +113,7 @@ func TestPhoneSigner_SignsWholeMessage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to generate key: %v", err)
 	}
+	mldsaKey, _ := mldsaTestKey(t, mldsa.MLDSA65())
 	msg := []byte("the whole message, not its digest")
 	d256, d384 := sha256.Sum256(msg), sha512.Sum384(msg)
 	pss := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
@@ -133,6 +135,9 @@ func TestPhoneSigner_SignsWholeMessage(t *testing.T) {
 		{"EdDSA", edKey, crypto.Hash(0), func(sig []byte) bool {
 			return ed25519.Verify(edKey.Public().(ed25519.PublicKey), msg, sig)
 		}},
+		{"ML-DSA-65", mldsaKey, crypto.Hash(0), func(sig []byte) bool {
+			return mldsa.Verify(mldsaKey.PublicKey(), msg, sig, nil) == nil
+		}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.algorithm, func(t *testing.T) {
@@ -147,10 +152,10 @@ func TestPhoneSigner_SignsWholeMessage(t *testing.T) {
 			if !tc.verify(sig) {
 				t.Fatal("signature does not verify")
 			}
-			if tc.algorithm != "EdDSA" {
+			if tc.opts.HashFunc() != 0 {
 				return
 			}
-			// Sign of an Ed25519 key takes the message as well.
+			// Sign of an Ed25519 or ML-DSA key takes the message as well.
 			if sig, err = signer.Sign(rand.Reader, msg, tc.opts); err != nil {
 				t.Fatalf("Sign: %v", err)
 			}
@@ -317,6 +322,8 @@ func TestPhoneSigner_RefusesOtherOptions(t *testing.T) {
 		{"PS256 key, PKCS#1 v1.5", "PS256", crypto.SHA256},
 		{"ES256 key, no hash", "ES256", crypto.Hash(0)},
 		{"Ed25519 key, SHA-512", "EdDSA", crypto.SHA512},
+		{"ML-DSA-65 key, SHA-512", "ML-DSA-65", crypto.SHA512},
+		{"ML-DSA-65 key, context", "ML-DSA-65", &mldsa.Options{Context: "ctx"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			signer, sent := newHashingPhone(t, key, tc.algorithm)

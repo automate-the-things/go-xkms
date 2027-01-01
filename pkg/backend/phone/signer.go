@@ -16,6 +16,7 @@ package phone
 import (
 	"context"
 	"crypto"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"errors"
 	"fmt"
@@ -50,8 +51,11 @@ func (s *phoneSigner) errDigestRefused() error {
 // algorithm, or an RSA request whose padding or PSS salt length differs from
 // the key's, or PSS options for a key that is no PS* key, rather than letting
 // the phone sign it as its own algorithm. An algorithm that signs the message
-// itself (EdDSA) takes no hash.
+// itself (EdDSA, ML-DSA) takes no hash.
 func (s *phoneSigner) checkOpts(opts crypto.SignerOpts) error {
+	if err := s.checkPureMLDSA(opts); err != nil {
+		return err
+	}
 	var got crypto.Hash
 	if opts != nil {
 		got = opts.HashFunc()
@@ -91,6 +95,19 @@ func (s *phoneSigner) checkOpts(opts crypto.SignerOpts) error {
 	return nil
 }
 
+// checkPureMLDSA refuses, for an ML-DSA key, a digest or a context string: the
+// phone signs the message itself under the empty context (#2405), so either
+// would be answered with a signature the caller cannot verify.
+func (s *phoneSigner) checkPureMLDSA(opts crypto.SignerOpts) error {
+	if _, isMLDSA := mldsaParameters(s.algorithm); !isMLDSA || opts == nil {
+		return nil
+	}
+	if o, ok := opts.(*mldsa.Options); opts.HashFunc() != 0 || (ok && o.Context != "") {
+		return &errs.Joined{Lead: ErrUnsupportedAlgorithm, Cause: backend.ErrInvalidAlgorithm}
+	}
+	return nil
+}
+
 // phoneSigner implements crypto.MessageSigner by proxying sign operations to
 // the phone. The phone hashes the message itself (its ES*, RS* and PS*
 // algorithms are Android's SHA*withECDSA and SHA*withRSA signatures), so it is
@@ -126,9 +143,12 @@ func (s *phoneSigner) Public() crypto.PublicKey {
 // Sign implements crypto.Signer. A key whose algorithm hashes (ES*, RS*, PS*)
 // refuses every request with ErrDigestNotSupported before anything is sent:
 // Sign is given a digest, and the phone would hash it again. Use SignMessage,
-// or crypto.SignMessage, with the message. An EdDSA key signs the message
-// itself, so Sign and SignMessage are the same for it.
+// or crypto.SignMessage, with the message. An EdDSA or ML-DSA key signs the
+// message itself, so Sign and SignMessage are the same for it.
 func (s *phoneSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if err := s.checkPureMLDSA(opts); err != nil {
+		return nil, err
+	}
 	if _, hashes := phoneAlgorithmHashes[s.algorithm]; hashes || (opts != nil && opts.HashFunc() != 0) {
 		return nil, s.errDigestRefused()
 	}

@@ -74,6 +74,16 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 	return gateHelperKeyUseMetered(ctx, kid, op, pick, nil, run, sizes...)
 }
 
+// gateHelperKeyUseChecked is gateHelperKeyUse with check run inside the
+// decision (see gateHelperAttrsUseChecked).
+func gateHelperKeyUseChecked(ctx context.Context, kid string, op keypolicy.Operation, pick helperVersions, check, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
+	b, attrs, err := getBackendForKID(kid)
+	if err != nil {
+		return err
+	}
+	return gateHelperAttrsUseChecked(ctx, b, attrs, op, pick, nil, check, run, sizes...)
+}
+
 // gateHelperKeyUseMetered is gateHelperKeyUse for a use whose metering
 // depends on the resolved key (an encryption naming its cipher mode):
 // meter, when set, picks it as the service's own operation does; nil
@@ -94,7 +104,9 @@ func gateHelperAttrsUse(ctx context.Context, b Backend, attrs *types.KeyAttribut
 
 // gateHelperAttrsUseChecked is gateHelperAttrsUse with check, when set,
 // run inside the decision on the version the use selected, before the use
-// is charged or its event written: an error it returns refuses the use.
+// is charged or its event written: an error it returns refuses the use. A use
+// that tries several versions runs it on each: one a policy refuses is not
+// tried, and the use is refused when none is left (permittedVersions).
 // systemOwnedKeyKey marks a context whose helper key use names a
 // system-owned key (see withSystemOwnedKey).
 type systemOwnedKeyKey struct{}
@@ -191,6 +203,15 @@ func gateHelperAttrsUseChecked(ctx context.Context, b Backend, attrs *types.KeyA
 		if err != nil {
 			return "", err
 		}
+		if check != nil && use.trial {
+			// The gate has no one version to check for a trial, so its
+			// versions are checked here. A refusal ends the use: the gate
+			// writes no event and charges nothing.
+			versions, err = permittedVersions(versions, func(v keyVersion) error { return check(b, v.attrs) })
+			if err != nil {
+				return "", &keyUseAuditFailure{err: err}
+			}
+		}
 		var last error
 		for _, v := range versions {
 			if last = run(b, v.attrs); last == nil {
@@ -213,12 +234,14 @@ func gateHelperAttrsUseChecked(ctx context.Context, b Backend, attrs *types.KeyA
 }
 
 // kidSelector returns the type and algorithm selectors a parsed Key ID
-// carries; a field the KID leaves empty selects any key.
+// carries, the parameter set of a quantum algorithm included; a field the
+// KID leaves empty selects any key.
 func kidSelector(attrs *types.KeyAttributes) *types.KeyAttributes {
 	return &types.KeyAttributes{
 		KeyType:            attrs.KeyType,
 		KeyAlgorithm:       attrs.KeyAlgorithm,
 		SymmetricAlgorithm: attrs.SymmetricAlgorithm,
+		QuantumAttributes:  attrs.QuantumAttributes,
 	}
 }
 

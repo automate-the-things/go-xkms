@@ -1315,8 +1315,9 @@ type KeyAttributes struct {
 	// is KeyOrigin's sibling, not its replacement — KeyOrigin says how the
 	// key arrived, AttestLevel says where it lives, and a caller that needs
 	// exclusivity as well as residency must read both. Currently populated
-	// for PIV slot keys (pkg/xkms's PIVKeyGenerator implementations); a key
-	// record written before this field existed, or by a path that does not
+	// for PIV slot keys (pkg/xkms's PIVKeyGenerator implementations) and for
+	// phone keys, where AttestLevelSoftware also asks for a software-held
+	// ML-DSA key (pkg/backend/phone's GenerateKey and GetKey); a key record written before this field existed, or by a path that does not
 	// yet set it, reads back the zero value, AttestLevelUnattested — the
 	// absence of a claim, not a claim that the key is software-backed.
 	AttestLevel AttestLevel `json:"attest_level,omitempty" yaml:"attest_level,omitempty"`
