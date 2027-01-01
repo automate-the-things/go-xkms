@@ -547,6 +547,31 @@ func TestRun_PolicyAllowsAlgorithm(t *testing.T) {
 	}
 }
 
+// TestRun_MatchingPoliciesRetireAlgorithm: an operator and a tenant policy
+// that both retire ECDSA-SHA384 with the same deadline do not stop the
+// signer: it serves its socket and signs under ECDSA-SHA256, before the
+// deadline and after it.
+func TestRun_MatchingPoliciesRetireAlgorithm(t *testing.T) {
+	for name, until := range map[string]time.Time{
+		"deadline ahead": time.Now().Add(time.Hour),
+		"deadline past":  time.Now().Add(-time.Hour),
+	} {
+		t.Run(name, func(t *testing.T) {
+			x := startXkmsd(t)
+			newKey(t, x.client(t, tenantA), "sa-signer")
+			policy := fmt.Sprintf(`{"uses":[{"use":"service-account-token","allowed":["ECDSA-SHA256","ECDSA-SHA384"],`+
+				`"retired":[{"name":"ECDSA-SHA384","verify_until":%q}]}]}`, until.UTC().Format(time.RFC3339))
+			signer, _, _ := startSigner(t, x, tenantA, "sa-signer",
+				fmt.Sprintf("operator_policy: %q", writePolicy(t, policy)),
+				fmt.Sprintf("tenant_policy: %q", writePolicy(t, policy)))
+			payload := claims(t)
+			if kid := verify(t, signer, signToken(t, signer, payload), payload); kid != "sa-signer/1" {
+				t.Fatalf("kid %q, want sa-signer/1", kid)
+			}
+		})
+	}
+}
+
 // TestRun_ConfigRefused starts no go-xkms: each of these stops the signer
 // before it connects.
 func TestRun_ConfigRefused(t *testing.T) {
