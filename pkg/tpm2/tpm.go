@@ -667,49 +667,54 @@ type liveTransport struct {
 	mu    sync.RWMutex
 	inner transport.TPM
 
-	// opened records what this TPM opened inner on. It is swapped with
-	// inner under mu, and nil when a caller supplied inner or Close closed
-	// it.
-	opened *openedTransport
+	// opened records inner. It is swapped with inner under mu, and is the
+	// zero record once Close closed it.
+	opened openedTransport
 }
 
-// openedTransport records one transport this TPM opened, at the moment it
-// was opened: the TPM's Config is the caller's to change and may name
-// another endpoint by the time it is read. Each open makes a record of its
-// own, so the pointer tells one transport from its replacement.
+// openedTransport records one transport of a TPM2, at the moment it was
+// opened or handed in: the TPM's Config is the caller's to change and may
+// name another endpoint by the time it is read.
 type openedTransport struct {
+	// generation tells one transport from every other one of this process,
+	// of this TPM or another, one a caller supplied included. It is zero
+	// only for a closed transport.
+	generation uint64
 	// sameHost says the transport is the in-process simulator or a TPM
 	// character device. A network connection or a Unix socket is not known
-	// to end on this host.
+	// to end on this host, nor is a transport a caller supplied.
 	sameHost bool
 }
 
+// transportGenerations is the last openedTransport.generation given out.
+var transportGenerations atomic.Uint64
+
 // newOpenedTransport records the transport held by sim or device, or by a
 // connection when both are nil.
-func newOpenedTransport(sim SimulatorInterface, device *os.File) *openedTransport {
-	return &openedTransport{sameHost: sim != nil || device != nil}
+func newOpenedTransport(sim SimulatorInterface, device *os.File) openedTransport {
+	return openedTransport{
+		generation: transportGenerations.Add(1),
+		sameHost:   sim != nil || device != nil,
+	}
 }
 
-// Opened returns what names the transport commands reach the TPM over now,
-// and whether that transport is known to end on this host. The name is
-// comparable and differs after every open, so a caller that reads it before
-// and after its commands knows whether one transport carried them all. It is
-// nil, and the place unknown, for a transport a caller supplied and for a
-// closed one. The TPM 2.0 backend reads it through TPM2.Transport.
-func (l *liveTransport) Opened() (name any, sameHost bool) {
+// Opened returns the generation of the transport commands reach the TPM over
+// now, and whether that transport is known to end on this host. The
+// generation differs for every transport opened or handed in, so a caller
+// that reads it before and after its commands knows whether one transport
+// carried them all. It is zero, and the place unknown, for a closed one. The
+// TPM 2.0 backend reads it through TPM2.Transport.
+func (l *liveTransport) Opened() (generation uint64, sameHost bool) {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	if l.opened == nil {
-		return nil, false
-	}
-	return l.opened, l.opened.sameHost
+	return l.opened.generation, l.opened.sameHost
 }
 
 // forgetOpened drops the record of the transport Close is about to close.
 func (l *liveTransport) forgetOpened() {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.opened = nil
+	l.opened = openedTransport{}
 }
 
 // Send sends cmd on the current inner transport.
@@ -722,12 +727,13 @@ func (l *liveTransport) Send(cmd []byte) ([]byte, error) {
 	return l.inner.Send(cmd)
 }
 
-// liveTransportFor wraps t, or returns nil when there is no transport.
+// liveTransportFor wraps t, recorded as a transport of unknown place, or
+// returns nil when there is no transport.
 func liveTransportFor(t transport.TPM) transport.TPM {
 	if t == nil {
 		return nil
 	}
-	return &liveTransport{inner: serialise(t)}
+	return &liveTransport{inner: serialise(t), opened: newOpenedTransport(nil, nil)}
 }
 
 // pinTransport returns the transport an operation of several commands

@@ -261,7 +261,7 @@ func deviceFile(t *testing.T) string {
 }
 
 // openedOf returns what the TPM's transport says it was opened on.
-func openedOf(t *testing.T, tpm *TPM2) (any, bool) {
+func openedOf(t *testing.T, tpm *TPM2) (uint64, bool) {
 	t.Helper()
 	live, ok := tpm.Transport().(*liveTransport)
 	if !ok {
@@ -316,16 +316,20 @@ func TestOpened_NamesWhatWasOpened(t *testing.T) {
 		{"command address beside a device path", &Config{CommandAddress: addr, PlatformAddress: addr, Device: deviceFile(t)}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			name, sameHost := openedOf(t, openOn(t, tc.cfg))
-			if name == nil || sameHost != tc.sameHost {
-				t.Fatalf("Opened = %v, %v; want a name and %v", name, sameHost, tc.sameHost)
+			generation, sameHost := openedOf(t, openOn(t, tc.cfg))
+			if generation == 0 || sameHost != tc.sameHost {
+				t.Fatalf("Opened = %v, %v; want a generation and %v", generation, sameHost, tc.sameHost)
 			}
 		})
 	}
 
 	t.Run("transport of the caller", func(t *testing.T) {
-		if name, sameHost := openedOf(t, bareTPM(&rcTransport{})); name != nil || sameHost {
-			t.Fatalf("Opened = %v, %v; want nil, false", name, sameHost)
+		first, sameHost := openedOf(t, bareTPM(&rcTransport{}))
+		if first == 0 || sameHost {
+			t.Fatalf("Opened = %v, %v; want a generation and false", first, sameHost)
+		}
+		if second, _ := openedOf(t, bareTPM(&rcTransport{})); second == first {
+			t.Fatalf("two transports share generation %v", first)
 		}
 	})
 }
@@ -353,8 +357,8 @@ func TestOpened_FollowsTheOpenTransport(t *testing.T) {
 			}
 
 			cfg.Device = tc.to(t)
-			if name, sameHost := openedOf(t, tpm); name != first || sameHost != tc.before {
-				t.Fatalf("Opened followed the Config before an open: %v, %v", name, sameHost)
+			if generation, sameHost := openedOf(t, tpm); generation != first || sameHost != tc.before {
+				t.Fatalf("Opened followed the Config before an open: %v, %v", generation, sameHost)
 			}
 
 			reachable := cfg.Device
@@ -362,16 +366,16 @@ func TestOpened_FollowsTheOpenTransport(t *testing.T) {
 			if err := tpm.Open(); err == nil {
 				t.Fatal("Open on a missing path succeeded")
 			}
-			if name, sameHost := openedOf(t, tpm); name != first || sameHost != tc.before {
-				t.Fatalf("a failed open changed the record: %v, %v", name, sameHost)
+			if generation, sameHost := openedOf(t, tpm); generation != first || sameHost != tc.before {
+				t.Fatalf("a failed open changed the record: %v, %v", generation, sameHost)
 			}
 
 			cfg.Device = reachable
 			if err := tpm.Open(); err != nil {
 				t.Fatalf("Open: %v", err)
 			}
-			if name, sameHost := openedOf(t, tpm); name == nil || name == first || sameHost != tc.afterReplace {
-				t.Fatalf("Opened after the reopen = %v, %v; want a new name and %v", name, sameHost, tc.afterReplace)
+			if generation, sameHost := openedOf(t, tpm); generation == 0 || generation == first || sameHost != tc.afterReplace {
+				t.Fatalf("Opened after the reopen = %v, %v; want a new generation and %v", generation, sameHost, tc.afterReplace)
 			}
 		})
 	}
@@ -397,8 +401,8 @@ func TestOpened_ForgottenByClose(t *testing.T) {
 			if err := tpm.Close(); err != nil {
 				t.Fatalf("Close: %v", err)
 			}
-			if opened, sameHost := live.Opened(); opened != nil || sameHost {
-				t.Fatalf("Opened after Close = %v, %v; want nil, false", opened, sameHost)
+			if opened, sameHost := live.Opened(); opened != 0 || sameHost {
+				t.Fatalf("Opened after Close = %v, %v; want 0, false", opened, sameHost)
 			}
 		})
 	}
