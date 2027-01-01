@@ -107,6 +107,7 @@ func TestRun_ReferencePasses(t *testing.T) {
 		Run(t, c)
 	})
 	t.Run("one suite, the second named by the fixture", func(t *testing.T) { Run(t, keyReleaseWrap()) })
+	t.Run("one key for every name", func(t *testing.T) { Run(t, oneP256Key()) })
 	t.Run("a default of its own", func(t *testing.T) {
 		c := signedDocument()
 		choose := c.Choice.Choose
@@ -234,6 +235,51 @@ func TestConfig_Meets(t *testing.T) {
 	given := Config{Use: cryptoagility.UseKeyServiceWrap, Strengths: map[cryptoagility.Name]int{aesKWP: 192}}
 	assert.True(t, given.meets(aesKWP, 192))
 	assert.False(t, given.meets(aesKWP, 193))
+}
+
+// oneP256Key is the keyed reference over the three ECDSA hash choices of one
+// P-256 key, which bounds them all at 128 bits.
+func oneP256Key() Config {
+	const use = cryptoagility.UseSignedDocument
+	key := &cryptoagility.Key{Algorithm: cryptoagility.Name(types.AlgorithmECDSA), Curve: cryptoagility.Name(types.CurveP256)}
+	c := keyed(use, map[cryptoagility.Name]*cryptoagility.Key{ecdsa256: key, ecdsa384: key, ecdsa512: key})
+	c.Strengths = map[cryptoagility.Name]int{ecdsa256: 128, ecdsa384: 128, ecdsa512: 128}
+	c.Absent = map[cryptoagility.Class]string{
+		cryptoagility.ClassPostQuantum: "the key is an ECDSA key",
+		cryptoagility.ClassHybrid:      "the key is an ECDSA key",
+	}
+	c.NoChoice = ""
+	c.Choice = &Choice{Choose: func(_ testing.TB, p Policies) (cryptoagility.Name, error) {
+		if p.Unreadable != nil {
+			return "", p.Unreadable
+		}
+		allowed, err := cryptoagility.Allowed(use, cryptoagility.NewSet(c.Names...), p.Operator, p.Tenant, key)
+		if err != nil {
+			return "", err
+		}
+		return cryptoagility.Choose(use, allowed, p.Operator, p.Tenant, key)
+	}}
+	return c
+}
+
+// TestCheckChoice_RanksUnderTheKey: without the default, a P-256 key leaves
+// two names of equal strength, and the lower name is next.
+func TestCheckChoice_RanksUnderTheKey(t *testing.T) {
+	c := oneP256Key()
+	require.NoError(t, checkChoice(t, c))
+
+	byName := oneP256Key()
+	byName.Choice.Choose = reference(c.Use, c.Names...).Choice.Choose
+	assert.ErrorContains(t, checkChoice(t, byName), `chose "ECDSA-SHA512" among 2 names, want "ECDSA-SHA256"`)
+
+	// The key of the choice is not the one Make uses.
+	own := reference(c.Use, c.Names...)
+	own.Choice.Choose = c.Choice.Choose
+	own.Choice.Strengths = c.Strengths
+	assert.NoError(t, checkChoice(t, own))
+	// A choice with no key ranks by the name alone.
+	byName.Choice.Strengths = map[cryptoagility.Name]int{}
+	assert.NoError(t, checkChoice(t, byName))
 }
 
 // mutants each break one rule of the reference implementation; want is a
@@ -595,6 +641,9 @@ func TestConfig_ValidateRefusesWhatCannotRun(t *testing.T) {
 		},
 		"a strength no key gives the name": func(c *Config) {
 			c.Strengths = map[cryptoagility.Name]int{mldsa65: 256}
+		},
+		"a strength of a name it does not choose": func(c *Config) {
+			c.Choice.Strengths = map[cryptoagility.Name]int{ecdsa512: 128}
 		},
 		"no strength at all":           func(c *Config) { c.Strengths = map[cryptoagility.Name]int{ecdsa256: 0} },
 		"a second name of another use": func(c *Config) { c.Other = "AES-256-GCM" },
