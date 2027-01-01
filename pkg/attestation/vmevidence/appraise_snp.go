@@ -229,6 +229,12 @@ func bindingParams(hashName string, suites []string) ([]byte, error) {
 // SNPCollateral is a tenant's cache of SEV-SNP appraisal collateral, filled
 // ahead of appraisal: AppraiseSNP reads it and makes no network call.
 type SNPCollateral interface {
+	// Snapshot returns the whole of the tenant's collateral as the cache
+	// holds it at one time: the lists of every product, the reference values
+	// and the reference signers. No later change of the cache reaches what
+	// it returns. AppraiseSNP takes one and reads everything from it, so no
+	// report passes on parts of two states that each refuse it.
+	Snapshot(ctx context.Context) (SNPCollateral, error)
 	// AMDCRLs returns every DER certificate revocation list the tenant's
 	// cache holds for product ("Milan", "Genoa"), nil when none is cached.
 	// The one the product's ARK signs, which covers the ASK and ASVK, is
@@ -284,7 +290,8 @@ type SNPAppraisal struct {
 // key or under other parameters.
 //
 // coll is the tenant's cached collateral; the appraisal makes no network
-// call. The ASK or ASVK must be covered by a CRL coll holds for the
+// call, and reads the lists, the reference values and the reference signers
+// from one snapshot of it. The ASK or ASVK must be covered by a CRL coll holds for the
 // report's product, signed by the ARK and current at the time of the
 // appraisal, that does not list it, and so must any further intermediate of
 // the verified chain, and any report-signing certificate that is not a VCEK
@@ -338,6 +345,9 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 	if err != nil {
 		return nil, err
 	}
+	if coll, err = snpSnapshot(ctx, coll); err != nil {
+		return nil, err
+	}
 	if err := checkSNPRevocation(ctx, coll, product, res.chain, res.paths, v.now()); err != nil {
 		return nil, err
 	}
@@ -359,6 +369,18 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 		return nil, err
 	}
 	return &SNPAppraisal{Result: res, TCB: tcb, VMPL: vmpl, Product: product}, nil
+}
+
+// snpSnapshot returns the one state of coll that an appraisal reads.
+func snpSnapshot(ctx context.Context, coll SNPCollateral) (SNPCollateral, error) {
+	state, err := coll.Snapshot(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: take a snapshot: %w", ErrCollateral, err)
+	}
+	if state == nil {
+		return nil, fmt.Errorf("%w: no snapshot", ErrCollateral)
+	}
+	return state, nil
 }
 
 // checkSNPReference refuses a reference that would accept every report: no
