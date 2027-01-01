@@ -123,11 +123,16 @@ before this layout must be regenerated.
   handed out and every transient object, those of an operation included, so it
   takes the operation lock before the flush and keeps it until the transport is
   gone. The closer the caller has then returns nil. `Open` flushes the sessions
-  on the transport it replaces. Code that holds the lock must not call `Close`. `Open` and `Close` replace and end the transport one at
-  a time (`TPM2.transportChange`, taken after the operation lock and before the
-  lock of the transport). A closed TPM2 has no transport, also when the caller
-  supplied it and it stays open: every command fails with
-  `ErrTransportNotInitialized` and nothing is sent.
+  on the transport it replaces. Code that holds the lock must not call `Close`.
+  `Open` and `Close` replace and end the transport one at a time
+  (`TPM2.transportChange`, taken after the operation lock and before the lock of
+  the transport). A closed TPM2 has no transport, also when the caller supplied
+  it and it stays open: every command fails with `ErrTransportNotInitialized`
+  and nothing is sent.
+- **Raw commands under a parent run as one operation.** `UnderParent` passes the
+  transport and a session for the parent's authorization to a function and holds
+  the operation lock until it returns. The backend's `UnwrapKey` loads, unseals
+  and flushes the imported object in it, so `Close` waits for the flush.
 - **RSA-PSS is measured, not read from the algorithm list.** TLS 1.3 needs a
   PSS salt as long as the digest (RFC 9846 §4.3.3), and a TPM that lists
   RSA-PSS may make the longest salt that fits instead. `SignatureProfile`
@@ -150,28 +155,37 @@ before this layout must be regenerated.
   - `TPM_RC_SCHEME` from `TPM2_Sign` refuses one hash: that scheme is left out
     and so is one whose signature has another salt. A device with no scheme
     left is recorded as "no RSA-PSS". Every scheme is tried with a new key. Any
-    other error, a signature that verifies under no salt length and a key that could not be flushed are returned and not cached.
+    other error, a signature that verifies under no salt length and a key that
+    could not be flushed are returned and not cached.
   - All TPM commands of the test signature are sent by `testRSAPSS`.
   - The profile does not replace the check of each signature: a PSS signature
     with a salt TLS 1.3 does not allow is still refused where it is made.
-- **`(*TPM2).State` never fails on a property read.** `FixedProperties`
-  degrades every individual `TPM2_GetCapability` failure to a zero value
-  rather than returning an error, so `State`'s only real failure surface is
-  computing the live platform policy digest for `PlatformSRKPolicyCurrent`
-  (`PlatformPolicyDigest`, which reads the live PCR) when a Platform SRK is
-  present — wrapped as `ErrProvisioningStateRead`. This is deliberate:
-  `State` is a classification a caller polls, not a health check, and a
-  caller that wants to know why a single property is unavailable reads it
-  directly.
+- **`(*TPM2).State` does not fail on a property the TPM does not read.**
+  `FixedProperties` degrades every individual `TPM2_GetCapability` failure to a
+  zero value rather than returning an error, so with a transport `State`'s only
+  failure surface is computing the live platform policy digest for
+  `PlatformSRKPolicyCurrent` (`PlatformPolicyDigest`, which reads the live PCR)
+  when a Platform SRK is present — wrapped as `ErrProvisioningStateRead`. This
+  is deliberate: `State` is a classification a caller polls, not a health check,
+  and a caller that wants to know why a single property is unavailable reads it
+  directly. A missing transport is no property of the TPM: `FixedProperties` and
+  `State` return `ErrTransportNotInitialized`, also when it goes missing between
+  two reads, and no handle is reported absent for it.
 - **`(*TPM2).ClearForReprovision` tries LOCKOUT, then PLATFORM, then PPI
   `ForceClear`, and only the last one needs a reboot.** Each refused step is
   logged with its own typed error (`ErrClearLockoutRefused`,
   `ErrClearPlatformRefused`) before falling through; `ForceClear`'s own error
   (typically `ErrForceClear`, wrapping the seam failure) is returned
-  directly, since it is the last path. `ForceClear`'s single sysfs write
+  directly, since it is the last path. A missing transport is no refusal:
+  `ErrTransportNotInitialized` is returned, no later step is tried and no
+  firmware clear is requested. `ForceClear`'s single sysfs write
   goes through the package-level `ppiRequestWriter` seam
   (`os.WriteFile` in production) so it is never exercised against a real
   host in a test.
+- **`FactoryReset` goes on after a failed step and returns the first error.** A
+  failed enumeration of the persistent handles and an NV index that could not be
+  read or undefined are such errors. Without a transport the reset ends with
+  `ErrTransportNotInitialized`.
 - **`NewCredentialChallenge` needs no TPM; `AnswerCredentialChallenge` and
   `ActivateCredential` need the real one.** The verifier-side construction
   (`credential_challenge.go`) is pure software over an EK public key and an
@@ -425,7 +439,7 @@ policy.
 | Object binding | `authPolicy` | `userWithAuth` | USER role answered by |
 |---|---|---|---|
 | platform policy, password | `PolicyOR(PolicyPCR, PolicyAuthValue)` | CLEAR | PCR branch with no password; `PolicyAuthValue` branch with it (the recovery PIN) |
-| platform policy, no password | `PolicyPCR` alone (`platformPCRPolicyDigestFromPin`, `tpm.go:1093`) | CLEAR | `PolicyPCR` session (`platformPCRSession`, `session.go:584`) |
+| platform policy, no password | `PolicyPCR` alone (`platformPCRPolicyDigestFromPin`, `tpm.go:1172`) | CLEAR | `PolicyPCR` session (`platformPCRSession`, `session.go:715`) |
 | named policy, with or without password | `AuthorizedObjectPolicy` (see [`../tpm-policies/engineering.md`](../tpm-policies/engineering.md)) | CLEAR | the authorized policy session; the password only where the policy asks for it |
 | caller digest (`SealOptions.AuthPolicy`), sealed data only | the caller's digest | CLEAR | a policy session the caller builds (systemd-cryptsetup for a `systemd-tpm2` LUKS token); xkms builds none |
 | no policy, password | empty | SET | salted HMAC session proving the password |
@@ -533,13 +547,13 @@ plaintext, and nothing about that is configurable.
 **Salt key.** Every session that carries a secret is salted: its session key
 comes from a random salt encrypted to a TPM-resident key, so a capture neither
 decrypts its parameters nor lets the auth value behind its HMAC be brute
-forced offline. `saltKey` (`pkg/tpm2/session.go:92`) uses the persistent EK at
+forced offline. `saltKey` (`pkg/tpm2/session.go:128`) uses the persistent EK at
 `ek.handle`, which it only reads (`TPM2_ReadPublic`) and never modifies. When
 no EK is resident — between `TPM2_Clear` and `CreateEK` during provisioning,
-or on a TPM whose EK was never persisted — `nullSaltKey` (`session.go:113`)
+or on a TPM whose EK was never persisted — `nullSaltKey` (`session.go:149`)
 creates an ephemeral ECC P-256 key in the NULL hierarchy from go-tpm's
-`ECCSRKTemplate` (`session.go:120`), and `startSaltedSession`
-(`session.go:179`) flushes it as soon as `TPM2_StartAuthSession` returns. A
+`ECCSRKTemplate` (`session.go:156`), and `startSaltedSession`
+(`session.go:215`) flushes it as soon as `TPM2_StartAuthSession` returns. A
 failure to flush it does not fail the command the session serves — the
 session no longer needs it — but is returned by the session's closer, the
 teardown channel every caller already handles. Any other lookup failure is
@@ -549,15 +563,15 @@ teardown channel every caller already handles. Any other lookup failure is
 session, never a `TPM_RS_PW` password session, which would put the value on
 the bus verbatim:
 
-- objects and NV indexes — `objectAuthSession` (`session.go:259`);
-- hierarchies (the SO PIN) — `hierarchyAuthSession` (`session.go:270`), bound
+- objects and NV indexes — `objectAuthSession` (`session.go:299`);
+- hierarchies (the SO PIN) — `hierarchyAuthSession` (`session.go:310`), bound
   to the hierarchy. `TPM2_HierarchyChangeAuth` and `TPM2_Clear` change the
   hierarchy's own auth, and the TPM computes their response HMAC with the new
   value; a bound session authorizing its bind entity leaves the auth value out
   of the HMAC key, so the response verifies. `withHierarchyAuth`
-  (`session.go:322`) wraps a command in one;
+  (`session.go:362`) wraps a command in one;
 - the PIN branch of the platform policy — `platformPolicySession`
-  (`session.go:440`) salts the `PolicyAuthValue` session. Unsalted, its HMAC
+  (`session.go:568`) salts the `PolicyAuthValue` session. Unsalted, its HMAC
   key is the PIN alone.
 
 An empty auth value with nothing to encrypt stays a zero-round-trip empty
@@ -571,16 +585,16 @@ blanket. Where the package builds the authorization itself the same session
 encrypts; where the authorization comes from `CreateSession` /
 `CreateKeySession` — a policy session may answer the PCR branch, which cannot
 encrypt because the TPM mixes the entity's auth value into the key — a
-separate `encryptionSession` (`session.go:248`) is attached as an extra
+separate `encryptionSession` (`session.go:288`) is attached as an extra
 session.
 
 | Command | Secret | Protection | Site |
 |---|---|---|---|
 | `TPM2_CreatePrimary` (EK, SSRK, PSRK, IAK, IDevID, `ChangeAuth`) | new key's `userAuth` (the USER PIN for the PSRK); hierarchy auth | salted bound session, encrypt in | `createPrimary`, `key.go:613` |
 | `TPM2_EvictControl` | hierarchy auth | salted bound session | `evictControl`, `key.go:631` |
-| `TPM2_HierarchyChangeAuth` | old and new hierarchy auth | salted bound session, encrypt in | `hierarchyChangeAuth`, `tpm.go:1456` |
+| `TPM2_HierarchyChangeAuth` | old and new hierarchy auth | salted bound session, encrypt in | `hierarchyChangeAuth`, `tpm.go:1559` |
 | `TPM2_Clear` | lockout auth | salted bound session | `Clear`, `provision.go:33` |
-| `TPM2_PolicySecret` (endorsement) | endorsement auth | salted bound session | `policySecret`, `session.go:341` |
+| `TPM2_PolicySecret` (endorsement) | endorsement auth | salted bound session | `policySecret`, `session.go:381` |
 | `TPM2_NV_DefineSpace` | hierarchy auth, index auth | salted bound session, encrypt in | `nvDefineSpace`, `nvram.go:842` |
 | `TPM2_NV_Write` (`NVWrite`) | sealed data; hierarchy auth | salted bound session, encrypt in | `nvram.go:92` |
 | `TPM2_NV_Read` (`NVRead`) | sealed data | extra session, encrypt out | `nvram.go:270` |
@@ -590,12 +604,12 @@ session.
 | `TPM2_RSA_Decrypt`, `TPM2_ECDH_ZGen` | plaintext, shared secret | extra session, encrypt out | `rsa.go:318`, `ecdh.go:102` |
 | `TPM2_ActivateCredential` | recovered credential | extra session, encrypt out | `attestation.go:733` |
 | `TPM2_GetRandom` | key material | extra session, encrypt out | `random.go:81` |
-| `TPM2_Sign`, `TPM2_Quote`, `TPM2_Certify`, `TPM2_CertifyCreation`, `TPM2_Load` | key or parent auth | salted HMAC or policy session | `CreateSession` `session.go:696`, `createKeySession` `session.go:884` |
+| `TPM2_Sign`, `TPM2_Quote`, `TPM2_Certify`, `TPM2_CertifyCreation`, `TPM2_Load` | key or parent auth | salted HMAC or policy session | `CreateSession` `session.go:868`, `createKeySession` `session.go:1078` |
 
 `TPM2_NV_Extend` is not in go-tpm; `nvExtendExecute` (`nv_extend.go:38`)
 marshals it by hand but computes and verifies its authorization through the
 go-tpm `Session`, so it takes the same salted sessions as every other command.
-`HashSequence` (`tpm.go:2172`) runs its sequence object under an empty auth
+`HashSequence` (`tpm.go:2335`) runs its sequence object under an empty auth
 value: the ticket's hierarchy needs no authorization, and go-tpm cannot attach
 a session to `TPM2_HashSequenceStart` (its response handle is untagged).
 
@@ -605,11 +619,11 @@ through its transport-level entry points, which salt against the ephemeral
 NULL-hierarchy key (a bare transport carries no EK configuration) and never
 touch the EK or any SRK:
 
-- `HierarchyAuthSession(t, hierarchy, auth)` (`session.go:289`) — the salted
+- `HierarchyAuthSession(t, hierarchy, auth)` (`session.go:329`) — the salted
   bound hierarchy session of `hierarchyAuthSession`, encrypting nothing; an
   empty auth is the empty password session.
-- `CommandEncryptionSession(t)` (`session.go:304`) and
-  `ResponseEncryptionSession(t)` (`session.go:315`) — the extra session of
+- `CommandEncryptionSession(t)` (`session.go:344`) and
+  `ResponseEncryptionSession(t)` (`session.go:355`) — the extra session of
   `encryptionSession`, encrypting the command's or the response's first
   parameter. `CommandEncryptionSession` has no caller in this repository; it
   is there for a host that creates objects on its own transport.
@@ -647,7 +661,7 @@ session or policy code of its own:
   `platformSRKHandle` (`platform_keystore.go:882`) with
   `ErrSymmetricKeyParent`. The Shared SRK is never a parent.
 - **Parent authorization: USER PIN or platform policy.** `TPM2_Create` and
-  `TPM2_Load` are authorized by `CreateSession` (`session.go:696`): with
+  `TPM2_Load` are authorized by `CreateSession` (`session.go:868`): with
   `Parent.Password` set, the salted USER PIN session (the `PolicyAuthValue`
   branch when the Platform SRK carries the platform policy); without it, the
   PCR branch. Nobody without the PIN, or without the measured platform state,
@@ -778,7 +792,7 @@ top-level signature (`TCG_CSR_IDEVID.signature`, over the packed
 `csrContents` bytes, checked by `verifyRSASignatureStateless` /
 `verifyECDSASignatureStateless` in `tcg_csr_serverside.go`) carries the raw
 TPM signature instead — PKCS#1 v1.5 / PSS bytes for RSA, ASN.1 `r,s` for
-ECDSA (`SignValidate`, `tpm.go:2244`) — changing it changes every verifier in
+ECDSA (`SignValidate`, `tpm.go:2417`) — changing it changes every verifier in
 `pkg/ca` and `pkg/acme`; and `idevid.pad=false` emits an unpadded structure
 the specification's typedef does not describe. `UnmarshalIDevIDCSR` accepts
 both structure versions so a CA on this release still enrolls a device on
@@ -883,7 +897,7 @@ lengths against the input before allocating. Regression and fuzz coverage:
   (`go-xkey/cmd/xkey/cmd/tpm_provision.go:182`).
   - Unset means `DefaultPlatformPCRs()`, `{7, 11}`
     (`pkg/tpm2/config.go:33`), applied by `DefaultPlatformPCRSelection`
-    (`pkg/tpm2/config.go:370`) and `NewTPM2` (`pkg/tpm2/tpm.go:449`).
+    (`pkg/tpm2/config.go:370`) and `NewTPM2` (`pkg/tpm2/tpm.go:468`).
   - `PCRSet.Validate` (`pkg/tpm2/config.go:74`) refuses an empty set, an
     index above 23, a duplicate, and the resettable PCRs 16 and 23, each as a
     `*PlatformPCRError` wrapping `ErrPlatformPCRSetEmpty`,
@@ -891,11 +905,11 @@ lengths against the input before allocating. Regression and fuzz coverage:
     `ErrPlatformPCRResettable` (`pkg/tpm2/config.go:40-52`). YAML and JSON
     decoding run it; xkmsd's `Config.Validate` (`pkg/config/config.go:1837`)
     runs it at load, environment overrides included, and `NewTPM2`
-    (`pkg/tpm2/tpm.go:452`) runs it for sets built in code.
+    (`pkg/tpm2/tpm.go:470`) runs it for sets built in code.
   - xkms extends no PCR. The platform policy's `PolicyPCR` is computed over
     the live values of the set, read at most eight PCRs per `PCRRead`
-    (`pkg/tpm2/provision.go:1213,1285`, `pkg/tpm2/session.go:473,556`);
-    `platformPolicyPCRSelection` (`pkg/tpm2/tpm.go:956`) builds the policy's
+    (`pkg/tpm2/provision.go:1260`, `pkg/tpm2/session.go:701,726`);
+    `platformPolicyPCRSelection` (`pkg/tpm2/tpm.go:1035`) builds the policy's
     selection. The policy pin records the set as a bitmap
     (`PlatformPolicyPin.PCRSelect`, `pkg/tpm2/store/platform_policy.go:80`). The IDevID
     delegation policy, the platform quote and the IDevID CSR quote use the
