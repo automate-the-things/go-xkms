@@ -18,6 +18,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/go-tpm/tpm2"
 
@@ -110,7 +111,8 @@ func deletesAs(alg x509.PublicKeyAlgorithm, pub tpm2.TPMTPublic) bool {
 // tenant scope's, which may be a vTPM, not the backend's own): a fixed key on
 // a simulator is reported in software, and one on any other TPM, one opened
 // on a TPM device included, has no known provenance and is refused with
-// errCustodyProvenance (see loadedInSoftware). The report's module identity
+// errCustodyProvenance (see loadedInSoftware). The locality is stated only for
+// a TPM this backend opened (see tpmLocality). The report's module identity
 // is empty: the TPM's identity properties are not read. Attributes naming a
 // persistent handle are refused with
 // errCustodyPersistentHandle: DeleteKey would evict that handle, not the
@@ -134,7 +136,12 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	// A key kept at attrs' PersistentHandle is judged from the object at
 	// that handle, the one DeleteKey evicts (see persistentCustody).
 	if handle := persistentHandle(attrs); handle != 0 {
-		return b.persistentCustody(attrs, handle)
+		report, err := b.persistentCustody(attrs, handle)
+		if err != nil {
+			return types.KeyCustodyReport{}, err
+		}
+		report.Locality = b.tpmLocality(b.tpm)
+		return report, nil
 	}
 	if namesPersistentHandle(attrs) {
 		return types.KeyCustodyReport{}, errCustodyPersistentHandle
@@ -144,7 +151,12 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	return scopeCustody(scope, attrs)
+	report, err := scopeCustody(scope, attrs)
+	if err != nil {
+		return types.KeyCustodyReport{}, err
+	}
+	report.Locality = b.tpmLocality(scope.tpm)
+	return report, nil
 }
 
 // scopeCustody reports the custody of the key attrs names in scope, and
@@ -189,32 +201,45 @@ func scopeCustody(scope *keyScope, attrs *types.KeyAttributes) (report types.Key
 // any holder of its authorization, and DeleteKey unseals it into process
 // memory before it deletes the blobs. An exportable object is reported in
 // software, the weakest class, since nothing rules it out. Only a key the
-// TPM never releases needs t's provenance (see loadedInSoftware).
+// TPM never releases needs t's provenance (see loadedInSoftware). The
+// locality is left unknown: t does not say who opened its transport, which
+// only the backend knows (see tpmLocality).
 func objectCustody(pub tpm2.TPMTPublic, t pkgtpm2.TrustedPlatformModule) (types.KeyCustodyReport, error) {
 	report := types.KeyCustodyReport{
 		StorageClass:  types.StorageSoftware,
-		Locality:      tpmLocality(t),
+		Locality:      types.KeyLocalityUnknown,
 		Exportability: types.KeyExportable,
 	}
 	a := pub.ObjectAttributes
 	if !a.FixedTPM || !a.SensitiveDataOrigin || sealedData(pub) {
 		return report, nil
 	}
-	software, err := loadedInSoftware(t)
-	if err != nil {
+	if _, err := loadedInSoftware(t); err != nil {
 		return types.KeyCustodyReport{}, err
-	}
-	if !software {
-		report.StorageClass = types.StorageLocalFirmware
 	}
 	report.Exportability = types.KeyNonExportable
 	return report, nil
 }
 
-// tpmLocality reports where the TPM t is: on this host, unless t states no
-// Config or is reached over TCP, which may lead to another host.
-func tpmLocality(t pkgtpm2.TrustedPlatformModule) types.KeyLocality {
-	if cfg := t.Config(); cfg == nil || cfg.CommandAddress != "" {
+// tpmLocality reports where the TPM t is, from the transport t uses. Only a
+// transport this backend opened itself is the one t's Config names: a TPM
+// handed in by a caller, or a tenant scope's (a vTPM's Config copies the
+// physical TPM's), may run on any transport beside that Config, so its
+// locality is unknown. Of the transports the backend opens, the in-process
+// simulator and a TPM character device are on this host. A TCP address and a
+// Unix socket are unknown, a loopback address included: what listens there
+// may forward to another host.
+func (b *Backend) tpmLocality(t pkgtpm2.TrustedPlatformModule) types.KeyLocality {
+	if b.config == nil || b.externalTPM || t != b.tpm {
+		return types.KeyLocalityUnknown
+	}
+	cfg := t.Config()
+	switch {
+	case cfg == nil, cfg.CommandAddress != "":
+		return types.KeyLocalityUnknown
+	case cfg.UseSimulator:
+		return types.KeyLocalitySameHost
+	case cfg.Device == "", strings.HasSuffix(cfg.Device, ".sock"):
 		return types.KeyLocalityUnknown
 	}
 	return types.KeyLocalitySameHost
