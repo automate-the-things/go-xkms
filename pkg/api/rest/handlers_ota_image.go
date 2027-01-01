@@ -31,12 +31,12 @@ type OTAImageKeyRequest struct {
 	Backend string `json:"backend,omitempty"`
 	// Algorithm must be "ES256"; empty selects it.
 	Algorithm string `json:"algorithm,omitempty"`
-	// The fields of a key pair. The service refuses a request that sets one
-	// (transport.OTAImageKeyRequest).
-	PostQuantumBackend string `json:"post_quantum_backend,omitempty"`
-	HSSLevels          uint32 `json:"hss_levels,omitempty"`
-	LMSType            string `json:"lms_type,omitempty"`
-	LMOTSType          string `json:"lmots_type,omitempty"`
+	// The fields of a key pair, nil when the caller left them out. The service
+	// refuses a request that sets one (transport.OTAImageKeyRequest).
+	PostQuantumBackend *string `json:"post_quantum_backend,omitzero"`
+	HSSLevels          *uint32 `json:"hss_levels,omitzero"`
+	LMSType            *string `json:"lms_type,omitzero"`
+	LMOTSType          *string `json:"lmots_type,omitzero"`
 }
 
 // OTAImageSignRequest signs an OTA image, or its SHA-256 digest, with the
@@ -46,9 +46,9 @@ type OTAImageSignRequest struct {
 	Data    []byte `json:"data"`
 	// DataIsDigest states that Data is already the image's SHA-256 digest.
 	DataIsDigest bool `json:"data_is_digest,omitempty"`
-	// PostQuantumData is what the HSS/LMS key of a pair signs. The service
-	// refuses a request that sets it.
-	PostQuantumData []byte `json:"post_quantum_data,omitempty"`
+	// PostQuantumData is what the HSS/LMS key of a pair signs, nil when
+	// the caller left it out. The service refuses a request that sets it.
+	PostQuantumData []byte `json:"post_quantum_data,omitzero"`
 }
 
 // otaRequest is an OTA image-key request body.
@@ -87,18 +87,26 @@ func (req *OTAImageSignRequest) serviceRequest(backend, board string) *transport
 // which has no body. They have the names of the body's fields.
 func otaImageKeyQuery(query url.Values) (*OTAImageKeyRequest, error) {
 	req := &OTAImageKeyRequest{
-		Backend:            query.Get("backend"),
-		Algorithm:          query.Get("algorithm"),
-		PostQuantumBackend: query.Get("post_quantum_backend"),
-		LMSType:            query.Get("lms_type"),
-		LMOTSType:          query.Get("lmots_type"),
+		Backend:   query.Get("backend"),
+		Algorithm: query.Get("algorithm"),
 	}
-	if levels := query.Get("hss_levels"); levels != "" {
-		n, err := strconv.ParseUint(levels, 10, 32)
+	for name, field := range map[string]**string{
+		"post_quantum_backend": &req.PostQuantumBackend,
+		"lms_type":             &req.LMSType,
+		"lmots_type":           &req.LMOTSType,
+	} {
+		if query.Has(name) {
+			value := query.Get(name)
+			*field = &value
+		}
+	}
+	if query.Has("hss_levels") {
+		n, err := strconv.ParseUint(query.Get("hss_levels"), 10, 32)
 		if err != nil {
 			return nil, err
 		}
-		req.HSSLevels = uint32(n)
+		levels := uint32(n)
+		req.HSSLevels = &levels
 	}
 	return req, nil
 }

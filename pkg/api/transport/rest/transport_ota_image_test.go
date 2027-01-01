@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -155,7 +156,27 @@ func TestOTAImageKey_REST_InvalidBoard(t *testing.T) {
 	}
 }
 
+// TestOTAImageKey_REST_ClassicalLeavesPairFieldsOut checks that a request for a
+// single key names no field of a pair on the wire.
+func TestOTAImageKey_REST_ClassicalLeavesPairFieldsOut(t *testing.T) {
+	req := &transport.OTAImageKeyRequest{Backend: "software", BoardID: "cm4", Algorithm: "ES256"}
+	assert.Equal(t, map[string]any{"backend": "software", "algorithm": "ES256"}, otaImageKeyBody(req))
+	assert.Equal(t, "?algorithm=ES256&backend=software", otaImageKeyQuery(req))
+}
+
 func TestOTAImageKey_REST_PairFields(t *testing.T) {
+	t.Run("values", func(t *testing.T) {
+		checkOTAPairFields(t, "pq-store", 3, "LMS_SHA256_M32_H10", "LMOTS_SHA256_N32_W4", []byte("post-quantum-data"))
+	})
+	t.Run("zero values", func(t *testing.T) {
+		checkOTAPairFields(t, "", 0, "", "", []byte{})
+	})
+}
+
+// checkOTAPairFields sends every field of a pair, with the values given,
+// and checks that each one arrives, and that each field of the answer does.
+func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, lmotsType string, pqData []byte) {
+	t.Helper()
 	const base = "/api/v1/ota-image-keys/cm4"
 	bodies := make(chan map[string]any, 3)
 	queries := make(chan url.Values, 1)
@@ -193,8 +214,8 @@ func TestOTAImageKey_REST_PairFields(t *testing.T) {
 
 	keyReq := &transport.OTAImageKeyRequest{
 		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
-		PostQuantumBackend: "pq-store", HSSLevels: 3,
-		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
+		PostQuantumBackend: &pqBackend, HSSLevels: &levels,
+		LMSType: &lmsType, LMOTSType: &lmotsType,
 	}
 	_, err := tr.CreateOTAImageKey(ctx, keyReq)
 	require.NoError(t, err)
@@ -209,7 +230,7 @@ func TestOTAImageKey_REST_PairFields(t *testing.T) {
 	}, exported)
 	signed, err := tr.SignOTAImage(ctx, &transport.OTAImageSignRequest{
 		Backend: "software", BoardID: "cm4", Data: []byte("classical-digest"),
-		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+		DataIsDigest: true, PostQuantumData: pqData,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, &transport.OTAImageSignResponse{
@@ -221,19 +242,19 @@ func TestOTAImageKey_REST_PairFields(t *testing.T) {
 	for range 2 {
 		assert.Equal(t, map[string]any{
 			"backend": "software", "algorithm": "ECDSA-SHA256+HSS-LMS",
-			"post_quantum_backend": "pq-store", "hss_levels": float64(3),
-			"lms_type": "LMS_SHA256_M32_H10", "lmots_type": "LMOTS_SHA256_N32_W4",
+			"post_quantum_backend": pqBackend, "hss_levels": float64(levels),
+			"lms_type": lmsType, "lmots_type": lmotsType,
 		}, <-bodies)
 	}
 	assert.Equal(t, map[string]any{
 		"backend": "software", "data_is_digest": true,
 		"data":              base64.StdEncoding.EncodeToString([]byte("classical-digest")),
-		"post_quantum_data": base64.StdEncoding.EncodeToString([]byte("post-quantum-data")),
+		"post_quantum_data": base64.StdEncoding.EncodeToString(pqData),
 	}, <-bodies)
 	require.Len(t, queries, 1)
 	assert.Equal(t, url.Values{
 		"backend": {"software"}, "algorithm": {"ECDSA-SHA256+HSS-LMS"},
-		"post_quantum_backend": {"pq-store"}, "hss_levels": {"3"},
-		"lms_type": {"LMS_SHA256_M32_H10"}, "lmots_type": {"LMOTS_SHA256_N32_W4"},
+		"post_quantum_backend": {pqBackend}, "hss_levels": {strconv.FormatUint(uint64(levels), 10)},
+		"lms_type": {lmsType}, "lmots_type": {lmotsType},
 	}, <-queries)
 }

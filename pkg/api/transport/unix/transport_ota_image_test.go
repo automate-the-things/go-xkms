@@ -217,6 +217,18 @@ func (s *otaPairServer) SignOTAImage(_ context.Context, req *pb.SignOTAImageRequ
 }
 
 func TestOTAImageKey_Unix_PairFields(t *testing.T) {
+	t.Run("values", func(t *testing.T) {
+		checkOTAPairFields(t, "pq-store", 3, "LMS_SHA256_M32_H10", "LMOTS_SHA256_N32_W4", []byte("post-quantum-data"))
+	})
+	t.Run("zero values", func(t *testing.T) {
+		checkOTAPairFields(t, "", 0, "", "", []byte{})
+	})
+}
+
+// checkOTAPairFields sends every field of a pair, with the values given,
+// and checks that each one arrives, and that each field of the answer does.
+func checkOTAPairFields(t *testing.T, pqBackend string, levels uint32, lmsType, lmotsType string, pqData []byte) {
+	t.Helper()
 	server := &otaPairServer{
 		keyRequests: make(chan *pb.OTAImageKeyRequest, 3),
 		signRequest: make(chan *pb.SignOTAImageRequest, 1),
@@ -226,8 +238,8 @@ func TestOTAImageKey_Unix_PairFields(t *testing.T) {
 
 	keyReq := &transport.OTAImageKeyRequest{
 		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
-		PostQuantumBackend: "pq-store", HSSLevels: 3,
-		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
+		PostQuantumBackend: &pqBackend, HSSLevels: &levels,
+		LMSType: &lmsType, LMOTSType: &lmotsType,
 	}
 	_, err := tr.CreateOTAImageKey(ctx, keyReq)
 	require.NoError(t, err)
@@ -242,7 +254,7 @@ func TestOTAImageKey_Unix_PairFields(t *testing.T) {
 	}, exported)
 	signed, err := tr.SignOTAImage(ctx, &transport.OTAImageSignRequest{
 		Backend: "software", BoardID: "cm4", Data: []byte("classical-digest"),
-		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+		DataIsDigest: true, PostQuantumData: pqData,
 	})
 	require.NoError(t, err)
 	assert.Equal(t, &transport.OTAImageSignResponse{
@@ -255,14 +267,14 @@ func TestOTAImageKey_Unix_PairFields(t *testing.T) {
 		got := <-server.keyRequests
 		assert.True(t, proto.Equal(&pb.OTAImageKeyRequest{
 			Backend: "software", BoardId: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
-			PostQuantumBackend: "pq-store", HssLevels: 3,
-			LmsType: "LMS_SHA256_M32_H10", LmotsType: "LMOTS_SHA256_N32_W4",
+			PostQuantumBackend: &pqBackend, HssLevels: &levels,
+			LmsType: &lmsType, LmotsType: &lmotsType,
 		}, got), "server got %v", got)
 	}
 	require.Len(t, server.signRequest, 1)
 	got := <-server.signRequest
 	assert.True(t, proto.Equal(&pb.SignOTAImageRequest{
 		Backend: "software", BoardId: "cm4", Data: []byte("classical-digest"),
-		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+		DataIsDigest: true, PostQuantumData: pqData,
 	}, got), "server got %v", got)
 }

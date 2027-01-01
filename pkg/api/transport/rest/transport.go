@@ -1014,13 +1014,28 @@ func (t *Transport) RotateKey(ctx context.Context, req *transport.RotateKeyReque
 }
 
 // otaImageKeyBody returns the body of a create or rotate request; the board
-// id is in the path.
+// id is in the path. A field of a key pair that is nil is left out.
 func otaImageKeyBody(req *transport.OTAImageKeyRequest) map[string]interface{} {
-	return map[string]interface{}{
-		"backend":              req.Backend,
-		"algorithm":            req.Algorithm,
+	body := map[string]interface{}{
+		"backend":   req.Backend,
+		"algorithm": req.Algorithm,
+	}
+	for name, value := range otaImagePairText(req) {
+		if value != nil {
+			body[name] = *value
+		}
+	}
+	if req.HSSLevels != nil {
+		body["hss_levels"] = *req.HSSLevels
+	}
+	return body
+}
+
+// otaImagePairText returns the text fields of a key pair under their names on
+// the wire, nil where req leaves them out.
+func otaImagePairText(req *transport.OTAImageKeyRequest) map[string]*string {
+	return map[string]*string{
 		"post_quantum_backend": req.PostQuantumBackend,
-		"hss_levels":           req.HSSLevels,
 		"lms_type":             req.LMSType,
 		"lmots_type":           req.LMOTSType,
 	}
@@ -1030,19 +1045,19 @@ func otaImageKeyBody(req *transport.OTAImageKeyRequest) map[string]interface{} {
 // the fields that are set, under the names of the body's fields.
 func otaImageKeyQuery(req *transport.OTAImageKeyRequest) string {
 	query := url.Values{}
-	for name, value := range map[string]string{
-		"backend":              req.Backend,
-		"algorithm":            req.Algorithm,
-		"post_quantum_backend": req.PostQuantumBackend,
-		"lms_type":             req.LMSType,
-		"lmots_type":           req.LMOTSType,
-	} {
-		if value != "" {
-			query.Set(name, value)
+	if req.Backend != "" {
+		query.Set("backend", req.Backend)
+	}
+	if req.Algorithm != "" {
+		query.Set("algorithm", req.Algorithm)
+	}
+	for name, value := range otaImagePairText(req) {
+		if value != nil {
+			query.Set(name, *value)
 		}
 	}
-	if req.HSSLevels != 0 {
-		query.Set("hss_levels", strconv.FormatUint(uint64(req.HSSLevels), 10))
+	if req.HSSLevels != nil {
+		query.Set("hss_levels", strconv.FormatUint(uint64(*req.HSSLevels), 10))
 	}
 	if len(query) == 0 {
 		return ""
@@ -1111,10 +1126,12 @@ func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.
 func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
 	path := fmt.Sprintf("/api/v1/ota-image-keys/%s/sign", url.PathEscape(req.BoardID))
 	body := map[string]interface{}{
-		"backend":           req.Backend,
-		"data":              req.Data,
-		"data_is_digest":    req.DataIsDigest,
-		"post_quantum_data": req.PostQuantumData,
+		"backend":        req.Backend,
+		"data":           req.Data,
+		"data_is_digest": req.DataIsDigest,
+	}
+	if req.PostQuantumData != nil {
+		body["post_quantum_data"] = req.PostQuantumData
 	}
 
 	data, err := t.DoRawRequest(ctx, http.MethodPost, path, body)

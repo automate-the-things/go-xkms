@@ -61,8 +61,9 @@ func otaImageKeyID(req *transport.OTAImageKeyRequest) (string, error) {
 		return "", &ErrValidation{Sentinel: ErrOTAImageAlgorithm, Detail: req.Algorithm}
 	}
 	// The fields of a pair ask for a pair, whatever Algorithm says: without
-	// this check the caller would be given a single key and no error.
-	if req.PostQuantumBackend != "" || req.HSSLevels != 0 || req.LMSType != "" || req.LMOTSType != "" {
+	// this check the caller would be given a single key and no error. A field
+	// counts when it is present, with its zero value too.
+	if req.PostQuantumBackend != nil || req.HSSLevels != nil || req.LMSType != nil || req.LMOTSType != nil {
 		return "", &ErrValidation{Sentinel: ErrOTAImageAlgorithm, Detail: "the request sets the fields of a key pair"}
 	}
 	return OTAImageKeyID(req.BoardID)
@@ -108,8 +109,9 @@ func (s *XKMSService) SignOTAImage(ctx context.Context, req *transport.OTAImageS
 	if req == nil {
 		return nil, ErrNilConfig
 	}
-	// A pair's request is never answered with one signature of the two.
-	if len(req.PostQuantumData) != 0 {
+	// A pair's request is never answered with one signature of the two, also
+	// when what the second key is to sign is present and empty.
+	if req.PostQuantumData != nil {
 		return nil, &ErrValidation{Sentinel: ErrOTAImageAlgorithm, Detail: "the request asks for the signatures of a key pair"}
 	}
 	keyID, err := OTAImageKeyID(req.BoardID)

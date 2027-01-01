@@ -1717,8 +1717,9 @@ message RotateKeyResponse {
 
 // OTAImageKeyRequest names the OTA image-signing key of one trusted-firmware
 // board, to create, rotate or export. The fields after algorithm are those of
-// a key pair (an ES256 key and an HSS/LMS key used together); the service
-// refuses a request that sets one of them, as it makes no pair yet.
+// a key pair (an ES256 key and an HSS/LMS key used together). One that is
+// present, with its zero value too, asks for a pair, which the service
+// refuses, as it makes no pair yet.
 message OTAImageKeyRequest {
   // board_id is 1-63 of a-z, 0-9 and single inner hyphens.
   string board_id = 1;
@@ -1726,14 +1727,14 @@ message OTAImageKeyRequest {
   // algorithm must be "ES256"; empty selects it.
   string algorithm = 3;
   // post_quantum_backend names the backend that holds a pair's HSS/LMS key.
-  string post_quantum_backend = 4;
+  optional string post_quantum_backend = 4;
   // hss_levels is the number of LMS trees in the HSS key (RFC 8554 section 6).
-  uint32 hss_levels = 5;
+  optional uint32 hss_levels = 5;
   // lms_type names the LMS parameter set, "LMS_SHA256_M32_H20" for example.
-  string lms_type = 6;
+  optional string lms_type = 6;
   // lmots_type names the LM-OTS parameter set, "LMOTS_SHA256_N32_W8" for
   // example.
-  string lmots_type = 7;
+  optional string lmots_type = 7;
 }
 
 // OTAImagePublicKeyResponse is the public half of a board's current OTA
@@ -1763,8 +1764,9 @@ message SignOTAImageRequest {
   // data_is_digest states that data is already the image's SHA-256 digest.
   bool data_is_digest = 4;
   // post_quantum_data is what the HSS/LMS key of a pair signs. The service
-  // refuses a request that sets it, as it makes no pair yet.
-  bytes post_quantum_data = 5;
+  // refuses a request in which it is present, empty too, as it makes no pair
+  // yet.
+  optional bytes post_quantum_data = 5;
 }
 
 // OTAImageSignResponse is the signature over an OTA image. Fields 1 to 3 are

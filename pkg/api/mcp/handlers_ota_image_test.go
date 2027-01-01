@@ -218,6 +218,8 @@ func TestOTAImageKeyMethods_ExportPublicKey(t *testing.T) {
 // from the params to the service and from the service's answer to the result,
 // and that a request that sets one is refused.
 func TestOTAImageKeyMethods_PairFields(t *testing.T) {
+	pqBackend, levels, lmsType, lmotsType := "pq-store", uint32(3), "LMS_SHA256_M32_H10", "LMOTS_SHA256_N32_W4"
+	emptyText, zeroLevels := "", uint32(0)
 	var keyParams OTAImageKeyParams
 	require.NoError(t, json.Unmarshal([]byte(`{
 		"backend": "software", "board_id": "cm4", "algorithm": "ECDSA-SHA256+HSS-LMS",
@@ -225,8 +227,8 @@ func TestOTAImageKeyMethods_PairFields(t *testing.T) {
 		"lms_type": "LMS_SHA256_M32_H10", "lmots_type": "LMOTS_SHA256_N32_W4"}`), &keyParams))
 	assert.Equal(t, &transport.OTAImageKeyRequest{
 		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
-		PostQuantumBackend: "pq-store", HSSLevels: 3,
-		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
+		PostQuantumBackend: &pqBackend, HSSLevels: &levels,
+		LMSType: &lmsType, LMOTSType: &lmotsType,
 	}, keyParams.serviceRequest())
 
 	rawSign, err := json.Marshal(map[string]any{
@@ -281,10 +283,15 @@ func TestOTAImageKeyMethods_PairFields(t *testing.T) {
 	}
 	for name, params := range map[string]OTAImageKeyParams{
 		"algorithm":            {Algorithm: "ECDSA-SHA256+HSS-LMS"},
-		"post_quantum_backend": {PostQuantumBackend: "pq-store"},
-		"hss_levels":           {HSSLevels: 3},
-		"lms_type":             {LMSType: "LMS_SHA256_M32_H10"},
-		"lmots_type":           {LMOTSType: "LMOTS_SHA256_N32_W4"},
+		"post_quantum_backend": {PostQuantumBackend: &pqBackend},
+		"hss_levels":           {HSSLevels: &levels},
+		"lms_type":             {LMSType: &lmsType},
+		"lmots_type":           {LMOTSType: &lmotsType},
+
+		"empty post_quantum_backend": {PostQuantumBackend: &emptyText},
+		"zero hss_levels":            {HSSLevels: &zeroLevels},
+		"empty lms_type":             {LMSType: &emptyText},
+		"empty lmots_type":           {LMOTSType: &emptyText},
 	} {
 		t.Run(name, func(t *testing.T) {
 			params.Backend, params.BoardID = otaTestBackend, "new-board"
@@ -294,7 +301,9 @@ func TestOTAImageKeyMethods_PairFields(t *testing.T) {
 			refused(t, "xkms.exportOTAImagePublicKey", params)
 		})
 	}
-	refused(t, "xkms.signOTAImage", OTAImageSignParams{
-		BoardID: otaTestBoard, Backend: otaTestBackend, Data: []byte("image"), PostQuantumData: []byte("image"),
-	})
+	for _, data := range [][]byte{[]byte("image"), {}} {
+		refused(t, "xkms.signOTAImage", OTAImageSignParams{
+			BoardID: otaTestBoard, Backend: otaTestBackend, Data: []byte("image"), PostQuantumData: data,
+		})
+	}
 }

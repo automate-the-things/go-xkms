@@ -570,12 +570,19 @@ func TestOTAImageKeys_ExportPublicKey(t *testing.T) {
 // key is made, rotated or used.
 func TestCreateOTAImageKey_PairAlgorithmRefused(t *testing.T) {
 	ctx := context.Background()
+	pqBackend, levels, lmsType, lmotsType := "pq-store", uint32(1), "LMS_SHA256_M32_H10", "LMOTS_SHA256_N32_W4"
+	emptyText, zeroLevels := "", uint32(0)
 	requests := map[string]*transport.OTAImageKeyRequest{
 		"algorithm":            {Algorithm: "ECDSA-SHA256+HSS-LMS"},
-		"post_quantum_backend": {Algorithm: OTAImageAlgorithmES256, PostQuantumBackend: "pq-store"},
-		"hss_levels":           {Algorithm: OTAImageAlgorithmES256, HSSLevels: 1},
-		"lms_type":             {Algorithm: OTAImageAlgorithmES256, LMSType: "LMS_SHA256_M32_H10"},
-		"lmots_type":           {LMOTSType: "LMOTS_SHA256_N32_W4"},
+		"post_quantum_backend": {Algorithm: OTAImageAlgorithmES256, PostQuantumBackend: &pqBackend},
+		"hss_levels":           {Algorithm: OTAImageAlgorithmES256, HSSLevels: &levels},
+		"lms_type":             {Algorithm: OTAImageAlgorithmES256, LMSType: &lmsType},
+		"lmots_type":           {LMOTSType: &lmotsType},
+
+		"empty post_quantum_backend": {PostQuantumBackend: &emptyText},
+		"zero hss_levels":            {HSSLevels: &zeroLevels},
+		"empty lms_type":             {LMSType: &emptyText},
+		"empty lmots_type":           {LMOTSType: &emptyText},
 	}
 	for name, req := range requests {
 		t.Run(name, func(t *testing.T) {
@@ -608,14 +615,17 @@ func TestCreateOTAImageKey_PairAlgorithmRefused(t *testing.T) {
 		_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
 		require.NoError(t, err)
 		req := &transport.OTAImageSignRequest{
-			Backend: "software", BoardID: "cm4", Data: []byte("image"), PostQuantumData: []byte("image"),
+			Backend: "software", BoardID: "cm4", Data: []byte("image"),
 		}
-		signed, err := svc.SignOTAImage(ctx, req)
-		assert.ErrorIs(t, err, ErrOTAImageAlgorithm)
-		assert.Nil(t, signed, "a pair is never answered with one signature")
+		for _, data := range [][]byte{[]byte("image"), {}} {
+			req.PostQuantumData = data
+			signed, err := svc.SignOTAImage(ctx, req)
+			assert.ErrorIs(t, err, ErrOTAImageAlgorithm)
+			assert.Nil(t, signed, "a pair is never answered with one signature")
+		}
 
 		req.PostQuantumData = nil
-		signed, err = svc.SignOTAImage(ctx, req)
+		signed, err := svc.SignOTAImage(ctx, req)
 		require.NoError(t, err)
 		assert.Len(t, signed.Signature, 64)
 		assert.Empty(t, signed.PostQuantumSignature)
