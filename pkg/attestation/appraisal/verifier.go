@@ -260,6 +260,10 @@ type AppraiseQuoteRequest struct {
 	// JSON keeps the difference: an absent list is omitted and an empty one
 	// is "", never dropped.
 	IMALog []byte `json:"ima_log,omitzero"`
+
+	// platformTPM requires the attestation key of a platform's own TPM: the
+	// key of a virtual TPM is then not accepted. AppraiseHost sets it.
+	platformTPM bool
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
@@ -1304,15 +1308,19 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	result.Checks = append(result.Checks, akCheck)
-	result.TrustAnchor = anchor
 	if akLeaf != nil && akCheck.Outcome == AppraisalPass {
 		rootClass, err := a.rootClass(ctx, tenant, akLeaf, req.EKCertificatePEM, now, withdrawn)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		result.RootClass = rootClass
+		if req.platformTPM && rootClass == claims.RootVirtual {
+			akKey, akCheck, anchor = nil, virtualAKCheck(), ""
+		} else {
+			result.RootClass = rootClass
+		}
 	}
+	result.Checks = append(result.Checks, akCheck)
+	result.TrustAnchor = anchor
 
 	// Bound the caller's PCR set before it is copied or rendered into any
 	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.
