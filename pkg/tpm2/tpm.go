@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -685,7 +686,7 @@ type openedTransport struct {
 	// only for a closed transport.
 	generation uint64
 	// sameHost says the transport is the in-process simulator or a TPM
-	// character device. A network connection or a Unix socket is not known
+	// character device of this host's kernel (see isTPMDevice). A network connection or a Unix socket is not known
 	// to end on this host, nor is a transport a caller supplied.
 	sameHost bool
 	// software says the TPM at the other end holds its keys in software: the
@@ -705,9 +706,70 @@ func newOpenedTransport(sim SimulatorInterface, conn io.Closer, device *os.File)
 	_, tcp := conn.(*tcptpm.TPM)
 	return openedTransport{
 		generation: transportGenerations.Add(1),
-		sameHost:   sim != nil || device != nil,
+		sameHost:   sim != nil || isTPMDevice(device),
 		software:   sim != nil || tcp,
 	}
+}
+
+// charDevices is the directory in which the kernel names every character
+// device it serves by its device number.
+var charDevices = "/sys/dev/char"
+
+// isTPMDevice reports whether f is open on a TPM character device of this
+// host: f itself is asked for its device number, not the path it was opened
+// by, which can name anything by now, and the kernel for the driver class
+// of that number.
+//
+// It proves that the commands written to f go to the TPM driver of the
+// kernel this process runs on. It does not prove a hardware TPM: a virtual
+// machine's TPM device can be a software TPM its host runs, and the
+// kernel's vTPM proxy serves such a device from a process. Where the kernel
+// does not answer (no sysfs, another operating system) the answer is false.
+func isTPMDevice(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	number, ok := charDeviceNumber(info)
+	if !ok {
+		return false
+	}
+	class, err := os.Readlink(filepath.Join(charDevices, number, "subsystem"))
+	if err != nil {
+		return false
+	}
+	name := filepath.Base(class)
+	return name == "tpm" || name == "tpmrm"
+}
+
+// charDeviceNumber returns the device number of the character device info
+// describes, as the "major:minor" the kernel names it by.
+func charDeviceNumber(info os.FileInfo) (string, bool) {
+	if info.Mode()&os.ModeCharDevice == 0 {
+		return "", false
+	}
+	// The type of Sys differs between operating systems, and not every one
+	// has a device number.
+	stat := reflect.Indirect(reflect.ValueOf(info.Sys()))
+	if stat.Kind() != reflect.Struct {
+		return "", false
+	}
+	rdev := stat.FieldByName("Rdev")
+	if !rdev.IsValid() || !rdev.CanUint() {
+		return "", false
+	}
+	return linuxDeviceNumber(rdev.Uint()), true
+}
+
+// linuxDeviceNumber splits dev as the gnu_dev_major and gnu_dev_minor
+// functions of the C library do.
+func linuxDeviceNumber(dev uint64) string {
+	major := dev>>8&0xfff | dev>>32&^0xfff
+	minor := dev&0xff | dev>>12&^0xff
+	return fmt.Sprintf("%d:%d", major, minor&0xffffffff)
 }
 
 // Opened returns the generation of the transport commands reach the TPM over

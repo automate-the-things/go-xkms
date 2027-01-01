@@ -250,14 +250,100 @@ func sockListener(t *testing.T) string {
 	return sock
 }
 
-// deviceFile returns the path of a file that opens as a TPM device does.
-func deviceFile(t *testing.T) string {
+// plainFile returns the path of a file that is named as a TPM device is.
+func plainFile(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "tpmrm0")
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
 	return path
+}
+
+// deviceFile returns the path of a character device that the kernel says is
+// of class tpmrm until the test ends. No TPM device is at hand where the
+// tests run, so the null device stands in for it.
+func deviceFile(t *testing.T) string {
+	t.Helper()
+	return deviceOfClass(t, "tpmrm")
+}
+
+// deviceOfClass returns the path of a character device that the kernel says
+// is of class until the test ends.
+func deviceOfClass(t *testing.T, class string) string {
+	t.Helper()
+	info, err := os.Stat(os.DevNull)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	number, ok := charDeviceNumber(info)
+	if !ok {
+		t.Fatalf("%s has no device number", os.DevNull)
+	}
+	original := charDevices
+	t.Cleanup(func() { charDevices = original })
+	charDevices = t.TempDir()
+	if err := os.Mkdir(filepath.Join(charDevices, number), 0o700); err != nil {
+		t.Fatalf("Mkdir: %v", err)
+	}
+	if err := os.Symlink("../../../../class/"+class, filepath.Join(charDevices, number, "subsystem")); err != nil {
+		t.Fatalf("Symlink: %v", err)
+	}
+	return os.DevNull
+}
+
+// TestOpened_OnlyATPMDeviceIsOnThisHost: a path that opens is no proof of a
+// TPM on this host. The open file is, when the kernel serves it with its TPM
+// driver.
+func TestOpened_OnlyATPMDeviceIsOnThisHost(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		path     func(*testing.T) string
+		sameHost bool
+	}{
+		{"file with the name of a TPM device", plainFile, false},
+		{"character device as the kernel names it", func(*testing.T) string { return os.DevNull }, false},
+		{"device of another class", func(t *testing.T) string { return deviceOfClass(t, "mem") }, false},
+		{"device of a class named like a TPM's", func(t *testing.T) string { return deviceOfClass(t, "tpmx") }, false},
+		{"device the kernel does not know", func(t *testing.T) string {
+			path := deviceOfClass(t, "tpm")
+			charDevices = t.TempDir()
+			return path
+		}, false},
+		{"TPM device", func(t *testing.T) string { return deviceOfClass(t, "tpm") }, true},
+		{"TPM resource manager device", func(t *testing.T) string { return deviceOfClass(t, "tpmrm") }, true},
+		{"link to a TPM device", func(t *testing.T) string {
+			link := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(deviceOfClass(t, "tpm"), link); err != nil {
+				t.Fatalf("Symlink: %v", err)
+			}
+			return link
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			generation, sameHost := openedOf(t, openOn(t, &Config{Device: tc.path(t)}))
+			if generation == 0 || sameHost != tc.sameHost {
+				t.Fatalf("Opened = %v, %v; want a generation and %v", generation, sameHost, tc.sameHost)
+			}
+		})
+	}
+}
+
+// TestLinuxDeviceNumber: a device number is split as the kernel names it,
+// also when its major or minor number needs more than eight bits.
+func TestLinuxDeviceNumber(t *testing.T) {
+	for dev, want := range map[uint64]string{
+		0x103:                 "1:3",
+		0xae0:                 "10:224",
+		0xfd00:                "253:0",
+		0x10fd02:              "253:258",
+		0x1000_0000_0a05:      "4106:5",
+		0xffff_ffff_ffff_ffff: "4294967295:4294967295",
+	} {
+		if got := linuxDeviceNumber(dev); got != want {
+			t.Errorf("linuxDeviceNumber(%#x) = %q, want %q", dev, got, want)
+		}
+	}
 }
 
 // openedOf returns the generation of the TPM's transport and whether it is
@@ -297,7 +383,7 @@ func openOn(t *testing.T, cfg *Config) *TPM2 {
 	return tpm
 }
 
-// TestOpened_NamesWhatWasOpened: only the simulator and a device file are
+// TestOpened_NamesWhatWasOpened: only the simulator and a TPM device are
 // known to be on this host, and only the simulator and a TCP address are
 // known to be software, also when the Config names another endpoint beside
 // the one that is opened.
