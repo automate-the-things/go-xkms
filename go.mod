@@ -15,6 +15,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/kms v1.66.2
 	github.com/aws/aws-sdk-go-v2/service/route53 v1.76.4
 	github.com/aws/aws-sdk-go-v2/service/sts v1.57.5
+	github.com/aws/smithy-go v1.33.1
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/cloudflare/circl v1.6.5
 	github.com/descope/virtualwebauthn v1.0.5
@@ -122,7 +123,6 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/signin v1.16.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/sso v1.41.5 // indirect
 	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.5 // indirect
-	github.com/aws/smithy-go v1.33.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bep/debounce v1.2.1 // indirect
 	github.com/cenkalti/backoff/v4 v4.3.0 // indirect
