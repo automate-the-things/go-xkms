@@ -30,6 +30,14 @@ func TestExact(t *testing.T) {
 	assert.True(t, Exact(ctx), "a derived context keeps the request")
 }
 
+func TestCurrent(t *testing.T) {
+	assert.False(t, Current(context.Background()))
+	assert.False(t, Current(WithExact(context.Background())), "the requests are separate")
+	ctx := WithCurrent(WithExact(context.Background()))
+	assert.True(t, Current(ctx))
+	assert.True(t, Exact(ctx), "one context carries both requests")
+}
+
 func TestIdentity(t *testing.T) {
 	id := []byte{1, 2, 3}
 	entry := &types.KeyAttributes{CN: "listed"}

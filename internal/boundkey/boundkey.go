@@ -39,6 +39,21 @@ func Exact(ctx context.Context) bool {
 	return exact
 }
 
+type currentKey struct{}
+
+// WithCurrent returns a context that asks Signer for the key as its service
+// holds it now: a backend that remembers which version of a key is current
+// asks the service again instead of answering from what it remembers.
+func WithCurrent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, currentKey{}, true)
+}
+
+// Current reports whether ctx comes from WithCurrent.
+func Current(ctx context.Context) bool {
+	current, _ := ctx.Value(currentKey{}).(bool)
+	return current
+}
+
 // identity is a listed object's identity at its backend. It travels in
 // KeyAttributes.SealData, which a listing leaves empty and a copy of the
 // attributes keeps. Only this package can make one.

@@ -1670,8 +1670,8 @@ func (b *Backend) Client() KMSClient {
 // call this method again after construction; they hold the resolved name
 // directly instead.
 func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (string, error) {
-	if cached, ok := b.versionCache.Load(keyID); ok {
-		return cached.(string), nil
+	if cached, ok := b.cachedVersionName(ctx, keyID); ok {
+		return cached, nil
 	}
 
 	// Only a gRPC NotFound status -- Cloud KMS's signal that the crypto key
@@ -1694,7 +1694,7 @@ func (b *Backend) resolvePrimaryVersionName(ctx context.Context, keyID string) (
 		return "", err
 	}
 
-	b.versionCache.Store(keyID, versionName)
+	b.cacheVersionName(ctx, keyID, versionName)
 	return versionName, nil
 }
 
