@@ -354,6 +354,10 @@ func checkVTPMEKProfile(t *testing.T, f *vtpmFixture, cert *x509.Certificate, ek
 	if cert.Subject.CommonName != wantCN {
 		t.Errorf("Subject CN = %q, want %q", cert.Subject.CommonName, wantCN)
 	}
+	// Subject OU: the tenant alone (SPEC row authz-tenant-ou).
+	if ou := cert.Subject.OrganizationalUnit; len(ou) != 1 || ou[0] != vtpmTestTenant {
+		t.Errorf("Subject OU = %q, want [%q]", ou, vtpmTestTenant)
+	}
 	// Subject public key: the vTPM EK.
 	if !ek.(interface{ Equal(crypto.PublicKey) bool }).Equal(cert.PublicKey) {
 		t.Error("certified key is not the vTPM EK")

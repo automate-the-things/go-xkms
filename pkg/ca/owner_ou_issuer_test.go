@@ -73,6 +73,43 @@ func (rawSubjectProfile) Apply(template *x509.Certificate, _ *CertificateRequest
 
 // fido2AttestationStubProfile carries the FIDO2 attestation profile name and
 // sets the OU WebAuthn fixes for an attestation certificate.
+// ouAppendingProfile keeps the stamped tenant OU first in the template and adds
+// a shorter one, which DER sorts ahead of it in the certificate.
+type ouAppendingProfile struct{ leafProfileBase }
+
+func (ouAppendingProfile) Name() string { return "test-ou-appending" }
+
+func (ouAppendingProfile) Apply(template *x509.Certificate, _ *CertificateRequest) error {
+	applyLeaf(template)
+	template.Subject.OrganizationalUnit = append(template.Subject.OrganizationalUnit, "a")
+	return nil
+}
+
+// extraNamesOUProfile leaves the stamped OU field alone but adds an OU through
+// ExtraNames, which crypto/x509 writes in place of the field.
+type extraNamesOUProfile struct{ leafProfileBase }
+
+func (extraNamesOUProfile) Name() string { return "test-extra-names-ou" }
+
+func (extraNamesOUProfile) Apply(template *x509.Certificate, _ *CertificateRequest) error {
+	applyLeaf(template)
+	template.Subject.ExtraNames = append(template.Subject.ExtraNames,
+		pkix.AttributeTypeAndValue{Type: oidAttributeOrganizationalUnit, Value: "other-tenant"})
+	return nil
+}
+
+// unencodableSubjectProfile adds a subject attribute ASN.1 cannot encode.
+type unencodableSubjectProfile struct{ leafProfileBase }
+
+func (unencodableSubjectProfile) Name() string { return "test-unencodable-subject" }
+
+func (unencodableSubjectProfile) Apply(template *x509.Certificate, _ *CertificateRequest) error {
+	applyLeaf(template)
+	template.Subject.ExtraNames = append(template.Subject.ExtraNames,
+		pkix.AttributeTypeAndValue{Type: oidAttributeCommonName, Value: make(chan int)})
+	return nil
+}
+
 type fido2AttestationStubProfile struct{ leafProfileBase }
 
 func (fido2AttestationStubProfile) Name() string { return ProfileNameFIDO2Attestation }
@@ -129,6 +166,34 @@ func TestIssuerTemplate_RefusesRawSubjectWithoutTenantOU(t *testing.T) {
 	template, err := iss.Template(spec)
 	assert.Nil(t, template)
 	assert.True(t, errors.Is(err, ErrOwnerOUMissing), "Template: %v", err)
+}
+
+// TestIssuerTemplate_ChecksEncodedSubject covers templates whose Subject field
+// names the tenant as OU[0] while the certificate encoded from it would not:
+// the issuer judges the encoded subject and refuses them.
+func TestIssuerTemplate_ChecksEncodedSubject(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		profile ProfileProvider
+		want    error
+	}{
+		{"second OU sorts ahead of the tenant", ouAppendingProfile{}, ErrOwnerOUMissing},
+		{"ExtraNames OU replaces the tenant", extraNamesOUProfile{}, ErrOwnerOUMissing},
+		{"subject cannot be encoded", unencodableSubjectProfile{}, ErrInvalidCertificate},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			iss := newOwnerOUTestIssuer(t)
+			spec := ownerOUTestSpec(tenantLeafSubject(), tc.profile, &CertificateRequest{TenantID: "acme"})
+
+			cert, err := iss.Issue(rand.Reader, spec)
+			assert.Nil(t, cert)
+			assert.ErrorIs(t, err, tc.want, "Issue")
+
+			template, err := iss.Template(spec)
+			assert.Nil(t, template)
+			assert.ErrorIs(t, err, tc.want, "Template")
+		})
+	}
 }
 
 func TestIssuerTemplate_TenantLeafWithTenantOUIssues(t *testing.T) {
