@@ -1,0 +1,1 @@
+- **A push to main whose tree an earlier CI run proved still boots the OP-TEE machine when the selector chooses it.** The earlier run may have skipped the `pkcs11-optee` job, so CI Gate no longer accepts the job's skip because of a tree proof, only because `scripts/pkcs11-optee-selected.sh` answered `false`. (#4147)
