@@ -707,7 +707,9 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   ACME router for exactly this reason — it trusts a client-supplied
   `X-Tenant-ID` header (or host/path) with no authentication, so using it to
   key admission control would let a client opt out of its own tenant quota,
-  or consume another tenant's, by omitting or spoofing the header.
+  or consume another tenant's, by omitting or spoofing the header. A caller
+  that mounts it gets 401 for an unknown or inactive tenant and 500 when the
+  store cannot answer, and a host that is an IP address names no tenant.
 - **The per-tenant overall quota is one bucket shared across every account
   of a tenant, keyed only on the resolved tenant.** `buildACMERouterLimiters`
   (`cmd/xkmsd/acme.go`) mounts a `server.TenantRateLimiter` (operation type
@@ -1759,7 +1761,9 @@ the same breaker as CABundleHandler would let cheap, always-succeeding
 directory requests consume the breaker's half-open probe budget instead of
 CABundleHandler's real recovery test. Both endpoints share one cache entry
 each (`Resilience.Degradation.MaxCacheSize`, default 32, is generous for a
-one-entry-per-endpoint cache).
+one-entry-per-endpoint cache). A cache never holds more than that maximum: a
+new key that finds it full evicts the expired entries, and if there are none,
+the entry written longest ago.
 
 `GET /acme/health` (`RestService.HealthHandler`, `HealthStatus`) reports four
 things:
