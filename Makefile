@@ -5047,11 +5047,11 @@ SWTPM_PKGS := ./pkg/enclaveprovider/tpm ./pkg/fido2/authenticator/keybackend
 # compiles them, in their packages only, so a change cannot break them unseen
 # (#3987). golangci-lint does not run on them. A file behind a new tag fails
 # TestEveryBuildTagIsVettedOrLinted until its tag and package are here.
-VET_TAGS_root_tagged := $(LINT_TAGS_root),integration,pkcs11,canary,confidentialvm_hardware,fido2,fips,grpc,noui,usb,wal_repro,yubikey_hardware
+VET_TAGS_root_tagged := $(LINT_TAGS_root),integration,pkcs11,canary,confidentialvm_hardware,fido2,fips,grpc,noui,softhsm,usb,wal_repro,yubikey_hardware
 TAGGED_PKGS := ./cmd/xkmsctl ./pkg/acme/api/grpc ./pkg/acme/client ./pkg/api/grpc ./pkg/api/rest \
 	./pkg/api/rest/secureio ./pkg/api/rest/ssh_handlers_test ./pkg/backend/pkcs11 \
-	./pkg/enclaveprovider/confidentialvm ./pkg/fido2/authenticator/keybackend ./pkg/pairingproto \
-	./pkg/pivcert/pkcs11 ./pkg/server \
+	./pkg/enclaveprovider/confidentialvm ./pkg/enclaveprovider/pkcs11 ./pkg/fido2/authenticator/keybackend \
+	./pkg/pairingproto ./pkg/pivcert/pkcs11 ./pkg/server \
 	./pkg/ssh/keys ./pkg/testing/fipstest ./pkg/trust/bootstrap ./web
 # The stub side of a tag of TEST_TAGS (`!frost`, `!qrdb_vlog`, ...): the codec
 # tags alone. Without go_tags, so that no GO_BUILD_TAGS turns a stub off.
