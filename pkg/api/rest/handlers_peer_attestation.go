@@ -55,6 +55,10 @@ func (h *PeerAttestationHandlers) EvidenceHandler(w http.ResponseWriter, r *http
 		return
 	}
 	if err := h.servicer.SubmitPeerAttestation(peerTLSContext(r), &req); err != nil {
+		// The challenge is used up, and it was issued to this connection.
+		if refuseSpent(w, err) {
+			return
+		}
 		writeClassifiedError(w, err, apierrors.PeerAttestationClassOf)
 		return
 	}

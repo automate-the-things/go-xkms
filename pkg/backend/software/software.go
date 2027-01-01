@@ -720,14 +720,16 @@ func (b *SoftwareBackend) ImportKey(ctx context.Context, attrs *types.KeyAttribu
 	// implementer will read it.
 	defer secure.Wipe(keyMaterial)
 
-	// Parse and store the key based on type
+	// Symmetric key material is raw bytes; an asymmetric key is parsed from
+	// PKCS8. unwrapKey took the token, so a failure from here on spent it.
+	store := b.importAsymmetricKey
 	if attrs.IsSymmetric() {
-		// For symmetric keys, the key material is raw bytes
-		return b.importSymmetricKey(ctx, attrs, keyMaterial)
+		store = b.importSymmetricKey
 	}
-
-	// For asymmetric keys, parse the PKCS8 private key
-	return b.importAsymmetricKey(ctx, attrs, keyMaterial)
+	if err := store(ctx, attrs, keyMaterial); err != nil {
+		return &importtoken.SpentError{Err: err}
+	}
+	return nil
 }
 
 // ExportKey exports a key in wrapped form for secure transport.
