@@ -645,6 +645,31 @@ func TestCache_KeepsMaxSize(t *testing.T) {
 	})
 }
 
+// TestCache_ZeroValue verifies that a Cache made without NewCache works and
+// holds one entry, as one made with a max size below one does.
+func TestCache_ZeroValue(t *testing.T) {
+	var c Cache
+
+	for i, key := range []string{"first", "second"} {
+		c.Set(key, []byte(key), time.Hour)
+
+		entry, err := c.Get(key)
+		if err != nil {
+			t.Fatalf("Get(%q) after Set: %v", key, err)
+		}
+		if string(entry.Value) != key {
+			t.Errorf("Get(%q) = %q, want %q", key, entry.Value, key)
+		}
+		if got := c.Size(); got != 1 {
+			t.Errorf("Size() after %d keys = %d, want 1", i+1, got)
+		}
+	}
+
+	if _, err := c.Get("first"); !errors.Is(err, ErrCacheMiss) {
+		t.Errorf("Get(first) after a second key: error = %v, want %v", err, ErrCacheMiss)
+	}
+}
+
 func TestExecuteWithCache_FreshCacheHit(t *testing.T) {
 	cfg := &Config{
 		Enabled:                 true,
