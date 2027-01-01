@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/fxamacker/cbor/v2"
@@ -981,7 +982,8 @@ func refusesNonResidentCredential(data []byte, requireResidentKey bool) bool {
 // relying party would not know it holds a discoverable credential.
 //
 // A refusal that no audit logger recorded is a warning in Config.Logger, or in
-// the process-wide slog logger when Config.Logger is nil or drops warnings.
+// the process-wide slog logger when Config.Logger is nil or drops warnings. When
+// both drop warnings it is written at the higher level one of them takes.
 func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest, requireResidentKey bool) error {
 	if !requireResidentKey || req.Options["rk"] {
 		return nil
@@ -1000,26 +1002,37 @@ func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest, 
 	}
 
 	const refused = "MakeCredential refused: the credential is not resident"
-	rp := slog.String("rp", req.RP.ID)
+	ctx := context.Background()
+	site := []any{slog.String("rp", req.RP.ID), slog.String("setting", setting)}
 	if !audited {
-		a.loggerFor(slog.LevelWarn).Warn(refused, rp, slog.String("setting", setting))
+		logger, level := a.loggerFor(ctx, slog.LevelWarn)
+		logger.Log(ctx, level, refused, site...)
 	} else if a.logger != nil {
-		a.logger.Warn(refused, rp, slog.String("setting", setting))
+		a.logger.Warn(refused, site...)
 	}
 	if auditErr != nil {
-		a.loggerFor(slog.LevelError).Error("MakeCredential refusal could not be audited",
-			rp, slog.String("error", auditErr.Error()))
+		logger, level := a.loggerFor(ctx, slog.LevelError)
+		logger.Log(ctx, level, "MakeCredential refusal could not be audited",
+			append(site, slog.String("error", auditErr.Error()))...)
 	}
 	return ErrOperationDenied
 }
 
-// loggerFor returns the configured logger when it takes records of the level,
-// and the process-wide slog logger when there is none or it drops them.
-func (a *Authenticator) loggerFor(level slog.Level) *slog.Logger {
-	if a.logger != nil && a.logger.Enabled(context.Background(), level) {
-		return a.logger
+// loggerFor returns the logger for a record that must not be lost, and the
+// level to write it at. That is the configured logger when it takes the level,
+// else the process-wide slog logger when that one does. When both drop the
+// level, it is raised until one of them takes it, asked in the same order.
+func (a *Authenticator) loggerFor(ctx context.Context, level slog.Level) (*slog.Logger, slog.Level) {
+	fallback := slog.Default()
+	for _, raised := range []slog.Level{level, slog.LevelError, slog.LevelError + 4, math.MaxInt} {
+		if a.logger != nil && a.logger.Enabled(ctx, raised) {
+			return a.logger, raised
+		}
+		if fallback.Enabled(ctx, raised) {
+			return fallback, raised
+		}
 	}
-	return slog.Default()
+	return fallback, level
 }
 
 // shouldCreateDiscoverable determines if a discoverable credential should be created.

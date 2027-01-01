@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -316,6 +317,62 @@ func TestRequireResidentKey_RefusalAlwaysRecorded(t *testing.T) {
 		require.Empty(t, logs.String())
 		require.Empty(t, own.String())
 	})
+}
+
+// TestRequireResidentKey_RefusalRecordedAboveWarn proves that the level of the
+// loggers does not lose a refusal: when both drop its level, the message is
+// written once, with the site and the setting, by the first logger that takes a
+// higher one.
+func TestRequireResidentKey_RefusalRecordedAboveWarn(t *testing.T) {
+	const (
+		refusal = `msg="MakeCredential refused: the credential is not resident" rp=example.com setting=require-resident-key`
+		unaudit = `msg="MakeCredential refusal could not be audited" rp=example.com setting=require-resident-key error="audit down"`
+		above   = slog.LevelError + 1
+		off     = slog.Level(math.MaxInt)
+	)
+	for _, tc := range []struct {
+		name string
+		// own is the level of Config.Logger, nil for no logger.
+		own     slog.Leveler
+		process slog.Level
+		inOwn   int
+	}{
+		{"both above WARN", slog.LevelError, slog.LevelError, 1},
+		{"both above ERROR", above, above, 1},
+		{"configured above ERROR, process-wide above WARN", above, slog.LevelError, 0},
+		{"both at the highest level", off, off, 1},
+		{"no configured logger, process-wide above WARN", nil, slog.LevelError, 0},
+		{"no configured logger, process-wide above ERROR", nil, above, 0},
+	} {
+		for _, auditFails := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, audit fails=%t", tc.name, auditFails), func(t *testing.T) {
+				var own, process bytes.Buffer
+				previous := slog.Default()
+				t.Cleanup(func() { slog.SetDefault(previous) })
+				auth, _, _ := newResidentKeyAuth(t, true)
+				auth.SetAuditLogger(nil)
+				messages := []string{refusal}
+				if auditFails {
+					auth.SetAuditLogger(&refusalAuditLogger{recordingAuditLogger: recordingAuditLogger{failWith: errors.New("audit down")}})
+					messages = append(messages, unaudit)
+				}
+				if tc.own != nil {
+					auth.logger = slog.New(slog.NewTextHandler(&own, &slog.HandlerOptions{Level: tc.own}))
+				}
+				slog.SetDefault(slog.New(slog.NewTextHandler(&process, &slog.HandlerOptions{Level: tc.process})))
+
+				_, err := auth.ProcessCBOR(CmdMakeCredential, residentKeyCBOR(t, nil, nil))
+				require.ErrorIs(t, err, ErrOperationDenied)
+
+				both := own.String() + process.String()
+				for _, message := range messages {
+					require.Equal(t, tc.inOwn, strings.Count(own.String(), message), own.String())
+					require.Equal(t, 1, strings.Count(both, message), both)
+				}
+				require.Equal(t, len(messages), strings.Count(both, "\n"), both)
+			})
+		}
+	}
 }
 
 // TestRequireResidentKey_ExistingCredentialStillSignsIn proves the setting
