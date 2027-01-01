@@ -146,6 +146,39 @@ func TestKeysPut_WithdrawsTheLastKey(t *testing.T) {
 	}
 }
 
+// A withdrawal holds no keys, so it needs no expiry to drop the held ones.
+func TestKeysPut_WithdrawsWithoutAnExpiry(t *testing.T) {
+	key := newRSAKey(t, 2048)
+	otherKind := rs256JWK(testKeyID, key)
+	otherKind.Use = "enc"
+	doc := Document{Provider: ProviderGCP, Document: signToken(t, jose.RS256, testKeyID, key, marshalPayload(t, gcpPayload()))}
+	tests := []struct {
+		name      string
+		published []byte
+	}{
+		{"empty list", []byte(`{"keys":[]}`)},
+		{"only a key of another kind", keySetJSON(t, otherKind)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			keys := gcpKeys(t, key)
+			if _, err := Verify(doc, testNonce, keys, testNow); err != nil {
+				t.Fatalf("token under the held key: %v", err)
+			}
+			if err := keys.Put(ProviderGCP, tt.published, time.Time{}); !errors.Is(err, ErrKeysUnavailable) || errors.Is(err, ErrMalformed) {
+				t.Errorf("Put = %v, want %v alone", err, ErrKeysUnavailable)
+			}
+			got, err := Verify(doc, testNonce, keys, testNow)
+			if !errors.Is(err, ErrKeysUnavailable) {
+				t.Errorf("token under the withdrawn key: %v, want %v", err, ErrKeysUnavailable)
+			}
+			if got != (Claims{}) {
+				t.Errorf("refused document yields claims %+v", got)
+			}
+		})
+	}
+}
+
 func TestKeysPut_ReadsKeysByExactName(t *testing.T) {
 	key := newRSAKey(t, 2048)
 	published := keySetJSON(t, rs256JWK(testKeyID, key))
