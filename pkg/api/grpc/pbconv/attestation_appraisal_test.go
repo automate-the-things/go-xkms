@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/placement"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 )
 
@@ -108,6 +109,37 @@ func (s *verifyingServer) AppraiseAttestationQuote(_ context.Context, r *pb.Appr
 		result.Checks = []*pb.AttestationAppraisalCheck{{Name: appraisal.AppraisalCheckLaunchLog, Outcome: string(appraisal.AppraisalPass)}}
 	}
 	return result, nil
+}
+
+// The protobuf request has no field for a provider document, so the client
+// refuses one before it sends anything and never drops it.
+func TestAttestationAppraisalClient_RefusesProviderDocument(t *testing.T) {
+	ctx := context.Background()
+	server := &verifyingServer{received: make(chan *transport.AppraiseAttestationQuoteRequest, 3)}
+	client := AttestationAppraisalClient{Client: serveOIDC(t, server).Client}
+
+	sent := &transport.AppraiseAttestationQuoteRequest{
+		Quote: []byte("quote"), Signature: []byte("sig"), Nonce: []byte("nonce"), ReferenceValues: "golden", PCRBank: "sha256",
+	}
+	for name, doc := range map[string]*placement.Document{
+		"document": {Provider: placement.ProviderGCP, Document: []byte("token")},
+		"empty":    {},
+	} {
+		t.Run(name, func(t *testing.T) {
+			withDocument := *sent
+			withDocument.ProviderDocument = doc
+			result, err := client.AppraiseAttestationQuote(ctx, &withDocument)
+			require.ErrorIs(t, err, ErrProviderDocumentNotCarried)
+			assert.Nil(t, result)
+			assert.Zero(t, server.calls.Load(), "a refused request must not reach the server")
+		})
+	}
+
+	result, err := client.AppraiseAttestationQuote(ctx, sent)
+	require.NoError(t, err)
+	assert.True(t, result.Verified)
+	assert.Equal(t, int32(1), server.calls.Load())
+	assert.Equal(t, sent, <-server.received)
 }
 
 // The gRPC request carries the PCR bank and the launch log: the server

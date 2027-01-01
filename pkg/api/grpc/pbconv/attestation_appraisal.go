@@ -612,10 +612,14 @@ func addAppraiseRequestSize(err error, msg *pb.AppraiseAttestationQuoteRequest) 
 
 // AppraiseAttestationQuote appraises a TPM quote and returns the
 // attestation result. The server refuses evidence over its message limit;
-// the error then names the size of the request and of the IMA list.
+// the error then names the size of the request and of the IMA list. A request
+// with a provider document is refused with ErrProviderDocumentNotCarried.
 func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context, req *transport.AppraiseAttestationQuoteRequest) (*transport.AttestationResult, error) {
 	if req == nil {
 		return nil, ErrNilRequest
+	}
+	if req.ProviderDocument != nil {
+		return nil, ErrProviderDocumentNotCarried
 	}
 	msg := AppraiseAttestationQuoteRequestToProto(req)
 	resp, err := c.Client.AppraiseAttestationQuote(ctx, msg)
@@ -635,6 +639,11 @@ func (c AttestationAppraisalClient) AppraiseAttestationQuote(ctx context.Context
 	}
 	return result, nil
 }
+
+// ErrProviderDocumentNotCarried is returned, before anything is sent, for a
+// request with a provider document: the protobuf request has no field for it,
+// and without it the server would compare the quote with the plain nonce.
+var ErrProviderDocumentNotCarried = errors.New("pbconv: the protobuf appraisal request has no field for a provider document")
 
 // ErrLaunchLogNotAppraised is returned when a quote was sent with a launch
 // log and the server's result carries no launch-log check: such a result
