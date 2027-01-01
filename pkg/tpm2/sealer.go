@@ -23,7 +23,7 @@ var _ types.Sealer = (*TPM2)(nil)
 // CanSeal returns true if this TPM backend supports sealing operations.
 // TPM2 always supports sealing when properly initialized.
 func (tpm *TPM2) CanSeal() bool {
-	return tpm.transport != nil
+	return tpm.connected()
 }
 
 // defaultSealKeyAttributes returns sensible default KeyAttributes for sealing

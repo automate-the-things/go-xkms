@@ -89,8 +89,8 @@ func TestForceClear_PPIPathUnavailable(t *testing.T) {
 }
 
 // TestClose_DeviceCloseErrorIsLoggedNotReturned proves Close tolerates a
-// failing device.Close(): it must still clear the device/transport fields
-// and return nil, matching Close's documented best-effort contract for
+// failing device.Close(): it must still clear the device and let go of
+// the transport, and return nil, matching Close's documented best-effort contract for
 // every other cleanup step it performs.
 func TestClose_DeviceCloseErrorIsLoggedNotReturned(t *testing.T) {
 	f, err := os.CreateTemp(t.TempDir(), "tpm-device-*")
@@ -104,7 +104,7 @@ func TestClose_DeviceCloseErrorIsLoggedNotReturned(t *testing.T) {
 
 	require.NoError(t, tpmObj.Close())
 	require.Nil(t, tpmObj.device)
-	require.Nil(t, tpmObj.transport)
+	require.False(t, tpmObj.connected())
 }
 
 // fakeCloseErrorSimulator implements SimulatorInterface and fails every

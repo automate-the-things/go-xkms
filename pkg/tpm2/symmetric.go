@@ -139,7 +139,7 @@ func (tpm *TPM2) GenerateSymmetricKeyIn(attrs *types.KeyAttributes, keys store.K
 		return nil, &errs.Message{Msg: fmt.Sprintf("tpm2: unsupported AES key size %d, TPM 2.0 supports 128 or 256 bits", keySize)}
 	}
 
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return nil, ErrNotInitialized
 	}
 
@@ -275,7 +275,7 @@ func (tpm *TPM2) GetSymmetricKeyIn(attrs *types.KeyAttributes, keys store.KeyBac
 		return nil, err
 	}
 
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return nil, ErrNotInitialized
 	}
 

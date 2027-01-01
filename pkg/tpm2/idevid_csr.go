@@ -398,9 +398,9 @@ func (tpm *TPM2) createProdCaData() ([]byte, uint32, error) {
 	// Debug line. A CA that expects to verify platform state received a CSR
 	// that silently carried none.
 	//
-	// tpm.transport is assigned on every path in NewTPM2 and is what the
+	// A transport is open on every path out of NewTPM2 and is what the
 	// commands below actually travel over, so it is the honest predicate.
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		tpm.logger.Debug("tpm: no TPM transport available, skipping ProdCaData creation")
 		return nil, 0, nil
 	}

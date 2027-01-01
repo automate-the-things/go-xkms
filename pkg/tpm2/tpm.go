@@ -596,7 +596,7 @@ func (tpm *TPM2) Open() error {
 
 	// The simulator is process-wide: a second one cannot open while this
 	// TPM's is live, so a live one is kept rather than reopened.
-	if tpm.config.CommandAddress == "" && tpm.config.UseSimulator && simulatorLive(tpm.simulator) {
+	if tpm.config.CommandAddress == "" && tpm.config.UseSimulator && tpm.hasLiveSimulator() {
 		return nil
 	}
 
@@ -624,13 +624,7 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	// (pinTransport), and the old connection is closed only after they
 	// finished, so none of them loses its connection mid-command or mixes
 	// answers from two TPMs.
-	live, ok := tpm.transport.(*liveTransport)
-	if !ok {
-		// No transport yet (Close released it), or a test installed its
-		// own: the new one is wrapped and installed in its place.
-		live = &liveTransport{}
-		tpm.transport = live
-	}
+	live := tpm.wrapTransport()
 	live.mu.Lock()
 	if t == live {
 		// Reinstalling the TPM's own transport reconnects its inner one.
@@ -785,11 +779,28 @@ func (l *liveTransport) Opened() (generation uint64, sameHost, software bool) {
 	return l.opened.generation, l.opened.sameHost, l.opened.software
 }
 
-// forgetOpened drops the record of the transport Close is about to close.
-func (l *liveTransport) forgetOpened() {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.opened = openedTransport{}
+// wrapTransport returns the liveTransport this TPM's commands go through for
+// as long as the TPM lives. A TPM that never had a transport, or whose test
+// installed its own, gets one around what it has.
+func (tpm *TPM2) wrapTransport() *liveTransport {
+	live, ok := tpm.transport.(*liveTransport)
+	if !ok {
+		live = &liveTransport{inner: tpm.transport}
+		tpm.transport = live
+	}
+	return live
+}
+
+// connected reports whether this TPM has an open transport. The transport
+// field does not tell: it keeps the wrapper of a transport that was closed.
+func (tpm *TPM2) connected() bool {
+	live, ok := tpm.transport.(*liveTransport)
+	if !ok {
+		return tpm.transport != nil
+	}
+	live.mu.RLock()
+	defer live.mu.RUnlock()
+	return live.inner != nil
 }
 
 // Send sends cmd on the current inner transport.
@@ -825,6 +836,15 @@ func (tpm *TPM2) pinTransport() (transport.TPM, func()) {
 	}
 	live.mu.RLock()
 	return live.inner, live.mu.RUnlock
+}
+
+// hasLiveSimulator reports whether this TPM's transport is a simulator that
+// is open.
+func (tpm *TPM2) hasLiveSimulator() bool {
+	live := tpm.wrapTransport()
+	live.mu.RLock()
+	defer live.mu.RUnlock()
+	return simulatorLive(tpm.simulator)
 }
 
 // replacedResources are the simulator, connection and device of a
@@ -978,8 +998,7 @@ func (tpm *TPM2) noResponse(err error) error {
 	tpm.logger.Error("TPM did not answer", slog.String("error", err.Error()))
 	// Close flushes transient handles over the transport; a dead transport
 	// has none to flush and could block, so only the device is released.
-	tpm.transport = nil
-	return errors.Join(ErrDeviceNoResponse, err, tpm.Close())
+	return errors.Join(ErrDeviceNoResponse, err, tpm.closeTransport(false))
 }
 
 // OpenTCPTransport opens a connection to a TPM over TCP (e.g. swtpm).
@@ -1411,7 +1430,7 @@ func (tpm *TPM2) Transport() transport.TPM {
 
 // getActiveTransientHandles queries the TPM for currently loaded transient handles
 func (tpm *TPM2) getActiveTransientHandles() []tpm2.TPMHandle {
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return nil
 	}
 
@@ -1447,25 +1466,47 @@ func (tpm *TPM2) flushSilent(handle tpm2.TPMHandle) {
 			slog.String("error", err.Error()))
 	}
 }
+
+// Close flushes the transient objects the TPM holds and closes its
+// transport. It waits for the commands in flight; a command sent afterwards,
+// by a holder of Transport too, fails with ErrTransportNotInitialized until
+// Open opens a new transport. A transport the caller supplied is not closed,
+// but is let go of in the same way.
 func (tpm *TPM2) Close() error {
+	return tpm.closeTransport(true)
+}
+
+// closeTransport is Close, with the flush of the transient objects left out
+// when flush is false.
+func (tpm *TPM2) closeTransport(flush bool) error {
 	tpm.logger.Info(infoClosingConnection)
 
-	if tpm.transport != nil {
-		activeHandles := tpm.getActiveTransientHandles()
-		for _, handle := range activeHandles {
+	live := tpm.wrapTransport()
+	if flush {
+		for _, handle := range tpm.getActiveTransientHandles() {
 			tpm.flushSilent(handle)
 		}
 	}
-	if live, ok := tpm.transport.(*liveTransport); ok {
-		live.forgetOpened()
+	closer := tpm.closeInner(live)
+	if closer != nil {
+		return closer.Close()
 	}
+	return nil
+}
+
+// closeInner closes live's inner transport under the write lock and returns
+// the storage closer, if there is one left to call.
+func (tpm *TPM2) closeInner(live *liveTransport) io.Closer {
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	live.inner = nil
+	live.opened = openedTransport{}
 
 	if tpm.device != nil {
 		if err := tpm.device.Close(); err != nil {
 			tpm.logger.Error("failed to close device", slog.String("error", err.Error()))
 		}
 		tpm.device = nil
-		tpm.transport = nil
 	}
 	// A TCP TPM (swtpm) serves one connection at a time: a connection left
 	// open blocks every other client of it until this process exits.
@@ -1474,7 +1515,6 @@ func (tpm *TPM2) Close() error {
 			tpm.logger.Error("failed to close TPM connection", slog.String("error", err.Error()))
 		}
 		tpm.conn = nil
-		tpm.transport = nil
 	}
 	if tpm.simulator != nil {
 		if err := tpm.simulator.Close(); err != nil {
@@ -1482,12 +1522,9 @@ func (tpm *TPM2) Close() error {
 		}
 		tpm.simulator = nil
 	}
-	if tpm.storageCloser != nil {
-		closer := tpm.storageCloser
-		tpm.storageCloser = nil
-		return closer.Close()
-	}
-	return nil
+	closer := tpm.storageCloser
+	tpm.storageCloser = nil
+	return closer
 }
 
 // Returns the TPM configuration per the platform configuration file
@@ -1522,7 +1559,7 @@ func (tpm *TPM2) SetPlatformKeyStore(pks PlatformKeyStorer) {
 // the specified hierarchy will be set. If not provided, all hierarchies will
 // be set to the same authorization store.
 func (tpm *TPM2) SetHierarchyAuth(oldPasswd, newPasswd types.Password, hierarchy *tpm2.TPMHandle) error {
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return ErrInstallTransportNotInitialized
 	}
 	if hierarchy != nil {
