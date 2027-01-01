@@ -55,3 +55,36 @@ func TestFactoryReset_TransportLostOnTheWay(t *testing.T) {
 		})
 	}
 }
+
+// TestPropertyReads_TransportLostOnTheWay: whichever command finds the
+// transport gone, the properties and the provisioning state report it, and no
+// key the TPM holds is answered as absent.
+func TestPropertyReads_TransportLostOnTheWay(t *testing.T) {
+	h := newSimHarness(t, nil)
+	enrollPlatformSRKForTest(t, h)
+	require.NoError(t, h.TPM.writeCertToNVRAM(platformCertIndices[0], nil, []byte("certificate")))
+	live := h.TPM.transport.(*liveTransport)
+	inner := live.inner
+	defer func() { live.inner = inner }()
+
+	for name, read := range map[string]func() error{
+		"FixedProperties": func() error { _, err := h.TPM.FixedProperties(); return err },
+		"State":           func() error { _, err := h.TPM.State(); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			for commands := range 500 {
+				device := &leavingDevice{TPM: inner, left: commands}
+				live.inner = device
+				h.TPM.deviceCaps.Store(nil) // as Close does
+				err := read()
+				if !device.gone {
+					require.NoError(t, err)
+					require.Greater(t, commands, 30, "the read sent its commands")
+					return
+				}
+				assert.ErrorIs(t, err, ErrTransportNotInitialized, "gone after %d commands", commands)
+			}
+			t.Fatal("the read never finished")
+		})
+	}
+}

@@ -2,6 +2,7 @@ package tpm2
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -287,200 +288,212 @@ func (tpm *TPM2) IsFIPS140_2() (bool, error) {
 // FixedProperties queries the TPM for its fixed properties. Individual property
 // query failures are logged but do not abort the entire operation, ensuring that
 // partial results are returned even when certain properties are unsupported.
+// Without a transport, or when Close takes it away while the properties are
+// read, there is no result: the error is ErrTransportNotInitialized.
 func (tpm *TPM2) FixedProperties() (*PropertiesFixed, error) {
+	if tpm.transport == nil {
+		return nil, ErrTransportNotInitialized
+	}
 	props := &PropertiesFixed{}
+	var missing error
+	failed := func(msg string, err error) {
+		tpm.logger.Debug(msg, slog.String("error", err.Error()))
+		if errors.Is(err, ErrTransportNotInitialized) {
+			missing = err
+		}
+	}
 
 	if v, err := activeSessionsMax(tpm.transport); err == nil {
 		props.ActiveSessionsMax = v
 	} else {
-		tpm.logger.Debug("failed to query activeSessionsMax", slog.String("error", err.Error()))
+		failed("failed to query activeSessionsMax", err)
 	}
 
 	if v, err := persistentLoaded(tpm.transport); err == nil {
 		props.PersistentLoaded = v
 	} else {
-		tpm.logger.Debug("failed to query persistentLoaded", slog.String("error", err.Error()))
+		failed("failed to query persistentLoaded", err)
 	}
 
 	if v, err := persistentAvail(tpm.transport); err == nil {
 		props.PersistentAvail = v
 	} else {
-		tpm.logger.Debug("failed to query persistentAvail", slog.String("error", err.Error()))
+		failed("failed to query persistentAvail", err)
 	}
 
 	if v, err := persistentMin(tpm.transport); err == nil {
 		props.PersistentMin = v
 	} else {
-		tpm.logger.Debug("failed to query persistentMin", slog.String("error", err.Error()))
+		failed("failed to query persistentMin", err)
 	}
 
 	if v, err := transientMin(tpm.transport); err == nil {
 		props.TransientMin = v
 	} else {
-		tpm.logger.Debug("failed to query transientMin", slog.String("error", err.Error()))
+		failed("failed to query transientMin", err)
 	}
 
 	if v, err := transientAvail(tpm.transport); err == nil {
 		props.TransientAvail = v
 	} else {
-		tpm.logger.Debug("failed to query transientAvail", slog.String("error", err.Error()))
+		failed("failed to query transientAvail", err)
 	}
 
 	if v, err := authSessionsLoaded(tpm.transport); err == nil {
 		props.AuthSessionsLoaded = v
 	} else {
-		tpm.logger.Debug("failed to query authSessionsLoaded", slog.String("error", err.Error()))
+		failed("failed to query authSessionsLoaded", err)
 	}
 
 	if v, err := authSessionsLoadedAvail(tpm.transport); err == nil {
 		props.AuthSessionsLoadedAvail = v
 	} else {
-		tpm.logger.Debug("failed to query authSessionsLoadedAvail", slog.String("error", err.Error()))
+		failed("failed to query authSessionsLoadedAvail", err)
 	}
 
 	if v, err := authSessionsActive(tpm.transport); err == nil {
 		props.AuthSessionsActive = v
 	} else {
-		tpm.logger.Debug("failed to query authSessionsActive", slog.String("error", err.Error()))
+		failed("failed to query authSessionsActive", err)
 	}
 
 	if v, err := authSessionsActiveAvail(tpm.transport); err == nil {
 		props.AuthSessionsActiveAvail = v
 	} else {
-		tpm.logger.Debug("failed to query authSessionsActiveAvail", slog.String("error", err.Error()))
+		failed("failed to query authSessionsActiveAvail", err)
 	}
 
 	if v, err := family(tpm.transport); err == nil {
 		props.Family = v
 	} else {
-		tpm.logger.Debug("failed to query family", slog.String("error", err.Error()))
+		failed("failed to query family", err)
 	}
 
 	if v, err := tpm.IsFIPS140_2(); err == nil {
 		props.Fips1402 = v
 	} else {
-		tpm.logger.Debug("failed to query FIPS 140-2 mode", slog.String("error", err.Error()))
+		failed("failed to query FIPS 140-2 mode", err)
 	}
 
 	if fwMajor, fwMinor, err := firmware(tpm.transport); err == nil {
 		props.FwMajor = fwMajor
 		props.FwMinor = fwMinor
 	} else {
-		tpm.logger.Debug("failed to query firmware version", slog.String("error", err.Error()))
+		failed("failed to query firmware version", err)
 	}
 
 	if v, err := level(tpm.transport); err == nil {
 		props.Level = v
 	} else {
-		tpm.logger.Debug("failed to query level", slog.String("error", err.Error()))
+		failed("failed to query level", err)
 	}
 
 	if v, err := loadedCurves(tpm.transport); err == nil {
 		props.LoadedCurves = v
 	} else {
-		tpm.logger.Debug("failed to query loadedCurves", slog.String("error", err.Error()))
+		failed("failed to query loadedCurves", err)
 	}
 
 	if v, err := lockoutCounter(tpm.transport); err == nil {
 		props.LockoutCounter = v
 	} else {
-		tpm.logger.Debug("failed to query lockoutCounter", slog.String("error", err.Error()))
+		failed("failed to query lockoutCounter", err)
 	}
 
 	if v, err := lockoutInterval(tpm.transport); err == nil {
 		props.LockoutInterval = v
 	} else {
-		tpm.logger.Debug("failed to query lockoutInterval", slog.String("error", err.Error()))
+		failed("failed to query lockoutInterval", err)
 	}
 
 	if v, err := lockoutRecovery(tpm.transport); err == nil {
 		props.LockoutRecovery = v
 	} else {
-		tpm.logger.Debug("failed to query lockoutRecovery", slog.String("error", err.Error()))
+		failed("failed to query lockoutRecovery", err)
 	}
 
 	if v, err := manufacturer(tpm.transport); err == nil {
 		props.Manufacturer = v
 	} else {
-		tpm.logger.Debug("failed to query manufacturer", slog.String("error", err.Error()))
+		failed("failed to query manufacturer", err)
 	}
 
 	if v, err := manufacturerCode(tpm.transport); err == nil {
 		props.ManufacturerCode = v
 	} else {
-		tpm.logger.Debug("failed to query manufacturerCode", slog.String("error", err.Error()))
+		failed("failed to query manufacturerCode", err)
 	}
 
 	if v, err := maxAuthFail(tpm.transport); err == nil {
 		props.MaxAuthFail = v
 	} else {
-		tpm.logger.Debug("failed to query maxAuthFail", slog.String("error", err.Error()))
+		failed("failed to query maxAuthFail", err)
 	}
 
 	if v, err := model(tpm.transport); err == nil {
 		props.Model = v
 	} else {
-		tpm.logger.Debug("failed to query model", slog.String("error", err.Error()))
+		failed("failed to query model", err)
 	}
 
 	if v, err := nvBufferMax(tpm.transport); err == nil {
 		props.NVBufferMax = v
 	} else {
-		tpm.logger.Debug("failed to query nvBufferMax", slog.String("error", err.Error()))
+		failed("failed to query nvBufferMax", err)
 	}
 
 	if v, err := nvIndexesDefined(tpm.transport); err == nil {
 		props.NVIndexesDefined = v
 	} else {
-		tpm.logger.Debug("failed to query nvIndexesDefined", slog.String("error", err.Error()))
+		failed("failed to query nvIndexesDefined", err)
 	}
 
 	if v, err := nvWriteRecovery(tpm.transport); err == nil {
 		props.NVWriteRecovery = v
 	} else {
-		tpm.logger.Debug("failed to query nvWriteRecovery", slog.String("error", err.Error()))
+		failed("failed to query nvWriteRecovery", err)
 	}
 
 	if v, err := nvIndexesMax(tpm.transport); err == nil {
 		props.NVIndexesMax = v
 	} else {
-		tpm.logger.Debug("failed to query nvIndexesMax", slog.String("error", err.Error()))
+		failed("failed to query nvIndexesMax", err)
 	}
 
 	if v, err := memory(tpm.transport); err == nil {
 		props.Memory = v
 	} else {
-		tpm.logger.Debug("failed to query memory", slog.String("error", err.Error()))
+		failed("failed to query memory", err)
 	}
 
 	if v, err := revision(tpm.transport); err == nil {
 		props.Revision = v
 	} else {
-		tpm.logger.Debug("failed to query revision", slog.String("error", err.Error()))
+		failed("failed to query revision", err)
 	}
 
 	if v, err := vendorID(tpm.transport); err == nil {
 		props.VendorID = v
 	} else {
-		tpm.logger.Debug("failed to query vendorID", slog.String("error", err.Error()))
+		failed("failed to query vendorID", err)
 	}
 
 	if v, err := inputBufferMax(tpm.transport); err == nil {
 		props.InputBufferMax = v
 	} else {
-		tpm.logger.Debug("failed to query inputBufferMax", slog.String("error", err.Error()))
+		failed("failed to query inputBufferMax", err)
 	}
 
 	if v, err := maxDigestSize(tpm.transport); err == nil {
 		props.MaxDigestSize = v
 	} else {
-		tpm.logger.Debug("failed to query maxDigestSize", slog.String("error", err.Error()))
+		failed("failed to query maxDigestSize", err)
 	}
 
 	if v, err := maxObjectContext(tpm.transport); err == nil {
 		props.MaxObjectContext = v
 	} else {
-		tpm.logger.Debug("failed to query maxObjectContext", slog.String("error", err.Error()))
+		failed("failed to query maxObjectContext", err)
 	}
 
 	// Batch-query remaining fixed properties (0x100 range) and variable
@@ -562,7 +575,7 @@ func (tpm *TPM2) FixedProperties() (*PropertiesFixed, error) {
 			props.HRLoadedMin = v
 		}
 	} else {
-		tpm.logger.Debug("failed to batch-query fixed properties", slog.String("error", err.Error()))
+		failed("failed to batch-query fixed properties", err)
 	}
 
 	// Batch-query variable properties (0x200 range)
@@ -589,7 +602,7 @@ func (tpm *TPM2) FixedProperties() (*PropertiesFixed, error) {
 			props.AuditCounter1 = v
 		}
 	} else {
-		tpm.logger.Debug("failed to batch-query variable properties", slog.String("error", err.Error()))
+		failed("failed to batch-query variable properties", err)
 	}
 
 	// Query supported algorithms and derive max key sizes
@@ -611,26 +624,29 @@ func (tpm *TPM2) FixedProperties() (*PropertiesFixed, error) {
 			}
 		}
 	} else {
-		tpm.logger.Debug("failed to query supported algorithms", slog.String("error", err.Error()))
+		failed("failed to query supported algorithms", err)
 	}
 
 	// Enumerate handles and NV indexes
 	if v, err := persistentHandles(tpm.transport); err == nil {
 		props.PersistentHandles = v
 	} else {
-		tpm.logger.Debug("failed to query persistent handles", slog.String("error", err.Error()))
+		failed("failed to query persistent handles", err)
 	}
 
 	if v, err := transientHandles(tpm.transport); err == nil {
 		props.TransientHandles = v
 	} else {
-		tpm.logger.Debug("failed to query transient handles", slog.String("error", err.Error()))
+		failed("failed to query transient handles", err)
 	}
 
 	if v, err := nvIndexes(tpm.transport, tpm.logger); err == nil {
 		props.NVIndexes = v
 	} else {
-		tpm.logger.Debug("failed to query NV indexes", slog.String("error", err.Error()))
+		failed("failed to query NV indexes", err)
+	}
+	if missing != nil {
+		return nil, missing
 	}
 	return props, nil
 }
@@ -1866,6 +1882,9 @@ func nvIndexes(t transport.TPM, logger *slog.Logger) ([]NVIndexInfo, error) {
 		nvPub, err := tpm2.NVReadPublic{
 			NVIndex: handle,
 		}.Execute(t)
+		if errors.Is(err, ErrTransportNotInitialized) {
+			return nil, &errs.Joined{Lead: ErrListNVIndexes, Cause: err}
+		}
 		if err != nil {
 			logger.Debug("unable to read NV public",
 				slog.String("handle", fmt.Sprintf("0x%08X", handle)),

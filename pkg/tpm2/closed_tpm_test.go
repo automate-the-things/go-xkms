@@ -97,3 +97,29 @@ func TestFactoryReset_ReportsARefusedRead(t *testing.T) {
 		})
 	}
 }
+
+// TestPropertyReads_ClosedTPM: a closed TPM has no properties and no
+// provisioning state, which is an error and not an empty answer.
+func TestPropertyReads_ClosedTPM(t *testing.T) {
+	forEachClosedTPM(t, func(t *testing.T, tpm *TPM2) {
+		props, err := tpm.FixedProperties()
+		assert.ErrorIs(t, err, ErrTransportNotInitialized)
+		assert.Nil(t, props)
+
+		state, err := tpm.State()
+		assert.ErrorIs(t, err, ErrTransportNotInitialized)
+		assert.ErrorIs(t, err, ErrProvisioningStateRead)
+		assert.Nil(t, state)
+	})
+}
+
+// TestFixedProperties_RefusedReadIsPartial: a property the TPM does not answer
+// is left empty and is no error.
+func TestFixedProperties_RefusedReadIsPartial(t *testing.T) {
+	device := fullProfileDevice()
+	device.fail = map[tpm2.TPMCC]tpm2.TPMRC{tpm2.TPMCCGetCapability: 0x1c4} // TPM_RC_VALUE, parameter 1
+
+	props, err := bareTPM(device).FixedProperties()
+	require.NoError(t, err)
+	assert.Zero(t, props.MaxAuthFail)
+}
