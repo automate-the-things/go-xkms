@@ -26,6 +26,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"io/fs"
 	"math/big"
 	"net/http"
@@ -33,6 +34,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -42,6 +44,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
+	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
 
@@ -73,7 +76,7 @@ func seedIssued(t *testing.T, cm *certificateManager, name string, keyPEM []byte
 	require.NoError(t, records.save(context.Background(), newIssuedCertificateRecord(name, account, chain)))
 	require.NoError(t, records.close())
 	if keyPEM != nil {
-		cm.keys.Store(name, heldKey{certificate: sha256.Sum256(chain[0].Raw), pem: keyPEM})
+		cm.keys.Store(name, &heldKey{certificate: sha256.Sum256(chain[0].Raw), pem: keyPEM})
 	}
 }
 
@@ -84,6 +87,71 @@ func unusableState(t *testing.T) StorageConfig {
 	file := filepath.Join(t.TempDir(), "file")
 	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
 	return localState(filepath.Join(file, "state"))
+}
+
+// watchedState stands between the client and the stores openStateBackend opens
+// for the length of a test. It counts the handles that are open and refuses the
+// guarded writes to the issued-certificate records a test wants to fail.
+type watchedState struct {
+	opened, open     atomic.Int64
+	noDelete, noSwap atomic.Bool
+}
+
+// errRefusedWrite is the answer to a write watchedState refuses.
+var errRefusedWrite = errors.New("the store refuses the write")
+
+// watchState puts a watchedState in place until the test ends.
+func watchState(t *testing.T) *watchedState {
+	t.Helper()
+	state := &watchedState{}
+	open := openStateBackend
+	openStateBackend = func(cfg StorageConfig) (xkmsstorage.Backend, error) {
+		backend, err := open(cfg)
+		if err != nil {
+			return nil, err
+		}
+		swapper, ok := backend.(xkmsstorage.CompareAndSwapper)
+		if !assert.True(t, ok) {
+			return nil, errors.Join(errRefusedWrite, backend.Close())
+		}
+		deleter, ok := backend.(xkmsstorage.CompareAndDeleter)
+		if !assert.True(t, ok) {
+			return nil, errors.Join(errRefusedWrite, backend.Close())
+		}
+		state.opened.Add(1)
+		state.open.Add(1)
+		return &watchedBackend{Backend: backend, swapper: swapper, deleter: deleter, state: state}, nil
+	}
+	t.Cleanup(func() { openStateBackend = open })
+	return state
+}
+
+// watchedBackend is one open handle of a watchedState.
+type watchedBackend struct {
+	xkmsstorage.Backend
+	swapper xkmsstorage.CompareAndSwapper
+	deleter xkmsstorage.CompareAndDeleter
+	state   *watchedState
+	closed  sync.Once
+}
+
+func (b *watchedBackend) CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, []byte, error) {
+	if b.state.noSwap.Load() && strings.Contains(key, "issued-certificates") {
+		return false, nil, errRefusedWrite
+	}
+	return b.swapper.CompareAndSwap(ctx, key, expected, value)
+}
+
+func (b *watchedBackend) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if b.state.noDelete.Load() && strings.Contains(key, "issued-certificates") {
+		return false, errRefusedWrite
+	}
+	return b.deleter.CompareAndDelete(ctx, key, expected)
+}
+
+func (b *watchedBackend) Close() error {
+	b.closed.Do(func() { b.state.open.Add(-1) })
+	return b.Backend.Close()
 }
 
 // testAuthority is the in-process ACME server, issuing a certificate with a
@@ -536,6 +604,97 @@ func TestRenewalOrchestrator_FinishesAFailedDeployment(t *testing.T) {
 	}
 }
 
+// failedHook runs the renewal service of one process whose deployment writes
+// both files and then fails in the post hook. It returns the configuration of
+// the next process, whose hook adds a line to the file runs and fails while
+// there is no file at repaired.
+func failedHook(t *testing.T, a *testAuthority) (next func() *Config, runs, repaired string) {
+	t.Helper()
+	dir, out, signals := t.TempDir(), t.TempDir(), t.TempDir()
+	runs, repaired = filepath.Join(signals, "runs"), filepath.Join(signals, "repaired")
+	hook := "echo run >> '" + runs + "'; test -e '" + repaired + "'"
+	next = func() *Config {
+		return renewed(deployedInto(commandConfig(a, dir), out, hook), 30)
+	}
+	results := orchestratorOf(t, next()).CheckAndRenew(context.Background())
+	require.Len(t, results, 1)
+	var failed ErrPostHookFailed
+	require.ErrorAs(t, results[0].Error, &failed)
+	require.NoError(t, os.Remove(runs))
+	return next, runs, repaired
+}
+
+// TestRenewalOrchestrator_RunsAFailedPostHookAgain: when the certificate and
+// its key were written and the post hook failed, a new process runs the hook
+// again and orders nothing, also while the hook goes on failing.
+func TestRenewalOrchestrator_RunsAFailedPostHookAgain(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 60*24*time.Hour)
+	next, runs, repaired := failedHook(t, a)
+
+	results := orchestratorOf(t, next()).CheckAndRenew(ctx)
+	require.Len(t, results, 1)
+	var failed ErrPostHookFailed
+	require.ErrorAs(t, results[0].Error, &failed)
+	assert.Equal(t, int64(1), a.issued.Load(), "a hook that fails again costs no certificate")
+
+	require.NoError(t, os.Remove(runs))
+	require.NoError(t, os.WriteFile(repaired, nil, 0o600))
+	ro := orchestratorOf(t, next())
+	results = ro.CheckAndRenew(ctx)
+	require.Len(t, results, 1)
+	require.NoError(t, results[0].Error)
+	assert.False(t, results[0].Renewed)
+	ran, err := os.ReadFile(runs)
+	require.NoError(t, err)
+	assert.Equal(t, "run\n", string(ran), "the hook runs once")
+
+	info, err := ro.certificates.Show(ctx, "web")
+	require.NoError(t, err)
+	require.NotNil(t, info.DeployedAt, "the deployment is recorded")
+	deployedPair(t, ro.config.Certificates["web"].Deploy, info.Certificate)
+	assert.Empty(t, orchestratorOf(t, next()).CheckAndRenew(ctx))
+	assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+}
+
+// TestRenewalOrchestrator_OrdersWhenTheFilesAreNotThePair: files that are not
+// the recorded certificate and its key, or a key others could read, do not
+// finish a deployment. A replacement is ordered.
+func TestRenewalOrchestrator_OrdersWhenTheFilesAreNotThePair(t *testing.T) {
+	ctx := context.Background()
+	foreignKey, err := encodeKeyPEM(otherKey(t))
+	require.NoError(t, err)
+	for name, change := range map[string]func(*DeployConfig) error{
+		"another certificate": func(d *DeployConfig) error {
+			return os.WriteFile(d.CertPath, encodeCertPEM(certWithSerial(t, "example.com", 0xa1)), 0o600)
+		},
+		"another key":          func(d *DeployConfig) error { return os.WriteFile(d.KeyPath, foreignKey, 0o600) },
+		"no PEM in the key":    func(d *DeployConfig) error { return os.WriteFile(d.KeyPath, []byte("x"), 0o600) },
+		"no key file":          func(d *DeployConfig) error { return os.Remove(d.KeyPath) },
+		"a key open to others": func(d *DeployConfig) error { return os.Chmod(d.KeyPath, 0o644) },
+		"a key too large":      func(d *DeployConfig) error { return os.Truncate(d.KeyPath, maxDeployedFile+1) },
+		"no certificate file":  func(d *DeployConfig) error { return os.Remove(d.CertPath) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAuthority(t, 60*24*time.Hour)
+			next, _, repaired := failedHook(t, a)
+			require.NoError(t, os.WriteFile(repaired, nil, 0o600))
+			ro := orchestratorOf(t, next())
+			deploy := ro.config.Certificates["web"].Deploy
+			require.NoError(t, change(deploy))
+
+			results := ro.CheckAndRenew(ctx)
+			require.Len(t, results, 1)
+			require.NoError(t, results[0].Error)
+			assert.True(t, results[0].Renewed)
+			assert.Equal(t, int64(2), a.issued.Load())
+			info, err := ro.certificates.Show(ctx, "web")
+			require.NoError(t, err)
+			deployedPair(t, deploy, info.Certificate)
+		})
+	}
+}
+
 // TestCertificateManager_RevokeRetriesTheCleanup: when the server revoked the
 // certificate and the record could not be deleted, the error says both. A later
 // call that the server answers with alreadyRevoked deletes the record, also
@@ -572,6 +731,7 @@ func TestCertificateManager_RevokeRetriesTheCleanup(t *testing.T) {
 	assert.ErrorContains(t, err, `certificate "web" with serial number a1 is revoked, but its record was not deleted`)
 
 	cfg.Storage = usable
+	leaseEnds(t, cfg) // the broken store kept the claim from being given up
 	refusal = "unauthorized"
 	err = cm.Revoke(ctx, "web", 0)
 	require.Error(t, err)
@@ -587,15 +747,19 @@ func TestCertificateManager_RevokeRetriesTheCleanup(t *testing.T) {
 	require.ErrorAs(t, err, &notFound, "the record is deleted")
 }
 
-// TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder: the store is opened
-// again for the new record, and when that fails the error gives the serial
-// number of the certificate the server issued.
+// TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder: no handle of the
+// issued-certificate records is open while the server works on the order. The
+// store is opened again for the new record, and when that fails the error gives
+// the serial number of the certificate the server issued.
 func TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder(t *testing.T) {
 	a := newTestAuthority(t, 24*time.Hour)
 	cfg := commandConfig(a, t.TempDir())
 	broken := unusableState(t)
+	state := watchState(t)
 	issue := a.certs
 	a.SetCertsFromCSR(func(csr []byte) ([][]byte, error) {
+		assert.Positive(t, state.opened.Load(), "the record was read before the order")
+		assert.Zero(t, state.open.Load(), "a handle is open during the order")
 		cfg.Storage = broken
 		return issue(csr)
 	})
@@ -605,6 +769,207 @@ func TestCertificateManager_StoreIsNotHeldOpenDuringTheOrder(t *testing.T) {
 	requireStoreError(t, err)
 	assert.ErrorContains(t, err, "serial number a1,")
 	assert.Equal(t, int64(1), a.issued.Load())
+}
+
+// onRevocation runs do for each revocation request, before a serves it.
+func (a *testAuthority) onRevocation(do func()) {
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/revoke-cert" {
+			do()
+		}
+		serve.ServeHTTP(w, r)
+	})
+}
+
+// TestCertificateManager_RevokeDeletesOnlyTheRevokedCertificate: a write that
+// comes between the read of the record and its deletion does not save the
+// record of the revoked certificate, and a certificate issued in between keeps
+// its record and its key.
+func TestCertificateManager_RevokeDeletesOnlyTheRevokedCertificate(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("deployed in between", func(t *testing.T) {
+		a := newTestAuthority(t, 24*time.Hour)
+		cfg := commandConfig(a, t.TempDir())
+		cm := newCertTestManager(t, cfg)
+		_, err := cm.Request(ctx, "web")
+		require.NoError(t, err)
+		a.onRevocation(func() {
+			records, err := openIssuedCertificates(cfg)
+			if !assert.NoError(t, err) {
+				return
+			}
+			stored, err := records.load(ctx, "web")
+			assert.NoError(t, err)
+			marked, err := records.markDeployed(ctx, stored, time.Now())
+			assert.NoError(t, err)
+			assert.True(t, marked)
+			assert.NoError(t, records.close())
+		})
+
+		require.NoError(t, cm.Revoke(ctx, "web", 0))
+		_, err = cm.Show(ctx, "web")
+		var notIssued ErrNoIssuedCertificate
+		require.ErrorAs(t, err, &notIssued, "the record of the revoked certificate is deleted")
+	})
+
+	t.Run("replaced in between", func(t *testing.T) {
+		a := newTestAuthority(t, 24*time.Hour)
+		cfg := commandConfig(a, t.TempDir())
+		cm := newCertTestManager(t, cfg)
+		revoked, err := cm.Request(ctx, "web")
+		require.NoError(t, err)
+		// A writer that takes no claim, as an older version is.
+		replacement := &CertResult{Certificate: certWithSerial(t, "web.example", 0xb1), KeyPEM: otherKeyPEM(t)}
+		a.onRevocation(func() {
+			seedIssued(t, cm.(*certificateManager), "web", replacement.KeyPEM, replacement.Certificate)
+		})
+
+		require.NoError(t, cm.Revoke(ctx, "web", 0))
+		info, err := cm.Show(ctx, "web")
+		require.NoError(t, err, "the replacement keeps its record")
+		require.NotNil(t, replacement)
+		assert.NotEqual(t, revoked.Certificate.Raw, info.Certificate.Raw)
+		assert.Equal(t, replacement.Certificate.Raw, info.Certificate.Raw)
+		assert.Equal(t, replacement.KeyPEM, info.KeyPEM, "the replacement keeps its key")
+	})
+}
+
+// TestIssuedCertificates_ChangeIsBounded verifies that a record that others
+// write to at every attempt is an error after a fixed number of attempts.
+func TestIssuedCertificates_ChangeIsBounded(t *testing.T) {
+	ctx := context.Background()
+	records := openRecords(t, stateConfig(t))
+	rec := newIssuedCertificateRecord("web", "acct", []*x509.Certificate{certWithSerial(t, "web.example", 1)})
+	require.NoError(t, records.save(ctx, rec))
+
+	attempts := 0
+	err := records.whileIssued(ctx, rec, func(context.Context, *issuedCertificateRecord) (bool, error) {
+		attempts++
+		return false, nil
+	})
+	require.ErrorIs(t, err, errRecordKeepsChanging)
+	assert.Equal(t, recordAttempts, attempts)
+}
+
+// TestRenewalOrchestrator_DoesNotDeployARevokedCertificate: a certificate that
+// was revoked while its record could not be deleted is not put on disk by a
+// later check, of the process that revoked it or of another. A store that
+// refuses the mark too leaves that to the process that revoked it.
+func TestRenewalOrchestrator_DoesNotDeployARevokedCertificate(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name              string
+		unmarked, restart bool
+	}{
+		{name: "same process"},
+		{name: "same process, no mark", unmarked: true},
+		{name: "another process", restart: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			state := watchState(t)
+			a := newTestAuthority(t, 60*24*time.Hour)
+			dir, out := t.TempDir(), t.TempDir()
+			// The process deploys nothing before the revocation.
+			cfg := renewed(commandConfig(a, dir), 30)
+			cm := newCertTestManager(t, cfg)
+			revoked, err := cm.Request(ctx, "web")
+			require.NoError(t, err)
+			deployedInto(cfg, out, "")
+
+			state.noDelete.Store(true)
+			var first sync.Once
+			a.onRevocation(func() { first.Do(func() { state.noSwap.Store(tt.unmarked) }) })
+			err = cm.Revoke(ctx, "web", 0)
+			require.ErrorIs(t, err, errRefusedWrite)
+			assert.ErrorContains(t, err, "serial number a1 is revoked, but its record was not deleted")
+			if tt.unmarked {
+				assert.ErrorContains(t, err, "cannot mark the record")
+			}
+			state.noSwap.Store(false)
+
+			info, err := cm.Show(ctx, "web")
+			require.NoError(t, err)
+			require.Equal(t, revoked.Certificate.Raw, info.Certificate.Raw, "the record is still there")
+			assert.Empty(t, info.KeyPEM, "its key is dropped")
+			var refused revokedCertificateError
+			require.ErrorAs(t, cm.Deploy(ctx, "web"), &refused)
+			entries, err := os.ReadDir(out)
+			require.NoError(t, err)
+			require.Empty(t, entries)
+
+			if tt.restart {
+				cm = newCertTestManager(t, cfg)
+			}
+			results := NewRenewalOrchestrator(cfg, cm, testLogger()).CheckAndRenew(ctx)
+			require.Len(t, results, 1)
+			require.NoError(t, results[0].Error)
+			assert.True(t, results[0].Renewed)
+			info, err = cm.Show(ctx, "web")
+			require.NoError(t, err)
+			assert.Equal(t, int64(0xa2), info.Certificate.SerialNumber.Int64())
+			deployedPair(t, cfg.Certificates["web"].Deploy, info.Certificate)
+		})
+	}
+}
+
+// TestRenewalOrchestrator_ReplacesADeployedCertificateThatIsRevoked: the deploy
+// time of a revoked certificate does not make it one that is up to date.
+func TestRenewalOrchestrator_ReplacesADeployedCertificateThatIsRevoked(t *testing.T) {
+	ctx := context.Background()
+	state := watchState(t)
+	a := newTestAuthority(t, 60*24*time.Hour)
+	cfg := renewed(deployedInto(commandConfig(a, t.TempDir()), t.TempDir(), ""), 30)
+	cm := newCertTestManager(t, cfg)
+	_, err := cm.Request(ctx, "web")
+	require.NoError(t, err)
+	state.noDelete.Store(true)
+	require.ErrorIs(t, cm.Revoke(ctx, "web", 0), errRefusedWrite)
+
+	results := NewRenewalOrchestrator(cfg, newCertTestManager(t, cfg), testLogger()).CheckAndRenew(ctx)
+	require.Len(t, results, 1)
+	require.NoError(t, results[0].Error)
+	assert.True(t, results[0].Renewed)
+	assert.Equal(t, int64(2), a.issued.Load())
+}
+
+// TestCertificateManager_RevokeAgainCleansUpAMarkedRecord: the second call for
+// a marked record deletes it without a request to the server. When a replacement
+// was issued since, the mark is gone with the old record, and the call revokes
+// the replacement.
+func TestCertificateManager_RevokeAgainCleansUpAMarkedRecord(t *testing.T) {
+	ctx := context.Background()
+	for _, replaced := range []bool{false, true} {
+		t.Run("replaced "+strconv.FormatBool(replaced), func(t *testing.T) {
+			state := watchState(t)
+			a := newTestAuthority(t, 24*time.Hour)
+			cfg := commandConfig(a, t.TempDir())
+			var revocations atomic.Int64
+			a.onRevocation(func() { revocations.Add(1) })
+			_, err := newCertTestManager(t, cfg).Request(ctx, "web")
+			require.NoError(t, err)
+
+			state.noDelete.Store(true)
+			require.ErrorIs(t, newCertTestManager(t, cfg).Revoke(ctx, "web", 0), errRefusedWrite)
+			require.ErrorIs(t, newCertTestManager(t, cfg).Revoke(ctx, "web", 0), errRefusedWrite)
+			state.noDelete.Store(false)
+			require.Equal(t, int64(1), revocations.Load())
+
+			want := int64(1)
+			if replaced {
+				want = 2
+				_, err = newCertTestManager(t, cfg).Request(ctx, "web")
+				require.NoError(t, err)
+			}
+			cm := newCertTestManager(t, cfg)
+			require.NoError(t, cm.Revoke(ctx, "web", 0))
+			assert.Equal(t, want, revocations.Load())
+			_, err = cm.Show(ctx, "web")
+			var notIssued ErrNoIssuedCertificate
+			require.ErrorAs(t, err, &notIssued, "the record is deleted")
+		})
+	}
 }
 
 // TestCertificateManager_DeployInALaterServiceWritesNothing: the key ended
@@ -849,4 +1214,172 @@ func TestCertificateManager_InvalidTenantIsAnError(t *testing.T) {
 
 	_, err := testCertificateManager(cfg).Show(context.Background(), "web")
 	requireStoreError(t, err)
+}
+
+// deployedInto gives the specification "web" of cfg a deploy section with its
+// files in out and the post hook.
+func deployedInto(cfg *Config, out, hook string) *Config {
+	cfg.Certificates["web"].Deploy = &DeployConfig{
+		CertPath: filepath.Join(out, "cert.pem"),
+		KeyPath:  filepath.Join(out, "key.pem"),
+		PostHook: hook,
+	}
+	return cfg
+}
+
+// orchestratorOf returns the renewal service of a new process with cfg.
+func orchestratorOf(t *testing.T, cfg *Config) *RenewalOrchestrator {
+	t.Helper()
+	return NewRenewalOrchestrator(cfg, newCommand(t, cfg).Certificates(), testLogger())
+}
+
+// exists reports whether there is a file at path.
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// TestRenewalOrchestrator_LeavesADeploymentInProgressAlone: while one process
+// is inside its post hook, the check of another orders nothing and writes no
+// file, and a deployment asked for by name is refused.
+func TestRenewalOrchestrator_LeavesADeploymentInProgressAlone(t *testing.T) {
+	ctx := context.Background()
+	authority := newTestAuthority(t, 60*24*time.Hour)
+	dir, out, signals := t.TempDir(), t.TempDir(), t.TempDir()
+	started, finish := filepath.Join(signals, "started"), filepath.Join(signals, "finish")
+	hook := "touch '" + started + "'; while [ ! -e '" + finish + "' ]; do sleep 0.02; done"
+
+	first := orchestratorOf(t, renewed(deployedInto(commandConfig(authority, dir), out, hook), 30))
+	done := make(chan []RenewalResult, 1)
+	go func() { done <- first.CheckAndRenew(ctx) }()
+	t.Cleanup(func() { _ = os.WriteFile(finish, nil, 0o600) })
+	require.Eventually(t, func() bool { return exists(started) }, time.Minute, 10*time.Millisecond)
+
+	elsewhere := t.TempDir()
+	second := orchestratorOf(t, renewed(deployedInto(commandConfig(authority, dir), elsewhere, ""), 30))
+	assert.Empty(t, second.CheckAndRenew(ctx))
+	var busy deploymentClaimedError
+	require.ErrorAs(t, second.certificates.Deploy(ctx, "web"), &busy)
+	_, err := second.certificates.Request(ctx, "web")
+	require.ErrorAs(t, err, &busy)
+	assert.Equal(t, int64(1), authority.issued.Load(), "the second process orders nothing")
+	entries, err := os.ReadDir(elsewhere)
+	require.NoError(t, err)
+	assert.Empty(t, entries, "the second process writes nothing")
+
+	require.NoError(t, os.WriteFile(finish, nil, 0o600))
+	results := <-done
+	require.Len(t, results, 1)
+	require.NoError(t, results[0].Error)
+	assert.Empty(t, second.CheckAndRenew(ctx), "the deployment is recorded")
+	assert.Equal(t, int64(1), authority.issued.Load())
+	for key := range stateRecords(t, localState(dir)) {
+		assert.NotContains(t, key, "deployment-claims", "the claim is given up")
+	}
+}
+
+// claimingManager returns a manager over the store in dir that claims the
+// deployment of "web" for lease at a time.
+func claimingManager(t *testing.T, dir string, lease time.Duration) *certificateManager {
+	t.Helper()
+	cfg := DefaultConfig()
+	cfg.Storage = localState(dir)
+	cfg.Certificates["web"] = testCertSpec("acct")
+	cm, ok := testCertificateManager(deployedInto(cfg, t.TempDir(), "")).(*certificateManager)
+	require.True(t, ok)
+	cm.lease = lease
+	return cm
+}
+
+// TestCertificateManager_DeploymentClaim verifies who holds the claim of a
+// deployment: one manager at a time, for as long as it renews the claim, and no
+// longer than the lease after its process died.
+func TestCertificateManager_DeploymentClaim(t *testing.T) {
+	ctx := context.Background()
+	var busy deploymentClaimedError
+
+	t.Run("one of many", func(t *testing.T) {
+		dir := t.TempDir()
+		var holders, most atomic.Int64
+		var wg sync.WaitGroup
+		for range 6 {
+			cm := claimingManager(t, dir, time.Minute)
+			wg.Go(func() {
+				_, release, err := cm.claimDeployment(ctx, "web")
+				if err != nil {
+					assert.ErrorAs(t, err, &deploymentClaimedError{})
+					return
+				}
+				if now := holders.Add(1); now > most.Load() {
+					most.Store(now)
+				}
+				time.Sleep(20 * time.Millisecond)
+				holders.Add(-1)
+				release()
+			})
+		}
+		wg.Wait()
+		assert.LessOrEqual(t, most.Load(), int64(1))
+	})
+
+	t.Run("a live holder outlasts its lease", func(t *testing.T) {
+		// Long enough that a busy machine does not hold up a renewal until the
+		// holder has to stop.
+		const lease = 8 * time.Second
+		dir := t.TempDir()
+		first := claimingManager(t, dir, lease)
+		work, release, err := first.claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		_, nested, err := first.claimDeployment(work, "web")
+		require.NoError(t, err, "work under the claim needs no second one")
+		nested()
+
+		time.Sleep(lease + time.Second)
+		require.NoError(t, work.Err())
+		_, _, err = claimingManager(t, dir, time.Minute).claimDeployment(ctx, "web")
+		require.ErrorAs(t, err, &busy)
+
+		release()
+		_, release, err = claimingManager(t, dir, time.Minute).claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		release()
+	})
+
+	t.Run("a dead holder", func(t *testing.T) {
+		dir := t.TempDir()
+		cm := claimingManager(t, dir, time.Minute)
+		// The process that wrote this claim renews it no more.
+		dead := &deploymentClaim{Holder: "dead", Name: "web"}
+		leave := func(expires time.Time) {
+			dead.Expires = expires
+			require.NoError(t, withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+				return claims.Save(ctx, dead)
+			}))
+		}
+		leave(time.Now().Add(time.Minute))
+		_, _, err := cm.claimDeployment(ctx, "web")
+		require.ErrorAs(t, err, &busy, "its lease still runs")
+
+		leave(time.Now().Add(-time.Second))
+		_, release, err := cm.claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		release()
+		assert.Empty(t, stateRecords(t, localState(dir)), "both claims are gone")
+	})
+
+	t.Run("a holder that cannot renew stops", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "state")
+		work, release, err := claimingManager(t, dir, time.Second).claimDeployment(ctx, "web")
+		require.NoError(t, err)
+		defer release()
+		// A regular file in the directory's place refuses every write.
+		require.Eventually(t, func() bool {
+			return os.RemoveAll(dir) == nil && os.WriteFile(dir, []byte("x"), 0o600) == nil
+		}, 10*time.Second, time.Millisecond)
+		select {
+		case <-work.Done():
+		case <-time.After(5 * time.Second):
+			t.Fatal("the work goes on without its claim")
+		}
+	})
 }
