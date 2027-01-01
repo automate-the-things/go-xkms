@@ -232,6 +232,178 @@ func TestOpen_ReplacesTheDeviceWithTheTransport(t *testing.T) {
 // TestPlatformAddressFor_IPv6: the control endpoint of a TCP TPM is the
 // command endpoint's host on the next port, and a bracketed IPv6 host is
 // split at its last colon and kept in brackets, not split at its first.
+// sockListener listens on a Unix socket until the test ends and returns its
+// path, short enough for a socket address.
+func sockListener(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "tpmsock")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	sock := filepath.Join(dir, "tpm.sock")
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatalf("listen on %s: %v", sock, err)
+	}
+	acceptAll(t, ln)
+	return sock
+}
+
+// deviceFile returns the path of a file that opens as a TPM device does.
+func deviceFile(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "tpmrm0")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	return path
+}
+
+// openedOf returns what the TPM's transport says it was opened on.
+func openedOf(t *testing.T, tpm *TPM2) (any, bool) {
+	t.Helper()
+	live, ok := tpm.Transport().(*liveTransport)
+	if !ok {
+		t.Fatalf("Transport = %T, want *liveTransport", tpm.Transport())
+	}
+	return live.Opened()
+}
+
+// openOn returns a TPM opened on cfg, whose connection and device are closed
+// when the test ends.
+func openOn(t *testing.T, cfg *Config) *TPM2 {
+	t.Helper()
+	tpm := &TPM2{config: cfg, logger: slog.New(slog.DiscardHandler)}
+	if err := tpm.Open(); err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() {
+		if tpm.conn != nil {
+			_ = tpm.conn.Close()
+		}
+		if tpm.device != nil {
+			_ = tpm.device.Close()
+		}
+	})
+	return tpm
+}
+
+// TestOpened_NamesWhatWasOpened: only the simulator and a device file are
+// known to be on this host, also when the Config names another endpoint
+// beside the one that is opened.
+func TestOpened_NamesWhatWasOpened(t *testing.T) {
+	original := simulatorOpener
+	t.Cleanup(func() { simulatorOpener = original })
+	simulatorOpener = func() (SimulatorInterface, error) { return &fakeSimulator{}, nil }
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	acceptAll(t, ln)
+	addr := ln.Addr().String()
+
+	for _, tc := range []struct {
+		name     string
+		cfg      *Config
+		sameHost bool
+	}{
+		{"device path", &Config{Device: deviceFile(t)}, true},
+		{"simulator", &Config{UseSimulator: true}, true},
+		{"simulator beside a socket path", &Config{UseSimulator: true, Device: "/run/swtpm/tpm.sock"}, true},
+		{"Unix socket", &Config{Device: sockListener(t)}, false},
+		{"command address", &Config{CommandAddress: addr, PlatformAddress: addr}, false},
+		{"command address beside a device path", &Config{CommandAddress: addr, PlatformAddress: addr, Device: deviceFile(t)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name, sameHost := openedOf(t, openOn(t, tc.cfg))
+			if name == nil || sameHost != tc.sameHost {
+				t.Fatalf("Opened = %v, %v; want a name and %v", name, sameHost, tc.sameHost)
+			}
+		})
+	}
+
+	t.Run("transport of the caller", func(t *testing.T) {
+		if name, sameHost := openedOf(t, bareTPM(&rcTransport{})); name != nil || sameHost {
+			t.Fatalf("Opened = %v, %v; want nil, false", name, sameHost)
+		}
+	})
+}
+
+// TestOpened_FollowsTheOpenTransport: a Config changed after the open, and an
+// open that fails on it, leave the record of the transport that still
+// answers; an open that succeeds replaces it.
+func TestOpened_FollowsTheOpenTransport(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		from, to     func(*testing.T) string
+		before       bool
+		unreachable  string
+		afterReplace bool
+	}{
+		{"socket to device file", sockListener, deviceFile, false, "tpmrm0", true},
+		{"device file to socket", deviceFile, sockListener, true, "tpm.sock", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &Config{Device: tc.from(t)}
+			tpm := openOn(t, cfg)
+			first, sameHost := openedOf(t, tpm)
+			if sameHost != tc.before {
+				t.Fatalf("sameHost after the first open = %v, want %v", sameHost, tc.before)
+			}
+
+			cfg.Device = tc.to(t)
+			if name, sameHost := openedOf(t, tpm); name != first || sameHost != tc.before {
+				t.Fatalf("Opened followed the Config before an open: %v, %v", name, sameHost)
+			}
+
+			reachable := cfg.Device
+			cfg.Device = filepath.Join(t.TempDir(), "missing", tc.unreachable)
+			if err := tpm.Open(); err == nil {
+				t.Fatal("Open on a missing path succeeded")
+			}
+			if name, sameHost := openedOf(t, tpm); name != first || sameHost != tc.before {
+				t.Fatalf("a failed open changed the record: %v, %v", name, sameHost)
+			}
+
+			cfg.Device = reachable
+			if err := tpm.Open(); err != nil {
+				t.Fatalf("Open: %v", err)
+			}
+			if name, sameHost := openedOf(t, tpm); name == nil || name == first || sameHost != tc.afterReplace {
+				t.Fatalf("Opened after the reopen = %v, %v; want a new name and %v", name, sameHost, tc.afterReplace)
+			}
+		})
+	}
+}
+
+// TestOpened_ForgottenByClose: a closed TPM is nowhere, for a holder of its
+// transport too.
+func TestOpened_ForgottenByClose(t *testing.T) {
+	original := simulatorOpener
+	t.Cleanup(func() { simulatorOpener = original })
+	simulatorOpener = func() (SimulatorInterface, error) { return &fakeSimulator{}, nil }
+
+	for name, cfg := range map[string]*Config{
+		"device file": {Device: deviceFile(t)},
+		"simulator":   {UseSimulator: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tpm := openOn(t, cfg)
+			live, ok := tpm.Transport().(*liveTransport)
+			if !ok {
+				t.Fatalf("Transport = %T, want *liveTransport", tpm.Transport())
+			}
+			if err := tpm.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			if opened, sameHost := live.Opened(); opened != nil || sameHost {
+				t.Fatalf("Opened after Close = %v, %v; want nil, false", opened, sameHost)
+			}
+		})
+	}
+}
+
 func TestPlatformAddressFor_IPv6(t *testing.T) {
 	for cmd, want := range map[string]string{
 		"127.0.0.1:2321":       "127.0.0.1:2322",
