@@ -1250,10 +1250,10 @@ jobs:
       # falls back to the share: hosted below HS, self-hosted otherwise, and
       # the ::notice says so and why.
       # C1 and C2 no longer decide, and for a public repository HS decides
-      # in that fallback only: they are checked and printed. A repository that is not public goes hosted only
-      # below HS, because its hosted minutes are paid. A merge_group run never
-      # reaches this choice: it is hosted (v1.94.0). The step sees this
-      # repository's jobs only, so runs that start together can make the same
+      # in that fallback only: they are checked and printed. A repository
+      # that is not public goes hosted only below HS, because its hosted
+      # minutes are paid. A merge_group run never reaches this choice: it is
+      # hosted (v1.94.0). The step sees this repository's jobs only, so runs that start together can make the same
       # choice; the next run sees their queue.
       # v1.86.0 (owner, 12-10): every self-hosted pool carries the
       # merge-queue label (the Infra Department's runners), so the queue
@@ -1270,8 +1270,8 @@ jobs:
       # It outputs `runner` and `runner_docker` as runs-on JSON:
       # `"ubuntu-latest"`, or `["self-hosted","linux","x64","bigdisk"]` and
       # `["self-hosted","linux","x64","bigdisk-docker"]`. A count it cannot
-      # read (a reply that is not 200, no total_count, no list) picks nothing silently: a ::warning names why and the
-      # run takes the hosted default. One decision per run: every job of the
+      # read (a reply that is not 200, no total_count, no list) picks nothing
+      # silently: a ::warning names why and the run takes the hosted default. One decision per run: every job of the
       # run takes it, in every workflow that reads these outputs. Off
       # github.com it makes no call, and each job's runs-on keeps its forge
       # label (bigdisk, ci-gate). It runs before the checkout, beside no
