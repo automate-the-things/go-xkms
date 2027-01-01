@@ -320,6 +320,38 @@ func TestCryptoPolicySet_ClassChangeIsAudited(t *testing.T) {
 	assert.Equal(t, "classical -> none", events[2].Details["key-service-signature.class"])
 }
 
+// TestCryptoPolicySet_RevisionNotReadIsRefusedBeforeTheWrite: a write for a
+// revision the policy has not reached is refused where its changes are
+// compared, so a writer that commits that revision meanwhile cannot make
+// the store take a class change no event records.
+func TestCryptoPolicySet_RevisionNotReadIsRefusedBeforeTheWrite(t *testing.T) {
+	svc := newCryptoPolicyService(t)
+	rec := &audittest.Recorder{}
+	svc.SetAuditLogger(rec)
+	next := &cryptoagility.Policy{DefaultClass: cryptoagility.ClassPostQuantum}
+	for scope, tenant := range map[string]string{
+		transport.CryptoPolicyScopeOperator: "",
+		transport.CryptoPolicyScopeTenant:   "tenant-a",
+	} {
+		t.Run(scope, func(t *testing.T) {
+			req := &transport.CryptoPolicySetRequest{Scope: scope, Revision: 1}
+			err := svc.auditCryptoPolicyClass(systemCtx(), req, tenant, &policystore.Record{}, next)
+			require.ErrorIs(t, err, policystore.ErrRevisionConflict)
+
+			// The caller sees the error the store gives for a stale revision.
+			store, serr := svc.cryptoPolicyStore()
+			require.NoError(t, serr)
+			if tenant == "" {
+				_, serr = store.PutOperator(systemCtx(), 1, next)
+			} else {
+				_, serr = store.PutTenant(systemCtx(), tenant, 1, next)
+			}
+			assert.EqualError(t, err, serr.Error())
+		})
+	}
+	assert.Empty(t, classEvents(rec))
+}
+
 // classEventRefuser is an audit sink that fails for the class-change event
 // and keeps every other one.
 type classEventRefuser struct {
