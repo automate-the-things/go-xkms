@@ -74,14 +74,16 @@ var errSecretsPlaintextScheme = errors.New("the address has a plaintext scheme a
 
 // OpenSecrets dials the secrets service of xkmsd (row platform-secrets) with
 // the configuration of go-xkms's own client, over REST, gRPC, Unix or MCP. An
-// empty protocol means Unix, and an empty address the protocol's default. Any
+// empty protocol means Unix. An empty address means the protocol's default
+// host and port, or socket, with TLS: xkmsd serves secrets on no other. Any
 // other protocol answers with *SecretsTransportUnsupportedError; a host that
 // runs the node in its own process uses HostNode.Secrets.
 //
 // The caller is the client certificate or JWTToken, and go-qrdb picks the
 // store from the caller's tenant. The token and Headers are presented on each
 // call, and are refused for a network address without TLS before anything is
-// dialled. go-qrdb's REST and MCP clients cannot carry them, and OpenSecrets
+// dialled. So is gRPC metadata in the context of the dial or of a call, since
+// the gRPC client would send it. go-qrdb's REST and MCP clients cannot carry them, and OpenSecrets
 // refuses them there with an error that matches ErrNotSupported.
 //
 // The Unix socket of xkmsd always speaks TLS, so TLS is on for ProtocolUnix
@@ -97,7 +99,16 @@ func OpenSecrets(ctx context.Context, cfg *BackendConfig) (interface {
 	if cfg == nil {
 		cfg = &BackendConfig{}
 	}
-	t, err := newSecretsTransport(cfg)
+	endpoint, err := newSecretsEndpoint(cfg)
+	if err != nil {
+		return nil, err
+	}
+	present := endpoint.credential(cfg)
+	ctx, err = present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	t, err := endpoint.transport()
 	if err != nil {
 		return nil, err
 	}
@@ -105,8 +116,7 @@ func OpenSecrets(ctx context.Context, cfg *BackendConfig) (interface {
 	if err != nil {
 		return nil, err
 	}
-	present := secretsCredential(cfg)
-	if err := client.Connect(present(ctx)); err != nil {
+	if err := client.Connect(ctx); err != nil {
 		return nil, errors.Join(err, t.Close())
 	}
 	lifecycle, err := client.CredentialLifecycle()
@@ -121,9 +131,17 @@ func OpenSecrets(ctx context.Context, cfg *BackendConfig) (interface {
 	}, nil
 }
 
-// newSecretsTransport checks cfg and builds go-qrdb's transport for it. It
-// dials nothing.
-func newSecretsTransport(cfg *BackendConfig) (qrdbtransport.Transport, error) {
+// secretsEndpoint is what a configuration dials: the address without its
+// scheme, and the TLS configuration, nil for a plaintext connection.
+type secretsEndpoint struct {
+	protocol Protocol
+	address  string
+	tls      *tls.Config
+}
+
+// newSecretsEndpoint checks cfg and returns the endpoint it names. It dials
+// nothing.
+func newSecretsEndpoint(cfg *BackendConfig) (*secretsEndpoint, error) {
 	protocol := cfg.Protocol
 	if protocol == "" {
 		protocol = ProtocolUnix
@@ -141,13 +159,18 @@ func newSecretsTransport(cfg *BackendConfig) (qrdbtransport.Transport, error) {
 	if !found {
 		scheme, rest = "", address
 	}
+	if cfg.Address == "" {
+		// The defaults are those of go-xkms's own client. The listeners of
+		// the secrets service speak TLS alone, so only host and port count.
+		scheme = ""
+	}
 	scheme = strings.ToLower(scheme)
 	if !secretsSchemeAllowed(protocol, scheme) {
 		return nil, &InvalidURLError{Err: &UnsupportedProtocolError{Detail: "scheme " + scheme + " for " + string(protocol)}}
 	}
 
 	isUnix := protocol == ProtocolUnix || protocol == ProtocolUnixGRPC
-	secure := isUnix || scheme == "https" || scheme == "grpcs" || scheme == "mcps"
+	secure := isUnix || cfg.Address == "" || scheme == "https" || scheme == "grpcs" || scheme == "mcps"
 	tlsCfg, err := secretsTLSConfig(cfg, secure)
 	if err != nil {
 		return nil, err
@@ -163,25 +186,29 @@ func newSecretsTransport(cfg *BackendConfig) (qrdbtransport.Transport, error) {
 			return nil, &secretsTokenUnsupportedError{protocol: protocol}
 		}
 	}
+	if protocol == ProtocolMCP && !strings.Contains(rest, "/") {
+		rest += "/mcp"
+	}
+	return &secretsEndpoint{protocol: protocol, address: rest, tls: tlsCfg}, nil
+}
 
+// transport builds go-qrdb's transport for the endpoint. It dials nothing.
+func (e *secretsEndpoint) transport() (qrdbtransport.Transport, error) {
 	var opts []qrdbtransport.Option
 	httpScheme := "http://"
-	if tlsCfg != nil {
-		opts = append(opts, qrdbtransport.WithTLSConfig(tlsCfg))
+	if e.tls != nil {
+		opts = append(opts, qrdbtransport.WithTLSConfig(e.tls))
 		httpScheme = "https://"
 	}
-	switch protocol {
+	switch e.protocol {
 	case ProtocolREST:
-		return qrdbrest.New(append(opts, qrdbtransport.WithAddress(httpScheme+rest))...)
+		return qrdbrest.New(append(opts, qrdbtransport.WithAddress(httpScheme+e.address))...)
 	case ProtocolMCP:
-		if !strings.Contains(rest, "/") {
-			rest += "/mcp"
-		}
-		return qrdbmcp.New(append(opts, qrdbtransport.WithAddress(httpScheme+rest))...)
+		return qrdbmcp.New(append(opts, qrdbtransport.WithAddress(httpScheme+e.address))...)
 	case ProtocolGRPC:
-		return qrdbgrpc.New(append(opts, qrdbtransport.WithAddress(rest))...)
+		return qrdbgrpc.New(append(opts, qrdbtransport.WithAddress(e.address))...)
 	default:
-		return qrdbunix.New(append(opts, qrdbtransport.WithAddress(rest))...)
+		return qrdbunix.New(append(opts, qrdbtransport.WithAddress(e.address))...)
 	}
 }
 
@@ -251,9 +278,12 @@ func secretsTLSConfig(cfg *BackendConfig, secure bool) (*tls.Config, error) {
 	return out, nil
 }
 
-// secretsCredential returns the function that adds cfg's token and headers to
-// a call's context, where go-qrdb's gRPC and Unix clients take them from.
-func secretsCredential(cfg *BackendConfig) func(context.Context) context.Context {
+// credential returns the function that adds cfg's token and headers to a
+// call's context, where go-qrdb's gRPC and Unix clients take them from. gRPC
+// without TLS would send the metadata of the caller's own context in the
+// clear, so the function refuses a context that has any: which entry is a
+// credential cannot be told from here.
+func (e *secretsEndpoint) credential(cfg *BackendConfig) func(context.Context) (context.Context, error) {
 	pairs := make([]string, 0, 2*len(cfg.Headers)+2)
 	for name, value := range cfg.Headers {
 		if cfg.JWTToken != "" && strings.EqualFold(name, "authorization") {
@@ -264,11 +294,16 @@ func secretsCredential(cfg *BackendConfig) func(context.Context) context.Context
 	if cfg.JWTToken != "" {
 		pairs = append(pairs, "authorization", "Bearer "+cfg.JWTToken)
 	}
-	return func(ctx context.Context) context.Context {
-		if len(pairs) == 0 {
-			return ctx
+	return func(ctx context.Context) (context.Context, error) {
+		if e.protocol == ProtocolGRPC && e.tls == nil {
+			if md, ok := metadata.FromOutgoingContext(ctx); ok && len(md) > 0 {
+				return nil, &secretsPlaintextTokenError{address: e.address}
+			}
 		}
-		return metadata.AppendToOutgoingContext(ctx, pairs...)
+		if len(pairs) == 0 {
+			return ctx, nil
+		}
+		return metadata.AppendToOutgoingContext(ctx, pairs...), nil
 	}
 }
 
@@ -276,7 +311,7 @@ func secretsCredential(cfg *BackendConfig) func(context.Context) context.Context
 type dialledSecrets struct {
 	client    SecretsClient
 	lifecycle SecretsLifecycleClient
-	present   func(context.Context) context.Context
+	present   func(context.Context) (context.Context, error)
 	close     func() error
 }
 
@@ -284,77 +319,153 @@ type dialledSecrets struct {
 func (d *dialledSecrets) Close() error { return d.close() }
 
 func (d *dialledSecrets) CredentialSubmit(ctx context.Context, req *SecretsSubmitRequest) error {
-	return d.client.CredentialSubmit(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return err
+	}
+	return d.client.CredentialSubmit(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialStrategy(ctx context.Context) (*SecretsStrategyResponse, error) {
-	return d.client.CredentialStrategy(d.present(ctx))
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.client.CredentialStrategy(ctx)
 }
 
 func (d *dialledSecrets) CredentialDelete(ctx context.Context, name string) error {
-	return d.client.CredentialDelete(d.present(ctx), name)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return err
+	}
+	return d.client.CredentialDelete(ctx, name)
 }
 
 func (d *dialledSecrets) CredentialList(ctx context.Context, req *SecretsListRequest) (*SecretsListResponse, error) {
-	return d.client.CredentialList(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.client.CredentialList(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialRotate(ctx context.Context, req *SecretsRotateRequest) (*SecretsRotateResponse, error) {
-	return d.client.CredentialRotate(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.client.CredentialRotate(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialSetRotationPolicy(ctx context.Context, req *SecretsSetRotationPolicyRequest) error {
-	return d.client.CredentialSetRotationPolicy(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return err
+	}
+	return d.client.CredentialSetRotationPolicy(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialRotationPolicy(ctx context.Context, name string) (*SecretsRotationPolicyResponse, error) {
-	return d.client.CredentialRotationPolicy(d.present(ctx), name)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.client.CredentialRotationPolicy(ctx, name)
 }
 
 func (d *dialledSecrets) CredentialMigrationConflicts(ctx context.Context) (*SecretsMigrationConflictsResponse, error) {
-	return d.client.CredentialMigrationConflicts(d.present(ctx))
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.client.CredentialMigrationConflicts(ctx)
 }
 
 func (d *dialledSecrets) CredentialResolveMigrationConflict(ctx context.Context, req *SecretsResolveMigrationConflictRequest) error {
-	return d.client.CredentialResolveMigrationConflict(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return err
+	}
+	return d.client.CredentialResolveMigrationConflict(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialRetrieveVersionBuffer(ctx context.Context, req *SecretsRetrieveVersionRequest) (*SecretsBuffer, error) {
-	return d.client.CredentialRetrieveVersionBuffer(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.client.CredentialRetrieveVersionBuffer(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialListVersions(ctx context.Context, req *SecretsListVersionsRequest) (*SecretsListVersionsResponse, error) {
-	return d.client.CredentialListVersions(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.client.CredentialListVersions(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialGCExpired(ctx context.Context, req *SecretsGCRequest) (*SecretsGCResponse, error) {
-	return d.client.CredentialGCExpired(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.client.CredentialGCExpired(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialStore(ctx context.Context, name string, value []byte) error {
-	return d.client.CredentialStore(d.present(ctx), name, value)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return err
+	}
+	return d.client.CredentialStore(ctx, name, value)
 }
 
 func (d *dialledSecrets) CredentialRetrieveBuffer(ctx context.Context, name string) (*SecretsBuffer, error) {
-	return d.client.CredentialRetrieveBuffer(d.present(ctx), name)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.client.CredentialRetrieveBuffer(ctx, name)
 }
 
 func (d *dialledSecrets) CredentialSoftDelete(ctx context.Context, req *SecretsSoftDeleteRequest) error {
-	return d.lifecycle.CredentialSoftDelete(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return err
+	}
+	return d.lifecycle.CredentialSoftDelete(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialUndelete(ctx context.Context, req *SecretsUndeleteRequest) error {
-	return d.lifecycle.CredentialUndelete(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return err
+	}
+	return d.lifecycle.CredentialUndelete(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialDestroyVersions(ctx context.Context, req *SecretsDestroyVersionsRequest) error {
-	return d.lifecycle.CredentialDestroyVersions(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return err
+	}
+	return d.lifecycle.CredentialDestroyVersions(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialSetMetadata(ctx context.Context, req *SecretsSetMetadataRequest) error {
-	return d.lifecycle.CredentialSetMetadata(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return err
+	}
+	return d.lifecycle.CredentialSetMetadata(ctx, req)
 }
 
 func (d *dialledSecrets) CredentialDescribe(ctx context.Context, req *SecretsDescribeRequest) (*SecretsDescribeResponse, error) {
-	return d.lifecycle.CredentialDescribe(d.present(ctx), req)
+	ctx, err := d.present(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return d.lifecycle.CredentialDescribe(ctx, req)
 }

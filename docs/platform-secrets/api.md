@@ -194,6 +194,12 @@ if err := secrets.CredentialStore(ctx, "db-password", value); err != nil {
   it refuses the token there and does not call as another caller.
 - A token or a header for a network address without TLS is refused before
   anything is dialled. The Unix socket always speaks TLS.
+- gRPC sends the outgoing metadata of the context a call gets. Without TLS the
+  dial and every call refuse a context that has any, with the same error and
+  before anything is sent.
+- An empty `Address` means the protocol's default host and port with TLS, for
+  REST, gRPC and MCP alike: xkmsd serves secrets on no plaintext listener.
+  Without a CA file or a pin, the system's certificate authorities decide.
 - A certificate without its key, or a key without its certificate, answers
   `*IncompleteTLSMaterialError`.
 - The caller's tenant picks the store. A client certificate names it, so the
@@ -209,11 +215,16 @@ go-qrdb's.
 | put | `CredentialStore` | `credentials:store` |
 | get | `CredentialRetrieveBuffer` | `credentials:retrieve` |
 | get a version | `CredentialRetrieveVersionBuffer` | `credentials:retrieve_version` |
+| submit | `CredentialSubmit` | `credentials:submit` |
 | list names | `CredentialList` | `credentials:list` |
+| list migration conflicts | `CredentialMigrationConflicts` | `credentials:list` |
 | list versions | `CredentialListVersions` | `credentials:list_versions` |
 | describe | `CredentialDescribe` | `credentials:list_versions` |
 | set metadata | `CredentialSetMetadata` | `credentials:store` |
 | rotate, set or read the rotation policy | `CredentialRotate`, `CredentialSetRotationPolicy`, `CredentialRotationPolicy` | `credentials:rotate` |
+| resolve a migration conflict | `CredentialResolveMigrationConflict` | `credentials:rotate` |
+| remove versions past their grace period | `CredentialGCExpired` | `credentials:gc_expired` |
+| read the storage strategy | `CredentialStrategy` | `credentials:strategy` |
 | delete, undelete, destroy versions, purge | `CredentialSoftDelete`, `CredentialUndelete`, `CredentialDestroyVersions`, `CredentialDelete` | `credentials:delete` |
 
 ### How an answer looks over the network

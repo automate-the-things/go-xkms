@@ -194,9 +194,12 @@ above, though the resource has the same name.
 | `credentials:store` | put, set metadata |
 | `credentials:retrieve` | get |
 | `credentials:retrieve_version` | get a version |
-| `credentials:list` | list names |
+| `credentials:submit` | submit |
+| `credentials:list` | list names, list migration conflicts |
 | `credentials:list_versions` | list versions, describe |
-| `credentials:rotate` | rotate, set and read the rotation policy |
+| `credentials:rotate` | rotate, set and read the rotation policy, resolve a migration conflict |
+| `credentials:gc_expired` | remove versions past their grace period |
+| `credentials:strategy` | read the storage strategy |
 | `credentials:delete` | delete, undelete, destroy versions, purge |
 
 The grant applies in the caller's own tenant. A caller without it is refused
