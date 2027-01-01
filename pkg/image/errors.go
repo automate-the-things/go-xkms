@@ -16,6 +16,8 @@ package image
 import (
 	"errors"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 )
 
 // Reference errors.
@@ -81,7 +83,7 @@ var (
 	ErrCertificateNotValid = errors.New("image: certificate is not valid at this time")
 
 	// ErrUnsupportedKey indicates a key that is not RSA, ECDSA or Ed25519.
-	ErrUnsupportedKey = errors.New("image: unsupported key type")
+	ErrUnsupportedKey = dsse.ErrUnsupportedKey
 
 	// ErrCSRFailed indicates the code-signing CSR could not be created.
 	ErrCSRFailed = errors.New("image: creating the certificate request failed")
@@ -90,7 +92,7 @@ var (
 	ErrCertificateRequestFailed = errors.New("image: certificate request failed")
 
 	// ErrSigningFailed indicates the signer could not sign the envelope.
-	ErrSigningFailed = errors.New("image: signing failed")
+	ErrSigningFailed = dsse.ErrSigningFailed
 
 	// ErrTransparencyLogFailed indicates the caller's transparency log
 	// refused the signed attestation; nothing was pushed.
@@ -181,11 +183,11 @@ var (
 
 	// ErrInvalidEnvelope indicates a DSSE envelope that does not decode or
 	// carries no signature.
-	ErrInvalidEnvelope = errors.New("image: invalid DSSE envelope")
+	ErrInvalidEnvelope = dsse.ErrInvalidEnvelope
 
 	// ErrInvalidStatement indicates a payload that is not an in-toto
 	// statement.
-	ErrInvalidStatement = errors.New("image: invalid in-toto statement")
+	ErrInvalidStatement = dsse.ErrInvalidStatement
 
 	// ErrSubjectMismatch indicates a statement whose subjects do not name
 	// the image digest.
@@ -197,7 +199,7 @@ var (
 
 	// ErrSignatureInvalid indicates no envelope signature verifies under the
 	// signing certificate's key.
-	ErrSignatureInvalid = errors.New("image: envelope signature does not verify")
+	ErrSignatureInvalid = dsse.ErrSignatureInvalid
 
 	// ErrUntrustedSigner indicates a signing certificate that does not chain
 	// to a trusted image-signer root for code signing.

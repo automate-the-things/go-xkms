@@ -15,13 +15,19 @@
 # overflow, and every job waits for preflight.
 # The two suites that import PyYAML, which the queue runners do not have, run
 # in the always-hosted job template-harness.
-# ci-template v1.90.0, taken ahead of the full catch-up: `balanced` measures
-# the queues: own runners while no job waits there, then hosted while none
-# waits there, then the shorter wait. With the repository variable
-# CI_LIGHT_RUNNER set (`light`, `bigdisk` or `bigdisk-docker`), preflight,
-# gitleaks, ci-gate and queue-sweep take that own pool under `balanced`; unset,
-# they are placed as in v1.89.1. template-harness stays hosted.
+# ci-template v1.90.0, taken ahead of the full catch-up: for the runs that still
+# choose, pull requests and pushes to main, `balanced` measures the queues: own
+# runners while no job waits there, then hosted while none waits there, then the
+# shorter wait. Its rule for the small jobs is not taken: v1.94.0 and v1.95.0
+# below place them. runner-select-tests.py part R.
+# ci-template v1.94.0, taken ahead of the full catch-up: every merge_group job is
+# hosted, whatever CI_RUNNER_POOL holds, so `balanced` and `self-hosted` steer
+# only pull requests and pushes to main. CI_QUEUE_RUNNER_LABEL is no longer read
+# here; the notes on it below describe earlier versions. Cases:
 # runner-select-tests.py part N.
+# ci-template v1.95.0, taken ahead of the full catch-up: under `balanced`, the
+# preflight of a same-repository pull request may run on a self-hosted unit,
+# the one CI_LIGHT_RUNNER names; see the job's comment.
 # v1.87.0 (owner order 2026-12-26): a push to main whose diff from the
 # previous main commit (github.event.before) is documentation only, by
 # DOCS_ONLY_PATTERN and the same file list a pull request uses, runs only the
@@ -904,7 +910,7 @@ jobs:
   # xkmsctl depends only on sdk/go) are further steps in this job.
   # A source check with grep, not a stage: it runs on the runner's shell.
   # v1.23: a lint-class check, so it stays on the PR tier.
-  # Routing: the v1.90.0 comment below. The job needs bash, git, curl, jq,
+  # Routing: the v1.95.0 comment below. The job needs bash, git, curl, jq,
   # make, python3 (the standard library only) and the coreutils, grep and sed;
   # its checkout keeps no token.
   preflight:
@@ -938,18 +944,17 @@ jobs:
     # CI_PREFLIGHT_RUNS_ON fallback described above are withdrawn here.
     # v1.89.1: so too in a merge_group run; v1.89.0's merge queue unit is
     # withdrawn (no overflow, and every job of the group waits for this one).
-    # v1.90.0: the light jobs (preflight, gitleaks, ci-gate, queue-sweep) take
-    # an own unit when CI_RUNNER_POOL is `balanced` and CI_LIGHT_RUNNER names
-    # its pool label: `light` (small units no heavy job asks for), `bigdisk` or
-    # `bigdisk-docker`. The unit must also carry `pr-tier`. Only a push to
-    # main, a merge_group run and a pull request of this repository take it; a
-    # fork's never does. Unset, or any other value, they are placed as before.
-    # The value only picks one of three literals, so it cannot add a label.
-    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # v1.90.0: a light job
+    # v1.95.0, taken ahead of the full catch-up: under CI_RUNNER_POOL=balanced,
+    # the first attempt of a same-repository pull request's run is placed on a
+    # self-hosted unit that carries the pool label in CI_LIGHT_RUNNER (light,
+    # bigdisk or bigdisk-docker) and pr-tier. An unset or other value, a fork's
+    # pull request, a re-run, a push, a merge group and every other event stay
+    # on ubuntu-latest, so a re-run is the way out when no unit takes the job.
+    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # a light job
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
-    timeout-minutes: 25       # v1.90.0: room for a slow checkout on an own unit; it was 10
+    timeout-minutes: 10       # v1.34: the three jobs had 5 each
     permissions:
       actions: read
       contents: read
@@ -962,6 +967,7 @@ jobs:
       docs_only: ${{ steps.diff.outputs.docs_only }}
       docs_push: ${{ steps.diff.outputs.docs_push }}   # v1.87.0
       gomod: ${{ steps.diff.outputs.gomod }}             # v1.74: the PR changes a go.mod or go.sum
+      pkcs11_optee: ${{ steps.diff.outputs.pkcs11_optee }}   # CUSTOMIZE (go-xkms #4147): false when the run boots no OP-TEE machine
       lint_gates: ${{ steps.diff.outputs.lint_gates }}   # v1.30
       integration_paths: ${{ steps.diff.outputs.integration_paths }}   # v1.76
       code_paths: ${{ steps.diff.outputs.code_paths }}   # v1.84.0: false only on a PR under the merge queue that changes no CODE_PATTERN file
@@ -1236,10 +1242,10 @@ jobs:
       #     tie self-hosted.
       # HS, C1 and C2 no longer decide for a public repository: they are
       # checked and printed. A repository that is not public goes hosted only
-      # below HS, because its hosted minutes are paid. A merge_group run with
-      # the queue label keeps v1.89.0. The step sees this repository's jobs
-      # only, so runs that start together can make the same choice; the next
-      # run sees their queue.
+      # below HS, because its hosted minutes are paid. A merge_group run never
+      # reaches this choice: it is hosted (v1.94.0). The step sees this
+      # repository's jobs only, so runs that start together can make the same
+      # choice; the next run sees their queue.
       # v1.86.0 (owner, 12-10): every self-hosted pool carries the
       # merge-queue label (the Infra Department's runners), so the queue
       # label appended below always names a pair some runner has.
@@ -1321,26 +1327,12 @@ jobs:
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
           ML: ${{ vars.CI_MAIN_RUNNER_LABEL }}                # v1.63
           MLD: ${{ vars.CI_MAIN_RUNNER_LABEL_DOCKER }}        # v1.63
-          QL: ${{ vars.CI_QUEUE_RUNNER_LABEL }}               # v1.67; v1.68 merge_group only
           PL: ${{ vars.CI_PR_RUNNER_LABEL }}                  # v1.88.0 pull request and push to main only
         run: |
           set -uo pipefail
           HOSTED='"ubuntu-latest"'
-          # QL (CI_QUEUE_RUNNER_LABEL) applies to a merge_group run only and is
-          # appended beside the pool label (v1.68 and v1.82 in the header;
-          # queued() below). Unset or empty: unchanged. Invalid: unchanged,
-          # with a ::warning. A hosted selection never takes it.
           QEXTRA=
           case "$EVENT" in
-            merge_group)
-              if [ -n "${QL:-}" ]; then
-                if [[ "$QL" =~ ^[a-z0-9][a-z0-9-]{0,38}$ ]]; then
-                  QEXTRA=$QL
-                else
-                  shown=$(printf '%s' "$QL" | tr -c 'A-Za-z0-9._-' '?' | cut -c1-60)
-                  echo "::warning::runner selection: CI_QUEUE_RUNNER_LABEL='$shown' is not a runner label (^[a-z0-9][a-z0-9-]{0,38}\$); the queue label is not used (ci-template v1.68)"
-                fi
-              fi ;;
             # v1.88.0: a pull request or push job asks for one more label,
             # which no merge queue unit carries, so it cannot take one.
             pull_request|pull_request_target|push)
@@ -1398,6 +1390,15 @@ jobs:
           }
           if [ "$SERVER" != https://github.com ]; then
             echo "not github.com: each job keeps its forge label (bigdisk, ci-gate); no selection"
+            emit "$HOSTED" "$HOSTED" "$HOSTED"
+            exit 0
+          fi
+          # v1.94.0, taken ahead of the full catch-up: a merge_group run has
+          # every job hosted, whatever CI_RUNNER_POOL says. It comes before
+          # the value is checked, so no setting of the variable can put a
+          # merge group on a self-hosted runner.
+          if [ "$EVENT" = merge_group ]; then
+            echo "::notice::runner selection: a merge_group run; every job of this run takes the GitHub-hosted default, ubuntu-latest, under every CI_RUNNER_POOL value (ci-template v1.94.0)"
             emit "$HOSTED" "$HOSTED" "$HOSTED"
             exit 0
           fi
@@ -1694,6 +1695,10 @@ jobs:
       - name: Code review workflow tests (v5.22.0)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
+      # A scoped round keeps its base, and the API reads allow for a slow path (code-review v5.24.0).
+      - name: Code review workflow tests (v5.24.0)
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
       - name: Code review Claude workflow tests (v1.1.1)
         if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
@@ -1879,6 +1884,16 @@ jobs:
           fi
           echo "go.mod or go.sum changed: $gomod"
           echo "gomod=$gomod" >> "$GITHUB_OUTPUT"
+          # CUSTOMIZE (go-xkms #4147): does the run boot the OP-TEE machine?
+          # A diff that cannot be read gives no names, which selects the job,
+          # and so does a selection that fails.
+          names=
+          if [ "$EVENT" = pull_request ]; then
+            names=$(git diff --name-only --no-renames "$BASE...$HEAD") || names=
+          fi
+          pkcs11_optee=$(printf '%s\n' "$names" | scripts/pkcs11-optee-selected.sh "$EVENT") || pkcs11_optee=true
+          echo "OP-TEE machine selected: $pkcs11_optee"
+          echo "pkcs11_optee=$pkcs11_optee" >> "$GITHUB_OUTPUT"
           echo "lint_gates=$lint_gates" >> "$GITHUB_OUTPUT"
           echo "integration paths: $integration_paths"
           echo "integration_paths=$integration_paths" >> "$GITHUB_OUTPUT"
@@ -4565,7 +4580,7 @@ jobs:
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances integration-test-ca-continuity
           - shard: 9
             suites: integration-test-cli
           - shard: 10
@@ -5647,7 +5662,7 @@ jobs:
     permissions:          # CUSTOMIZE (go-xkms, ruling 169): pull main's toolchain image
       contents: read
       packages: read
-    timeout-minutes: 20   # #1587: ~2x 9.4m, slowest green (forge API, last 60 CI runs, 2026-10-17)
+    timeout-minutes: 30   # #1587: ~2x 9.4m, slowest green (forge API, last 60 CI runs, 2026-10-17); a slow checkout from GitHub needs the rest
     env:
       GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
       CI_STACK_PREFIX: ${{ github.event.repository.name }}-ci-
@@ -6448,7 +6463,9 @@ jobs:
   # - SPEC row pkcs11-key-protector (#4157): `make
   #   test-enclaveprovider-pkcs11-layout` runs the tests of
   #   pkg/enclaveprovider/pkcs11 with CGO_ENABLED=0 on amd64 and, with the
-  #   same cross compiler and qemu, on arm64.
+  #   same cross compiler and qemu, on arm64. `make
+  #   test-enclaveprovider-pkcs11` runs them on SoftHSM, in the places where
+  #   the swtpm tests run: the toolchain image carries the module.
   # Full tier: CI Gate checks it as `full`. Routing as the hsm-device job
   # had: ubuntu-latest on GitHub, where the swtpm tests take their hosted
   # path (the toolchain image), and bigdisk off it, as both jobs had. The
@@ -6624,6 +6641,10 @@ jobs:
         if: runner.environment == 'github-hosted'
         run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-swtpm
 
+      - name: pkg/enclaveprovider/pkcs11 on SoftHSM (toolchain image)
+        if: runner.environment == 'github-hosted'
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" make test-enclaveprovider-pkcs11
+
       # The bigdisk pool (m2475): the same command natively, as in the other pool jobs.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         if: ${{ runner.environment == 'self-hosted' }}
@@ -6639,6 +6660,15 @@ jobs:
         run: |
           scripts/ci-go-integrity.sh
           make test-enclaveprovider-swtpm
+
+      - name: pkg/enclaveprovider/pkcs11 on SoftHSM (native)
+        if: ${{ runner.environment == 'self-hosted' }}
+        env:
+          GOTOOLCHAIN: local
+          XKMS_NATIVE_BUILD: '1'
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-enclaveprovider-pkcs11
 
       # The HSM device node steps, as the hsm-device job ran them.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -6675,6 +6705,70 @@ jobs:
         if: always() && runner.environment == 'github-hosted'
         run: rm -f "$RUNNER_TEMP/gomodauth.env"
 
+  # SPEC row pkcs11-optee-token (#4147), slice optee-machine: the PKCS#11
+  # backend against OP-TEE's own token, the `pkcs11` trusted application on an
+  # emulated Armv8-A machine. The machine and its firmware come prebuilt in
+  # go-enclave's fixture image (OPTEE_FIXTURE_IMAGE in scripts/tool-pins.sh,
+  # pinned by digest); no job of ours builds them. The runner cross-compiles
+  # the test program and the container boots the machine and runs it there.
+  # Paths tier: CI Gate checks it as `paths`. It runs for a pull request that
+  # changes the backend, the suite or the job (preflight's `pkcs11_optee`,
+  # scripts/pkcs11-optee-selected.sh), on every push to main and nightly. A
+  # merge group boots no machine: the pull request's run proved the change and
+  # the push to main repeats it.
+  pkcs11-optee:
+    name: PKCS#11 on OP-TEE (emulated Armv8-A)
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'bigdisk' }}   # hosted: apt-get installs the arm64 toolchain, and the image needs Docker and about 40 GB
+    if: ${{ needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' && needs.preflight.outputs.pkcs11_optee != 'false' }}
+    needs: [preflight]
+    permissions:
+      contents: read
+    timeout-minutes: 50
+    env:
+      GOFLAGS: -mod=readonly   # ruling 869: modules are never rewritten on the pool
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The image is 7 GB to pull and several times that unpacked.
+      - name: Free the hosted runner's disk in the background (v1.86.0)
+        timeout-minutes: 5
+        env:
+          CI_FREE_DISK_MIN_GB: '60'
+        run: scripts/ci-free-disk.sh start
+
+      - name: Mask the forge credentials
+        run: |
+          for v in GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0; do
+            val=${!v:-}
+            [ -n "$val" ] || continue
+            echo "::add-mask::$val"
+            case $val in *://*:*@*) t=${val#*://}; t=${t%%@*}; echo "::add-mask::${t#*:}" ;; esac
+          done
+
+      # Ruling 887, as in the other pool jobs.
+      - name: Mask the LAN addresses
+        run: scripts/ci-mask-lan.sh
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Install the arm64 cross compiler
+        if: runner.environment == 'github-hosted'
+        timeout-minutes: 15   # as in the hsm-device job
+        run: |
+          sudo env APT_DEPS_NO_INSTALL_RECOMMENDS=1 APT_DEPS_ATTEMPTS=3 APT_DEPS_ATTEMPT_SECONDS=90 \
+            .github/scripts/apt-deps.sh gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+
+      - name: Wait for the freed disk (v1.86.0)
+        timeout-minutes: 10
+        run: scripts/ci-free-disk.sh wait
+
+      - name: The PKCS#11 backend on OP-TEE's token (make integration-test-pkcs11-optee)
+        run: make integration-test-pkcs11-optee
+
   # Job 8 (FIPS 140-3 gate) IS NOT HERE ON PURPOSE. Do not re-add it without
   # reading go-xkms #23 first. The code half landed; the job is withheld until
   # pkg/pkcs11/module's arbitrary-IV CKM_AES_GCM surface and go-tpm's
@@ -6684,17 +6778,16 @@ jobs:
   # exists to prevent: callers first, gate second.
   # <<< CUSTOMIZE
 
-  # The two suites that import PyYAML. The own runners have python3 but no
-  # PyYAML, so preflight, which takes one when CI_LIGHT_RUNNER is set, cannot
-  # run them.
+  # The two suites that import PyYAML. The merge queue runners have python3 but
+  # no PyYAML, so preflight, which takes one in merge_group, cannot run them.
   # The job runs in every merge group and on every pull request that is not a
   # draft, a documentation-only one too, and no pull request run proves it for
   # the queue. CI Gate checks it as `sweep`: only a docs-only push skips it.
   template-harness:
     name: Template Harness [hosted, python3]
     needs: [preflight]
-    # Hosted on every event, unlike ci-template v1.90.0, where it is a light
-    # job: the suites import PyYAML, which the own runners do not have.
+    # Hosted on every event: the suites import PyYAML, which the merge queue
+    # runners do not have.
     runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}
     if: ${{ needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && needs.preflight.outputs.docs_push != 'true' }}
     timeout-minutes: 15
@@ -6722,17 +6815,16 @@ jobs:
   # gitleaks release is downloaded and its SHA-256 checked before it runs;
   # a mismatch fails the job. Any finding fails it, with the secret redacted
   # in the log. A repository's .gitleaks.toml and .gitleaksignore at the
-  # root are read; a change to either is reviewed like code. A light job
-  # (v1.90.0, see preflight): hosted on github.com while CI_LIGHT_RUNNER is
-  # unset, `batch` off it, with a read-only token and no credentials
+  # root are read; a change to either is reviewed like code. Hosted on
+  # github.com, `batch` off it, with a read-only token and no credentials
   # persisted. CI Gate checks it as `diff`: required on pull_request and
   # merge_group, skipped on every other event.
   gitleaks:
     name: Gitleaks [pull request diff]
     needs: [preflight]
-    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.90.0: a light job
+    runs-on: ${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}   # v1.80: hosted, as template-harness
     if: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && !github.event.pull_request.draft && needs.preflight.outputs.verdict == 'run' && !contains(needs.preflight.outputs.mq_skip, ',gitleaks,') }}
-    timeout-minutes: 25       # v1.90.0: as preflight; it was 10
+    timeout-minutes: 10
     permissions:
       contents: read
     env:
@@ -6789,13 +6881,11 @@ jobs:
   # (v1.9, devops.md §8a: the alpha regime).
   ci-gate:
     name: CI Gate
-    # v1.90.0: a light job (see preflight): with CI_LIGHT_RUNNER set it takes
-    # that own pool. Otherwise it reads `runner`, as below.
     # v1.48 (ruling 1024): the gate needs no Docker and reads `runner`:
     # ubuntu-latest, or the bigdisk pool when the selector picks it. The
     # guard keeps ubuntu-latest when preflight was skipped or failed, and the
     # gate then fails on its own. Replaces CA m2475 (2h)'s bigdisk routing.
-    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.90.0: a light job
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
     # v1.29.3: on a schedule run the schedule guard decides. `busy` skips the
     # gate, so `CI / CI Gate (schedule)` posts `skipped` (Gitea 1.27.1 posts a
     # skipped job as `skipped`, not `success`), never a green nightly. Every
@@ -6828,7 +6918,7 @@ jobs:
     timeout-minutes: 5        # v1.30
     # CUSTOMIZE: the repo's job list. Add every CUSTOMIZE job here AND as a
     # check line below; remove none of the template's jobs.
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, template-harness, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #1573: hsm-device; #2961: enclaveprovider-swtpm folded into hsm-device, tpm2-simulator gone
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, pkcs11-optee, hsm-device, template-harness, gitleaks] # v1.80 gitleaks; #2525: integration-images; v1.85.0 toolchain (ci-images retired); #1573: hsm-device; #2961: enclaveprovider-swtpm folded into hsm-device, tpm2-simulator gone
     steps:
       # v1.70 (the Codex review of go-xkms #2518): a held pull request run (a
       # draft, a conflict with the base, or a hold label; only a pull_request
@@ -6885,6 +6975,9 @@ jobs:
           # all docs or CI_COMPONENTS files (a `code` job skips on it), and
           # true when integration-image selected no integration shard.
           GO_SEL: ${{ needs.preflight.outputs.go_paths != 'false' }}
+          # CUSTOMIZE (go-xkms #4147): false only when the preflight said the
+          # run boots no OP-TEE machine (a `paths` job skips on it).
+          OPTEE_SEL: ${{ needs.preflight.outputs.pkcs11_optee != 'false' }}
           # CUSTOMIZE (go-xkms): no integration-image job and no CI_IT_SHARDS, so
           # no shard selection: Integration is never skipped for an empty one.
           IT_NONE: ${{ false }}
@@ -6927,13 +7020,13 @@ jobs:
               case "${MQ_SKIP}" in *",$j,"*) ;; *) return 1;; esac
             done
           }
-          check() { # <job> <result> <pr|sweep|code|scoped|full|nightly|diff|once>
+          check() { # <job> <result> <pr|sweep|code|scoped|full|nightly|diff|once|paths>
             case "$2" in
               success) echo "OK   $1";;
               skipped)
                 # v1.85.0: a `once` job builds an image only when the run
                 # found none to pull; its consumers fail if they get none.
-                if [ "${DOCS_PUSH}" = true ] && [[ "$3" =~ ^(once|code|scoped|full|sweep)$ ]]; then   # sweep: go-xkms
+                if [ "${DOCS_PUSH}" = true ] && [[ "$3" =~ ^(once|code|scoped|full|sweep|paths)$ ]]; then   # sweep, paths: go-xkms
                   echo "SKIP $1 (docs-only push to main: only the docs checks run)"
                 elif [ "$3" = once ] && once_skip_ok; then
                   echo "SKIP $1 (the image came from the registry, or this run's jobs build it on their pool hosts)"
@@ -6951,6 +7044,8 @@ jobs:
                   echo "SKIP $1 (only docs and CI_COMPONENTS files changed; the merge queue runs it)"
                 elif [ "$3" = full ] && [ "${PULL}" = true ] && [ "${IT_NONE}" = true ]; then
                   echo "SKIP $1 (no selected package is in a CI_IT_SHARDS shard; the merge queue runs every shard)"
+                elif [ "$3" = paths ] && [ "${OPTEE_SEL}" != true ]; then
+                  echo "SKIP $1 (the preflight did not select it: scripts/pkcs11-optee-selected.sh)"
                 elif [ "$3" = scoped ] && [ "${LINT_GATES_SEL}" != true ]; then
                   echo "SKIP $1 (no changed file matches LINT_GATES_PATTERN)"
                 elif [ "$3" = full ] && [ "${FULL_TIER}" != true ]; then
@@ -6998,6 +7093,7 @@ jobs:
           check nested-module-test "${{ needs.nested-module-test.result }}" full
           check build-raft         "${{ needs.build-raft.result }}" full
           check hsm-device         "${{ needs.hsm-device.result }}" full   # #2961: with the enclaveprovider-swtpm steps
+          check pkcs11-optee       "${{ needs.pkcs11-optee.result }}" paths   # #4147
           # <<< CUSTOMIZE
           exit $BAD
 
@@ -7015,7 +7111,7 @@ jobs:
   # nothing out and runs no repository code. Not in CI Gate's needs.
   queue-sweep:
     name: Queue sweep [merge_group, v1.86.0]
-    runs-on: ${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && (github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}   # v1.90.0: a light job, API calls only
+    runs-on: ubuntu-latest   # v1.86.0: hosted, API calls only
     if: ${{ github.event_name == 'merge_group' && github.server_url == 'https://github.com' }}
     timeout-minutes: 5
     permissions:
@@ -7125,7 +7221,7 @@ jobs:
   # dispatch run. CUSTOMIZE: needs lists every job above.
   failure-issue:
     name: Failure issue (schedule, v1.81)
-    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, hsm-device, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
+    needs: [preflight, toolchain, lint, image, coverage, coverage-total, lint-gates, integration-images, integration, soak, static-analysis, build, nested-module-build, nested-module-test, build-raft, pkcs11-optee, hsm-device, template-harness, gitleaks, ci-gate, queue-sweep, affected-audit]   # v1.86.0: queue-sweep, affected-audit; #1573: hsm-device; #2961: tpm2-simulator gone, enclaveprovider-swtpm folded into hsm-device
     if: ${{ always() && github.server_url == 'https://github.com' && github.event_name == 'schedule' }}
     permissions:
       issues: write

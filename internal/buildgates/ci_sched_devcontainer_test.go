@@ -146,64 +146,65 @@ func runsOnValue(t *testing.T, expr string, ctx map[string]any) string {
 	return pushString(v)
 }
 
-// lightRunsOn is what every light job's runs-on starts with (ci-template
-// v1.90.0): the own pool CI_LIGHT_RUNNER names, under CI_RUNNER_POOL=balanced,
-// for a merge_group run, a push to main and a pull request of this repository.
-const lightRunsOn = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && ` +
-	`(github.event_name == 'merge_group' || github.event_name == 'push' && github.ref == 'refs/heads/main' || ` +
-	`github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) && ` +
-	`contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && ` +
-	`fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || `
-
-// lightJobs are the light jobs and their runs-on.
-var lightJobs = map[string]string{
-	preflightJob:  preflightRunsOn,
-	"queue-sweep": lightRunsOn + "'ubuntu-latest' }}",
-	"gitleaks":    lightRunsOn + "github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}",
-	"ci-gate":     lightRunsOn + "github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '\"ubuntu-latest\"') || 'ci-gate' }}",
-}
-
-// lightContext is the context a light job's runs-on is evaluated in, with
-// preflight's pick hosted. head is the pull request's head repository.
-func lightContext(event, ref, head, pool, light string) map[string]any {
-	ctx := map[string]any{
-		"github.server_url":              "https://github.com",
-		"github.repository":              "o/r",
-		"github.event_name":              event,
-		"github.ref":                     ref,
-		"vars.CI_RUNNER_POOL":            pool,
-		"vars.CI_LIGHT_RUNNER":           light,
-		"vars.CI_QUEUE_RUNNER_LABEL":     "merge-queue",
-		"needs.preflight.outputs.runner": hostedRunner,
-	}
-	if head != "" {
-		ctx["github.event.pull_request.head.repo.full_name"] = head
-	}
-	return ctx
-}
-
-// TestCILightRunnerJobs: the light jobs are hosted on every event while
-// CI_LIGHT_RUNNER is unset or holds another value than the three pool labels,
-// while CI_RUNNER_POOL is not balanced, and on a fork's pull request. With it
-// set, a merge_group run, a push to main and a pull request of this repository
-// take that own pool, on a unit that also carries pr-tier (v1.90.0).
-func TestCILightRunnerJobs(t *testing.T) {
+// TestCISmallJobsPlacement: gitleaks and queue-sweep are hosted for every event,
+// repository, pool and CI_LIGHT_RUNNER value, and ci-gate takes preflight's pick
+// whatever they hold (v1.95.0: only preflight may take the unit that variable
+// names; TestCIPreflightPlacement covers it).
+func TestCISmallJobsPlacement(t *testing.T) {
 	jobs := readSplitJobs(t)
-	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
-	trusted := []struct{ event, ref, head string }{
-		{"merge_group", queue, ""},
-		{"push", "refs/heads/main", ""},
-		{"pull_request", "refs/pull/1/merge", "o/r"},
+	const own = `["self-hosted","linux","x64","bigdisk"]`
+	for _, tc := range []struct{ name, runsOn, picked string }{
+		{"gitleaks", "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}", hostedRunner},
+		{"queue-sweep", hostedRunner, hostedRunner},
+		{"ci-gate", "${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '\"ubuntu-latest\"') || 'ci-gate' }}", own},
+	} {
+		j, ok := jobs[tc.name]
+		if !ok {
+			t.Errorf("ci.yml has no %s job", tc.name)
+			continue
+		}
+		if j.RunsOn != tc.runsOn {
+			t.Errorf("%s runs-on = %q, want %q", tc.name, j.RunsOn, tc.runsOn)
+		}
+		for _, event := range ciEvents {
+			for _, head := range []string{"o/r", "fork/r", ""} {
+				for _, pool := range []string{"", "balanced", "hosted", "self-hosted"} {
+					for _, light := range []string{"", "light", "bigdisk", "bigdisk-docker", "release"} {
+						for pick, want := range map[string]string{hostedRunner: hostedRunner, own: tc.picked} {
+							got := runsOnValue(t, j.RunsOn, map[string]any{
+								"github.server_url": "https://github.com",
+								"github.repository": "o/r",
+								"github.event_name": event,
+								"github.ref":        "refs/heads/main",
+								"github.event.pull_request.head.repo.full_name": head,
+								"github.run_attempt":                            float64(1),
+								"vars.CI_RUNNER_POOL":                           pool,
+								"vars.CI_LIGHT_RUNNER":                          light,
+								"needs.preflight.outputs.runner":                pick,
+							})
+							if got != want {
+								t.Errorf("%s on %s (head %q) with CI_RUNNER_POOL=%q, CI_LIGHT_RUNNER=%q and preflight's pick %q runs on %q, want %q",
+									tc.name, event, head, pool, light, pick, got, want)
+							}
+						}
+					}
+				}
+			}
+		}
 	}
-	refused := []struct{ event, ref, head string }{
-		{"pull_request", "refs/pull/1/merge", "fork/r"},
-		{"pull_request", "refs/pull/1/merge", ""},
-		{"pull_request_target", "refs/heads/main", "o/r"},
-		{"push", "refs/heads/feature", ""},
-		{"schedule", "refs/heads/main", ""},
-		{"workflow_dispatch", "refs/heads/main", ""},
-	}
-	for name, want := range lightJobs {
+}
+
+// TestCIQueueRunnerJobs: gitleaks and queue-sweep, which have no overflow, are
+// hosted on every event whatever CI_QUEUE_RUNNER_LABEL holds (v1.89.1). lint
+// and image, which follow preflight's pick, never take a merge queue runner:
+// a merge_group run is hosted (v1.94.0). The selector script is run to get the
+// pick; preflight's own placement is TestCIPreflightPlacement's.
+func TestCIQueueRunnerJobs(t *testing.T) {
+	jobs := readSplitJobs(t)
+	for name, want := range map[string]string{
+		"queue-sweep": hostedRunner,
+		"gitleaks":    "${{ github.server_url == 'https://github.com' && 'ubuntu-latest' || 'batch' }}",
+	} {
 		j, ok := jobs[name]
 		if !ok {
 			t.Errorf("ci.yml has no %s job", name)
@@ -212,69 +213,14 @@ func TestCILightRunnerJobs(t *testing.T) {
 		if j.RunsOn != want {
 			t.Errorf("%s runs-on = %q, want %q", name, j.RunsOn, want)
 		}
-		check := func(event, ref, head, pool, light, want string) {
-			t.Helper()
-			if got := runsOnValue(t, j.RunsOn, lightContext(event, ref, head, pool, light)); got != want {
-				t.Errorf("%s on %s %s (head %q) with CI_RUNNER_POOL=%q CI_LIGHT_RUNNER=%q runs on %q, want %q",
-					name, event, ref, head, pool, light, got, want)
-			}
-		}
-		for _, light := range []string{"light", "bigdisk", "bigdisk-docker"} {
-			own := `["self-hosted","linux","x64","` + light + `","pr-tier"]`
-			for _, e := range trusted {
-				check(e.event, e.ref, e.head, "balanced", light, own)
-				for _, pool := range []string{"", "hosted", "self-hosted", "other"} {
-					check(e.event, e.ref, e.head, pool, light, hostedRunner)
-				}
-			}
-			for _, e := range refused {
-				check(e.event, e.ref, e.head, "balanced", light, hostedRunner)
-			}
-		}
-		// A part of a label, a longer one and a quoted one are other values.
-		for _, light := range []string{"", "big", "light-2", "release", "merge-queue", `light","bigdisk`} {
-			for _, e := range append(slices.Clone(trusted), refused...) {
-				check(e.event, e.ref, e.head, "balanced", light, hostedRunner)
-			}
-		}
-	}
-}
-
-// TestCILightJobTimeouts: preflight and gitleaks have 25 minutes (v1.90.0), for
-// an own runner slower than a hosted one.
-func TestCILightJobTimeouts(t *testing.T) {
-	jobs := readSplitJobs(t)
-	for _, name := range []string{"preflight", "gitleaks"} {
-		if got := jobs[name].TimeoutMinutes; got != 25 {
-			t.Errorf("%s timeout-minutes = %d, want 25", name, got)
-		}
-	}
-}
-
-// TestCIQueueRunnerJobs: preflight, gitleaks and queue-sweep, which have no
-// overflow, never read CI_QUEUE_RUNNER_LABEL, and are hosted on every event
-// whatever it holds while CI_LIGHT_RUNNER is unset (v1.89.1, v1.90.0). lint and
-// image, which follow preflight's pick in a merge_group run, take a merge queue
-// runner there with the label set, a pool runner without it, and stay hosted on
-// every other event; the selector script is run to get the pick.
-func TestCIQueueRunnerJobs(t *testing.T) {
-	jobs := readSplitJobs(t)
-	for _, name := range []string{preflightJob, "queue-sweep", "gitleaks"} {
-		j, ok := jobs[name]
-		if !ok {
-			t.Errorf("ci.yml has no %s job", name)
-			continue
-		}
-		for _, v := range varsRef.FindAllString(j.RunsOn, -1) {
-			if v != "vars.CI_RUNNER_POOL" && v != "vars.CI_LIGHT_RUNNER" {
-				t.Errorf("%s runs-on %q reads %s, want only CI_RUNNER_POOL and CI_LIGHT_RUNNER", name, j.RunsOn, v)
-			}
-		}
 		for _, event := range ciEvents {
 			for _, label := range []string{"", "merge-queue", "other-label"} {
-				ctx := lightContext(event, "refs/heads/main", "o/r", "balanced", "")
-				ctx["vars.CI_QUEUE_RUNNER_LABEL"] = label
-				if got := runsOnValue(t, j.RunsOn, ctx); got != hostedRunner {
+				got := runsOnValue(t, j.RunsOn, map[string]any{
+					"github.server_url":          "https://github.com",
+					"github.event_name":          event,
+					"vars.CI_QUEUE_RUNNER_LABEL": label,
+				})
+				if got != hostedRunner {
 					t.Errorf("%s on %s with label %q runs on %q, want %q", name, event, label, got, hostedRunner)
 				}
 			}
@@ -284,8 +230,8 @@ func TestCIQueueRunnerJobs(t *testing.T) {
 	script := runnerSelectScript(t)
 	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
 	for _, tc := range []struct{ event, ref, label, want string }{
-		{"merge_group", queue, "merge-queue", queueDockerList},
-		{"merge_group", queue, "", `["self-hosted","linux","x64","bigdisk-docker"]`},
+		{"merge_group", queue, "merge-queue", hostedRunner},
+		{"merge_group", queue, "", hostedRunner},
 		{"pull_request", "refs/pull/1/merge", "merge-queue", hostedRunner},
 		{"push", "refs/heads/main", "merge-queue", hostedRunner},
 		{"schedule", "refs/heads/main", "merge-queue", hostedRunner},
@@ -565,15 +511,16 @@ esac
 printf 200
 `
 
-// preflightRunsOn is the preflight runs-on: a light job's (v1.90.0), else
-// v1.76's ubuntu-latest on every event. v1.89.0's merge queue unit in
-// merge_group (v1.89.1), the v1.65/v1.66 placement and the
-// CI_PREFLIGHT_RUNS_ON fallback are withdrawn.
-const preflightRunsOn = lightRunsOn + "'ubuntu-latest' }}"
+// preflightRunsOn is preflight's runner since ci-template v1.95.0: under
+// CI_RUNNER_POOL=balanced, a self-hosted unit with the pool label in
+// CI_LIGHT_RUNNER and pr-tier, for the first attempt of a same-repository pull
+// request's run; ubuntu-latest for everything else. No other job may carry it.
+const preflightRunsOn = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}`
 
-// TestCIPreflightRunsHostedByDefault: with CI_LIGHT_RUNNER unset preflight is
-// hosted on every event, whatever the pool and the queue label hold.
-func TestCIPreflightRunsHostedByDefault(t *testing.T) {
+// TestCIPreflightPlacement pins where preflight runs: on ubuntu-latest for
+// every event with the variables unset, and on a pull request unit only when
+// each condition of preflightRunsOn holds.
+func TestCIPreflightPlacement(t *testing.T) {
 	wf := readDigestWorkflow(t)
 	j, ok := wf.Jobs[preflightJob]
 	if !ok {
@@ -582,22 +529,63 @@ func TestCIPreflightRunsHostedByDefault(t *testing.T) {
 	if j.RunsOn != preflightRunsOn {
 		t.Errorf("%s runs-on = %q, want %q", preflightJob, j.RunsOn, preflightRunsOn)
 	}
-	for _, event := range ciEvents {
-		for _, pool := range []string{"", "balanced", "hosted", "self-hosted"} {
-			for _, label := range []string{"", "merge-queue", "merge-queue-2", "bigdisk"} {
-				ctx := lightContext(event, "refs/heads/main", "o/r", pool, "")
-				ctx["vars.CI_QUEUE_RUNNER_LABEL"] = label
-				if got := runsOnValue(t, j.RunsOn, ctx); got != hostedRunner {
-					t.Errorf("%s on %s with CI_RUNNER_POOL=%q and label %q runs on %q, want %s", preflightJob, event, pool, label, got, hostedRunner)
-				}
-			}
+	for name, job := range wf.Jobs {
+		if name != preflightJob && strings.Contains(job.RunsOn, "CI_LIGHT_RUNNER") {
+			t.Errorf("%s runs-on reads CI_LIGHT_RUNNER: only %s may (v1.95.0)", name, preflightJob)
 		}
 	}
-	// The withdrawn placements stay withdrawn, and the job that makes the
-	// pick cannot read it.
-	for _, bad := range []string{"CI_QUEUE_RUNNER_LABEL", "CI_PREFLIGHT_RUNS_ON", "CI_PR_RUNNER_LABEL", "needs."} {
+	const gh, repo = "https://github.com", "o/r"
+	place := func(server, event, head, pool, light string, attempt float64) string {
+		return runsOnValue(t, j.RunsOn, map[string]any{
+			"github.server_url":                             server,
+			"github.event_name":                             event,
+			"github.event.pull_request.head.repo.full_name": head,
+			"github.repository":                             repo,
+			"github.run_attempt":                            attempt,
+			"vars.CI_RUNNER_POOL":                           pool,
+			"vars.CI_LIGHT_RUNNER":                          light,
+		})
+	}
+	for _, event := range append(slices.Clone(ciEvents), "pull_request_target") {
+		if got := place(gh, event, repo, "", "", 1); got != hostedRunner {
+			t.Errorf("%s with the variables unset runs on %q, want %q", event, got, hostedRunner)
+		}
+		if event == "pull_request" {
+			continue
+		}
+		if got := place(gh, event, repo, "balanced", "bigdisk", 1); got != hostedRunner {
+			t.Errorf("%s under balanced runs on %q, want %q", event, got, hostedRunner)
+		}
+	}
+	for _, light := range []string{"light", "bigdisk", "bigdisk-docker"} {
+		want := `["self-hosted","linux","x64","` + light + `","pr-tier"]`
+		if got := place(gh, "pull_request", repo, "balanced", light, 1); got != want {
+			t.Errorf("pull_request with CI_LIGHT_RUNNER=%s runs on %q, want %q", light, got, want)
+		}
+	}
+	for _, tc := range []struct {
+		name, server, head, pool, light string
+		attempt                         float64
+	}{
+		{"a fork", gh, "fork/r", "balanced", "bigdisk", 1},
+		{"a deleted head repository", gh, "", "balanced", "bigdisk", 1},
+		{"a re-run", gh, repo, "balanced", "bigdisk", 2},
+		{"pool hosted", gh, repo, "hosted", "bigdisk", 1},
+		{"pool self-hosted", gh, repo, "self-hosted", "bigdisk", 1},
+		{"pool unset", gh, repo, "", "bigdisk", 1},
+		{"CI_LIGHT_RUNNER unset", gh, repo, "balanced", "", 1},
+		{"CI_LIGHT_RUNNER of another pool", gh, repo, "balanced", "release", 1},
+		{"part of an allowed label", gh, repo, "balanced", "big", 1},
+		{"another server", "https://git.example", repo, "balanced", "bigdisk", 1},
+	} {
+		if got := place(tc.server, "pull_request", tc.head, tc.pool, tc.light, tc.attempt); got != hostedRunner {
+			t.Errorf("pull_request, %s: runs on %q, want %q", tc.name, got, hostedRunner)
+		}
+	}
+	// The withdrawn variables do not reach the job.
+	for _, bad := range []string{"CI_PREFLIGHT_RUNS_ON", "CI_QUEUE_RUNNER_LABEL"} {
 		if strings.Contains(j.RunsOn, bad) {
-			t.Errorf("%s runs-on names %q: only CI_RUNNER_POOL and CI_LIGHT_RUNNER place it (v1.90.0)", preflightJob, bad)
+			t.Errorf("%s runs-on names %q, withdrawn by v1.76 and v1.94.0", preflightJob, bad)
 		}
 	}
 }
@@ -766,9 +754,9 @@ func TestCIRunnerSelectionKeepsForkPullRequestsHosted(t *testing.T) {
 
 // TestCIRunnerSelectionRefusedEventsStayHosted pins v1.60 (handbook
 // 1bea157) as v1.66 words it: the self-hosted runners accept only a push to
-// main, a pull request or a merge queue run, so every other event takes the hosted default with a notice and
-// no Actions API call, while a push to main with no own job waiting goes
-// self-hosted.
+// main or a pull request, so every other event, a merge_group run included
+// (v1.94.0), takes the hosted default with a notice and no Actions API call,
+// while a push to main with no own job waiting goes self-hosted (v1.90.0).
 func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
 	wf := readDigestWorkflow(t)
 	var script string
@@ -810,6 +798,9 @@ func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
 			}
 			if !tc.apiCall {
 				note := "::notice::runner selection: event " + tc.event + " on " + tc.ref + " is not a push to main, a pull request or a merge queue run"
+				if tc.event == "merge_group" {
+					note = "::notice::runner selection: a merge_group run; every job of this run takes the GitHub-hosted default"
+				}
 				if !strings.Contains(log, note) {
 					t.Errorf("log lacks %q:\n%s", note, log)
 				}
@@ -821,7 +812,10 @@ func TestCIRunnerSelectionRefusedEventsStayHosted(t *testing.T) {
 // TestCIRunnerSelectionV164Pool pins ci-template v1.86.1's CI_RUNNER_POOL
 // (hosted, self-hosted or balanced; any other value fails; v1.64 made it
 // hosted), the v1.63 main-only labels, the choice by the measured queues
-// (v1.90.0) and the v1.82 queue label.
+// (v1.90.0) and v1.94.0's hosted merge_group run, whatever the pool and the
+// queue label say. Integration keeps bigdisk-docker under every value for a
+// push to main and a same-repository pull request (Tenant order 2026-11-27
+// 17:18Z).
 func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	wf := readDigestWorkflow(t)
 	var script string
@@ -849,7 +843,6 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	}
 	old := time.Now().Add(-900 * time.Second).UTC().Format("2006-01-02T15:04:05Z")
 	queuedSelfHosted := `{"status":"queued","labels":["self-hosted","linux","x64","bigdisk-docker"],"run_id":7,"created_at":"` + old + `"}`
-	queuedQueue := `{"status":"queued","labels":["self-hosted","linux","x64","bigdisk-docker","merge-queue"],"run_id":7,"created_at":"` + old + `"}`
 	waiting := []string{hostedJob, hostedJob, hostedJob, hostedJob, hostedJob, queuedSelfHosted}
 	queuedHosted := `{"status":"queued","labels":["ubuntu-latest"],"run_id":7,"created_at":"` + old + `"}`
 	// hostedBacklog is the hosted share used (13 of 12), a hosted job queued
@@ -864,11 +857,10 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 	const (
 		overflow = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\"]\n"
 		allPR    = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"pr-tier\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"pr-tier\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"pr-tier\"]\n"
-		allQ     = "runner=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk\",\"merge-queue\"]\nrunner_docker=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
-		// integrationWaits is the merge queue overflow.
-		integrationWaits = "runner=\"ubuntu-latest\"\nrunner_docker=\"ubuntu-latest\"\nrunner_integration=[\"self-hosted\",\"linux\",\"x64\",\"bigdisk-docker\",\"merge-queue\"]\n"
-		hostNote         = "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run but Integration takes the GitHub-hosted default"
-		selfNote         = "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+		hostNote = "::notice::runner selection: CI_RUNNER_POOL=hosted; every job of this run but Integration takes the GitHub-hosted default"
+		selfNote = "::notice::runner selection: CI_RUNNER_POOL=self-hosted; this run's jobs run on the self-hosted pools"
+		// v1.94.0: no value of the pool or a label moves a merge_group run.
+		mergeNote = "::notice::runner selection: a merge_group run; every job of this run takes the GitHub-hosted default"
 	)
 	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
 	for _, tc := range []struct {
@@ -879,14 +871,18 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		apiCall                bool
 	}{
 		// v1.86.1: hosted keeps Integration on bigdisk-docker for a push to
-		// main, a same-repository pull request and (v1.66, DS-11028) a queue
-		// run, since a hosted disk is too small for the integration image.
+		// main and a same-repository pull request, since a hosted disk is too
+		// small for the integration image.
 		{"hosted, same-repository pull request", "false", "pull_request", "refs/pull/1/merge", twelve,
 			[]string{"POOL=hosted"}, hosted, hostNote, false},
 		{"hosted, fork pull request", "true", "pull_request", "refs/pull/1/merge", twelve,
 			[]string{"POOL=hosted"}, hosted, "a fork", false},
 		{"hosted, merge_group", "false", "merge_group", queue, twelve,
-			[]string{"POOL=hosted"}, hosted, hostNote, false},
+			[]string{"POOL=hosted"}, hosted, mergeNote, false},
+		{"pool unset, merge_group", "false", "merge_group", queue, nil,
+			[]string{"POOL="}, hosted, mergeNote, false},
+		{"pool invalid, merge_group", "false", "merge_group", queue, nil,
+			[]string{"POOL=selfhosted"}, hosted, mergeNote, false},
 		{"hosted, the caps and share unset", "false", "push", "refs/heads/main", twelve,
 			[]string{"POOL=hosted", "HS=", "C1=", "C2="}, hosted, hostNote, false},
 		// v1.86.1: self-hosted puts every job on the pools, with no count.
@@ -897,17 +893,17 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		{"self-hosted, fork pull request", "true", "pull_request", "refs/pull/1/merge", nil,
 			[]string{"POOL=self-hosted"}, hosted, "a fork", false},
 		{"self-hosted, merge_group, queue label", "false", "merge_group", queue, nil,
-			[]string{"POOL=self-hosted", "QL=merge-queue"}, allQ, selfNote, false},
+			[]string{"POOL=self-hosted", "QL=merge-queue"}, hosted, mergeNote, false},
 		{"balanced, push to main with main-only labels", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker"}, mainOnly, "ci-template v1.63", false},
 		{"balanced, push to main never takes the queue label", "false", "push", "refs/heads/main", twelve,
 			[]string{"ML=m1", "MLD=m1-docker", "QL=merge-queue"}, mainOnly, "ci-template v1.63", false},
 		{"hosted, merge_group, queue label", "false", "merge_group", queue, twelve,
-			[]string{"POOL=hosted", "QL=merge-queue"}, hosted, hostNote, false},
+			[]string{"POOL=hosted", "QL=merge-queue"}, hosted, mergeNote, false},
 		{"hosted, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", twelve,
 			[]string{"POOL=hosted", "QL=merge-queue"}, hosted, hostNote, false},
 		{"hosted, merge_group, invalid queue label", "false", "merge_group", queue, twelve,
-			[]string{"POOL=hosted", "QL=Bad_Label"}, hosted, "is not a runner label", false},
+			[]string{"POOL=hosted", "QL=Bad_Label"}, hosted, mergeNote, false},
 		// v1.90.0: a self-hosted job waits and no hosted one: hosted, whatever
 		// the share holds on a public repository; none waits there:
 		// self-hosted; both wait: the shorter wait, a tie self-hosted.
@@ -926,23 +922,19 @@ func TestCIRunnerSelectionV164Pool(t *testing.T) {
 		// Only a job that asks for this run's label waits for its units.
 		{"balanced, pull request with its own label, a pool job without it queued", "false", "pull_request", "refs/pull/1/merge", waiting,
 			[]string{"PRIVATE=false", "PL=pr-tier"}, allPR, "::notice::runner selection: own runners free (v1.90.0)", true},
-		// v1.89.0: a merge_group run with the queue label takes the queue
-		// units first; the overflow moves every job but Integration, whose
-		// image build does not fit a hosted disk.
+		// v1.94.0: under balanced too, before any count.
 		{"balanced, merge_group, queue label, hosted below its share", "false", "merge_group", queue, []string{hostedJob},
-			[]string{"QL=merge-queue"}, allQ, "::notice::runner selection: merge queue units first (v1.89.0)", true},
+			[]string{"QL=merge-queue"}, hosted, mergeNote, false},
 		{"balanced, merge_group, queue label, a pool job of another event queued 900 s", "false", "merge_group", queue, waiting,
-			[]string{"PRIVATE=false", "QL=merge-queue"}, allQ, "::notice::runner selection: merge queue units first (v1.89.0)", true},
-		{"balanced, merge_group, queue label, a queue job queued 900 s", "false", "merge_group", queue, []string{hostedJob, queuedQueue},
-			[]string{"QL=merge-queue"}, integrationWaits, "::notice::runner selection: merge queue overflow (v1.89.0)", true},
+			[]string{"PRIVATE=false", "QL=merge-queue"}, hosted, mergeNote, false},
+		{"balanced, merge_group, hosted at its share and queued 900 s", "false", "merge_group", queue, hostedBacklog,
+			[]string{"PRIVATE=false"}, hosted, mergeNote, false},
+		{"balanced, merge_group, the jobs cannot be counted", "false", "merge_group", queue, []string{"7"},
+			nil, hosted, mergeNote, false},
 		// #3734: a count that cannot be read is no overflow. The job list
 		// entry 7 is no object, so the jobs cannot be counted.
-		{"balanced, merge_group, queue label, the jobs cannot be counted", "false", "merge_group", queue, []string{"7"},
-			[]string{"QL=merge-queue"}, allQ, "::warning::runner selection: the job list could not be counted; an unreadable count is no overflow, so this merge queue run takes the queue runners", true},
-		{"balanced, merge_group, no queue label, the jobs cannot be counted", "false", "merge_group", queue, []string{"7"},
+		{"balanced, push to main, the jobs cannot be counted", "false", "push", "refs/heads/main", []string{"7"},
 			nil, hosted, "::warning::runner selection: the job list could not be counted; every job of this run but Integration takes the GitHub-hosted default", true},
-		{"balanced, merge_group, no queue label, no own job waiting", "false", "merge_group", queue, []string{hostedJob},
-			nil, overflow, "::notice::runner selection: own runners free (v1.90.0)", true},
 		{"balanced, pull request never takes the queue label", "false", "pull_request", "refs/pull/1/merge", []string{hostedJob},
 			[]string{"QL=merge-queue"}, overflow, "::notice::runner selection: own runners free (v1.90.0)", true},
 		{"balanced, no own job waiting", "false", "push", "refs/heads/main", []string{hostedJob},
@@ -985,7 +977,6 @@ func TestCIRunnerSelectionPoolValues(t *testing.T) {
 			t.Skipf("%s not installed: the selector script needs it", tool)
 		}
 	}
-	queue := "refs/heads/gh-readonly-queue/main/pr-1-" + strings.Repeat("0123456789", 4)
 	for _, tc := range []struct {
 		name, fork, event, ref string
 		env                    []string
@@ -993,7 +984,7 @@ func TestCIRunnerSelectionPoolValues(t *testing.T) {
 	}{
 		{"pool empty, push to main", "false", "push", "refs/heads/main", []string{"POOL="}, "CI_RUNNER_POOL='' is not hosted, self-hosted or balanced"},
 		{"pool Balanced, pull request", "false", "pull_request", "refs/pull/1/merge", []string{"POOL=Balanced"}, "CI_RUNNER_POOL='Balanced' is not hosted, self-hosted or balanced"},
-		{"pool selfhosted, merge_group", "false", "merge_group", queue, []string{"POOL=selfhosted"}, "CI_RUNNER_POOL='selfhosted' is not hosted, self-hosted or balanced"},
+		{"pool selfhosted, push to main", "false", "push", "refs/heads/main", []string{"POOL=selfhosted"}, "CI_RUNNER_POOL='selfhosted' is not hosted, self-hosted or balanced"},
 		{"pool with a space, fork pull request", "true", "pull_request", "refs/pull/1/merge", []string{"POOL=hosted x"}, "CI_RUNNER_POOL='hosted?x' is not hosted, self-hosted or balanced"},
 		{"balanced, CI_SELF_HOSTED_BIGDISK unset", "false", "push", "refs/heads/main", []string{"C1="}, "CI_RUNNER_POOL=balanced needs CI_SELF_HOSTED_BIGDISK, a whole number above 0; it is ''"},
 		{"balanced, CI_SELF_HOSTED_BIGDISK_DOCKER 0", "false", "pull_request", "refs/pull/1/merge", []string{"C2=0"}, "CI_RUNNER_POOL=balanced needs CI_SELF_HOSTED_BIGDISK_DOCKER, a whole number above 0; it is '0'"},

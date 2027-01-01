@@ -417,10 +417,12 @@ func TestRun_CipherThatDropsAdditionalDataRefused(t *testing.T) {
 func TestRun_PassingFaultIsNoProofOfTheBinding(t *testing.T) {
 	for _, text := range withheldTexts {
 		t.Run(text, func(t *testing.T) {
-			svc := newRSAKeys(t, "RSA")
+			svc := newRSAKeys(t, "aes256-gcm")
 			svc.firstDecrypt = errors.New(text)
 			_, written, err := call(t, svc, Config{KeyID: "state"}, "null")
+			assert.Greater(t, svc.decrypts, 1, "the check goes past the injected fault")
 			require.ErrorIs(t, err, ErrWrapFailed)
+			assert.ErrorContains(t, err, "does not authenticate")
 			headerOnly(t, written)
 		})
 	}
@@ -563,6 +565,42 @@ func TestRun_DecryptFailureProvesTheBinding(t *testing.T) {
 			require.NoError(t, err)
 			assert.Len(t, answer.Keys.EncryptionKey, 32)
 		})
+	}
+}
+
+// Where the transport withholds the cause, the decrypt under other additional
+// data is done again after the one that works, and its error counts like the
+// first one's.
+func TestRun_WithheldCauseIsCheckedAgain(t *testing.T) {
+	own := additionalData("state", DefaultDataKey)
+	denied := errors.New("server error: permission denied")
+	for _, text := range withheldTexts {
+		for name, last := range map[string]error{"refused again": errors.New(text), "another error": denied} {
+			t.Run(text+"/"+name, func(t *testing.T) {
+				keys := newFakeKeys(t, "state")
+				var order []bool // whether each decrypt named the wrap's own additional data
+				svc := decryptHook{keys, func(req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
+					order = append(order, bytes.Equal(req.AdditionalData, own))
+					switch len(order) {
+					case 1:
+						return nil, errors.New(text)
+					case 2:
+						return keys.Decrypt(context.Background(), req)
+					}
+					return nil, last
+				}}
+				answer, written, err := call(t, svc, Config{KeyID: "state"}, "null")
+				assert.Equal(t, []bool{false, true, false}, order)
+				if errors.Is(last, denied) {
+					require.ErrorIs(t, err, ErrWrapFailed)
+					require.ErrorIs(t, err, denied)
+					headerOnly(t, written)
+					return
+				}
+				require.NoError(t, err)
+				assert.Len(t, answer.Keys.EncryptionKey, 32)
+			})
+		}
 	}
 }
 
