@@ -1996,7 +1996,7 @@ test-enclaveprovider-pkcs11:
 	CGO_ENABLED=0 $(GO) test -count=1 -timeout $(ENCLAVEPROVIDER_PKCS11_TIMEOUT) \
 		-tags="$(call go_tags,softhsm)" ./pkg/enclaveprovider/pkcs11/ && \
 	CGO_ENABLED=1 $(GO) test -race -count=1 -timeout $(ENCLAVEPROVIDER_PKCS11_TIMEOUT) \
-		-tags="$(call go_tags,softhsm)" ./pkg/enclaveprovider/pkcs11/
+		-tags="$(call go_tags,softhsm pkcs11)" ./pkg/enclaveprovider/pkcs11/
 	@echo "$(GREEN)✓ enclaveprovider/pkcs11 tests passed on SoftHSM$(RESET)"
 
 # Packages that only exist, or only compile their production code paths,

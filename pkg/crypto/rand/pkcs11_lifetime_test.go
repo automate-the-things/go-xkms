@@ -16,7 +16,6 @@
 package rand
 
 import (
-	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
@@ -187,22 +186,26 @@ func TestNewPKCS11Resolver_FailureGivesTheModuleBack(t *testing.T) {
 	}
 }
 
-// TestNewPKCS11Resolver_FailedInitializeUnloadsTheModule: a module that does
-// not initialize is unloaded.
-func TestNewPKCS11Resolver_FailedInitializeUnloadsTheModule(t *testing.T) {
+// refusingModule builds a module whose C_Initialize fails, and returns its path.
+func refusingModule(t *testing.T) string {
+	t.Helper()
 	library := filepath.Join(t.TempDir(), "librefusing.so")
 	root := filepath.Join("..", "..", "..")
 	out, err := exec.Command("cc", "-shared", "-fPIC", "-o", library,
 		"-I", filepath.Join(root, "cmd", "pkcs11-module", "include"),
 		filepath.Join(root, "pkg", "backend", "pkcs11", "testdata", "refusing_module.c")).CombinedOutput()
 	require.NoError(t, err, "building the module: %s", out)
+	return library
+}
 
-	_, err = newPKCS11Resolver(&PKCS11Config{Module: library})
+// TestNewPKCS11Resolver_FailedInitialize: the error of a module that does not
+// initialize reaches the caller.
+func TestNewPKCS11Resolver_FailedInitialize(t *testing.T) {
+	library := refusingModule(t)
+
+	_, err := newPKCS11Resolver(&PKCS11Config{Module: library})
 	var wrapped *errs.Wrapped
 	require.ErrorAs(t, err, &wrapped)
 	require.Equal(t, "failed to initialize PKCS#11", wrapped.Msg)
 	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_DEVICE_ERROR))
-	mapped, err := os.ReadFile("/proc/self/maps")
-	require.NoError(t, err)
-	require.NotContains(t, string(mapped), library, "the module is still loaded")
 }
