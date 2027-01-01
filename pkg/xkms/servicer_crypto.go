@@ -370,6 +370,10 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	if err := checkSignPins(req, k); err != nil {
 		return nil, s.refuseSign(ctx, k, err)
 	}
+	// So are the options a phone key cannot sign with.
+	if err := checkPhoneSignOptions(k, req); err != nil {
+		return nil, err
+	}
 	// A pinned scheme is checked on the signer that will sign, before the
 	// use is counted: a backend that resolves its key again for the signer
 	// can hold a key of another family or curve than the attributes it
@@ -398,6 +402,9 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 	}
 	check := func(k *versionedKey) error {
 		if err := checkSignPins(req, k); err != nil {
+			return err
+		}
+		if err := checkPhoneSignOptions(k, req); err != nil {
 			return err
 		}
 		return checkSignerVersion(k, signer, signerVersion)
@@ -751,7 +758,7 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		}
 		sig, signErr := signer.Sign(rand.Reader, req.Data, crypto.Hash(0))
 		if signErr != nil {
-			return nil, wrapOperationError(ErrSigningFailed, "", signErr)
+			return nil, signingError(signErr)
 		}
 		return &transport.SignResponse{
 			Signature: sig,
@@ -1053,9 +1060,9 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 			if err != nil {
 				return keyVersionList(checked...), err
 			}
-			for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
+			for i, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
 				tried := withVerifyHash(req, hash)
-				if err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
+				if err := s.permitVerifyKey(ctx, k.backend, v.attrs, pubKey, verifySignatureRequest(tried)); err != nil {
 					if !isPolicyRefusal(err) {
 						return keyVersionList(checked...), err
 					}
@@ -1076,9 +1083,9 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 				}
 				// The policy default an omitted hash also tries
 				// (verifyHashes) answers only when it verifies: a signature
-				// it does not verify keeps the answer of the request's own
-				// hash, a refusal included.
-				if first == nil && hash == req.Hash {
+				// it does not verify keeps the answer of the first hash, the
+				// request's own or a phone key's, a refusal included.
+				if first == nil && i == 0 {
 					first = result
 				}
 			}
@@ -1121,7 +1128,7 @@ func (s *XKMSService) verifyRefusal(ctx context.Context, k *versionedKey, req *t
 			return nil
 		}
 		for _, hash := range s.verifyHashes(ctx, k.backend, v.attrs, pubKey, req) {
-			err := s.permitVerifyKey(ctx, v.attrs, pubKey, verifySignatureRequest(withVerifyHash(req, hash)))
+			err := s.permitVerifyKey(ctx, k.backend, v.attrs, pubKey, verifySignatureRequest(withVerifyHash(req, hash)))
 			if err == nil || !isPolicyRefusal(err) {
 				return nil
 			}
