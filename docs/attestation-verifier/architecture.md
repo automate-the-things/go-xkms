@@ -142,7 +142,7 @@ xkey reaches these only through the SDK aliases in
 
 - `go-xkey/pkg/attestation/device.go:266` (`LoadTrust`, the pairing attestation
   pool);
-- `go-xkey/cmd/xkey/cmd/device_attest.go:266`;
+- `go-xkey/cmd/xkey/cmd/device_attest.go:262`;
 - `go-xkey/cmd/xkey/cmd/device_enroll_phone_ca.go:74`;
 - `go-xkey/cmd/xkey/cmd/tpm_ek.go:402`.
 
