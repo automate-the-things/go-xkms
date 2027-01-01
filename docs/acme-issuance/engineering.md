@@ -714,9 +714,13 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   ACME router for exactly this reason — it trusts a client-supplied
   `X-Tenant-ID` header (or host/path) with no authentication, so using it to
   key admission control would let a client opt out of its own tenant quota,
-  or consume another tenant's, by omitting or spoofing the header. A caller
-  that mounts it gets 401 for an unknown or inactive tenant and 500 when the
-  store cannot answer, and a host that is an IP address names no tenant.
+  or consume another tenant's, by omitting or spoofing the header. A host
+  that is an IP address names no tenant. With `ValidateTenant` set it reads
+  the tenant record of the ACME store: 401 when that record is absent or not
+  active, 500 when the store cannot answer. go-qrdb owns the tenant status,
+  and the admin service's `UpdateTenantStatus` changes it there and leaves
+  that record as it is, so this check does not see a tenant suspended that
+  way.
 - **The per-tenant overall quota is one bucket shared across every account
   of a tenant, keyed only on the resolved tenant.** `buildACMERouterLimiters`
   (`cmd/xkmsd/acme.go`) mounts a `server.TenantRateLimiter` (operation type

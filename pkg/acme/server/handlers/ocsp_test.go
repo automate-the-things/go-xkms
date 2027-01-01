@@ -316,7 +316,7 @@ func TestOCSPHandler_LargeRequest(t *testing.T) {
 // refused with 413 instead of being cut to the limit and answered.
 func TestOCSPHandler_OversizeBody(t *testing.T) {
 	for name, size := range map[string]int{
-		"one byte over": maxOCSPRequestBytes + 1,
+		"one byte over": (1 << 20) + 1,
 		"far over":      3 * maxOCSPRequestBytes,
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -109,9 +109,13 @@ type TenantMiddlewareConfig struct {
 	// When true, requests without a tenant ID will receive a 401 error
 	RequireTenant bool
 
-	// ValidateTenant indicates whether to verify the tenant exists and is active
-	// When true, unknown and inactive tenants receive a 401 error, and a store
-	// that cannot answer gives a 500 error
+	// ValidateTenant indicates whether to check the tenant record that
+	// StorageFactory's TenantDAO holds
+	// When true, a tenant whose record is absent or not active receives a 401
+	// error, and a store that cannot answer gives a 500 error
+	// go-qrdb owns the tenant status, and the admin service's
+	// UpdateTenantStatus changes it there and leaves this record as it is: a
+	// tenant suspended that way still passes this check
 	ValidateTenant bool
 }
 
@@ -119,20 +123,39 @@ type TenantMiddlewareConfig struct {
 // It extracts the tenant ID from the request, optionally validates it,
 // and adds the tenant-scoped storage factory to the request context.
 type TenantMiddleware struct {
-	config *TenantMiddlewareConfig
+	config tenantSettings
 }
 
-// NewTenantMiddleware creates a new tenant middleware. It works on a copy of
-// config, with the defaults filled in.
+// tenantSettings reads the caller's configuration and answers for the optional
+// fields it leaves nil. Its methods hide the fields of the same name, so the
+// defaults apply without a write to the caller's configuration.
+type tenantSettings struct {
+	*TenantMiddlewareConfig
+}
+
+// Logger returns the configured logger, or slog.Default().
+func (s tenantSettings) Logger() *slog.Logger {
+	if logger := s.TenantMiddlewareConfig.Logger; logger != nil {
+		return logger
+	}
+	return slog.Default()
+}
+
+// TenantExtractor extracts the tenant ID with the configured function, or with
+// DefaultTenantExtractor.
+func (s tenantSettings) TenantExtractor(r *http.Request) string {
+	if extract := s.TenantMiddlewareConfig.TenantExtractor; extract != nil {
+		return extract(r)
+	}
+	return DefaultTenantExtractor(r)
+}
+
+// NewTenantMiddleware creates a new tenant middleware. It keeps config itself,
+// not a copy, and never writes to it: a setting the caller changes before the
+// first request counts. The caller must not change config once requests are
+// served.
 func NewTenantMiddleware(config *TenantMiddlewareConfig) *TenantMiddleware {
-	cfg := *config
-	if cfg.TenantExtractor == nil {
-		cfg.TenantExtractor = DefaultTenantExtractor
-	}
-	if cfg.Logger == nil {
-		cfg.Logger = slog.Default()
-	}
-	return &TenantMiddleware{config: &cfg}
+	return &TenantMiddleware{config: tenantSettings{config}}
 }
 
 // Middleware returns an HTTP middleware handler that adds tenant context
@@ -150,7 +173,7 @@ func (m *TenantMiddleware) Middleware(next http.Handler) http.Handler {
 
 		// Check if tenant is required
 		if tenantID == "" && m.config.RequireTenant {
-			m.config.Logger.Warn("tenant ID required but not provided",
+			m.config.Logger().Warn("tenant ID required but not provided",
 				slog.String("path", r.URL.Path),
 				slog.String("method", r.Method))
 			writeError(w, common.Unauthorized("Tenant ID is required"))
@@ -167,7 +190,7 @@ func (m *TenantMiddleware) Middleware(next http.Handler) http.Handler {
 		if m.config.ValidateTenant {
 			tenantDAO, err := m.config.StorageFactory.TenantDAO()
 			if err != nil {
-				m.config.Logger.Error("failed to create tenant DAO",
+				m.config.Logger().Error("failed to create tenant DAO",
 					slog.String("error", err.Error()))
 				writeError(w, common.ServerInternal("Failed to validate tenant"))
 				return
@@ -175,14 +198,14 @@ func (m *TenantMiddleware) Middleware(next http.Handler) http.Handler {
 
 			tenant, err := tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
 			if err != nil && !qrdbsdk.IsDAONotFound(err) && !errors.Is(err, ErrTenantNotFound) {
-				m.config.Logger.Error("failed to read tenant",
+				m.config.Logger().Error("failed to read tenant",
 					slog.String("tenant_id", tenantID),
 					slog.String("error", err.Error()))
 				writeError(w, common.ServerInternal("Failed to validate tenant"))
 				return
 			}
 			if err != nil {
-				m.config.Logger.Warn("tenant not found",
+				m.config.Logger().Warn("tenant not found",
 					slog.String("tenant_id", tenantID),
 					slog.String("error", err.Error()))
 				writeError(w, common.Unauthorized("Unknown tenant"))
@@ -190,7 +213,7 @@ func (m *TenantMiddleware) Middleware(next http.Handler) http.Handler {
 			}
 
 			if tenant.Status != "active" {
-				m.config.Logger.Warn("tenant is not active",
+				m.config.Logger().Warn("tenant is not active",
 					slog.String("tenant_id", tenantID),
 					slog.String("status", tenant.Status))
 				writeError(w, common.Unauthorized("Tenant is not active"))
@@ -202,7 +225,7 @@ func (m *TenantMiddleware) Middleware(next http.Handler) http.Handler {
 		ctx = context.WithValue(ctx, tenantIDKey, tenantID)
 
 		// Log tenant context
-		m.config.Logger.Debug("tenant context set",
+		m.config.Logger().Debug("tenant context set",
 			slog.String("tenant_id", tenantID),
 			slog.String("path", r.URL.Path))
 
