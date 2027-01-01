@@ -105,6 +105,10 @@ type Service struct {
 	// kept, so the next Status tries again.
 	proven atomic.Uint32
 
+	// ended counts the proofs that ended, failed ones too. A version read
+	// during which it changed may have returned a version since replaced.
+	ended atomic.Uint64
+
 	// running is the proof that runs now, nil when none does.
 	running atomic.Pointer[proof]
 }
@@ -262,7 +266,9 @@ func (s *Service) Status(ctx context.Context) (*service.StatusResponse, error) {
 }
 
 // usable returns the key_id of the encryption key's current version, or why
-// an Encrypt under it would be refused.
+// an Encrypt under it would be refused. When a rotation overtakes the proof
+// and the next attempt fails too, the error holds the reason of both: the
+// first may be a failed open that the second attempt did not repeat.
 func (s *Service) usable(ctx context.Context) (keyID, error) {
 	name, err := s.aead(ctx, s.encryptKey)
 	if err != nil {
@@ -271,19 +277,31 @@ func (s *Service) usable(ctx context.Context) (keyID, error) {
 	if err := s.allowed(ctx, name); err != nil {
 		return keyID{}, err
 	}
+	var failed error
 	for range currentAttempts {
-		var id keyID
-		if id, err = s.current(ctx); err != nil {
-			return keyID{}, err
-		}
-		if id, err = s.prove(ctx, id); err == nil {
+		id, err := s.currentProven(ctx)
+		if err == nil {
 			return id, nil
 		}
-		if !errors.Is(err, errRotated) {
+		again := errors.Is(err, errRotated)
+		if failed != nil {
+			err = fmt.Errorf("%w (the attempt before: %w)", err, failed)
+		}
+		if failed = err; !again {
 			break
 		}
 	}
-	return keyID{}, err
+	return keyID{}, failed
+}
+
+// currentProven reads the encryption key's current version and proves it.
+func (s *Service) currentProven(ctx context.Context) (keyID, error) {
+	before := s.ended.Load()
+	id, err := s.current(ctx)
+	if err != nil {
+		return keyID{}, err
+	}
+	return s.prove(ctx, id, before)
 }
 
 // aead returns the AEAD of a key, or ErrNotAEAD when it has none.
@@ -353,13 +371,19 @@ func (s *Service) current(ctx context.Context) (keyID, error) {
 // once per version, so a key whose backend cannot fill the ciphertext format
 // is reported before the API server stores anything. It returns the proven
 // key_id: id, or that of a later version when the key was rotated since id
-// was read. Only a success is remembered: a failure may be a passing fault,
-// and the next call proves the version again.
+// was read. before is the count of ended proofs from before that read. Only a
+// success is remembered: a failure may be a passing fault, and the next call
+// proves the version again.
 //
 // One proof runs at a time. The calls that overlap it wait, and when it ends
 // all of them read the current version again at the same time. Each then finds
-// that version proven, or proves it itself when the other proof failed; a call
-// returns its context's error when that ends first.
+// that version proven, or proves it itself when the other proof failed.
+//
+// A version read during which another proof ran, whether that succeeded or
+// failed, may be an old one: it is neither answered from the remembered
+// version nor proven, but read again. Each repeated read thus follows a proof
+// of another call, and none is made once the context has ended: the call then
+// returns the context's error.
 //
 // When a rotation overtakes the seal, the value is opened under the version
 // that sealed it, which is then proven, and prove returns errRotated: the
@@ -367,8 +391,8 @@ func (s *Service) current(ctx context.Context) (keyID, error) {
 // errRotated too, with the cause, when that open fails and the version that
 // sealed is no longer current: the failure then says nothing about the
 // version that is.
-func (s *Service) prove(ctx context.Context, id keyID) (keyID, error) {
-	if s.proven.Load() == id.version {
+func (s *Service) prove(ctx context.Context, id keyID, before uint64) (keyID, error) {
+	if !s.overtaken(before) && s.proven.Load() == id.version {
 		return id, nil
 	}
 	run := &proof{done: make(chan struct{})}
@@ -377,13 +401,18 @@ func (s *Service) prove(ctx context.Context, id keyID) (keyID, error) {
 			select {
 			case <-other.done:
 			case <-ctx.Done():
-				return keyID{}, fmt.Errorf("kmsplugin: waiting for the check of %s: %w", id, ctx.Err())
 			}
 		}
-		before := s.proven.Load()
+		if err := ctx.Err(); err != nil {
+			return keyID{}, fmt.Errorf("kmsplugin: waiting for the check of %s: %w", id, err)
+		}
+		before = s.ended.Load()
 		var err error
 		if id, err = s.current(ctx); err != nil {
 			return keyID{}, err
+		}
+		if s.overtaken(before) {
+			continue
 		}
 		if s.proven.Load() == id.version {
 			return id, nil
@@ -391,11 +420,11 @@ func (s *Service) prove(ctx context.Context, id keyID) (keyID, error) {
 		if !s.running.CompareAndSwap(nil, run) {
 			continue
 		}
-		if s.proven.Load() == before {
+		if s.ended.Load() == before {
 			break
 		}
-		// Another proof succeeded during the read, so the version read may
-		// be an old one: read it again before a key use is spent on it.
+		// Another proof ran between the check above and this call's turn:
+		// read the version again before a key use is spent on it.
 		s.end(run)
 		run = &proof{done: make(chan struct{})}
 	}
@@ -415,18 +444,28 @@ func (s *Service) prove(ctx context.Context, id keyID) (keyID, error) {
 	return id, nil
 }
 
-// end ends the running proof and wakes the callers that wait for it.
+// overtaken reports whether a proof runs now or ended since ended was before.
+// It looks at running first: a proof is counted before it stops running, so
+// one that ends between the two looks is seen by the second.
+func (s *Service) overtaken(before uint64) bool {
+	return s.running.Load() != nil || s.ended.Load() != before
+}
+
+// end gives up the turn to prove and wakes the callers that wait for it.
 func (s *Service) end(run *proof) {
 	s.running.Store(nil)
 	close(run.done)
 }
 
 // sealAndOpen is the proof itself: it seals a random value, opens it under
-// the version that sealed it, remembers that version as proven and ends run.
-// It returns the version that sealed; with an error it does so only when that
+// the version that sealed it, remembers that version as proven, and counts and
+// ends run whatever came of it. It returns the version that sealed; with an error it does so only when that
 // version could not open the value.
 func (s *Service) sealAndOpen(ctx context.Context, run *proof) (keyID, error) {
-	defer s.end(run)
+	defer func() {
+		s.ended.Add(1)
+		s.end(run)
+	}()
 	value := make([]byte, proofSize)
 	if _, err := rand.Read(value); err != nil {
 		return keyID{}, fmt.Errorf("kmsplugin: random value: %w", err)
