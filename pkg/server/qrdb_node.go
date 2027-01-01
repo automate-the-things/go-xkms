@@ -490,7 +490,9 @@ func (s *Server) waitForClusterLeader() error {
 }
 
 // stopQRDBNode closes the hosted qrdb node and clears the references. It is
-// idempotent; a nil node is silently skipped.
+// idempotent; a nil node is silently skipped. A build of a module surface that
+// outlasted the wait of the caller (awaitModuleBuilds) still reads the
+// references, so they then stay, to a node that is closed.
 func (s *Server) stopQRDBNode() error {
 	s.stopRaftClusterAdvertiser()
 	node := s.qrdbNode
@@ -498,9 +500,14 @@ func (s *Server) stopQRDBNode() error {
 		return nil
 	}
 	sink := s.qrdbAuditSink
-	s.qrdbNode = nil
-	s.qrdbClient = nil
 	s.qrdbAuditSink = nil
+	s.closeModuleSurfaces()
+	s.mu.Lock()
+	if s.moduleBuilds == 0 {
+		s.qrdbNode = nil
+		s.qrdbClient = nil
+	}
+	s.mu.Unlock()
 	if err := node.Close(); err != nil {
 		return &QRDBNodeError{Stage: "close", Err: err}
 	}
