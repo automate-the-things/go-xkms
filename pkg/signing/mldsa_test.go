@@ -16,10 +16,12 @@ package signing_test
 import (
 	"context"
 	"crypto"
+	"crypto/ed25519"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -117,4 +119,51 @@ func TestVerify_MLDSA(t *testing.T) {
 	require.ErrorIs(t, signing.Verify((*mldsa.PublicKey)(nil), 0, message, sig), signing.ErrPublicKeyRequired)
 	require.ErrorIs(t, signing.Verify(&quantum.MLDSAPublicKey{}, 0, message, sig), signing.ErrVerificationFailed,
 		"a backend key that is no ML-DSA key")
+}
+
+// TestMLDSAPublicKey: the backend's public key and the crypto/mldsa one are
+// taken, and nothing else is.
+func TestMLDSAPublicKey(t *testing.T) {
+	handle, pub := newMLDSAHandle(t)
+	for name, key := range map[string]crypto.PublicKey{
+		"backend key":      handle.Public(),
+		"crypto/mldsa key": pub,
+	} {
+		got, err := signing.MLDSAPublicKey(key)
+		require.NoError(t, err, name)
+		require.True(t, pub.Equal(got), name)
+	}
+
+	for name, tc := range map[string]struct {
+		key  crypto.PublicKey
+		want error
+	}{
+		"nil":                      {nil, signing.ErrPublicKeyRequired},
+		"nil crypto/mldsa key":     {(*mldsa.PublicKey)(nil), signing.ErrPublicKeyRequired},
+		"nil backend key":          {(*quantum.MLDSAPublicKey)(nil), signing.ErrUnsupportedAlgorithm},
+		"backend key of no ML-DSA": {&quantum.MLDSAPublicKey{}, signing.ErrUnsupportedAlgorithm},
+		"Ed25519 key":              {make(ed25519.PublicKey, ed25519.PublicKeySize), signing.ErrUnsupportedAlgorithm},
+	} {
+		got, err := signing.MLDSAPublicKey(tc.key)
+		require.ErrorIs(t, err, tc.want, name)
+		require.Nil(t, got, name)
+	}
+}
+
+// TestVerifyMLDSA: the signature is checked over the whole message and under
+// the context it was made with.
+func TestVerifyMLDSA(t *testing.T) {
+	handle, pub := newMLDSAHandle(t)
+	message := []byte("the whole message")
+	for _, mldsaContext := range []string{"", "go-xkms test"} {
+		sig, err := handle.Sign(rand.Reader, message, &mldsa.Options{Context: mldsaContext})
+		require.NoError(t, err)
+		require.NoError(t, signing.VerifyMLDSA(handle.Public(), message, sig, mldsaContext))
+		require.NoError(t, signing.VerifyMLDSA(pub, message, sig, mldsaContext))
+		require.ErrorIs(t, signing.VerifyMLDSA(pub, message, sig, "another context"), signing.ErrVerificationFailed)
+		require.ErrorIs(t, signing.VerifyMLDSA(pub, []byte("another message"), sig, mldsaContext), signing.ErrVerificationFailed)
+		require.ErrorIs(t, signing.VerifyMLDSA(pub, message, nil, mldsaContext), signing.ErrSignatureRequired)
+		require.ErrorIs(t, signing.VerifyMLDSA(nil, message, sig, mldsaContext), signing.ErrPublicKeyRequired)
+		require.ErrorIs(t, signing.VerifyMLDSA(pub, message, sig, strings.Repeat("c", 256)), signing.ErrInvalidSignerOpts)
+	}
 }
