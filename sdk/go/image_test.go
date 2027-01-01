@@ -14,6 +14,7 @@
 package xkms_test
 
 import (
+	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -34,6 +35,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
+	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/image"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -224,9 +226,29 @@ func newPackageSigner(t *testing.T) (signer tpmKey, certificate, root *x509.Cert
 	return tpmKey{key: key}, certificate, root
 }
 
+// packageLogRecorder is an xkms.ImageLogAppender recording every log name and
+// entry it is given.
+type packageLogRecorder struct {
+	logs    []string
+	entries []map[string]any
+}
+
+var _ xkms.ImageLogAppender = (*packageLogRecorder)(nil)
+
+func (r *packageLogRecorder) Append(_ context.Context, log string, entry []byte) error {
+	var fields map[string]any
+	if err := json.Unmarshal(entry, &fields); err != nil {
+		return err
+	}
+	r.logs = append(r.logs, log)
+	r.entries = append(r.entries, fields)
+	return nil
+}
+
 // TestImagePackageSignedAndVerifiedThroughTheSDK proves an SDK consumer signs
 // and verifies a package, an OCI artifact manifest, with the image signer and
-// verifier.
+// verifier, and that the signature is entered once in the image signing log
+// under the package's manifest digest.
 func TestImagePackageSignedAndVerifiedThroughTheSDK(t *testing.T) {
 	registry, host, client := newPackageRegistry(t)
 	layer := []byte("package layer")
@@ -258,16 +280,25 @@ func TestImagePackageSignedAndVerifiedThroughTheSDK(t *testing.T) {
 	_, err = verifier.VerifyImage(t.Context(), ref)
 	require.ErrorIs(t, err, xkms.ErrImageNoAttestation, "an unsigned package is refused")
 
+	log := &packageLogRecorder{}
 	signer, err := xkms.NewImageSigner(&xkms.ImageSignerConfig{
 		Signer:      key,
 		Certificate: certificate,
 		Chain:       []*x509.Certificate{root},
 		Registry:    client,
+		Log:         log,
 	})
 	require.NoError(t, err)
 	signed, err := signer.SignImage(t.Context(), ref, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "sha256:"+sha256Hex(manifest), signed.Digest)
+	require.Equal(t, []string{tlog.LogImageSigning}, log.logs, "one entry, in the image signing log")
+	assert.Equal(t, map[string]any{
+		"kind":            tlog.KindImageSigned,
+		"image_digest":    "sha256:" + sha256Hex(manifest),
+		"envelope_sha256": sha256Hex(signed.Envelope),
+		"signer":          sha256Hex(certificate.Raw),
+	}, log.entries[0], "the entry names the package's manifest digest")
 
 	verified, err := verifier.VerifyImage(t.Context(), ref)
 	require.NoError(t, err)
