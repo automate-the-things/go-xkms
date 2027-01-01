@@ -246,6 +246,7 @@ func generateSystemTenantClientCert(t *testing.T, issuer *testAuthority) tls.Cer
 // as Serve requires. The key behind it is the software store's.
 func holdListenerCert(mockCA *mocks.MockCertificateAuthority) {
 	mockCA.On("Config").Return(nil).Maybe()
+	mockCA.On("KeyStore").Return(nil).Maybe()
 	mockCA.On("Certificate", mock.Anything, mock.Anything).Return(testRoot().cert, nil).Maybe()
 }
 
