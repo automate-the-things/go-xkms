@@ -26,6 +26,7 @@ import (
 	"io"
 	"math/big"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -611,7 +612,10 @@ func TestCreateOTAImageKey_PairAlgorithmRefused(t *testing.T) {
 	}
 
 	t.Run("post_quantum_data", func(t *testing.T) {
-		svc := setupDeriveService(t)
+		var signatures atomic.Int32
+		svc := setupWrappedProviderService(t, func(p types.KeyProvider) types.KeyProvider {
+			return countingSignatureProvider{p, &signatures}
+		})
 		_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
 		require.NoError(t, err)
 		req := &transport.OTAImageSignRequest{
@@ -622,6 +626,7 @@ func TestCreateOTAImageKey_PairAlgorithmRefused(t *testing.T) {
 			signed, err := svc.SignOTAImage(ctx, req)
 			assert.ErrorIs(t, err, ErrOTAImageAlgorithm)
 			assert.Nil(t, signed, "a pair is never answered with one signature")
+			assert.Zero(t, signatures.Load(), "a refused request does not use the key")
 		}
 
 		req.PostQuantumData = nil
@@ -629,5 +634,30 @@ func TestCreateOTAImageKey_PairAlgorithmRefused(t *testing.T) {
 		require.NoError(t, err)
 		assert.Len(t, signed.Signature, 64)
 		assert.Empty(t, signed.PostQuantumSignature)
+		assert.Equal(t, int32(1), signatures.Load(), "the counter sees the signature of a request that is not refused")
 	})
+}
+
+// countingSignatureProvider hands out signers that count their signatures.
+type countingSignatureProvider struct {
+	types.KeyProvider
+	signatures *atomic.Int32
+}
+
+func (p countingSignatureProvider) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	signer, err := p.KeyProvider.Signer(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return countingSigner{signer, p.signatures}, nil
+}
+
+type countingSigner struct {
+	crypto.Signer
+	signatures *atomic.Int32
+}
+
+func (s countingSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	s.signatures.Add(1)
+	return s.Signer.Sign(rand, digest, opts)
 }
