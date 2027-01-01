@@ -6799,6 +6799,7 @@ jobs:
         env:
           GOTOOLCHAIN: local
           XKMS_NATIVE_BUILD: '1'
+          SOFTHSM_CACHE: ${{ runner.temp }}/softhsm
         run: |
           scripts/ci-go-integrity.sh
           make test-enclaveprovider-pkcs11

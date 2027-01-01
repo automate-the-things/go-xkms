@@ -187,3 +187,46 @@ func TestSessions_CloseReports(t *testing.T) {
 		require.Equal(t, reported, failedWith(s.close(), answer))
 	}
 }
+
+// TestSessions_UnclosedIsTriedAgainByReplace: a session that did not close
+// when it was replaced is reported, given to no call, and closed when the next
+// one is replaced.
+func TestSessions_UnclosedIsTriedAgainByReplace(t *testing.T) {
+	m := newFake()
+	s := fakeSessions(t, m, 1)
+	failure := errors.New("the call failed")
+	var used []ulong
+	call := func(err error) error {
+		return s.use(context.Background(), func(session ulong) error {
+			used = append(used, session)
+			return err
+		})
+	}
+	m.once[fnCloseSession] = 0x30 // CKR_DEVICE_ERROR
+	err := call(failure)
+	require.ErrorIs(t, err, failure)
+	require.True(t, failedWith(err, 0x30), "%v", err)
+	require.Contains(t, m.sessions, used[0])
+
+	require.NoError(t, call(nil))
+	require.NotEqual(t, used[0], used[1], "a call was given the session that is to be closed")
+	err = call(failure)
+	require.ErrorIs(t, err, failure)
+	require.False(t, failedWith(err, 0x30), "%v", err)
+	require.NotContains(t, m.sessions, used[0], "the session was not tried again")
+	require.Len(t, m.sessions, 1)
+	require.NoError(t, s.close())
+	require.Empty(t, m.sessions)
+}
+
+// TestSessions_UnclosedByReplaceIsTriedAgainByClose: close closes also the
+// session that did not close when it was replaced.
+func TestSessions_UnclosedByReplaceIsTriedAgainByClose(t *testing.T) {
+	m := newFake()
+	s := fakeSessions(t, m, 1)
+	m.once[fnCloseSession] = 0x30 // CKR_DEVICE_ERROR
+	require.Error(t, s.use(context.Background(), func(ulong) error { return errors.New("the call failed") }))
+	require.Len(t, m.sessions, 2)
+	require.NoError(t, s.close())
+	require.Empty(t, m.sessions)
+}
