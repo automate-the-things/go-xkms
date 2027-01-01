@@ -3093,7 +3093,7 @@ func (ca *CA) checkKMSResidency(ctx context.Context, csr *x509.CertificateReques
 	if ca.keyStore == nil {
 		return ErrKeyStoreRequired
 	}
-	signer, err := ca.keyStore.Signer(ctx, &attrs)
+	signer, err := ca.keyStore.Signer(boundkey.WithCurrent(ctx), &attrs)
 	if errors.Is(err, backendpkg.ErrKeyNotFound) {
 		return &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
 	}
@@ -3161,7 +3161,7 @@ func (ca *CA) keysOfOwner(ctx context.Context, attrs *types.KeyAttributes, store
 func (ca *CA) checkListedKey(ctx context.Context, csr *x509.CertificateRequest, listed []*types.KeyAttributes, cn string) error {
 	var openErr error
 	for _, entry := range listed {
-		signer, err := ca.keyStore.Signer(boundkey.WithExact(ctx), entry)
+		signer, err := ca.keyStore.Signer(boundkey.WithCurrent(boundkey.WithExact(ctx)), entry)
 		switch {
 		case errors.Is(err, backendpkg.ErrKeyNotFound):
 			continue
@@ -3521,7 +3521,7 @@ func (ca *CA) checkBoundKey(ctx context.Context, csr *x509.CertificateRequest, a
 	if ca.keyStore == nil {
 		return ErrKeyStoreRequired
 	}
-	signer, err := ca.keyStore.Signer(ctx, attrs)
+	signer, err := ca.keyStore.Signer(boundkey.WithCurrent(ctx), attrs)
 	if errors.Is(err, backendpkg.ErrKeyNotFound) {
 		return &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
 	}
