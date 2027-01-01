@@ -24,6 +24,7 @@ import (
 	"github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -73,6 +74,27 @@ func TestBackend_Close_EitherOrderKeepsTheModule(t *testing.T) {
 			requireFinalized(t, token.Library)
 		})
 	}
+}
+
+// TestBackend_RefusesAForeignModule: a module that a part of the program
+// initialized which does not share it is refused, and left as it is.
+func TestBackend_RefusesAForeignModule(t *testing.T) {
+	token := softhsmtest.Provision(t, "foreign")
+	foreign := pkcs11.New(token.Library)
+	require.NotNil(t, foreign)
+	defer foreign.Destroy()
+	require.NoError(t, foreign.Initialize())
+
+	config := testConfig(token.Library, token.Label)
+	config.PIN = secrettest.Literal(t, []byte(token.UserPIN))
+	b, err := NewBackend(config)
+	require.NoError(t, err)
+	require.ErrorIs(t, b.Login(), pkcs11module.ErrForeign)
+	require.Nil(t, b.p11ctx)
+	require.NoError(t, foreign.Finalize(), "the refused backend finalized the module")
+
+	require.NoError(t, b.Login())
+	require.NoError(t, b.Close())
 }
 
 // TestBackend_Close_ReleasesALazilyOpenedModule: each operation that opens the

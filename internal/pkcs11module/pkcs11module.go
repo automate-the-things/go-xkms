@@ -9,6 +9,12 @@
 // since its users reach their modules in different ways. Each hands in how it
 // initializes and finalizes.
 //
+// Nothing is known of how a part of the program that takes no hold here
+// initialized a module: it may have left the module to assume that calls come
+// one at a time. The users of such a foreign module make their calls through
+// [Call]. One that cannot do so for every call takes [AcquireOwned], which
+// refuses the module.
+//
 // Two paths to one file name one module. A name without a slash is searched
 // for by the dynamic loader, in places this package does not know, so it is
 // known by its text alone: the package cannot see that such a name and a path
@@ -25,8 +31,21 @@ import (
 	"sync"
 )
 
-// ErrInUse is what [Alone] answers for a module that has another user.
-var ErrInUse = errors.New("pkcs11module: the module has another user in this process")
+var (
+	// ErrInUse is what [Alone] and [Hold.Alone] answer for a module that has
+	// another user.
+	ErrInUse = errors.New("pkcs11module: the module has another user in this process")
+
+	// ErrForeign is what [AcquireOwned] answers for a foreign module.
+	ErrForeign = errors.New("pkcs11module: a part of the program that does not share the module initialized it")
+
+	// ErrNotInitialized is what a finalize answers when the module was not
+	// initialized any more. See [Finalizer].
+	ErrNotInitialized = errors.New("pkcs11module: the module was finalized by another part of the program")
+)
+
+// ckrCryptokiNotInitialized is CKR_CRYPTOKI_NOT_INITIALIZED.
+const ckrCryptokiNotInitialized = 0x190
 
 // Hold is one user's hold on an initialized module.
 type Hold struct {
@@ -36,6 +55,8 @@ type Hold struct {
 
 	mu       sync.Mutex
 	released bool
+	// failed is whether the release could not finalize the module.
+	failed bool
 }
 
 // Acquire adds a user to the module in file and returns once it is
@@ -49,7 +70,9 @@ type Hold struct {
 //
 // finalize is called at most once at a time, by the last user. One that fails
 // leaves the module recorded as initialized by these users, and the next last
-// user finalizes it again.
+// user finalizes it again. An error that is [ErrNotInitialized] says that
+// there is nothing left to finalize: the record is cleared, and the error
+// returned.
 //
 // Both run with the module locked, so they do not acquire or release it.
 func Acquire(file string, initialize func() (initialized bool, err error), finalize func() error) (*Hold, error) {
@@ -66,30 +89,97 @@ func Acquire(file string, initialize func() (initialized bool, err error), final
 	return &Hold{entry: e, finalize: finalize, foreign: !e.initialized}, nil
 }
 
+// AcquireOwned is [Acquire] for a user that cannot make each of its calls
+// through [Call]. It returns [ErrForeign] for a foreign module.
+func AcquireOwned(file string, initialize func() (initialized bool, err error), finalize func() error) (*Hold, error) {
+	h, err := Acquire(file, initialize, finalize)
+	if err != nil {
+		return nil, err
+	}
+	if h.Foreign() {
+		return nil, errors.Join(ErrForeign, h.Release())
+	}
+	return h, nil
+}
+
+// Finalizer returns finalize with its CKR_CRYPTOKI_NOT_INITIALIZED answer
+// marked as [ErrNotInitialized]. E is the type of the errors that carry the
+// module's return value.
+func Finalizer[E interface {
+	error
+	~uint | ~uint32 | ~uint64 | ~uintptr
+}](finalize func() error) func() error {
+	return func() error {
+		err := finalize()
+		var answer E
+		if errors.As(err, &answer) && answer == ckrCryptokiNotInitialized {
+			return errors.Join(ErrNotInitialized, err)
+		}
+		return err
+	}
+}
+
+// Call runs call, which calls the module, and returns what it returned. In a
+// foreign module the calls of all users run one at a time, and call does not
+// use Call itself. In any other they run side by side.
+func Call[T any](h *Hold, call func() T) T {
+	if h.foreign {
+		h.entry.single.Lock()
+		defer h.entry.single.Unlock()
+	}
+	return call()
+}
+
 // Foreign reports whether the module was initialized by a part of the program
 // that takes no hold here. Nothing is known then of how it was initialized.
 func (h *Hold) Foreign() bool { return h.foreign }
 
 // Release gives the hold back. The last user's release finalizes the module,
-// unless it is foreign, and returns what that answered. A second release does
-// nothing.
+// unless it is foreign, and returns what that answered. A second release gives
+// nothing back. After one that could not finalize the module it tries that
+// again, unless another user has come or has finalized the module since.
 func (h *Hold) Release() error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.released {
+	if h.released && !h.failed {
 		return nil
 	}
-	h.released = true
 
 	e := h.entry
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if h.released {
+		reenter(e)
+	} else {
+		e.holds--
+		h.released = true
+	}
 	defer leave(e)
-	e.holds--
+	h.failed = false
 	if e.holds > 0 || !e.initialized {
 		return nil
 	}
-	return e.finalize(h.finalize)
+	err := e.finalize(h.finalize)
+	h.failed = err != nil
+	return err
+}
+
+// Alone calls use while the holder is the module's only user. It returns
+// [ErrInUse], and does not call use, when the module has another user, a
+// foreign one included, or the hold was given back. A user that comes while
+// use runs waits for its end.
+//
+// use does not acquire or release the module.
+func (h *Hold) Alone(use func() error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e := h.entry
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if h.released || h.foreign || e.holds > 1 {
+		return ErrInUse
+	}
+	return use()
 }
 
 // Alone initializes the module in file, calls use, and finalizes the module.
@@ -131,13 +221,19 @@ type entry struct {
 	// holds counts the users.
 	holds int
 	// initialized is whether a user of this package initialized the module and
-	// no finalize has succeeded since.
+	// no finalize has succeeded, or found it finalized, since.
 	initialized bool
+
+	// single is held through each [Call] in a foreign module.
+	single sync.Mutex
 }
 
 // initialize runs the first user's initialize. The caller holds e.mu.
 func (e *entry) initialize(initialize func() (bool, error), finalize func() error) error {
+	// The module may be foreign, and other users may be calling it.
+	e.single.Lock()
 	initialized, err := initialize()
+	e.single.Unlock()
 	if initialized {
 		e.initialized = true
 		if err != nil {
@@ -150,7 +246,7 @@ func (e *entry) initialize(initialize func() (bool, error), finalize func() erro
 // finalize runs a user's finalize. The caller holds e.mu.
 func (e *entry) finalize(finalize func() error) error {
 	err := finalize()
-	if err == nil {
+	if err == nil || errors.Is(err, ErrNotInitialized) {
 		e.initialized = false
 	}
 	return err
@@ -164,10 +260,10 @@ var table struct {
 	entries []*entry
 }
 
-// enter returns the entry of the module in file, and keeps it in the table
+// enter returns the entry of the module in the file name, and keeps it in the table
 // until [leave].
-func enter(file string) *entry {
-	name, info := identify(file)
+func enter(name string) *entry {
+	info := identify(name)
 	table.Lock()
 	defer table.Unlock()
 	e := find(name, info)
@@ -182,6 +278,13 @@ func enter(file string) *entry {
 	return e
 }
 
+// reenter is [enter] for an entry that the caller has. The caller holds e.mu.
+func reenter(e *entry) {
+	table.Lock()
+	defer table.Unlock()
+	e.refs++
+}
+
 // leave undoes one [enter], and drops an entry that nothing needs any more.
 // The caller holds e.mu.
 func leave(e *entry) {
@@ -194,27 +297,25 @@ func leave(e *entry) {
 	table.entries = slices.DeleteFunc(table.entries, func(other *entry) bool { return other == e })
 }
 
-// identify returns the text that names the module, and its file if the text is
-// a path to one.
-func identify(file string) (string, os.FileInfo) {
+// identify returns the file of the module, or nil if the text is no path to
+// one. The operating system resolves the path, as it does for the dynamic
+// loader: the text alone does not say which directory a ".." after a symbolic
+// link leads to.
+func identify(file string) os.FileInfo {
 	if !strings.ContainsAny(file, "/"+string(filepath.Separator)) {
-		return file, nil
-	}
-	name, err := filepath.Abs(file)
-	if err != nil {
-		name = file
+		return nil
 	}
 	info, err := os.Stat(file)
 	if err != nil {
 		// The module's own loader reports what is wrong with the path.
-		return name, nil
+		return nil
 	}
-	return name, info
+	return info
 }
 
-// find returns the entry of the module, or nil. The name goes first: the
-// dynamic loader too returns the module it has under a path, also after
-// another file took its place. The caller holds the table.
+// find returns the entry of the module, or nil. The name goes first, letter by
+// letter: the dynamic loader too returns the module it has under a path, also
+// after another file took its place. The caller holds the table.
 func find(name string, info os.FileInfo) *entry {
 	for _, e := range table.entries {
 		if slices.Contains(e.names, name) {

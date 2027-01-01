@@ -460,6 +460,9 @@ func holdBeside(t *testing.T, path string) (*library, *pkcs11module.Hold) {
 	require.NoError(t, err)
 	hold, err := pkcs11module.Acquire(path, func() (bool, error) {
 		rv := lib.call(fnInitialize, 0)
+		if rv == ckrCryptokiAlreadyInitialized {
+			return false, nil
+		}
 		return rv == ckrOK, answered(fnInitialize, rv)
 	}, func() error { return answered(fnFinalize, lib.call(fnFinalize, 0)) })
 	require.NoError(t, err)
@@ -497,16 +500,22 @@ func TestModule_SharedWithAnotherPart(t *testing.T) {
 
 // TestModule_CallsOfAForeignModuleDoNotOverlap: a null argument lets a module
 // assume that calls come one at a time. When another part of the program
-// initialized it so, the calls of all the package's users do.
+// initialized it so, the calls of all counted users do.
 func TestModule_CallsOfAForeignModuleDoNotOverlap(t *testing.T) {
-	// callFromTwoUsers makes calls that each wait in the module for another
-	// one, and returns what the last one noted.
-	callFromTwoUsers := func(t *testing.T, path string, milliseconds uintptr) string {
+	// callFromThreeUsers makes calls that each wait in the module for another
+	// one, and returns what the last one noted. The third user has a binding of
+	// its own.
+	callFromThreeUsers := func(t *testing.T, path string, milliseconds uintptr) string {
 		users := [2]*module{open(t, path), open(t, path)}
+		lib, hold := holdBeside(t, path)
+		defer func() { require.NoError(t, hold.Release()) }()
+		calling := [3]func(function, ...uintptr) ulong{users[0].call, users[1].call, func(f function, args ...uintptr) ulong {
+			return pkcs11module.Call(hold, func() ulong { return lib.call(f, args...) })
+		}}
 		var calls sync.WaitGroup
-		for i := range 8 {
+		for i := range 9 {
 			calls.Go(func() {
-				if rv := users[i%2].call(fnGenerateRandom, 1, 0, milliseconds); rv != ckrOK {
+				if rv := calling[i%3](fnGenerateRandom, 1, 0, milliseconds); rv != ckrOK {
 					t.Errorf("C_GenerateRandom answered %#x", rv)
 				}
 			})
@@ -520,11 +529,11 @@ func TestModule_CallsOfAForeignModuleDoNotOverlap(t *testing.T) {
 		another, err := loadLibrary(path)
 		require.NoError(t, err)
 		require.Equal(t, ckrOK, another.call(fnInitialize, 0))
-		require.Equal(t, "C_GenerateRandom returned overlapped=0", callFromTwoUsers(t, path, 20))
+		require.Equal(t, "C_GenerateRandom returned overlapped=0", callFromThreeUsers(t, path, 20))
 	})
 
 	t.Run("control: initialized by the loader", func(t *testing.T) {
-		require.Equal(t, "C_GenerateRandom returned overlapped=1", callFromTwoUsers(t, buildModule(t), 60_000))
+		require.Equal(t, "C_GenerateRandom returned overlapped=1", callFromThreeUsers(t, buildModule(t), 60_000))
 	})
 }
 
@@ -595,6 +604,25 @@ func TestModule_FinalizeFailureReported(t *testing.T) {
 	require.NoError(t, err)
 	requireTokenError(t, m.close(), fnFinalize, 0x30)
 	require.NoError(t, m.close())
+}
+
+// TestModule_FinalizedByAnotherPart: a module that another part of the program
+// finalized and initialized again is that part's.
+func TestModule_FinalizedByAnotherPart(t *testing.T) {
+	path := buildModule(t)
+	m, err := openModule(path)
+	require.NoError(t, err)
+	require.Equal(t, ckrOK, m.lib.call(fnFinalize, 0))
+	err = m.close()
+	require.ErrorIs(t, err, pkcs11module.ErrNotInitialized)
+	requireTokenError(t, err, fnFinalize, uint64(ckrCryptokiNotInitialized))
+
+	require.Equal(t, ckrOK, m.lib.call(fnInitialize, 0))
+	again, err := openModule(path)
+	require.NoError(t, err)
+	require.True(t, again.hold.Foreign())
+	require.NoError(t, again.close())
+	require.Equal(t, ckrOK, m.lib.call(fnFinalize, 0), "the loader finalized a module that is not its own")
 }
 
 // TestModule_FailedFinalizeRepeated: a module that could not be finalized is

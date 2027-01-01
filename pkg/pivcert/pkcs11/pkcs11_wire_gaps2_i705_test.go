@@ -16,8 +16,10 @@
 package pkcs11
 
 import (
+	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/internal/softhsmtest"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	p11 "github.com/miekg/pkcs11"
@@ -175,12 +177,11 @@ func TestNew_RequireSO_DestroyedUserPIN(t *testing.T) {
 }
 
 // TestAcquireModule_AlreadyInitializedByAnotherConsumer proves acquireModule
-// treats CKR_CRYPTOKI_ALREADY_INITIALIZED as success rather than an error
-// when some other consumer in the process already called C_Initialize on
-// the same library -- a library this package must not finalize
-// (go-xkms#705): every other acquireModule test in this package is this
-// package's own first (and only) initializer of its library path, so this
-// branch had never run. It's driven here by initializing the library
+// refuses a library that some other part of the process already called
+// C_Initialize on without sharing it: that part may have left the library to
+// assume that calls come one at a time, which the certificate storage cannot
+// keep to. Nor does the refused New finalize the library (go-xkms#705). It's
+// driven here by initializing the library
 // directly through the raw PKCS#11 API before New ever touches it: SoftHSM2
 // tracks C_Initialize state per loaded library instance, and the OS loader
 // hands back the same instance for a second dlopen of the identical path
@@ -197,27 +198,25 @@ func TestAcquireModule_AlreadyInitializedByAnotherConsumer(t *testing.T) {
 		t.Fatalf("externalCtx.Initialize() error = %v", err)
 	}
 	// acquireModule must not be the one to unwind another consumer's
-	// initialization, so the external consumer finalizes its own, after
-	// Close. Leaving it initialized would leak into every later test that
+	// initialization, so the external consumer finalizes its own. Leaving it initialized would leak into every later test that
 	// initializes the same library.
 	defer func() {
 		if err := externalCtx.Finalize(); err != nil {
-			t.Errorf("externalCtx.Finalize() error = %v, want nil: Close must leave the external initialization in place", err)
+			t.Errorf("externalCtx.Finalize() error = %v, want nil: New must leave the external initialization in place", err)
 		}
 		externalCtx.Destroy()
 	}()
 
-	s, err := New(&pivcert.PKCS11StorageConfig{
-		LibraryPath: tok.Library,
-		TokenLabel:  tok.Label,
-		PIN:         newTestPIN(t, tok.UserPIN),
-		SlotID:      -1,
-	})
-	if err != nil {
-		t.Fatalf("New() error = %v, want success when the library was already initialized externally", err)
-	}
-	if err := s.Close(); err != nil {
-		t.Errorf("Close() error = %v", err)
+	for range 2 {
+		_, err := New(&pivcert.PKCS11StorageConfig{
+			LibraryPath: tok.Library,
+			TokenLabel:  tok.Label,
+			PIN:         newTestPIN(t, tok.UserPIN),
+			SlotID:      -1,
+		})
+		if !errors.Is(err, pkcs11module.ErrForeign) {
+			t.Fatalf("New() error = %v, want %v", err, pkcs11module.ErrForeign)
+		}
 	}
 }
 

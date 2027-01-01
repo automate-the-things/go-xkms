@@ -20,10 +20,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -115,6 +117,42 @@ func TestPKCS11Resolver_CloseEndsItsLogin(t *testing.T) {
 	require.NoError(t, err, "the resolver finalized a module it did not initialize")
 	require.Equal(t, uint(pkcs11.CKS_RW_PUBLIC_SESSION), sessionState(t, other, session))
 	require.NoError(t, other.CloseSession(session))
+}
+
+// TestPKCS11Resolver_CallsOfAForeignModuleDoNotOverlap: in a module that
+// another part of the program initialized, each step of a resolver waits for
+// the call that another user has in the module.
+func TestPKCS11Resolver_CallsOfAForeignModuleDoNotOverlap(t *testing.T) {
+	library, slot, tok := provisionedSlot(t, "rand-foreign")
+	foreignContext(t, library)
+	hold, err := pkcs11module.Acquire(library, func() (bool, error) { return false, nil }, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, hold.Release()) })
+
+	waits := func(name string, step func() error) {
+		t.Helper()
+		done := make(chan error, 1)
+		pkcs11module.Call(hold, func() error {
+			go func() { done <- step() }()
+			select {
+			case <-done:
+				t.Fatalf("%s called the module beside another user", name)
+			case <-time.After(50 * time.Millisecond):
+			}
+			return nil
+		})
+		require.NoError(t, <-done, name)
+	}
+	var r Resolver
+	waits("newPKCS11Resolver", func() (err error) {
+		r, err = newPKCS11Resolver(&PKCS11Config{Module: library, SlotID: slot, PINRequired: true, PIN: mustSecret(t, tok.UserPIN)})
+		return err
+	})
+	waits("Rand", func() error {
+		_, err := r.Rand(8)
+		return err
+	})
+	waits("Close", r.Close)
 }
 
 // TestNewPKCS11Resolver_FailureGivesTheModuleBack: a resolver that could not be
