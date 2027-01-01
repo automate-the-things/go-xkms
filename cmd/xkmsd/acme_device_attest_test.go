@@ -296,24 +296,25 @@ func (l *lockedLog) String() string {
 	return l.buf.String()
 }
 
+// testAppraiser is an attestation appraiser over an empty store.
+func testAppraiser(t *testing.T, opts ...appraisal.Option) *appraisal.Appraiser {
+	t.Helper()
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+	if err != nil {
+		t.Fatalf("NewStore: %v", err)
+	}
+	a, err := appraisal.NewAppraiser(store, opts...)
+	if err != nil {
+		t.Fatalf("NewAppraiser: %v", err)
+	}
+	return a
+}
+
 // TestStartACMEServer_DeviceAttestUsesTheAppraisersFormats proves the ACME
 // server verifies device-attest-01 by the registry the server's attestation
 // appraiser holds, and by no other: a format that registry lacks is unknown to
 // the challenge, and a server whose appraiser holds none does not start.
 func TestStartACMEServer_DeviceAttestUsesTheAppraisersFormats(t *testing.T) {
-	appraiser := func(t *testing.T, opts ...appraisal.Option) *appraisal.Appraiser {
-		t.Helper()
-		store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
-		if err != nil {
-			t.Fatalf("NewStore: %v", err)
-		}
-		a, err := appraisal.NewAppraiser(store, opts...)
-		if err != nil {
-			t.Fatalf("NewAppraiser: %v", err)
-		}
-		return a
-	}
-
 	// refusal answers a device-attest-01 challenge of srv's ACME server in
 	// the dice format and returns the server's log, which alone states why it
 	// was refused: the client gets a fixed detail.
@@ -367,7 +368,7 @@ func TestStartACMEServer_DeviceAttestUsesTheAppraisersFormats(t *testing.T) {
 
 	t.Run("a registry without dice does not", func(t *testing.T) {
 		srv, _ := newEmbeddedQRDBServerWithCA(t)
-		srv.XKMSService().SetAttestationAppraiser(appraiser(t, appraisal.WithFormats(format.NewRegistry())))
+		srv.XKMSService().SetAttestationAppraiser(testAppraiser(t, appraisal.WithFormats(format.NewRegistry())))
 		if got := refusal(t, srv); !strings.Contains(got, format.ErrUnknownFormat.Error()) {
 			t.Fatalf("log = %s, want %q", got, format.ErrUnknownFormat)
 		}
@@ -375,7 +376,7 @@ func TestStartACMEServer_DeviceAttestUsesTheAppraisersFormats(t *testing.T) {
 
 	for name, a := range map[string]*appraisal.Appraiser{
 		"no appraiser":                    nil,
-		"an appraiser without a registry": appraiser(t),
+		"an appraiser without a registry": testAppraiser(t),
 	} {
 		t.Run(name+" refuses startup", func(t *testing.T) {
 			srv, _ := newEmbeddedQRDBServerWithCA(t)

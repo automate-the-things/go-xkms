@@ -66,7 +66,7 @@ certificate chain) into `Evidence`; `pkg/ca`'s TCG-CSR-IDEVID path
 (`tcg.go:579-590`) adapts the TCG-CSR-IDEVID packed structure (TPM public
 areas and a `TPM2_Certify` structure, no PKCS#10 at all) into the same
 `Evidence` shape, for `FormatTPM2` only. The ACME `device-attest-01` challenge
-(`pkg/acme/challenges/device-attest-01/binding.go:168`, `tpm.go:97`) is the
+(`pkg/acme/challenges/device-attest-01/binding.go:169`, `tpm.go:97`) is the
 third carrier. The code comment at the `pkg/ca` call
 site says this outright: before this gate existed, "each route reached its
 own conclusion by its own route, and they had already drifted apart"

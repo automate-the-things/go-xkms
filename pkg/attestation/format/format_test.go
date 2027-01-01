@@ -260,6 +260,32 @@ func TestRegistry_NamesAndRootPurposes(t *testing.T) {
 	assert.NotContains(t, again.Claims, "boot_state")
 }
 
+// Given platform classes, RootPurposes answers for the entries that carry
+// evidence of one of them: neither a log format nor a format of another class
+// adds a purpose.
+func TestRegistry_RootPurposesOfEvidence(t *testing.T) {
+	verifier := format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) { return nil, nil })
+	reg := format.NewRegistry()
+	for _, e := range []struct {
+		name     format.Name
+		class    string
+		purpose  string
+		verifier format.Verifier
+	}{
+		{"test/quote", "tpm", "ak-root", verifier},
+		{"test/log", "tpm", "ek-root", nil},
+		{"test/tee", "tee", "tee-root", verifier},
+	} {
+		in := entry(e.name, e.class, nil)
+		in.RootPurposes, in.Verifier = []string{e.purpose}, e.verifier
+		require.NoError(t, reg.Register(in))
+	}
+	assert.Equal(t, []string{"ak-root", "ek-root", "tee-root"}, reg.RootPurposes())
+	assert.Equal(t, []string{"ak-root"}, reg.RootPurposes("tpm"))
+	assert.Equal(t, []string{"ak-root", "tee-root"}, reg.RootPurposes("tpm", "tee"))
+	assert.Empty(t, reg.RootPurposes("test/quote"))
+}
+
 func TestRegistry_ConcurrentUse(t *testing.T) {
 	reg := format.NewRegistry()
 	var wg sync.WaitGroup

@@ -773,19 +773,19 @@ func (a *Appraiser) rootKinds() []EndorsementKind {
 // endorsements of kind. A stored endorsement outlives the registry it was
 // uploaded under, so the kind is asked for again when evidence is judged.
 //
-// The entry is chosen by its class. A quote request names no format, and
-// format.Entry makes the class the statement of which platform's evidence a
-// format carries, whatever its name. An entry of another class that declares
-// the same root purpose says nothing about TPM quotes, so its purposes do not
-// count.
+// The entry is chosen by its class and its verifier. A quote request names no
+// format, and format.Entry makes the class the statement of which platform's
+// evidence a format carries, whatever its name. An entry of another class that
+// declares the same root purpose says nothing about TPM quotes, and one without
+// a verifier, such as LaunchLogEntry, is a log and carries no quote, so the
+// purposes of neither count (format.Registry.RootPurposes). Of the shipped
+// formats that leaves "tpm", which declares both kinds a quote is anchored in,
+// ak-root and ek-root.
 func (a *Appraiser) anchorsKind(kind EndorsementKind) bool {
 	if a.formats == nil {
 		return slices.Contains(shippedRootKinds, kind)
 	}
-	return slices.ContainsFunc(a.formats.Names(), func(name format.Name) bool {
-		entry, err := a.formats.Lookup(name)
-		return err == nil && entry.Class == PlatformClassTPM && slices.Contains(entry.RootPurposes, string(kind))
-	})
+	return slices.Contains(a.formats.RootPurposes(PlatformClassTPM), string(kind))
 }
 
 // refusedLaunchLog returns the check that answers a submitted launch log the
@@ -2858,9 +2858,10 @@ func parsePublicKeyPEM(data []byte) (crypto.PublicKey, error) {
 
 // refusedRequest returns why no result is made for req: its reference-values
 // name is unusable, or the format registry holds no format of the class
-// PlatformClassTPM. The second is a *format.Error that names the class, since a
-// quote request names no format. Without a format registry the shipped formats
-// judge the quote.
+// PlatformClassTPM with a verifier. A TPM log format has none and carries no
+// quote. The second is a *format.Error that names the class, since a quote
+// request names no format. Without a format registry the shipped formats judge
+// the quote.
 func (a *Appraiser) refusedRequest(req *AppraiseQuoteRequest) error {
 	if req.ReferenceValues != "" {
 		if err := ValidateName(req.ReferenceValues); err != nil {
@@ -2869,12 +2870,12 @@ func (a *Appraiser) refusedRequest(req *AppraiseQuoteRequest) error {
 	}
 	if a.formats == nil || slices.ContainsFunc(a.formats.Names(), func(name format.Name) bool {
 		entry, err := a.formats.Lookup(name)
-		return err == nil && entry.Class == PlatformClassTPM
+		return err == nil && entry.Class == PlatformClassTPM && entry.Verifier != nil
 	}) {
 		return nil
 	}
 	return &format.Error{
 		Format: PlatformClassTPM, Err: format.ErrUnknownFormat,
-		Detail: "no format of this platform class is registered, so its quotes are not appraised",
+		Detail: "no evidence format of this platform class is registered, so its quotes are not appraised",
 	}
 }

@@ -49,9 +49,9 @@ type Evidence struct {
 // without one every certificate request is refused with
 // ErrKeyBindingUnavailable.
 //
-// It is the key binding alone. The device identity comes only from the
-// identity rule given to CSRBindingFormatVerifier: a verifier that implements
-// CSRBinder itself, or wraps one that does, names no device, so
+// It is the key binding alone. Such a verifier names its device by
+// implementing DeviceIdentifier too. One that does not, or that only wraps a
+// verifier with an identity rule, names no device, so
 // VerifiedAttestation.DeviceIdentity refuses its evidence.
 type CSRBinder interface {
 	// CSREvidence returns the evidence that binds the certificate request's
@@ -261,6 +261,9 @@ const (
 // authorization) and "dice" (a provisioning record and a DICE nonce). "dice"
 // declares no key_origin and no root_class: its evidence identifies the key and
 // says neither where it was made nor how the platform is rooted (diceClaims).
+// "tpm" is the server's one entry of TPM evidence, so it declares the roots a
+// TPM quote is anchored in: the attestation key's, and the endorsement key's
+// that classes the platform root.
 // The platform class of "dice" is trustzone
 // (docs/attested-key-release/engineering.md section 2).
 func FormatEntries() []format.Entry {
@@ -268,7 +271,7 @@ func FormatEntries() []format.Entry {
 		{
 			Name:         format.Name(FormatTPM),
 			Class:        "tpm",
-			RootPurposes: []string{"ak-root"},
+			RootPurposes: []string{"ak-root", "ek-root"},
 			Claims: map[string]claims.Class{
 				claimAKCertificate: claims.ClassEndorsed,
 				claimKeyOrigin:     claims.ClassVerified,
@@ -279,7 +282,7 @@ func FormatEntries() []format.Entry {
 			Name:  format.Name(FormatDICE),
 			Class: "trustzone",
 			Claims: map[string]claims.Class{
-				claimFirmwareStages: claims.ClassMeasured,
+				claimFirmwareStages: claims.ClassEndorsed,
 			},
 			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceEvidenceIdentity, bindByInvariants(diceCSREvidence)),
 		},

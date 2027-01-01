@@ -302,8 +302,11 @@ func (r *Registry) Names() []Name {
 }
 
 // RootPurposes returns the root purposes the registered formats declare,
-// sorted and without duplicates.
-func (r *Registry) RootPurposes() []string {
+// sorted and without duplicates: those of every entry, or, given platform
+// classes, those of the entries that carry evidence of one of them. An entry
+// carries evidence when it has a Verifier; one without, such as a log format,
+// anchors no evidence whatever purposes it declares.
+func (r *Registry) RootPurposes(evidenceOf ...string) []string {
 	if r == nil {
 		return nil
 	}
@@ -311,6 +314,9 @@ func (r *Registry) RootPurposes() []string {
 	defer r.mu.RUnlock()
 	var out []string
 	for _, e := range r.entries {
+		if len(evidenceOf) > 0 && (e.Verifier == nil || !slices.Contains(evidenceOf, e.Class)) {
+			continue
+		}
 		out = append(out, e.RootPurposes...)
 	}
 	slices.Sort(out)

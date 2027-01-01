@@ -479,6 +479,41 @@ func TestDeviceAttest_FormatLeftOutOfTheRegistryRefused(t *testing.T) {
 	}
 }
 
+// TestDeviceAttest_DICEVerifierUnderAnotherNameRefused: a server that also
+// registers the shipped "dice" verifier under another name issues nothing by
+// that name. The challenge refuses the evidence, and a record of that name
+// binds no key, so a device withdrawn between the challenge and the
+// finalization is not authorized by it.
+func TestDeviceAttest_DICEVerifierUnderAnotherNameRefused(t *testing.T) {
+	const alias = "dice-alias"
+	setup := newDeviceBindSetup(t)
+	formats := deviceTestFormats(t)
+	entry, err := formats.Lookup(format.Name(deviceattest01.FormatDICE))
+	require.NoError(t, err)
+	entry.Name = alias
+	require.NoError(t, formats.Register(entry))
+	verifier := NewDeviceAttestVerifier(formats, setup.registry)
+	setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = verifier
+
+	payload, err := deviceattest01.EncodeAttestationRequest(&deviceattest01.AttestationObject{
+		Format:       alias,
+		AttStatement: deviceattest01.AttestationStatement{X5c: []interface{}{setup.rec.LeafDER}},
+	})
+	require.NoError(t, err)
+	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
+		IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: hex.EncodeToString(setup.ueid),
+		Token: "token", KeyAuthorization: deviceAttestTestKeyAuth, Payload: payload,
+	})
+	require.ErrorIs(t, err, deviceattest01.ErrInvalidAttestationFormat)
+	require.Nil(t, attested)
+
+	rec := *setup.rec
+	rec.Format = alias
+	setup.registry.withdraw(setup.ueid)
+	requireProblem(t, setup.bind(t, &rec, setup.key), common.ErrTypeBadCSR)
+	requireProblem(t, setup.bind(t, setup.rec, setup.key), common.ErrTypeUnauthorized)
+}
+
 // foreignAttestingVerifier is an attesting verifier of an embedder's own.
 type foreignAttestingVerifier struct{}
 
@@ -504,7 +539,15 @@ func TestNewRestService_DeviceAttestVerifierMustBeTheServersOwn(t *testing.T) {
 	err = build(common.ChallengeTypeDeviceAttest01, (*deviceAttestVerifier)(nil))
 	require.ErrorContains(t, err, "handlers.NewDeviceAttestVerifier", "a nil pointer carries no format registry")
 
-	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), nil)))
+	for name, policy := range map[string]deviceattest01.AttestationVerifier{
+		"no trust policy":            nil,
+		"a nil *TrustAnchorVerifier": (*deviceattest01.TrustAnchorVerifier)(nil),
+	} {
+		err = build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), policy))
+		require.ErrorContains(t, err, "a trust policy that is not nil", name)
+	}
+
+	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), newRegisteredDevices(t))))
 	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, nil))
 	require.NoError(t, build(common.ChallengeTypeEndorse01, foreignAttestingVerifier{}))
 }
@@ -550,8 +593,8 @@ func TestNewDeviceAttestVerifier_TypedNilVerifierRefused(t *testing.T) {
 	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), (*deviceattest01.TrustAnchorVerifier)(nil))
 
 	built, ok := asDeviceAttestVerifier(verifier)
-	require.True(t, ok)
-	require.True(t, built.verifier == nil, "the typed nil was kept as a trust policy")
+	require.False(t, ok, "the typed nil was kept as a trust policy")
+	require.Nil(t, built)
 
 	leafDER := newDICEAliasCert(t, newDICEAliasDeviceKey(t), deviceAttestTestKeyAuth, []byte{0x01})
 	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
