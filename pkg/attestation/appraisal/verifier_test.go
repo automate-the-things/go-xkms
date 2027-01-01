@@ -1409,7 +1409,8 @@ func TestAppraiseQuote_ConcurrentCalls(t *testing.T) {
 	results := w.withResults(t)
 
 	// Every call has its own attestation key, and every second one a
-	// register that is not the reference's.
+	// register that is not the reference's: a forged baseline, so a
+	// cryptographic failure.
 	requests := make([]*AppraiseQuoteRequest, calls)
 	genuine := func(i int) bool { return i%2 == 0 }
 	for i := range requests {
@@ -1461,16 +1462,19 @@ func TestAppraiseQuote_ConcurrentCalls(t *testing.T) {
 			t.Fatalf("call %d has result ID %q, taken by call %d", i, answer.ID, first)
 		}
 		callOf[answer.ID] = i
-		if answer.Verified != genuine(i) {
-			t.Errorf("call %d: verified=%v, want its own verdict %v (%+v)", i, answer.Verified, genuine(i), answer.Checks)
+		if answer.Verified != genuine(i) || answer.CryptographicFailure == genuine(i) {
+			t.Errorf("call %d: verified=%v cryptographic failure=%v, want its own verdict %v, %v (%+v)",
+				i, answer.Verified, answer.CryptographicFailure, genuine(i), !genuine(i), answer.Checks)
 		}
 		kept, found, err := results.Get(w.ctx, w.tenant, answer.ID)
-		if err != nil || !found || kept.ID != answer.ID || kept.Verified != genuine(i) {
+		if err != nil || !found || kept.ID != answer.ID ||
+			kept.Verified != genuine(i) || kept.CryptographicFailure == genuine(i) {
 			t.Errorf("call %d: kept result = %+v, %v, %v; want its own", i, kept, found, err)
 		}
 		latest, found, err := results.Latest(w.ctx, w.tenant, requests[i].AKCertificatePEM)
-		if err != nil || !found || latest.Result.ID != answer.ID {
-			t.Errorf("call %d: latest of its attestation key = %+v, %v, %v; want result %s", i, latest, found, err, answer.ID)
+		if err != nil || !found || latest.Result.ID != answer.ID ||
+			latest.Result.Verified != genuine(i) || latest.Result.CryptographicFailure == genuine(i) {
+			t.Errorf("call %d: latest of its attestation key = %+v, %v, %v; want result %s with its own verdict", i, latest, found, err, answer.ID)
 		}
 	}
 }
