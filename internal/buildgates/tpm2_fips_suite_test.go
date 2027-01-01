@@ -54,22 +54,38 @@ var tpm2FIPSHandlerTests = []string{
 	"TestParseTPMSignature",
 	"TestValidateDeviceAgainstProfile",
 	"TestValidateEventLogAgainstPCRs",
+	"TestValidateEventLogAgainstPCRs_ReplaysSHA256Log",
 }
 
 // TestTPM2FIPSSuiteIsWired fails when test-tpm2-simulator-fips runs a go test
 // outside FIPS-only mode, no longer covers one of tpm2FIPSPackages with the
 // simulator tests built in, or no longer selects one of tpm2FIPSHandlerTests,
 // or when coverage-lanes, through which CI runs it, does not depend on it
-// (docs/SPEC.md, row tpm2; #2875).
+// (docs/SPEC.md, row tpm2; #2875). It judges the target without an extra build
+// tag and with one, since GO_BUILD_TAGS changes the separator of the tag list
+// (scripts/go-build-tags.mk).
 func TestTPM2FIPSSuiteIsWired(t *testing.T) {
-	out, err := makeN("GO=go", tpm2FIPSTarget)
-	if err != nil {
-		t.Fatalf("make -n %s: %v\n%s", tpm2FIPSTarget, err, out)
-	}
 	prereqs, ok := makePrerequisites(readMakefile(t), "coverage-lanes")
 	if !ok {
 		t.Fatal("the Makefile has no coverage-lanes rule")
 	}
+	for _, extraTag := range []string{"", "extra"} {
+		t.Run("GO_BUILD_TAGS="+extraTag, func(t *testing.T) {
+			// An argument to make takes precedence over the caller's environment.
+			out, err := makeN("GO=go", "GO_BUILD_TAGS="+extraTag, tpm2FIPSTarget)
+			if err != nil {
+				t.Fatalf("make -n %s: %v\n%s", tpm2FIPSTarget, err, out)
+			}
+			checkTPM2FIPSSuite(t, out, prereqs, extraTag)
+		})
+	}
+}
+
+// checkTPM2FIPSSuite judges out, what test-tpm2-simulator-fips expands to with
+// extraTag in GO_BUILD_TAGS, and then checks that the gate refuses out with any
+// one part taken away.
+func checkTPM2FIPSSuite(t *testing.T, out string, prereqs []string, extraTag string) {
+	t.Helper()
 	// Most mutations leave the tags alone, so the sources are read once per tag list.
 	byTags := map[string][]string{}
 	declared := func(tags []string) []string {
@@ -120,17 +136,21 @@ func TestTPM2FIPSSuiteIsWired(t *testing.T) {
 		if !strings.Contains(line, "go test ") {
 			continue
 		}
+		tags := tpm2FIPSLineTags(t, line)
+		if extraTag != "" && !slices.Contains(tags, extraTag) {
+			t.Errorf("%q does not build with the GO_BUILD_TAGS tag %s", line, extraTag)
+		}
 		mutateLine("without GODEBUG: "+line, i, strings.Replace(line, "GODEBUG=fips140=only ", "", 1))
 		mutateLine("without the command: "+line, i, "")
 		if !strings.Contains(line, " "+tpm2FIPSHandlers) {
-			mutateLine("without "+tpm2SimulatorTag+": "+line, i, strings.Replace(line, " "+tpm2SimulatorTag, "", 1))
+			mutateLine("without "+tpm2SimulatorTag+": "+line, i, withoutTPM2FIPSTag(line, tags, tpm2SimulatorTag))
 			continue
 		}
 		mutateLine("whose handler selector matches no test", i, runFlag.ReplaceAllString(line, ` -run "NoSuchTest"`))
 		mutateLine("whose handler selector leaves the PCR tests out", i, runFlag.ReplaceAllString(line, ` -run "TCG|E[Kk]|AK|IDevID|Endorse|Enroll"`))
 		mutateLine("whose handler selector names subtests", i, runFlag.ReplaceAllString(line, ` -run "Test/NoSuchSubtest"`))
 		mutateLine("that skips handler tests", i, runFlag.ReplaceAllString(line, `$0 -skip PCR`))
-		mutateLine("that builds no handler test", i, strings.Replace(line, " codec_json", "", 1))
+		mutateLine("that builds no handler test", i, withoutTPM2FIPSTag(line, tags, "codec_json"))
 	}
 	for _, name := range tpm2FIPSHandlerTests {
 		mutations = append(mutations, mutation{"after " + name + " is renamed", out, prereqs, func(tags []string) []string {
@@ -142,6 +162,30 @@ func TestTPM2FIPSSuiteIsWired(t *testing.T) {
 			t.Errorf("the gate accepts a suite %s", m.name)
 		}
 	}
+}
+
+// tpm2FIPSLineTags returns the build tags of line, a go test command that
+// test-tpm2-simulator-fips expands to.
+func tpm2FIPSLineTags(t *testing.T, line string) []string {
+	t.Helper()
+	_, args, _ := strings.Cut(line, "go test ")
+	cmd, err := parseTPM2FIPSCommand(args)
+	if err != nil {
+		t.Fatalf("%q: %v", line, err)
+	}
+	return cmd.tags
+}
+
+var tpm2FIPSTagsFlag = regexp.MustCompile(` -tags="[^"]*"`)
+
+// withoutTPM2FIPSTag writes line again with tag taken out of tags, its parsed
+// build tags. A line that does not build with tag is returned as it is.
+func withoutTPM2FIPSTag(line string, tags []string, tag string) string {
+	if !slices.Contains(tags, tag) {
+		return line
+	}
+	kept := slices.DeleteFunc(slices.Clone(tags), func(have string) bool { return have == tag })
+	return tpm2FIPSTagsFlag.ReplaceAllLiteralString(line, ` -tags="`+strings.Join(kept, ",")+`"`)
 }
 
 // tpm2FIPSSuiteProblems judges the commands test-tpm2-simulator-fips expands
