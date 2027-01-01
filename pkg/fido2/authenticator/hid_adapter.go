@@ -659,10 +659,11 @@ func (h *CTAPHIDHandler) processCBORCommandLocked(cid uint32, payload []byte) {
 	//     required) and the authenticator is waiting for a physical touch.
 	//   - authenticatorSelection always waits for a touch (CTAP 2.1 §6.9).
 	//
-	// Config.RequireResidentKey is read once, here: the same value chooses the
-	// status and decides the registration, also when the setting changes while
-	// the command waits for its turn.
-	requireResidentKey := h.authenticator.requiresResidentKey()
+	// Config.RequireResidentKey is read once, here, and only for a
+	// registration: the same value chooses the status and decides the
+	// registration, also when the setting changes while the command waits for
+	// its turn. No other command uses it.
+	requireResidentKey := cmd == CmdMakeCredential && h.authenticator.requiresResidentKey()
 	keepaliveDone := make(chan struct{})
 	var keepaliveWG sync.WaitGroup
 	if cmd == CmdMakeCredential || cmd == CmdGetAssertion || cmd == CmdSelection || isUVTokenRequest(cmd, data) {
