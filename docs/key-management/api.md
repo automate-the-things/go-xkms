@@ -151,7 +151,7 @@ returns 404 on REST and a key-not-found error on MCP. Reading a public key
 takes `keys:get`, the same as `xkms.getPublicKey`. The REST backend comes
 from the `backend` query parameter; the other fields of the key request are
 query parameters of the same names. The REST route is at
-`pkg/api/rest/routes.go:215` (handler `pkg/api/rest/handlers_ota_image.go:178`),
+`pkg/api/rest/routes.go:215` (handler `pkg/api/rest/handlers_ota_image.go:186`),
 the MCP method at `pkg/api/mcp/server.go:278` (handler
 `pkg/api/mcp/handlers_ota_image.go:141`), and the server-side method on
 `transport.Servicer` at `pkg/api/transport/servicer.go:157`. The gRPC RPC
@@ -169,11 +169,11 @@ Where each call is defined:
   (`permQRDBBulk`, `:216`).
 - gRPC: the RPCs and their permissions are at
   `pkg/api/grpc/proto/xkmsv1/xkms.proto:66-88`. Unix carries the same RPCs
-  over its socket (`pkg/api/transport/unix/transport.go:498`, `:517`,
-  `:540`, `:564`).
+  over its socket (`pkg/api/transport/unix/transport.go:499`, `:522`,
+  `:549`, `:579`).
 - QUIC: the client sends the REST paths over HTTP/3
-  (`pkg/api/transport/quic/transport.go:997`, `:1016`, `:1035`,
-  `:1053`).
+  (`pkg/api/transport/quic/transport.go:1013`, `:1035`, `:1057`,
+  `:1081`).
 - MCP: the tools are registered at `pkg/api/mcp/server.go:275-278`.
 - SDK: the methods are on `transport.Client`
   (`pkg/api/transport/client.go:71-83`). `sdk/go` re-exports the request
@@ -187,17 +187,23 @@ the board's key ID, `ota-image-<board-id>`.
 | Transport | Create / rotate | Sign |
 |---|---|---|
 | REST | board in `{board}`; body `{"backend", "algorithm"}` (`pkg/api/rest/handlers_ota_image.go:30-40`) | body `{"backend", "data", "data_is_digest"}` (`:44-52`) |
-| gRPC | `OTAImageKeyRequest {board_id, backend, algorithm}` (`xkms.proto:1722-1737`) | `SignOTAImageRequest {board_id, backend, data, data_is_digest}` (`:1759-1768`) |
+| gRPC | `OTAImageKeyRequest {board_id, backend, algorithm}` (`xkms.proto:1723-1738`) | `SignOTAImageRequest {board_id, backend, data, data_is_digest}` (`:1760-1770`) |
 | MCP | `{board_id, backend, algorithm}` (`pkg/api/mcp/handlers_ota_image.go:25-36`) | `{board_id, backend, data, data_is_digest}` (`:52-61`) |
 
 `algorithm` is optional. It must be `ES256`, and empty selects it.
 
 The request forms also accept the fields of a key pair: an ES256 key and an
 HSS/LMS key used together. **The service makes no pair today.** It refuses a
-request that sets any of these fields, whatever `algorithm` says, with
+request that has any of these fields, whatever `algorithm` says, with
 `ErrOTAImageAlgorithm`: a 400 on REST and QUIC, `InvalidArgument` on gRPC and
 Unix, invalid params on MCP. It makes no key, rotates none and signs nothing.
 The fields have the same names on every transport.
+
+A field counts when it is present, also with its zero value: `"hss_levels": 0`,
+an empty text and an empty `post_quantum_data` are refused like any other
+value. A request for an ES256 key leaves the fields out; a JSON `null` counts
+as left out. On REST and QUIC, an export whose query string cannot be decoded,
+or whose `hss_levels` is not a number, is a 400.
 
 | Field | Request | Value |
 |---|---|---|
@@ -210,17 +216,35 @@ The fields have the same names on every transport.
 **Responses.**
 
 - Create returns the generate-key response. Over REST it is `201 Created`
-  (`handlers_ota_image.go:141-146`).
+  (`handlers_ota_image.go:149-154`).
 - Rotate returns the rotate-key response, with the new `key_version` and
-  `certificate_reissue_required` (`:164-172`).
+  `certificate_reissue_required` (`:172-180`).
 - Sign returns `signature`, `algorithm`, `hash` and the `key_version` that
-  signed (`:217`). `signature` is the RFC 9053 §2.1 fixed-width `r || s`
+  signed (`:232`). `signature` is the RFC 9053 §2.1 fixed-width `r || s`
   (64 bytes for ES256), the OTA_AUTH encoding, not ASN.1 DER.
   Every transport carries those bytes unchanged. Every other signature,
   including the generic sign on the same key, stays DER.
 - The responses also have a place for a pair's answer: `post_quantum_raw` and
   `post_quantum_cose_key` in the export, `post_quantum_signature` in the sign
   response. They are left out for an ES256 key, so no board has them today.
+
+**Pairs and older servers.** A server that does not know the fields of a pair
+ignores them. The gRPC, Unix, REST, QUIC and MCP clients therefore never take
+a classical answer for a pair
+(`pkg/api/transport/internal/otapair/otapair.go`):
+
+- Create, rotate and export with a field of a pair need the `algorithm`
+  `ECDSA-SHA256+HSS-LMS`. Without it the client returns `ErrInvalidRequest`
+  and sends nothing.
+- An export under a name other than `ES256` must return that name,
+  `post_quantum_raw` and `post_quantum_cose_key`.
+- A sign request with `post_quantum_data` first exports the board's pair, so it
+  takes `keys:get` besides `keys:sign`. Nothing is sent to sign unless that
+  export succeeds, and the answer must hold `signature` and
+  `post_quantum_signature`.
+
+An answer that breaks one of these rules is `ErrInvalidResponse`, and no part
+of it is returned.
 
 The errors are in
 [engineering.md](engineering.md#per-board-ota-image-keys).
