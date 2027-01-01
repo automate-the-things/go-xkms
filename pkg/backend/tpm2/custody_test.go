@@ -116,8 +116,8 @@ func unlocatedReport(exportability types.KeyExportability) types.KeyCustodyRepor
 // TestTPMLocality: a TPM the backend opened is where its open transport is,
 // whatever its Config names, and any other TPM is at an unknown place.
 func TestTPMLocality(t *testing.T) {
-	here := openedTransport{name: "here", sameHost: true}
-	elsewhere := openedTransport{name: "elsewhere"}
+	here := openedTransport{generation: 1, sameHost: true}
+	elsewhere := openedTransport{generation: 2}
 	const remote = "tpm.example.com:2321"
 	for _, tc := range []struct {
 		name string
@@ -188,11 +188,11 @@ func locality(t *testing.T, b *Backend, tpm pkgtpm2.TrustedPlatformModule) types
 // openedTransport is a transport that states what it was opened on.
 type openedTransport struct {
 	transport.TPM
-	name     string
-	sameHost bool
+	generation uint64
+	sameHost   bool
 }
 
-func (o openedTransport) Opened() (any, bool) { return o.name, o.sameHost }
+func (o openedTransport) Opened() (uint64, bool) { return o.generation, o.sameHost }
 
 // reopenedTPM is an objectTPM whose transport is replaced by next when the
 // key's public area is read.
@@ -212,7 +212,7 @@ func (r *reopenedTPM) ReadHandle(h tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPub
 // place of one TPM. When the transport is replaced or closed between them
 // there is no report, also when both transports are on this host.
 func TestKeyCustodyRefusesAReplacedTransport(t *testing.T) {
-	first := openedTransport{name: "first", sameHost: true}
+	first := openedTransport{generation: 1, sameHost: true}
 	for _, tc := range []struct {
 		name string
 		next transport.TPM
@@ -220,8 +220,8 @@ func TestKeyCustodyRefusesAReplacedTransport(t *testing.T) {
 		err  error
 	}{
 		{"kept", first, softwareReport(types.KeyExportable), nil},
-		{"replaced on this host", openedTransport{name: "second", sameHost: true}, types.KeyCustodyReport{}, errCustodyTransportReplaced},
-		{"replaced by a socket", openedTransport{name: "second"}, types.KeyCustodyReport{}, errCustodyTransportReplaced},
+		{"replaced on this host", openedTransport{generation: 2, sameHost: true}, types.KeyCustodyReport{}, errCustodyTransportReplaced},
+		{"replaced by a socket", openedTransport{generation: 2}, types.KeyCustodyReport{}, errCustodyTransportReplaced},
 		{"closed", nil, types.KeyCustodyReport{}, errCustodyTransportReplaced},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -238,6 +238,35 @@ func TestKeyCustodyRefusesAReplacedTransport(t *testing.T) {
 				t.Fatalf("KeyCustody = %v, %v; want %v, %v", got, err, tc.want, tc.err)
 			}
 		})
+	}
+}
+
+// foreignTransport is a transport of another package whose Opened names it by
+// a value that cannot be compared.
+type foreignTransport struct {
+	transport.TPM
+	parts []string
+}
+
+func (f foreignTransport) Opened() (any, bool) { return f.parts, true }
+
+// TestKeyCustodyOverAForeignTransport: a transport that does not state its
+// generation as this module's transports do states nothing: the key is
+// reported at an unknown place, and what the transport returns is not
+// compared.
+func TestKeyCustodyOverAForeignTransport(t *testing.T) {
+	foreign := foreignTransport{parts: []string{"a", "b"}}
+	b := &Backend{config: &Config{}, tpm: &reopenedTPM{
+		objectTPM: objectTPM{
+			mockTPM: &mockTPM{},
+			pub:     tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, ObjectAttributes: tpm2.TPMAObject{SensitiveDataOrigin: true, Decrypt: true}},
+		},
+		open: foreign,
+		next: foreign,
+	}}
+	got, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k", KeyAlgorithm: x509.ECDSA})
+	if want := unlocatedReport(types.KeyExportable); err != nil || got != want {
+		t.Fatalf("KeyCustody = %v, %v; want %v", got, err, want)
 	}
 }
 

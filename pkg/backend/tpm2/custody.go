@@ -164,25 +164,26 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 // and after the query rather than pinned: the query's commands go through
 // t's live transport, which a pin would deadlock against a waiting open.
 func (b *Backend) locatedCustody(t pkgtpm2.TrustedPlatformModule, query func() (types.KeyCustodyReport, error)) (types.KeyCustodyReport, error) {
-	opened, sameHost := openTransport(t)
+	generation, sameHost := openTransport(t)
 	report, err := query()
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	if now, _ := openTransport(t); now != opened {
+	if now, _ := openTransport(t); now != generation {
 		return types.KeyCustodyReport{}, errCustodyTransportReplaced
 	}
 	report.Locality = b.tpmLocality(t, sameHost)
 	return report, nil
 }
 
-// openTransport returns what names the transport t has open now, and whether
-// that transport ends on this host, as t recorded it when it opened it. A
-// transport that states neither has no name and an unknown place.
-func openTransport(t pkgtpm2.TrustedPlatformModule) (name any, sameHost bool) {
-	o, ok := t.Transport().(interface{ Opened() (any, bool) })
+// openTransport returns the generation of the transport t has open now, and
+// whether that transport ends on this host, as t recorded it when it got it.
+// A closed transport, and one that states neither, has generation zero and
+// an unknown place.
+func openTransport(t pkgtpm2.TrustedPlatformModule) (generation uint64, sameHost bool) {
+	o, ok := t.Transport().(interface{ Opened() (uint64, bool) })
 	if !ok {
-		return nil, false
+		return 0, false
 	}
 	return o.Opened()
 }
