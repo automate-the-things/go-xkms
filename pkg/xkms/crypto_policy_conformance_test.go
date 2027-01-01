@@ -38,36 +38,49 @@ import (
 // implementation. A use moves here from usesNotRun with the change that
 // enforces it.
 var conformingUses = map[cryptoagility.Use]func(t *testing.T, f policyFault) agilitytest.Config{
-	cryptoagility.UseSignedDocument: signedDocumentConformance,
-	cryptoagility.UseStoredSecret:   storedSecretConformance,
-	cryptoagility.UseKeyServiceWrap: keyServiceWrapConformance,
+	cryptoagility.UseKeyServiceSignature: keyServiceSignatureConformance,
+	cryptoagility.UseStoredSecret:        storedSecretConformance,
+	cryptoagility.UseKeyServiceWrap:      keyServiceWrapConformance,
 }
 
 // usesNotRun are the uses this suite does not run, each with the reason. Not
 // run does not mean not judged: some are judged by other code, with tests of
 // its own.
 var usesNotRun = map[cryptoagility.Use]string{
-	cryptoagility.UseKeyReleaseWrap:             "belongs to pkg/keyrelease, not to a key verb; pkg/xkms has no encapsulate verb",
-	cryptoagility.UseEvidenceBindingDigest:      "not a choice of a key verb",
-	cryptoagility.UseMeasurementLogDigest:       "not a choice of a key verb",
-	cryptoagility.UseImageLayerKeyWrap:          "belongs to pkg/image, not to a key verb",
-	cryptoagility.UseImageLayerCipher:           "belongs to pkg/image, not to a key verb",
-	cryptoagility.UseStateDataKey:               "not a choice of a key verb",
+	cryptoagility.UseKeyReleaseWrap:             "pkg/keyrelease and pkg/keyprovider/dispersal judge it, not a key verb; pkg/xkms has no encapsulate verb",
+	cryptoagility.UseEvidenceBindingDigest:      "pkg/keyrelease judges it, not a key verb",
+	cryptoagility.UseMeasurementLogDigest:       "nothing in go-xkms judges it: a measurement log is read with the hash it names",
+	cryptoagility.UseImageLayerKeyWrap:          "nothing in go-xkms wraps an image layer key; discovery only lists its names",
+	cryptoagility.UseImageLayerCipher:           "nothing in go-xkms encrypts an image layer; discovery only lists its names",
+	cryptoagility.UseStateDataKey:               "sdk/go/statekey judges it, not a key verb",
+	cryptoagility.UseSignedDocument:             "the signers and verifiers of the documents judge it (pkg/image, pkg/attestation, pkg/config, SetDeviceSharePolicy); Sign and Verify are key-service-signature",
 	cryptoagility.UseUnitCertificateKey:         "issuance judges the issuer's signature, not the key of the certificate",
 	cryptoagility.UseUnitCertificateCurve:       "issuance judges the issuer's signature, not the key of the certificate",
-	cryptoagility.UseCertificateIssuerSignature: "issuance refuses an issuer outside the policy as not configured, not with ErrNoAllowedAlgorithm, and no verb verifies a certificate by policy",
+	cryptoagility.UseCertificateIssuerSignature: "issuance judges the key of the issuer, not a name the call states, and no verb verifies a certificate by policy",
 	cryptoagility.UseServiceAccountToken:        "pkg/kubernetes/tokensigner judges it by the policies of its configuration, not through a key verb, and verifies no token",
-	cryptoagility.UseTransparencyLogSignature:   "belongs to the transparency log, not to a key verb",
-	cryptoagility.UseLUKS2Cipher:                "belongs to pkg/luks, not to a key verb",
-	cryptoagility.UseLUKS2KeySize:               "belongs to pkg/luks, not to a key verb",
-	cryptoagility.UseLUKS2KDF:                   "belongs to pkg/luks, not to a key verb",
-	cryptoagility.UseLUKS2Integrity:             "belongs to pkg/luks, not to a key verb",
+	cryptoagility.UseTransparencyLogSignature:   "CryptoPolicySet judges the log's signer by it when a policy is written; no key verb does",
+	cryptoagility.UseLUKS2Cipher:                "pkg/luks judges it, not a key verb",
+	cryptoagility.UseLUKS2KeySize:               "pkg/luks judges it, not a key verb",
+	cryptoagility.UseLUKS2KDF:                   "pkg/luks judges it, not a key verb",
+	cryptoagility.UseLUKS2Integrity:             "pkg/luks judges it, not a key verb",
+	cryptoagility.UseChannelKeyExchange:         "nothing in go-xkms judges the groups of a channel by policy; discovery only lists them",
+	cryptoagility.UseSeedSignature:              "nothing in go-xkms judges it: go-xkms signs no seed",
+	cryptoagility.UseDevicePolicyStatement:      "nothing in go-xkms judges it: SetDeviceSharePolicy judges its signature as signed-document",
+	cryptoagility.UseReferenceValue:             "nothing in go-xkms judges it: pkg/attestation/refvalue judges its signatures as signed-document",
+	cryptoagility.UseDPoPProof:                  "nothing in go-xkms judges it: pkg/oidc signs every proof with ECDSA P-256 and asks no policy",
+	cryptoagility.UseAccessTokenSignature:       "a use of the layers above: nothing in go-xkms judges it",
+	cryptoagility.UseIDTokenSignature:           "a use of the layers above: nothing in go-xkms judges it",
+	cryptoagility.UseImageSignature:             "a use of the layers above: nothing in go-xkms judges it; pkg/image signs as signed-document",
+	cryptoagility.UseProvenanceSignature:        "a use of the layers above: nothing in go-xkms judges it",
+	cryptoagility.UsePackageSignature:           "a use of the layers above: nothing in go-xkms judges it",
+	cryptoagility.UseIPsecKeyExchange:           "a use of the layers above: nothing in go-xkms judges it",
+	cryptoagility.UseIPsecAuthentication:        "a use of the layers above: nothing in go-xkms judges it",
 }
 
 // TestConformance_EveryUse runs the conformance suite on the key verbs, a
-// use at a time: Sign and Verify for signed-document, Encrypt and Decrypt for
-// stored-secret, WrapKeyByID and UnwrapKeyByID for key-service-wrap. It runs
-// them on the software and quantum backends over every name of the use that
+// use at a time: Sign and Verify for key-service-signature, Encrypt and
+// Decrypt for stored-secret, WrapKeyByID and UnwrapKeyByID for
+// key-service-wrap. It runs them on the software and quantum backends over every name of the use that
 // has a call (conformanceNames), and again in FIPS 140 mode over the names
 // that mode permits. A use in neither table fails it.
 func TestConformance_EveryUse(t *testing.T) {
@@ -190,9 +203,9 @@ func (f policyFault) enforce(t testing.TB, svc *XKMSService, p agilitytest.Polic
 	svc.SetCryptoPolicyStore(store)
 }
 
-// signedDocumentConformance is Sign and Verify. The names of one key differ
+// keyServiceSignatureConformance is Sign and Verify. The names of one key differ
 // in the hash the call states.
-func signedDocumentConformance(t *testing.T, f policyFault) agilitytest.Config {
+func keyServiceSignatureConformance(t *testing.T, f policyFault) agilitytest.Config {
 	e, _ := peMLDSA(t)
 	svc := e.svc
 	_, err := svc.GenerateKey(ctxFor(""), &transport.GenerateKeyRequest{
@@ -230,7 +243,7 @@ func signedDocumentConformance(t *testing.T, f policyFault) agilitytest.Config {
 		cryptoagility.Name(types.QuantumAlgorithmMLDSA65): {"quantum", "pq", "", ""},
 		cryptoagility.Name(types.QuantumAlgorithmMLDSA87): {"quantum", "pq87", "", ""},
 	}
-	const use = cryptoagility.UseSignedDocument
+	const use = cryptoagility.UseKeyServiceSignature
 	data := []byte("document")
 	return agilitytest.Config{
 		Use:   use,
