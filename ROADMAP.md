@@ -198,7 +198,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **vault-factor-rule** — a tenant's rule that a personal vault opens only with a key used with its PIN, proven when the key is added — [#4132](../../issues/4132), [docs/plans/4132.md](docs/plans/4132.md) — open; slices 6 and 7 wait on `unified-login`
 - **pairingproto-usb-export** — `sdk/go/pairingproto` re-exports the raw USB accessory transport behind the `usb` tag — open
 - **dpop-signer** — DPoP proofs signed through a hardware-capable signer interface — open
-- **oidc-credential-release** — a tenant names which of its own machines and accounts may fetch a login of scope `tenant`, on evidence where it asks for it; consumer go-quicbaas `declarative-placement` — [#4325](../../issues/4325), [docs/plans/4325.md](docs/plans/4325.md) — blocked: **attested-key-release** (slice 1 is not)
 - **authz-claim-roles** — roles from go-qrdb, not IdP or token claims — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
 - **authz-device-onboarding** — onboarding as users:invite and device-onboarding permissions — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
 - **authz-holds-role** — role membership from go-qrdb — [Dev complete](../../milestone/14) — blocked: go-qrdb gap
@@ -230,6 +229,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **state-key-provider** — OpenTofu state encryption with a key that stays in go-xkms — [SPEC](docs/SPEC.md#features) — open
 - **ca-continuity** — a re-created deployment keeps a CA chain its earlier clients trust — [SPEC](docs/SPEC.md#features) — open
 - **inspection-authority** — a tenant's inspection authority; one-hour signing certificates to attested callers, limited by name — [#3791](../../issues/3791), [docs/plans/3791.md](docs/plans/3791.md) — open
+- **oidc-credential-release** — a tenant names which of its own machines and accounts may fetch a login of scope `tenant`, on evidence where it asks for it; consumer go-quicbaas `declarative-placement` — [#4325](../../issues/4325), [docs/plans/4325.md](docs/plans/4325.md) — blocked: **attested-key-release** (slice 1 is not)
 - **service-principals** — the built-in name `xkms` on a role that is data, created by the install step from the release's signed declaration, in a locally signed seed where `xkmsd init` is supplied none; no grant in code — [#3796](../../issues/3796), [docs/plans/3796.md](docs/plans/3796.md) — open
 - **se051** — key backend on the NXP EdgeLock SE051 secure element over I2C — [#2228](../../issues/2228) — blocked: `backend-conformance` (#3494)
 - **secrets-backends** — AWS, GCP and Azure secret-manager backends for go-qrdb's credential store with envelope custody — [#2821](../../issues/2821) — open
