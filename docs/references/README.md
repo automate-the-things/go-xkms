@@ -1,11 +1,14 @@
 # Reference specifications
 
 > **Status: REFERENCE** · Last verified: 2026-12-28
-> Index of the public specifications kept in `docs/references/` and the code that implements each.
+> Index of the public specifications kept in `docs/references/` or linked from it, and the code that implements each.
 
 Public specification documents this project implements against. Nothing here
 is proprietary; each entry is a publicly published standard, kept locally so
-implementation work does not depend on the publisher's site staying up.
+implementation work does not depend on the publisher's site staying up. An
+entry that says no copy is kept links its text instead and gives the SHA-256.
+That is so for a text with example private keys that a secret scan reports,
+among others: a text is kept unchanged or not at all.
 
 Each entry names the document's revision and date, the documents that update
 it, and its verified technical errata. An updating document has a copy here
@@ -145,6 +148,40 @@ RFC 5246. TLS itself is RFC 9846.
       §7.6 Golden Measurements;
     - `pkg/tpm2/storagekey.go` SRK template: §7.5.1 Storage Primary Key
       (SRK) Templates; IDevID keys: §7.4.2.
+- AMD's and Intel's specifications of confidential virtual machines. They are
+  named here and not copied. AMD's two carry a Specification Agreement that
+  forbids copying the text and giving it to others, and Intel's carry no
+  licence to copy. Each entry gives the publisher's address and the SHA-256 of
+  the file read there, so a changed file shows.
+  - AMD publication 58019, "Secure VM Service Module for SEV-SNP Guests",
+    Revision 1.01, March 2026.
+    https://docs.amd.com/v/u/en-US/58019.pdf, SHA-256
+    `fc991157b5b87ccf80efc00f4863995dc33fcf97afef906f218e0e0868c3df6e`.
+    Section 7 gives the attestation calls and the report data, SHA-512 of the
+    nonce and the manifest; section 8.3 the vTPM service's manifest, versions 0
+    and 1. Not yet implemented ([plan 2892](../plans/2892.md), slice 5).
+  - AMD publication 56860, "SEV Secure Nested Paging Firmware ABI
+    Specification", Revision 1.60, November 2026.
+    https://docs.amd.com/v/u/en-US/56860_PUB_SEV_SNP, SHA-256
+    `8a40edc58d4829604671b80cd45581387c95134d2e35c6b948ee29fb4b246d9a`.
+    Section 7.3 gives the attestation report (table 27) that
+    `pkg/attestation/vmevidence/snp.go` reads.
+  - Intel, "Intel TDX Data Center Attestation Primitives (Intel TDX DCAP):
+    Quote Generation Library and Quote Verification Library", Revision 0.9,
+    July 2026.
+    https://download.01.org/intel-sgx/latest/dcap-latest/linux/docs/Intel_TDX_DCAP_Quoting_Library_API.pdf,
+    SHA-256 `b96db0704cf44c53a69a424f1987cc6d13efd1f8d765ea3c0b23e7e96a03bb76`.
+    Appendix A.3 gives the quote of version 4, which
+    `pkg/attestation/vmevidence/tdx.go` reads, and appendix A.4 the quote of
+    version 5. The revision number stays the same from issue to issue: the date
+    and the sum tell them apart.
+  - Intel, "Intel TDX Module Architecture Application Binary Interface (ABI)
+    Reference Specification", 348551-009US, November 2026.
+    https://cdrdv2-public.intel.com/865802/intel-tdx-module-abi-spec-348551009.pdf,
+    SHA-256 `c95f80ba7739047331d8f9963093bd1241b0c6a2af6ea1889a46d4994d696560`.
+    Section 3.9.2 defines the report a quote is made from, and section 3.9.7
+    the measurements and runtime registers of the guest in it. The TDX
+    appraisal of [plan 2892](../plans/2892.md), slice 4.
 - `DWG_Smart-Card_CCID_Rev110.pdf` — USB Implementers Forum, "Universal Serial
   Bus Device Class: Smart Card CCID", revision 1.1, 22 April 2005. No package
   here implements CCID framing; the virtual USB CCID smartcard is part of
@@ -231,11 +268,14 @@ RFC 5246. TLS itself is RFC 9846.
   of a Private Key", October 2025, copied verbatim from
   https://www.rfc-editor.org/rfc/rfc9883.txt. The proof of possession in a
   request for the certificate of a key that cannot sign (SPEC row `pq-x509`).
-- `rfc-9935.txt` — IETF RFC 9935, "Internet X.509 Public Key Infrastructure -
-  Algorithm Identifiers for the Module-Lattice-Based Key-Encapsulation
-  Mechanism (ML-KEM)", March 2026, copied verbatim from
-  https://www.rfc-editor.org/rfc/rfc9935.txt. The form of an ML-KEM
-  certificate (SPEC row `pq-x509`).
+- IETF RFC 9935, "Internet X.509 Public Key Infrastructure - Algorithm
+  Identifiers for the Module-Lattice-Based Key-Encapsulation Mechanism
+  (ML-KEM)", March 2026. Not kept here, because it prints example private keys
+  that a secret scan reports; read it at
+  https://www.rfc-editor.org/rfc/rfc9935.txt. SHA-256 of the text this
+  repository was written against:
+  `9a369bca93a613d0b89b8f4ed119ba9ded91c00acd97ae5b9a2f9b3f02e49b4f`. The form
+  of an ML-KEM certificate (SPEC row `pq-x509`).
 - `rfc-7517.txt`, `rfc-7518.txt` — IETF RFC 7517, "JSON Web Key (JWK)", and
   RFC 7518, "JSON Web Algorithms (JWA)", both May 2015, copied verbatim from
   https://www.rfc-editor.org/rfc/rfc7517.txt and
@@ -296,7 +336,24 @@ RFC 5246. TLS itself is RFC 9846.
   (`docs/content/spec/auth/token.md` at tag `v3.0.0`, 3 April 2025). The `401` challenge,
   token request and `Bearer` retry `remote_digest` follows when a registry
   asks for a token (GHCR, Gitea).
-- `suit/` — the IETF SUIT manifest and its algorithm profiles, indexed in
-  [suit/README.md](suit/README.md).
+- Web Authentication and CTAP, by link and digest: no copy is kept here. The
+  digest is the SHA-256 of the HTML file as the publisher served it on
+  2026-12-29.
+  - W3C "Web Authentication: An API for accessing Public Key Credentials
+    Level 3", W3C Recommendation, 25 August 2026,
+    https://www.w3.org/TR/2026/REC-webauthn-3-20260825/, SHA-256
+    `157030c980d44a3ce4b1ec5bcfaa16790c7dfefac20709af6ed2b11c7120970b`.
+    `pkg/attestation/keyuse` verifies a registration in the attestation
+    statement format `packed` with the certificates of the authenticator's
+    maker, and reads the user verification flag of its authenticator data
+    (SPEC row `vault-factor-rule`, [plan 4132](../plans/4132.md)).
+  - FIDO Alliance "Client to Authenticator Protocol (CTAP)", version 2.3,
+    Proposed Standard, 26 February 2026,
+    https://fidoalliance.org/specs/fido-v2.3-ps-20260226/fido-client-to-authenticator-protocol-v2.3-ps-20260226.html,
+    SHA-256 `5426f9d2420991b3d33532bffe1272356b20420085ac4ddfabb5becbf3f4f393`.
+    Its extension `hmac-secret` gives one output with user verification and
+    another without, on which the vault passkey of plan 4132 relies.
+- `suit/` — the IETF SUIT algorithm profiles, and a link to the SUIT manifest
+  they belong to, indexed in [suit/README.md](suit/README.md).
 - `rats/` — the IETF RATS, EAT, CoRIM, CMW, CSR-attestation and ACME
   device-attestation specifications, indexed in [rats/README.md](rats/README.md).

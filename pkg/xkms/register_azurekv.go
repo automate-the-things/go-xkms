@@ -26,7 +26,6 @@ import (
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
-	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -49,7 +48,8 @@ func init() {
 //     fails with ErrInvalidBackendConfigValue rather than being ignored
 //     (#140).
 //   - "credential_source" (cloudidentity.Source): supplies the credential; when it is
-//     there, no other credential is used (optional)
+//     there, no other credential is used: "tenant_id", "client_id" and "client_secret"
+//     are ignored (optional)
 //   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
 //   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
 //     checks that it is there; the keystore saves certificates elsewhere, see
@@ -76,18 +76,12 @@ func azureKVFactoryConfig(config map[string]interface{}) (*azurekv.Config, error
 	if err != nil {
 		return nil, err
 	}
-	azConfig := &azurekv.Config{KeyStorage: keyStorage, CertStorage: certStorage}
-
-	if v, present := config["credential_source"]; present {
-		source, ok := v.(cloudidentity.Source)
-		if !ok {
-			return nil, &errs.Detail{
-				Err:    ErrInvalidBackendConfigValue,
-				Detail: fmt.Sprintf("%s: credential_source must be a cloudidentity.Source, got %T", BackendAzureKV, v),
-			}
-		}
-		azConfig.Credentials = source
+	source, err := cloudCredentialSource(config, BackendAzureKV)
+	if err != nil {
+		return nil, err
 	}
+	azConfig := &azurekv.Config{KeyStorage: keyStorage, CertStorage: certStorage, Credentials: source}
+
 	if vaultURL, ok := config["vault_url"].(string); ok {
 		azConfig.VaultURL = vaultURL
 	}
@@ -97,7 +91,9 @@ func azureKVFactoryConfig(config map[string]interface{}) (*azurekv.Config, error
 	if clientID, ok := config["client_id"].(string); ok {
 		azConfig.ClientID = clientID
 	}
-	if clientSecret, ok := config["client_secret"].(string); ok {
+	// With a source the secret is ignored, so none is sealed: a failure to seal
+	// it must not stop the start.
+	if clientSecret, ok := config["client_secret"].(string); ok && source == nil {
 		secret, err := types.NewLiteralSecretValue(context.Background(), []byte(clientSecret))
 		if err != nil {
 			return nil, err

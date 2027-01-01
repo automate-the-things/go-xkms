@@ -228,9 +228,8 @@ func TestCLIKeyUseAudit_EveryTransport(t *testing.T) {
 				"--backend", "software",
 				"--key-dir", keyDir,
 			}
-			if stdout, _, err := execCLIWithProtocol(t, cfg, proto, exportArgs...); err == nil {
-				t.Fatalf("[%s] export of a non-exportable key succeeded: %s", proto, stdout)
-			}
+			stdout, _, err := execCLIWithProtocol(t, cfg, proto, exportArgs...)
+			requireRefused(t, err, fmt.Sprintf("[%s] export of a non-exportable key must be refused\nstdout: %s", proto, stdout))
 			denied := readKeyUseEvent(t, keyID, keypolicy.OpExportKey)
 			assertKeyUseEvent(t, denied, cliActor, keyID, keypolicy.OpExportKey, audit.OutcomeDeny, xkms.KeyUseReasonPolicyDenied)
 			if denied.Actor != allowed.Actor || denied.TenantID != allowed.TenantID {
