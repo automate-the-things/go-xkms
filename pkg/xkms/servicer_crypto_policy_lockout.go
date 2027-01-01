@@ -35,9 +35,8 @@ const sealingAEAD = cryptoagility.Name(types.AEADAES256GCM)
 
 // refuseCryptoPolicyLockout refuses a policy write under which a key the
 // service depends on could no longer be used (docs/plans/3211.md, Risks):
-// the CA key, which must keep a signed-document signature the policies
-// allow and the certificate-issuer signature it issues with, the issuer of
-// every tenant, whose certificate-issuer signature the operator policy
+// the CA key, which must keep the certificate-issuer signature it issues
+// with, the issuer of every tenant, whose certificate-issuer signature the operator policy
 // must still allow (tenantIssuersPermitted, looked up only when that
 // policy restricts the use: restrictsIssuerSignature), the sealing key of
 // every backend that seals, whose AEAD the stored-secret use must still
@@ -96,61 +95,27 @@ func (s *XKMSService) sealingBackendNames() []string {
 	return names
 }
 
-// caKeyPermitted refuses the operator and tenant policies when no
-// signed-document signature the CA key can make is allowed by both, when
-// either refuses the key's RSA modulus, or when the certificate-issuer use
-// refuses the signature the CA issues with.
-// A key of a type with no signature of the contract is refused too: the
-// check cannot show the CA would keep working.
+// caKeyPermitted refuses the operator and tenant policies when the
+// certificate-issuer use of either refuses the CA key's RSA modulus or the
+// signature the CA issues with. The log heads the same key signs are
+// logSignerPermitted's.
+// A key of a type with no issuer signature is refused too: the check
+// cannot show the CA would keep working.
 func caKeyPermitted(cert *x509.Certificate, operator, tenant *cryptoagility.Policy) error {
 	if cert == nil {
 		return nil
 	}
 	key := fmt.Sprintf("CA key of %q", cert.Subject.CommonName)
-	var names []types.SignatureAlgorithmName
-	switch pub := cert.PublicKey.(type) {
-	case *ecdsa.PublicKey:
-		names = []types.SignatureAlgorithmName{types.SigECDSAWithSHA256, types.SigECDSAWithSHA384, types.SigECDSAWithSHA512}
-	case *rsa.PublicKey:
+	if pub, ok := cert.PublicKey.(*rsa.PublicKey); ok {
 		bits := pub.N.BitLen()
-		ok, err := cryptoagility.RSAModulusPermitted(cryptoagility.UseSignedDocument, bits, operator, tenant)
+		ok, err := cryptoagility.RSAModulusPermitted(cryptoagility.UseCertificateIssuerSignature, bits, operator, tenant)
 		if err != nil {
 			return err
 		}
 		if !ok {
 			return fmt.Errorf("%w: the %s is a %d-bit RSA key, below the minimum modulus of use %s",
-				ErrInvalidCryptoPolicy, key, bits, cryptoagility.UseSignedDocument)
+				ErrInvalidCryptoPolicy, key, bits, cryptoagility.UseCertificateIssuerSignature)
 		}
-		names = []types.SignatureAlgorithmName{
-			types.SigSHA256WithRSA, types.SigSHA384WithRSA, types.SigSHA512WithRSA,
-			types.SigSHA256WithRSAPSS, types.SigSHA384WithRSAPSS, types.SigSHA512WithRSAPSS,
-		}
-	case ed25519.PublicKey:
-		names = []types.SignatureAlgorithmName{types.SigEd25519}
-	default:
-		return fmt.Errorf("%w: the %s is of type %T, which no signature of use %s names",
-			ErrInvalidCryptoPolicy, key, cert.PublicKey, cryptoagility.UseSignedDocument)
-	}
-	supported := make(cryptoagility.Set, len(names))
-	for _, n := range names {
-		supported[cryptoagility.Name(n)] = struct{}{}
-	}
-	// The CA's own key, so the policy's minimums judge its real modulus
-	// or curve and not the smallest one go-xkms accepts.
-	caKey, err := cryptoagility.KeyFromPublic(cert.PublicKey)
-	if err != nil {
-		return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, key, err)
-	}
-	allowed, err := cryptoagility.Allowed(cryptoagility.UseSignedDocument, supported, operator, tenant, caKey)
-	if err != nil {
-		if errors.Is(err, cryptoagility.ErrInvalidKey) {
-			return fmt.Errorf("%w: the %s: %w", ErrInvalidCryptoPolicy, key, err)
-		}
-		return err
-	}
-	if len(allowed) == 0 {
-		return fmt.Errorf("%w: the %s (%s) could sign with no signature use %s would allow",
-			ErrInvalidCryptoPolicy, key, cert.PublicKeyAlgorithm, cryptoagility.UseSignedDocument)
 	}
 	return issuerPermitted(cert, key, operator, tenant)
 }
@@ -219,7 +184,7 @@ func issuerPermitted(cert *x509.Certificate, what string, operator, tenant *cryp
 		return err
 	}
 	if len(issuer) == 0 {
-		return fmt.Errorf("%w: the %s (%s) issues certificates with a signature use %s would not allow",
+		return fmt.Errorf("%w: the %s (%s) could issue certificates with no signature use %s would allow",
 			ErrInvalidCryptoPolicy, what, cert.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
 	}
 	return nil

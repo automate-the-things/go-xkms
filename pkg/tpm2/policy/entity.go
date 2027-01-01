@@ -50,6 +50,9 @@ type scopeEntity struct {
 
 	// RevokePolicy stores Scope's revokePolicy.
 	RevokePolicy string `json:"revoke_policy,omitempty"`
+
+	// Removing stores Scope's removing.
+	Removing bool `json:"removing,omitempty"`
 }
 
 // EntityID returns the entity's ID.
@@ -67,6 +70,7 @@ func (e *scopeEntity) MarshalJSON() ([]byte, error) {
 	plain := plainScopeEntity(*e)
 	plain.RevokeEpoch = e.Scope.revokeEpoch
 	plain.RevokePolicy = e.Scope.revokePolicy
+	plain.Removing = e.Scope.removing
 	return json.Marshal(&plain)
 }
 
@@ -78,6 +82,7 @@ func (e *scopeEntity) UnmarshalJSON(data []byte) error {
 	}
 	e.Scope.revokeEpoch = e.RevokeEpoch
 	e.Scope.revokePolicy = e.RevokePolicy
+	e.Scope.removing = e.Removing
 	return nil
 }
 

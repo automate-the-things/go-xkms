@@ -1,6 +1,6 @@
 # Password Vault — User Guide
 
-> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-10-09
+> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What goes in here
 
@@ -99,7 +99,7 @@ xkmsctl password get pw-123 -o json
 ```
 
 `password get` returns the entry, including the password field, exactly as it
-was stored once the store is unlocked -- there is no separate plaintext/
+was stored; a personal entry needs your session unlocked -- there is no separate plaintext/
 metadata mode and no `--decrypt` flag: confidentiality at rest is provided by
 the tenant barrier, not by anything on a `get` request. `password list` never
 returns the password field, whether or not the store is unlocked.
@@ -128,11 +128,15 @@ that can act as you can read your personal entries.
 ## Sharing within a team
 
 ```
-xkmsctl password add "shared-vpn" --shared --tenant-id acme --password -
-xkmsctl password list --scope all --tenant-id acme
+xkmsctl password add "shared-vpn" --shared --password -
+xkmsctl password list --scope all
 ```
 
-`--scope own | shared | all` decides what a listing shows. An entry outside your
+An entry is shared with your own tenant, the one your identity belongs to;
+the server ignores `--tenant-id`.
+
+`--scope personal | shared | all` decides what a listing shows, and `--folder`
+is not applied together with it. An entry outside your
 scope reports as **not found**, not "forbidden" — so a 404 does not prove the
 entry does not exist somewhere else.
 
@@ -141,6 +145,9 @@ entry does not exist somewhere else.
 ```
 xkmsctl password add "rotating-token" --expires-at 2027-01-01T00:00:00Z --password -
 ```
+
+The date is stored when xkmsctl talks to the server over gRPC or the Unix
+socket. Over REST and QUIC it is dropped.
 
 `expires_at` is a **note to yourself**. Nothing here disables the credential
 when the date passes; it marks the entry so you know to rotate it. The upstream
@@ -157,7 +164,7 @@ xkmsctl password generate --length 32
 | What you see | What it means | What to do |
 |---|---|---|
 | reads fail with "locked" | you have not unlocked the store | `password unlock --passphrase -` (first time: `password vault enroll`) |
-| an entry you created is "not found" | wrong scope or tenant | `--scope all`, and check `--tenant-id` |
+| an entry you created is "not found" | it is in another user's personal store or another tenant | `password list --scope all`, and check who you are signed in as |
 | `password` routes return 404 | the vault is not configured on this server | server-side configuration |
 | an expired entry still works | expiry is metadata, not enforcement | rotate it |
 | plaintext appeared in a log | `password get` logged or printed the response | avoid logging `get` output; use `password list` in scripts |

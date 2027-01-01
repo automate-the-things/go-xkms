@@ -9,8 +9,8 @@ All symbols below require `-tags pkcs11` and cgo. See
 
 | Type | Where | Purpose |
 |---|---|---|
-| `config.PKCS11Config` | `pkg/config/config.go:1057` | The fields exposed in `xkmsd.yaml` |
-| `pkcs11.Config` | `pkg/backend/pkcs11/config.go:32` | Full library-level configuration |
+| `config.PKCS11Config` | `pkg/config/config.go:1262` | The fields exposed in `xkmsd.yaml` |
+| `pkcs11.Config` | `pkg/backend/pkcs11/config.go:33` | Full library-level configuration |
 
 `pkg/server/backend_pkcs11.go` maps the first onto the second. Anything not
 in the YAML is reachable only by constructing `pkcs11.Config` directly
@@ -24,7 +24,7 @@ in the YAML is reachable only by constructing `pkcs11.Config` directly
 #     enabled: true
 #     library: "/usr/lib/softhsm/libsofthsm2.so"
 #     token: "xkms"
-#     pin: "1234"
+#     pin: ""
 ```
 
 ```go
@@ -37,42 +37,42 @@ type PKCS11Config struct {
 ```
 
 `Enabled: true` with an empty `Library` fails config validation
-(`"PKCS11 library is required"`, `pkg/config/config.go:1538`).
+(`"PKCS11 library is required when enabled"`, `pkg/config/config.go:1846`).
 `ListEnabledBackends()` reports `pkcs11`. Environment override:
 `backends.pkcs11.library` resolves under `XKMS_BACKENDS_PKCS11_LIBRARY`
 (the generic `XKMS_<SECTION>_<KEY>` rule — no field-specific override code,
-`pkg/config/load.go:210-249`).
+`pkg/config/load.go:283-340`).
 
 ### PIN resolution — `*types.SecretValue`, not a plain string
 
 `PKCS11Config.Pin` (and `pkcs11.Config.PIN`/`.SOPIN`,
-`pkg/backend/pkcs11/config.go:53,58`) are `*types.SecretValue` — one of the
+`pkg/backend/pkcs11/config.go:54,59`) are `*types.SecretValue` — one of the
 protected-target fields go-qrdb's `secret.ConfigProcessor` resolves
 (`docs/xkmsd-configuration/engineering.md` §"secret-bearing config field"
 lists `backends.pkcs11.pin` explicitly). Practically:
 
-- The YAML value is a reference string (e.g. `credential://...`), not a
-  literal PIN in plaintext — `stringToSecretValueHookFunc` decodes it into
-  the field's unresolved `Raw` form (`pkg/config/load.go:259`), and
+- The YAML value must be a `credential://<name>` reference. A literal PIN or
+  an empty value fails start-up — `stringToSecretValueHookFunc` decodes it into
+  the field's unresolved `Raw` form (`pkg/config/load.go:371`), and
   `resolveConfigSecrets` walks the config resolving every such field before
   the backend sees it.
 - `*types.SecretValue` is walked as a single leaf key by
-  `registerEnvKeys`/`walkYAMLKeys` (`pkg/config/load.go:214-249`), the same
+  `registerEnvKeys`/`walkYAMLKeys` (`pkg/config/load.go:294-340`), the same
   as any other config leaf — `backends.pkcs11.pin` resolves under
   `XKMS_BACKENDS_PKCS11_PIN` by the generic rule.
 - `nil` is the only way to spell "PIN not configured"; a present-but-empty
-  `SecretValue` fails config resolution outright (`pkg/config/load.go:251-257`).
+  `SecretValue` fails config resolution outright (`pkg/config/load.go:342-348`).
 - The resolved plaintext lives in the `SecretValue`'s own go-enclave sealed enclave,
-  never a plain Go string, until `types.SecretValueBytes(c.PIN)`
-  (`pkg/backend/pkcs11/config.go:121`) extracts it for the Cryptoki call.
+  never a plain Go string, until `types.SecretValueBytes(ctx, c.PIN)`
+  (`pkg/backend/pkcs11/config.go:118`) extracts it for the Cryptoki call.
 
 `config.PKCS11Config` still has **no `so-pin` field** — the daemon YAML
 cannot configure the SO PIN; it is reachable only via `pkcs11.Config.SOPIN`
 when embedding the package directly. `SoftHSMConfig(tokenDir)`
-(`pkg/backend/pkcs11/config.go:177`) renders a `softhsm2.conf` whose tokens
+(`pkg/backend/pkcs11/config.go:178`) renders a `softhsm2.conf` whose tokens
 live under `tokenDir`.
 
-## `pkcs11.Config` fields (`pkg/backend/pkcs11/config.go:32`)
+## `pkcs11.Config` fields (`pkg/backend/pkcs11/config.go:33`)
 
 | Field | YAML | Required | Meaning |
 |---|---|---|---|
@@ -100,16 +100,18 @@ pkcs11Backend, err := pkcs11.NewBackend(&pkcs11.Config{
 	CN:          "pkcs11-backend",
 	Library:     s.config.Backends.PKCS11.Library,
 	TokenLabel:  s.config.Backends.PKCS11.Token,
-	PIN:         s.config.Backends.PKCS11.Pin,
+	PIN:         pin,
 	KeyStorage:  keyStorage,
 	CertStorage: certStorage,
 })
 ```
 
-`keyStorage` is `pkcs11/keys`, `certStorage` is `pkcs11/certs`
-(`s.createStorage(...)`). `KeyStorage` receives only JSON metadata — the
+`pin` is `s.config.Backends.PKCS11.Pin`, or the PIN the `backend_pin` strategy
+releases. `keyStorage` and `certStorage` are the prefixes `pkcs11/keys/` and
+`pkcs11/certs/` of the shared datastore (`openPKCS11Backend`,
+`pkg/server/backend_pkcs11.go:75`). `KeyStorage` receives only JSON metadata — the
 only writer is `ImportKey`, recording handle, CN, key type, algorithm, store
-type, and an `imported: true` marker. `initPKCS11Backend` calls `Login()`,
+type, and an `imported: true` marker. `openPKCS11Backend` calls `Login()`,
 not `Initialize()` — token SO-initialization is an operator action, not a
 boot action; without `Login()` every operation fails with
 `ErrNotInitialized`.
@@ -123,82 +125,84 @@ require `EnableHardwareStorage`.
 
 | Operation | Mechanism | Source |
 |---|---|---|
-| RSA key pair generation | `CKM_RSA_PKCS_KEY_PAIR_GEN` | `signer_rsa.go:357` |
-| RSA PKCS#1 v1.5 sign | `CKM_RSA_PKCS` (DigestInfo prefix built in software) | `signer_rsa.go:112` |
-| RSA-PSS sign | `CKM_RSA_PKCS_PSS` | `signer_rsa.go:158` |
-| RSA PKCS#1 v1.5 decrypt | `CKM_RSA_PKCS` | `signer_rsa.go:193` |
-| RSA-OAEP decrypt | `CKM_RSA_PKCS_OAEP` | `signer_rsa.go:243` |
-| EC key pair generation | `CKM_EC_KEY_PAIR_GEN` | `signer_ecdsa.go:247` |
-| ECDSA sign | `CKM_ECDSA` (raw R‖S, re-encoded to ASN.1 DER) | `signer_ecdsa.go:91` |
-| Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1027` |
-| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:1547` |
-| ML-DSA / ML-KEM generation | `CKM_ML_DSA_KEY_PAIR_GEN` / `CKM_ML_KEM_KEY_PAIR_GEN` | `pkcs11.go:805` |
-| AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1091` |
-| AES-GCM encrypt/decrypt | `CKM_AES_GCM` | `pkcs11_symmetric.go:291,425` |
-| ECDH key agreement | `CKM_ECDH1_DERIVE` with `CKD_NULL` | `pkcs11_ecdh.go:362` |
-| Key unwrap (hybrid stage 2) | `CKM_AES_KEY_WRAP_PAD` | `pkcs11_importexport.go:483` |
-| Random | `C_GenerateRandom` | `pkcs11.go:500` |
+| RSA key pair generation | `CKM_RSA_PKCS_KEY_PAIR_GEN` | `signer_rsa.go:452` |
+| RSA PKCS#1 v1.5 sign | `CKM_RSA_PKCS` (DigestInfo prefix built in software) | `signer_rsa.go:146` |
+| RSA-PSS sign | `CKM_RSA_PKCS_PSS` | `signer_rsa.go:192` |
+| RSA PKCS#1 v1.5 decrypt | `CKM_RSA_PKCS` | `signer_rsa.go:227` |
+| RSA-OAEP decrypt | `CKM_RSA_PKCS_OAEP` | `signer_rsa.go:277` |
+| EC key pair generation | `CKM_EC_KEY_PAIR_GEN` | `signer_ecdsa.go:319` |
+| ECDSA sign | `CKM_ECDSA` (raw R‖S, re-encoded to ASN.1 DER) | `signer_ecdsa.go:105` |
+| Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1616` |
+| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2433` |
+| ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1380` |
+| AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1694` |
+| AES-GCM encrypt/decrypt | `CKM_AES_GCM` | `pkcs11_symmetric.go:438,568` |
+| ECDH key agreement | `CKM_ECDH1_DERIVE` with `CKD_NULL` | `pkcs11_ecdh.go:365` |
+| Key unwrap (hybrid stage 2) | `CKM_AES_KEY_WRAP_PAD` | `pkcs11_importexport.go:629` |
+| Random | `C_GenerateRandom` | `pkcs11.go:932` |
 
 ## Key generation and algorithm limits
 
 `GenerateKey(ctx, attrs)` dispatches on `attrs.QuantumAttributes` first, then
-`attrs.KeyAlgorithm`. RSA defaults key size to 2048 (`GenerateRSAWithSize`
-coerces anything `< 512` to 2048). ECDSA defaults to P-256; an unrecognized
+`attrs.KeyAlgorithm`. RSA defaults key size to 2048; `GenerateRSAWithSize`
+refuses a size below 2048 or above 4096 (`types.ValidateRSAKeySize`). ECDSA defaults to P-256; an unrecognized
 curve OID is `ErrUnsupportedKeyAlgorithm`. Ed25519 requires PKCS#11 v3.0
-Edwards support (SoftHSM ≥ 2.6) and is rejected on YubiKey PIV. ML-DSA/
-ML-KEM are refused unless `probeQuantumMechanisms` saw the key-pair-gen
-mechanism in `C_GetMechanismList`; `Capabilities().QuantumSigning`/
-`.KeyEncapsulation` mirror the same probe. AES accepts 128/192/256 bits
+Edwards support (SoftHSM ≥ 2.6) and is rejected on YubiKey PIV. ML-DSA is
+refused unless `probeQuantumMechanisms` saw both the key-pair-gen and the
+signing mechanism, and the token's key size range covers the requested
+parameter set. ML-KEM keys are always refused (`pkcs11.go:1363-1365`). `Capabilities().QuantumSigning` follows the
+same probe; `.KeyEncapsulation` is always false. AES accepts 128/192/256 bits
 only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
 `CKA_SENSITIVE=true`.
 
 ## Signing, decryption, symmetric, ECDH — see the mechanism map above for the wire mechanism; behavioral notes:
 
-- `Verify(attrs, digest, signature)` (`pkcs11.go:1540`) verifies RSA,
+- `Verify(attrs, digest, signature)` (`pkcs11.go:1830`) verifies RSA,
   ECDSA and Ed25519 **in software** from the public key read back off the
   token, and ML-DSA on the token with `C_Verify` (`verifyPublicKey`,
-  `:1570-1589`). RSA-PSS and OAEP map SHA-1/224/256/384/512 to their
-  `CKM_`/`CKG_MGF1_` pair (`signer_rsa.go:37-43`).
+  `:1860-1879`). RSA-PSS and OAEP map SHA-1/224/256/384/512 to their
+  `CKM_`/`CKG_MGF1_` pair (`signer_rsa.go:40-46`).
 - AES-GCM: nonce fixed at 12 bytes; tag length defaults to 16 bytes,
   accepts 12–16 (`resolveGCMTagSize`); every encrypt consults
   `types.AEADSafetyTracker` (byte budget, then nonce uniqueness) before the
-  operation reaches the token. `aesGCMAlgorithms` (`pkcs11_symmetric.go:891-904`)
+  operation reaches the token. `aesGCMAlgorithms` (`pkcs11_symmetric.go:842-846`)
   lists the AEAD algorithms; the cipher path also admits CBC, CBC-PAD and ECB
-  (`requireCipherMechanism`, `:158-180`).
+  (`requireCipherMechanism`, `:162-189`).
 - ECDH (`DeriveKeyECDH`): rejects a cross-curve peer with `ErrCurveMismatch`;
   the KDF from `kdfParams` runs **in software** after `C_DeriveKey`
   produces the raw shared secret. The derived object is created
-  non-sensitive so its value can be read (`pkcs11_ecdh.go:394-395`);
-  `SupportedCurves` is at `:63-108`. Generated EC private keys carry
-  `CKA_DERIVE=true` (`signer_ecdsa.go:293`), so they are usable as ECDH base
+  non-sensitive so its value can be read (`pkcs11_ecdh.go:374-375`);
+  `SupportedCurves` is at `:66-125`. Generated EC private keys carry
+  `CKA_DERIVE=true` (`signer_ecdsa.go:308`), so they are usable as ECDH base
   keys on a conforming token.
-- `GenerateRandom` (`pkcs11.go:631-667`) draws from `C_GenerateRandom`.
-  `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:270-296`): key
-  material stays in the token. `RotateKey` (`:627`) is
+- `GenerateRandom` (`pkcs11.go:917-942`) draws from `C_GenerateRandom`.
+  `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:401-428`): key
+  material stays in the token. `RotateKey` (`:965`) is
   `ErrOperationNotSupported`.
 - `DeleteKey` destroys the objects and then confirms they are gone
-  (`verifyKeyRemoved`, `pkcs11.go:397-455`). `ListKeys` (`:466`) pages
+  (`verifyKeyRemoved`, `pkcs11.go:577-585`). `ListKeys` (`:650`) pages
   `C_FindObjects` in batches with no upper bound on the count
-  (`findObjectsBatchSize` loop, `:304-321`).
+  (`findAllObjects`, `:452-476`).
 
 ## Import/export ceremony
 
 `GetImportParameters -> WrapKey (host) -> ImportKey (C_UnwrapKey, in HSM)`;
 `ExportKey (C_WrapKey, in HSM)`. `GetImportParameters` finds or creates a
 persistent RSA-4096 wrapping key pair labeled `go-xkms-wrapping-key`
-(no expiry — the key lives in the token). Accepted algorithms:
+(no expiry — the key lives in the token). Accepted import algorithms:
 `RSAES_OAEP_SHA_1`, `RSAES_OAEP_SHA_256`, `RSA_AES_KEY_WRAP_SHA_1`,
-`RSA_AES_KEY_WRAP_SHA_256`. The hybrid unwrap path
+`RSA_AES_KEY_WRAP_SHA_256`. `ExportKey` accepts only the two `RSAES_OAEP`
+algorithms. The hybrid unwrap path
 (`importKeyHybrid`) exists because SoftHSM2 refuses `C_UnwrapKey` with
 `CKM_RSA_PKCS_OAEP` for secret keys — it decrypts an ephemeral AES KEK to
 host memory, re-imports it as a session object, unwraps the target with
 `CKM_AES_KEY_WRAP_PAD`, and destroys the KEK. The hybrid blob is
 `[4-byte length][wrapped AES key][wrapped key material]`
-(`pkcs11_importexport.go:522`); the host copy of the KEK is wiped after use
-(`unwrapWithEphemeralKEK`, `:579-590`). The wrapping key is
-`wrappingKeyLabel`/`wrappingKeySize` (`:44-47`). An imported key that cannot
+(`pkcs11_importexport.go:525`); the host copy of the KEK is wiped after use
+(`unwrapWithEphemeralKEK`, `:605-637`). The wrapping key is
+`wrappingKeyLabel`/`wrappingKeySize` (`:47-50`). An imported key that cannot
 be given its `CKA_LABEL`/`CKA_ID` is destroyed and reported as
-`ErrImportedKeyUnaddressable` (`:54`). `UnwrapKey` deliberately
+`ErrImportedKeyUnaddressable` (`:57`). `UnwrapKey` deliberately
 returns `backend.ErrNotSupported` — unwrapping only happens inside the HSM
 during `ImportKey`. `ExportKeyMaterial` is restricted to `CKO_SECRET_KEY`;
 `GenerateSecretKey` hard-codes `CKA_EXTRACTABLE=false`, so generated AES
@@ -218,16 +222,16 @@ defaults, because `C_UnwrapKey`'s §5.18.4 default `CKA_EXTRACTABLE` is
 defaults would pass CI and silently import a plaintext-readable key on a
 conforming HSM. `attrs.Exportable=false` at import time is permanent.
 `GenerateSecretKey` sets `CKA_SENSITIVE=true` and `CKA_EXTRACTABLE=false`
-(`pkcs11.go:1395`); `generateRSAKeyPair`/`generateECDSAKeyPair` set both
+(`pkcs11.go:1690-1691`); `generateRSAKeyPair`/`generateECDSAKeyPair` set both
 explicitly too (`generatedKeySensitive`/`generatedKeyExtractable`,
-`signer_rsa.go:358-359`). YubiKey PIV templates omit them because the slot
-sets them (`signer_rsa.go:362-365`).
+`signer_rsa.go:437-438`). YubiKey PIV templates omit them because the slot
+sets them (`signer_rsa.go:377-381`).
 
 ## Sealing
 
-The backend is a `types.Sealer` (`sealer.go:29`): `CanSeal` (`:33`) is true once
-initialized, `Seal` (`:74`) encrypts with AES-GCM under a token-resident key
-named by `opts.KeyAttributes`, and `Unseal` (`:163`) reports a tampered
+The backend is a `types.Sealer` (`sealer.go:30`): `CanSeal` (`:34`) is true once
+initialized, `Seal` (`:75`) encrypts with AES-GCM under a token-resident key
+named by `opts.KeyAttributes`, and `Unseal` (`:164`) reports a tampered
 ciphertext as `types.ErrSealedDataAuthentication` only for a return code that
 names the ciphertext (see the SoftHSM section below).
 
@@ -238,7 +242,7 @@ names the ciphertext (see the SoftHSM section below).
 `ErrInvalidKeyAttributes`, `ErrInvalidNonceLength`, `ErrInvalidTagSize`,
 `ErrInvalidTagLength`, `ErrAttestationUnsupported`,
 `ErrNoDeviceAttestationKey`, `ErrDeviceCertificateNotFound`,
-`ErrSessionPoolNilContext`, `ErrSessionPoolOpen` (`errors.go:84`, `:87`),
+`ErrSessionPoolNilContext`, `ErrSessionPoolOpen` (`errors.go:88`, `:91`),
 `ErrImportedKeyUnaddressable`,
 `backend.ErrNotSupported`, `backend.ErrKeyNotExportable`,
 `backend.ErrAsymmetricKeyExportNotAllowed`,
@@ -251,7 +255,7 @@ Every image and workflow in this repository that runs PKCS#11 tests or ships
 SoftHSM — `Dockerfile.ci`, the devcontainer (and its `Dockerfile.virt-piv`),
 the integration-test image `Dockerfile`, the SoftHSM sidecar
 (`test/docker/softhsm`), the `test/integration/{pkcs11,pkcs11/module,
-acmeadmin,storage}` images, xkey's e2e image, the published runtime images
+acmeadmin,storage}` images, the published runtime images
 (`Dockerfile.{server,rest,grpc,mcp,quic,cli}` and the one `release.yml`
 generates), and the `ci.yml` jobs that initialize a token — builds SoftHSM
 **2.7.0** with `scripts/build-softhsm.sh` instead of installing the
@@ -271,6 +275,15 @@ config or path changed. Builds whose context cannot reach `scripts/`
 (`build/docker/devcontainer/`, `test/docker/softhsm/`) receive it as the named build
 context `softhsm-pin` from their compose file. The module is stripped and
 built with the file object store only, the one every token here uses.
+
+The images built from the repository root compile it in a stage named
+`softhsm` and copy `/build/softhsm-install/` from it. The stage is the same in
+each of those Dockerfiles, instruction for instruction, so BuildKit compiles
+SoftHSM once per builder and reuses the layer for the next image
+(`internal/buildgates/softhsm_stage_test.go` fails when one differs). The
+toolchain image (`build/docker/devcontainer/Dockerfile`), the sidecars on
+another base image and `release.yml`'s generated Dockerfile build it in a stage
+of their own.
 
 **Why 2.7.0 is the minimum.** On an AES-GCM tag mismatch SoftHSM 2.6.1's
 `C_Decrypt` returns `CKR_GENERAL_ERROR`, the code PKCS#11 reserves for an
@@ -305,10 +318,12 @@ mismatch with a code `ciphertextRejections` lists.
 | Target | Layer |
 |---|---|
 | `make integration-test-pkcs11-backend` (alias `integration-test-pkcs11`) | This backend, against SoftHSM2 in Docker (`test/integration/pkcs11`) |
+| `make integration-test-pkcs11-barrier` | The barrier PIN sealed to a TPM, across a restart (SoftHSM2 and a TPM simulator in Docker) |
+| `make integration-test-pkcs11-optee` | This backend, against OP-TEE's token on an emulated Armv8-A machine (`test/integration/pkcs11/optee`); see [OP-TEE's token](#op-tees-token) |
 | `make integration-test-pkcs11-module-all` | The provider module — a different layer, see architecture.md |
-| `make integration-test-xkey-pkcs11` | xkey's FIDO2/PIV consumer tests |
+| `make integration-test-pkcs11-android-signing` | The provider module: signs an App Bundle and an APK with a key held in xkmsd, through Java's SunPKCS11 provider. It starts its own xkmsd and is not part of `integration-test-pkcs11-module-all` |
 | `make coverage-pkcs11` | `./test/integration/pkcs11/...` + `./pkg/backend/pkcs11/...`, requires SoftHSM |
-| `make test-quantum-pkcs11` | ML-DSA/ML-KEM capability detection and key generation |
+| `make test-quantum-pkcs11` | ML-DSA/ML-KEM capability detection and ML-DSA key generation |
 | `make test-pkcs11-tagged` | The `pkcs11`-tag-gated unit suites against SoftHSM2 |
 
 The client suite's Docker environment
@@ -317,3 +332,40 @@ The client suite's Docker environment
 `PKCS11_TOKEN_LABEL=test-token`, `PKCS11_PIN=1234`, and initializes the
 token before running
 `go test -tags='integration pkcs11 codec_cbor codec_json codec_msgpack' ./test/integration/pkcs11`.
+
+### OP-TEE's token
+
+`make integration-test-pkcs11-optee` runs this backend against the PKCS#11
+trusted application of OP-TEE, through OP-TEE's client library `libckteec`.
+OP-TEE needs an Arm secure world, so the target boots an emulated one: QEMU's
+Armv8-A machine, from the fixture image that go-enclave builds and publishes.
+Docker is all the host has to have besides Go and an arm64 cross compiler; it
+needs no KVM and no Arm hardware.
+
+- **The image** is `OPTEE_FIXTURE_IMAGE` in `scripts/tool-pins.sh`, by digest.
+  It holds the built machine, so a run builds no firmware. The container has
+  no network.
+- **The test program** is `test/integration/pkcs11/optee`, built on the host
+  for arm64 with cgo. `PKCS11_OPTEE_CC` names the compiler, by default
+  `aarch64-linux-gnu-gcc` (Debian and Ubuntu: `gcc-aarch64-linux-gnu` and
+  `libc6-dev-arm64-cross`). The program must not ask for a newer C library
+  than the guest's, 2.40.
+- **`scripts/pkcs11-optee.sh`** runs in the container. It shares a directory
+  with the guest, boots the machine and runs the program in it. A run passes
+  only when the guest reports status 0, `PASS` and at least one passed test,
+  and no `FAIL`.
+- **The token's storage** is `/var/lib/tee` in the guest, whose file system is
+  in memory. So each run finds tokens that no one has initialized, and nothing
+  of a token remains after it.
+- **`testdata/mechanisms.golden`** records every mechanism the token lists,
+  with its key sizes and flags. When a new OP-TEE release changes the list,
+  `TestMechanismList_OnOPTEE` prints each line that differs, in the form the
+  file has.
+
+The boot and the tests take two to four minutes on a busy host without KVM.
+The first run also downloads the image, which is several GB.
+
+The CI job `pkcs11-optee` runs the target on every push to main, every night,
+and for a pull request that changes the backend, the suite, the target or the
+job (`scripts/pkcs11-optee-selected.sh`). A merge group does not boot the
+machine. CI Gate accepts a skipped job only when the script answered `false`.

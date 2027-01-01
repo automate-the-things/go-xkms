@@ -1,22 +1,24 @@
 # Release engineering — user guide
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Cutting a release, in two steps (go-xkms#419, go-xkms#211)
 
 Step one PREPARES a pull request and stops. Step two, run only after that pull
-request has been reviewed and merged, TAGS and publishes. Nothing publishes
-without a merged pull request in between — that is the whole point.
+request has been reviewed and merged, TAGS and publishes. Neither step publishes
+without a merged pull request in between — that is the whole point. A push to
+`main` that passes CI is also released, without these steps: see
+[The per-push release](architecture.md#the-per-push-release-go-xkms3601).
 
 ### Before anything reaches `main`: CI-only gates must pass
 
-`make test` and `make lint` are not the whole gate. CI's `Lint`, `Static
-Analysis` and `Preflight` (its architecture gates) jobs run checks no local default target
+`make test` and `make lint` are not the whole gate. CI's `Lint Gates`,
+`Static Analysis` and `Preflight` (its architecture gates) jobs run checks no local default target
 does — `make fmt-check`, `make secure-analyzer` (go-qrdb's secure-memory
 analyzer over every module and tag set), `make secure-analyzer-selftest`,
 `make vet-integration`, `make check-public-literals`, and the sdk/go-only
-import gates for `xkmsctl` and `xkey` — and a dependency bump can turn any of
+import gate for `xkmsctl` — and a dependency bump can turn any of
 them red with no change to this repository's own code. Every change,
 release commits included, reaches `main` through a pull request whose CI run
 is fully green, `CI Gate` included. Never push straight to `main` to save a
@@ -44,7 +46,7 @@ per-PR entry files in `.changelog/unreleased/` and let the cut assemble them
 make release-alpha VERSION=0.10.0-alpha BUMP=minor DRY_RUN=1
 ```
 
-Read the diff. It should touch `VERSION`, all four `go.mod` files and — when
+Read the diff. It should touch `VERSION`, both `go.mod` files and — when
 entries are pending — `CHANGELOG.md`, and nothing else; it names the release
 branch it would push and each entry file the cut would consume.
 
@@ -119,7 +121,7 @@ GOWORK=off go get github.com/jeremyhahn/go-xkms/sdk/go@v0.10.0-alpha
 | `is not greater than the current version <c> on <remote>/<branch>` | You did not pass `VERSION`, or you passed one already published — checked against the REMOTE, not your local checkout. |
 | `tag <v> already exists -- <v> is taken in the <ns> namespace` | Pick the next version; published tags are immutable and are never moved. |
 | `--bump <l> on <c> is <e>, but --version says <n>` | One of the two is wrong. Decide which. |
-| `<v> is a PATCH on <c> but adds exported Go API` | Either this is not really a patch — pass `--bump minor` and a minor `--version` — or the additions do not belong in this release. |
+| `<v> is a PATCH on <c> but does not keep its exported Go API` | Either this is not really a patch — pass `--bump minor` and a minor `--version` — or the named additions, removals or changes do not belong in this release. |
 | `CHANGELOG.md has no '## [<V>]' section beginning a line` | Add it and commit it. Check it is at the line start. |
 | `reciprocal pins are not all at <V>` | The fetched tip's pins disagree with its `VERSION`, or a module changed and `PIN_EDGES` was not updated with it. |
 | `the branch push was refused` | Someone published the same branch name first, or the remote rejected it. The commit is still local on the release branch; the message names how to discard it. |
@@ -161,12 +163,24 @@ nothing at all: there is nothing to undo.
 
 ## When the release workflow fails after the tag is pushed
 
-`release.yml` runs on the tag push, exactly as before this change — it did not
-change what triggers it, only what can reach that trigger (`release-tag.sh`
-only, never a direct push to `main`). Its build matrix has four legs (amd64
+`release.yml` runs on the push of a `v*` tag, which `release-tag.sh` makes for
+a hand-cut release. `release-on-push.sh` dispatches it for a per-push release,
+with the inputs `tag` and `per_push`. Its build matrix has four legs (amd64
 and arm64, standard and FIPS), each uploading its own binaries and per-asset
-`.sha256` files; `Create Master Checksums` then verifies the release carries
-every asset the matrix produces and uploads `checksums.txt`.
+`.sha256` files, and `Pack TypeScript SDK` uploads the SDK tarball and its
+`.sha256`; `Create Master Checksums` then verifies the release carries
+every one of these assets and uploads `checksums.txt`.
+
+### The FIPS artifacts (go-xkms#3956)
+
+The binaries whose names end in `-fips` carry one claim:
+Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+
+A `build-binaries` leg that fails at **Check the FIPS module each binary
+records** uploaded nothing. A `-fips` binary did not record
+`GOFIPS140=v1.26.0`, or a standard binary recorded a module; the step names the
+binary and what it records. Fix the build. See
+[FIPS release artifacts](../fips/engineering.md#fips-release-artifacts).
 
 ### Infrastructure resilience (go-xkms#1026)
 
@@ -182,23 +196,21 @@ and one defensive:
   `CC=aarch64-linux-gnu-gcc` against arm64 dev packages. `build-docker` and
   `build-docker-cli` keep `docker/setup-qemu-action`, but only for their
   multi-arch step, and both are guarded to `github.server_url ==
-  'https://github.com'`, so neither runs on this Gitea instance.
+  'https://github.com'`, so neither runs on a Gitea instance.
 - **Bounded retries, on the two things that actually failed:** the
-  `build-binaries` container build (`docker create`/`cp`/`start`/`cp`) and the
-  two amd64 Docker-image scan builds (`scripts/retry.sh`, 3 attempts, linear
-  backoff). A code failure still fails, just three times over instead of
+  `build-binaries` container build (`docker create`/`cp`/`start`/`cp`, a loop in
+  the workflow) and the two amd64 Docker-image scan builds (`scripts/retry.sh`).
+  Each has 3 attempts with linear backoff. A code failure still fails, just three times over instead of
   once — the same shell loop cannot distinguish a bad build from a flaky
   daemon, so it does not try to.
 - `docker/setup-qemu-action` runs with `cache-image: false` wherever it still
   runs, so it never writes to (or races) the shared
   hostedtoolcache binfmt image — the specific ENOENT copy race the issue
   recorded at v0.24.0-alpha.
-- `build-binaries`' matrix caps at `max-parallel: 2`, so at most two of the
-  four legs compete for a runner host's docker daemon at once.
 
-None of this changes what a release publishes: the same 21 assets (20 from
-the build matrix, plus `checksums.txt`), the same names, on the same
-Docker image tags.
+A release carries 27 assets: 24 from the build matrix (`xkmsctl`, `xkmsd` and
+`xkms-kubernetes-kms`, for two architectures and two variants, each with its
+`.sha256`), the TypeScript SDK tarball and its `.sha256`, and `checksums.txt`.
 
 ### Recovery
 
@@ -215,7 +227,7 @@ exposes. Every job runs again, and that is fine:
 
 A tag cannot be re-cut (versioning §3), so this is the only recovery path;
 before #447 it did not exist, and one flaked leg cost the release its
-checksums for good. If `Verify the release carries every matrix asset` still
+checksums for good. If `Verify the release carries every matrix and SDK asset` still
 fails after the re-run, something is genuinely missing: the step names it.
 
 ### The final check: `Verify Release Assets`
@@ -225,12 +237,14 @@ release object exists at all — `if: always()`, independent of whether every
 other job in the run went green — and calls `scripts/release-assets.sh
 verify-complete <version>`. Unlike the checksums job's own verification (which
 necessarily runs *before* `checksums.txt` exists, to decide whether creating
-it is safe), this is the run's true terminal state: it requires the full 21
-asset set — the build matrix plus `checksums.txt` — names anything `missing:`
+it is safe), this is the run's true terminal state: it requires the full 27
+asset set — the build matrix, the SDK pair and `checksums.txt` — names anything `missing:`
 or `unexpected:`, and fails loudly on either. A green run here is the only
 statement in the workflow that the published release is actually complete,
 regardless of which individual jobs happened to succeed in that run. The
-release carries no `xkey` binaries.
+release carries no `xkey` binaries. The job then downloads the SDK tarball and
+the linux/amd64 `xkmsd` and `xkmsctl`, and compares each with its `.sha256`
+(`release-assets.sh verify-hashes`).
 
 On GitHub, where the images are pushed, its last step also asks the registry
 for `xkms-server` and `xkms-cli` at the release's version and requires

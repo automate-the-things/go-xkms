@@ -63,7 +63,8 @@ type AlgorithmsResponse struct {
 
 	// LUKS2Ciphers, LUKS2KeySizes, LUKS2KDFs and LUKS2Integrity list the
 	// LUKS2 volume header values the build formats: cipher specs, volume
-	// key sizes in bits, keyslot KDFs and integrity modes.
+	// key sizes in bits, keyslot KDFs and integrity modes ("none" for a
+	// volume without one).
 	LUKS2Ciphers   []string `json:"luks2_ciphers,omitempty"`
 	LUKS2KeySizes  []string `json:"luks2_key_sizes,omitempty"`
 	LUKS2KDFs      []string `json:"luks2_kdfs,omitempty"`
@@ -90,7 +91,7 @@ type AllowedAlgorithms struct {
 
 // AllowedUse is the allowed set of one use.
 type AllowedUse struct {
-	// Use is the use's name (e.g. "signed-document").
+	// Use is the use's name (e.g. "key-service-signature").
 	Use string `json:"use"`
 
 	// Allowed lists the names the use may choose, sorted.
@@ -98,6 +99,8 @@ type AllowedUse struct {
 
 	// Default is the name chosen when neither side states a preference:
 	// the use's default when allowed, else the strongest allowed name. It
-	// is empty when nothing is allowed.
+	// is empty when nothing is allowed, and for the LUKS2 integrity mode
+	// when "none" is not: a volume gets a mode only when the caller names
+	// one.
 	Default string `json:"default,omitempty"`
 }

@@ -1,39 +1,39 @@
 # TPM Policies and TPM Tenancy — Architecture
 
-> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-10-14
+> **Status: NORMATIVE** · Feature: `tpm-policies` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 This is the design for named TPM policies that many keys and sealed objects
 share, for a registry that records which keys use which policy, and for
-per-tenant TPM modes. It replaces the PCR snapshot store in `pkg/seal/policy`,
+per-tenant TPM modes. It replaces the former PCR snapshot store `pkg/seal/policy`,
 xKey's `pcr_policy` store and xKey's `PlatformPolicyService`.
 
 ## The problem
 
 A TPM cannot report which policy an object was created under. It only compares
-an object's `authPolicy` digest with the digest a session reaches. Today:
+an object's `authPolicy` digest with the digest a session reaches. Before this feature:
 
-- A key has one policy switch, `KeyAttributes.PlatformPolicy`. Its value is
+- A key had one policy switch, `KeyAttributes.PlatformPolicy`. Its value was
   the fixed platform policy `PolicyOR(PolicyPCR(sealing PCR set), PolicyAuthValue)`.
-  There is no way to choose another policy.
-- A seal request's PCR selection is copied into `TPMAttributes.PCRSelection`
-  and never turned into an `authPolicy`. A "PCR-bound" sealed object is not
-  bound to those PCRs. REST, gRPC and MCP do not even carry the field.
-- `pkg/seal/policy` stores PCR values and compares them. Nothing uses it to
+  There was no way to choose another policy.
+- A seal request's PCR selection was copied into `TPMAttributes.PCRSelection`
+  and never turned into an `authPolicy`. A "PCR-bound" sealed object was not
+  bound to those PCRs. REST, gRPC and MCP did not even carry the field.
+- `pkg/seal/policy` stored PCR values and compared them. Nothing used it to
   create or authorize an object.
 - A policy digest built directly from PCR values changes whenever those values
   change. Every object created under it must then be re-created, which a
   non-exportable key cannot survive.
-- TPM2 key blobs are stored by CN alone. Two tenants that use the same CN
-  collide, and a tenant cannot list its own TPM2 keys.
+- TPM2 key blobs were stored by CN alone. Two tenants that used the same CN
+  collided, and a tenant could not list its own TPM2 keys.
 
 ## Object model
 
 | Object | Identity | Contents | Mutability |
 |---|---|---|---|
 | **Scope** | tenant ID (`system` for the platform) | TPM mode, storage key, policy authority, revocation counter | created once per tenant TPM mode |
-| **Policy authority** | one per scope | a TPM-resident, non-exportable ECDSA P-256 signing key | rotated only by re-keying the scope |
+| **Policy authority** | one per scope | a TPM-resident, non-exportable ECDSA P-256 signing key | replaced by an authority rotation; no object is re-keyed |
 | **Revocation counter** | one NV counter index per scope | a monotonically increasing `epoch` | increments on every policy update or revocation |
-| **Named policy** | `(scope, name)` | PCR bank, PCR selection, captured PCR values, `policyRef`, the current approval, `auto_unseal` flag | the name and `policyRef` never change; the approval is replaced by an update |
+| **Named policy** | `(scope, name)` | the branches with their conditions and captured PCR values, `policyRef`, one current approval per branch, `auto_unseal` flag | the name and `policyRef` never change; an approval is replaced by an update |
 | **Approval** | `(scope, name, epoch)` | `approvedPolicy` digest and the authority's signature over it | immutable; superseded by the next epoch |
 | **Assignment** | `(scope, object ID)` | policy name, `policyRef`, authority Name, and the key's `authPolicy` digest at creation | written at creation, removed with the object |
 
@@ -81,7 +81,7 @@ signature      = Sign(authority(S), aHash)
 
 ### Composite policies and descriptions
 
-Owner ruling (2026-09-30): named policies can combine conditions beyond
+Named policies can combine conditions beyond
 PCR-or-password, and carry a free-text description.
 
 - A named policy is an **OR of branches**. Each branch is an **AND of
@@ -166,15 +166,15 @@ approval is current". The server makes no software comparison.
      is verified against that Name.
 4. **Signing** happens only inside xkms, on policy create and update. A caller
    never supplies a signature.
-5. **Rotation** is required (owner ruling, 2026-09-29). See
+5. **Rotation** is required. See
    [Authority rotation](#authority-rotation).
 
 ## Authority rotation
 
 **Feasibility.** Rotation uses `TPM2_PolicyAuthorizeNV` indirection: an object
 binds to an NV index, and the NV index names the current authority, so writing
-the index moves every bound object to a new authority without re-keying. This
-was verified on 2026-09-29:
+the index moves every bound object to a new authority without re-keying.
+PolicyAuthorizeNV support:
 
 | TPM | Revision | PolicyAuthorizeNV |
 |---|---|---|
@@ -195,7 +195,7 @@ enforced only in software. Three ways to keep the TPM enforcing it:
 
 | Option | Object binds to | Stored in NV | Update or rotation cost | NV cost on the physical TPM |
 |---|---|---|---|---|
-| **A** (ruled 2026-09-29, built) | `PolicyAuthorizeNV(index(P))`, one index per named policy | `PolicyAuthorize(authority, policyRef(P))` digest | rotation rewrites each of the tenant's policy indices; an update re-signs the tenant's policies (a few) | one index per named policy, plus one counter per tenant |
+| **A** (chosen, built) | `PolicyAuthorizeNV(index(P))`, one index per named policy | `PolicyAuthorize(authority, policyRef(P))` digest | rotation rewrites each of the tenant's policy indices; an update re-signs the tenant's policies (a few) | one index per named policy, plus one counter per tenant |
 | B | `PolicyAuthorizeNV(index(tenant))` | `PolicyAuthorize(authority, tenantRef)` digest | approvals are per object (`PolicyNameHash(object Name)`), so every update or rotation re-signs every object of the tenant | one index plus one counter per tenant |
 | C | same as B | same as B | same as A | same as B, but the object-to-policy binding is enforced only by the registry |
 
@@ -232,24 +232,14 @@ no record explains first, so a record lost since the rotation started keeps no
 approval alive either
 (`TestService_ReopenedRotationEndsEveryExportedApproval`).
 
-**Tenant key rotation** (ruled 2026-09-29: a service-layer version model on
-every backend, with the version carried in an envelope header). It is
-designed in [Key versions](#key-versions). Before that ruling, the gap was:
-a new version under the tenant's scope, old versions kept for verify and
-decrypt until retired, and "rotate all keys in this scope". xkms has no such
-model today:
-- the gRPC API declares `ListKeyVersions`, `Enable/DisableKeyVersion` and
-  `Enable/DisableAllKeyVersions`, but nothing implements them;
-- `RotateKey` replaces a software key in place and delegates to the cloud KMS's
-  own versioning;
-- TPM2 returns `ErrKeyRotationNotSupported`.
-
-The model is therefore a new, cross-backend design. It must decide how a
-verify or decrypt call selects a version.
+**Tenant key rotation** gives a tenant's keys new versions under the same
+scope and keeps the old ones for verify and decrypt until they are retired. It
+is a service-layer version model on every backend (`pkg/keyversion`,
+`pkg/xkms/key_versions.go`), described in [Key versions](#key-versions).
 
 ## Key versions
 
-Owner rulings (2026-09-29, 2026-09-30): a service-layer version model on
+A service-layer version model on
 every backend, with interoperability with standard tooling first.
 
 - **A version is its own backend key.** Version 1 is the key as generated,
@@ -323,10 +313,16 @@ encrypt response.
 - The first write sets `TPMA_NV_WRITTEN`, which changes the index's Name. An
   object is bound to the Name read after that write, and creating an object
   against an unwritten index is refused.
-- Physical-TPM indices come from the owner range `0x01500000–0x015FFFFF` and
-  are allocated per scope. A vTPM uses a fixed index in its own TPM.
+- Every index comes from the owner range `0x01500000–0x015FFFFF`: the service
+  takes the lowest free one on the scope's TPM (`defineIndex`,
+  `pkg/tpm2/policy/scope.go`). A vTPM scope allocates the same way, in its own
+  TPM.
 - **Update of `P`:**
-  1. Read the live PCRs over `P`'s selection.
+  1. For a branch with a pcr condition, verify the signed CoRIM and predict
+     the branch's PCR values from it (see
+     [Branch update from signed reference values](#branch-update-from-signed-reference-values)).
+     A policy without a pcr condition is re-approved as it stands
+     (`ReapprovePolicy`).
   2. Increment the counter to `e+1`.
   3. Re-sign every policy in the scope at `e+1`. Policies other than `P` keep
      their PCR values.
@@ -341,9 +337,9 @@ encrypt response.
   approvals, so every approved branch fails closed. On start, the service finds
   `stored epoch < counter` and re-signs at the counter's value. That is safe
   because the stored PCR values are the ones already approved.
-- **Capacity:** each shared-mode tenant costs one physical NV index. The TPM
-  reports its NV capacity, scope creation fails with `ErrTPMNVExhausted` when
-  it is full, and `vtpm` has no such limit.
+- **Capacity:** each shared-mode tenant costs one physical NV index for its
+  counter and one for each named policy. When the TPM's NV is full, the create
+  fails with `ErrTPMNVExhausted`. A `vtpm` tenant uses its own vTPM's NV.
 
 ## Registry
 
@@ -371,9 +367,9 @@ in `<data dir>/tpm-policies`.
   other's. Each node's records describe its own TPM.
 - `<node>` is the deployment's node ID, passed to `NewRegistry`
   (`registry.go:61`) through `compose.TPMPolicyParams.NodeID`
-  (`pkg/compose/builders.go:585`). xkmsd passes `cluster.node_id`
+  (`pkg/compose/builders.go:591`). xkmsd passes `cluster.node_id`
   (`pkg/server/backend_tpm2.go:159`), which is 0 on a single node. `pkg/localtpm`
-  (`localtpm.go:190`) and the embedding host (`pkg/apimodule/module_host.go:200`)
+  (`pkg/localtpm/localtpm.go:190`) and the embedding host (`pkg/compose/compose.go:315`)
   have no node ID and use 0.
 - `DeletePolicy` refuses with `*PolicyInUseError{Policy, Objects}` while an
   assignment names the policy, and lists the object IDs.
@@ -388,7 +384,7 @@ in `<data dir>/tpm-policies`.
   only policies stored under their own names, and logs any other record
   (`TestService_ListOmitsAMisplacedRecord`).
 - A revoke by name completes whatever record the name holds (`revokeName`,
-  `pkg/tpm2/policy/service.go:618`; `TestService_RevokeCompletesForAnyRecord`).
+  `pkg/tpm2/policy/service.go:629`; `TestService_RevokeCompletesForAnyRecord`).
   When the record cannot show that the policy is already revoked, each call
   increments the scope's counter, so an approval exported for the policy ends
   with it (`TestService_RevokeEndsAnExportedApprovalWhateverTheRecord`,
@@ -424,17 +420,25 @@ system administrator can set it:
   is the Platform SRK.
 - A mode change is allowed only when the tenant's scope holds no objects and no
   policies other than `platform`. TPM objects cannot move between TPMs, so any
-  other transition is refused with `*TPMModeChangeError{Objects}`.
+  other transition is refused with `*ScopeInUseError`.
+- A mode change that fails part way is recorded in the scope record. Operations
+  that open the scope's TPM, and new assignments, are refused until the mode is
+  set again, to the new mode or the old one. Reading the recorded policies and
+  assignments still works, and so does removing an assignment. Setting the mode
+  again finishes the removal: a resource already gone counts as removed, and
+  only the scope's own NV index is removed.
 - In `shared` and `vtpm` modes, `platform` means the tenant's own TPM's
   platform policy. For `shared` that is the physical TPM's.
 - Scoping follows the plan's model: policies and the registry are
-  tenant-shared, at `{tenant}/tpm-policies/shared`. There is no user-personal
+  tenant-shared, under the node and the tenant (see [Registry](#registry)). There is no user-personal
   TPM policy, because an authority is per tenant.
 
 ### vTPM mode: swtpm management
 
-`swtpm` (0.7.3, libtpms) is installed on the host and in the CI and
-devcontainer images (`Dockerfile.ci`). The node runs it as a **managed child
+`swtpm` (on libtpms) must be installed on the host. The CI image
+(`Dockerfile.ci`) and the devcontainer image
+(`build/docker/devcontainer/Dockerfile`) install the distribution's package,
+without a pinned version. The node runs it as a **managed child
 process** rather than a sidecar container, because:
 
 - xkmsd already owns the TPM lifecycle, and a process needs no container
@@ -448,16 +452,18 @@ An embedding host that runs in containers (quicbaas) still gets a process
 inside its own container.
 
 - **Supervisor:** `pkg/tpm2/vtpm`. It exposes `Manager.Start(tenant)`, `Stop`,
-  `Status` and `Open(tenant) (TrustedPlatformModule, error)`.
-  - It runs `swtpm socket --tpm2 --tpmstate dir=<data>/vtpm/<tenant>
-    --server type=unixio,path=<run>/vtpm-<tenant>.sock --ctrl
-    type=unixio,path=<run>/vtpm-<tenant>.ctrl --key fd=3,mode=aes-256-cbc
-    --flags startup-clear`.
+  `Status` and `Transport(tenant) (transport.TPMCloser, error)`.
+  - It runs `swtpm socket --tpm2 --tpmstate dir=<state dir>,mode=0600
+    --server type=unixio,fd=<n> --flags not-need-init,startup-clear --key
+    fd=<n>,mode=aes-256-cbc,format=binary --log level=0`. The manager binds the
+    command socket itself and passes the listener to swtpm as a file
+    descriptor. A `qemu` instance gets `--ctrl type=unixio,fd=<n>` in place of
+    `--server` and `--flags`.
   - It restarts the process with backoff, and reconnects clients by reopening
     the socket. A restart is not visible through `Status` or `Transport` as
-    running until the replacement's command socket actually accepts
-    connections -- the same readiness wait the first `Start` performs --
-    so a client never dials a socket swtpm has not created yet.
+    running until the replacement actually answers a TPM command
+    -- the same readiness wait the first `Start` performs --
+    so a client never uses a socket swtpm does not serve yet.
   - `Stop` sends SIGTERM, on which swtpm saves its state, waits up to 5
     seconds, then sends SIGKILL and waits up to 5 seconds more. It sends
     SIGKILL at once if SIGTERM cannot be sent. If the process is still not
@@ -600,8 +606,9 @@ inside its own container.
     directory is refused with `ErrManagerLocked`. Every named instance's
     swtpm inherits both locks, so they stay held while it runs, also after
     the manager that started it has exited.
-- **First start:** `swtpm_setup` with an EK, then xkms provisions the vTPM's
-  SRK, the tenant's authority and the counter.
+- **First start:** xkms provisions the new vTPM with the physical TPM's EK, SRK
+  and platform-PCR configuration (`tpm2.ProvisionFresh`), then creates the
+  tenant's authority and the counter.
 - **Tests:**
   - The in-process go-tpm-tools simulator is a process-wide singleton (one
     instance at a time), so it cannot stand in for a physical TPM and a vTPM
@@ -647,12 +654,12 @@ and every transport calls it through `XKMSService`.
 | Create a key with a policy | `POST /api/v1/keys` `{…, "tpm_policy": "<name>"}` | `GenerateKeyRequest.tpm_policy` | `xkms.generateKey{tpm_policy}` | `key generate … --tpm-policy <name>` |
 | Seal with a policy | `POST /api/v1/seal` `{…, "tpm_policy": "<name>", "password"}` | `SealRequest.tpm_policy` | `xkms.seal{tpm_policy}` | `seal --tpm-policy <name>` |
 | Set a tenant's TPM mode | `PUT /api/v1/tenants/{id}/tpm` `{mode}` | `SetTenantTPMMode` | `xkms.setTenantTPMMode` | `tenant tpm-mode <id> none\|shared\|vtpm` |
-| vTPM status, start, stop | `GET/POST /api/v1/tenants/{id}/tpm/{status,start,stop}` | `TenantVTPM*` | `xkms.tenantVTPM*` | `tenant vtpm status\|start\|stop <id>` |
+| vTPM status, start, stop | `GET /api/v1/tenants/{id}/tpm/vtpm`, `POST …/tpm/vtpm/{start,stop}` | `TenantVTPM*` | `xkms.tenantVTPM*` | `tenant vtpm status\|start\|stop <id>` |
 
 - The old `/api/v1/policies/*`, the `Policy*` RPCs, the `policy.*` MCP tools,
   `xkmsctl policy`, `xkey policy` and `refresh` are deleted.
-- Permissions: `tpm_policy:{create,get,list,update,revoke,verify,delete}`,
-  scoped to the caller's tenant. `tenant:set_tpm_mode` is system-scope only.
+- Permissions: `tpm_policy:{create,get,list,update,revoke,verify,delete,rotate}`,
+  scoped to the caller's tenant. `tenants:set_tpm_mode` is system-scope only.
 - The SDK exposes the same verbs on `xkms.Client`.
 
 ## Offline authorization
@@ -670,8 +677,8 @@ unseal at boot) before its database is reachable.
   the record of every object assigned a named policy (`refreshBindings`,
   `pkg/tpm2/policy/inventory.go:81`, through `RefreshPolicyBinding`,
   `policy_binding_record.go:241`): after re-signing at a new epoch (update,
-  revoke, reconcile; `service.go:488`) and after an authority rotation
-  (`service.go:920`).
+  revoke, reconcile; `service.go:499`) and after an authority rotation
+  (`service.go:931`).
 - **Resolving.** `NewStaticPolicyResolver(records...)`
   (`policy_binding_record.go:296`) builds a `PolicyBindingResolver`
   (`pkg/tpm2/authorized_policy.go:309`) from records alone. It refuses an
@@ -705,21 +712,25 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
 (`pkg/tpm2/policy/errors.go:120`) keeps its meaning.
 
 - **Signer.** The CoRIM is verified with `refvalue.VerifySigned`
-  (`pkg/attestation/refvalue/refvalue.go:530`) against the service's
+  (`pkg/attestation/refvalue/refvalue.go:541`) against the service's
   `Config.ReferenceSigner` (`pkg/tpm2/policy/service.go:76`). xkmsd fills it
-  from `backends.tpm2.reference_signer` (`pkg/config/config.go:1205`), a pinned
+  from `backends.tpm2.reference_signer` (`pkg/config/config.go:1226`), a pinned
   `public_key` or a `roots` certificate bundle (`Server.referenceSigner`,
   `pkg/server/backend_tpm2.go:200`). With no signer configured every branch
   update is refused with `ErrNoReferenceSigner`
-  (`pkg/tpm2/policy/errors.go:132`); xKey's local mode configures none.
+  (`pkg/tpm2/policy/errors.go:132`); a local TPM
+  (`pkg/localtpm`) takes it from its `Params.ReferenceSigner`, which
+  `LoadReferenceSigner` (`pkg/localtpm/reference_signer.go:51`) reads from
+  `tpm-reference-signer.pem` in the data directory; without that file there is
+  no signer.
 - **Branch.** A branch is updated by name (`Policy.branchIndex`,
-  `pkg/tpm2/policy/types.go:291`). Every branch has one: a create names it in
+  `pkg/tpm2/policy/types.go:296`). Every branch has one: a create names it in
   its spec (`name=current`) or gets `branch-N`, N its position counted from 1;
   a name is 1-64 letters, digits, `.`, `_` or `-` (`ErrInvalidBranchName`,
   `errors.go:141`) and unique within the policy (`ErrDuplicateBranch`,
   `errors.go:145`), both as `*InvalidBranchError` (`errors.go:361`;
   `validateBranches`, `conditions.go:84`). The branch must exist
-  (`ErrNoSuchBranch`, `errors.go:136`; `reference.go:64-70`) and carry a pcr
+  (`ErrNoSuchBranch`, `errors.go:136`; `reference.go:64-75`) and carry a pcr
   condition (`ErrNoPCRCondition`, `errors.go:149`; `branchPCRCondition`,
   `reference.go:149`).
 - **Unlock.** A policy with branches `current` and `next` lets a platform
@@ -762,7 +773,7 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   event log, so the error is always `ErrPCRBankNotReferenced`
   (`TestService_UpdateBranchSHA1BankIsCheckedBeforePrediction`).
 - **Approval.** The branch's values and digest are replaced and it records a
-  `Reference` (`pkg/tpm2/policy/types.go:211`): the CoRIM's id, profile, signer
+  `Reference` (`pkg/tpm2/policy/types.go:216`): the CoRIM's id, profile, signer
   and SHA-256 digest. The scope's counter is incremented, and the named
   branch and every branch that holds an approval are re-signed at the new epoch;
   a revoked branch stays revoked (`UpdateBranch`, `reference.go:101-107`).
@@ -787,7 +798,7 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   `TestService_ReapproveRequiresTheCreatedForm`,
   `TestService_UpdateBranchChecksTheStoredBranch`). Re-signing the scope's
   other policies drops and logs an approval of such a branch instead
-  (`signedBranches`, `service.go:378`), and one of a branch that shares its
+  (`signedBranches`, `service.go:389`), and one of a branch that shares its
   name with another or whose PCR values do not give its PCR digest
   (`TestService_ResignDropsBranchesOfOneName`,
   `TestService_ResignDropsABranchWithDamagedValues`), so a revoke completes
@@ -807,7 +818,7 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
   together or the request is refused with `ErrTPMPolicyBranchUpdate`
   (`pkg/xkms/errors.go:380`; `TenantTPMPolicies.TPMPolicyUpdate`,
   `pkg/xkms/tenant_tpm_policies.go:111`). gRPC carries `string branch = 5`
-  (`xkms.proto:4689`, field 3 reserved) and a branch's `name`
+  (`pkg/api/grpc/proto/xkmsv1/xkms.proto:4689`, field 3 reserved) and a branch's `name`
   (`xkms.proto:4623`, `4817`). There is no branch index form. The permission
   is `tpm_policy:update`, unchanged. xkmsctl and xkey take
   `tpm policy update <name> --branch <name> --reference-values <corim>`
@@ -823,9 +834,9 @@ value provider signed. Nobody supplies raw PCR values: `ErrPCRValuesSupplied`
 
 - **PCR values directly in the object's `authPolicy`.** Every PCR change would
   force a re-key.
-- **`PolicyAuthorizeNV`.** It stores the approved digest in NV, so one index per
-  policy is needed. A per-scope counter plus signed approvals uses one index per
-  tenant.
+- **One `PolicyAuthorizeNV` index per tenant.** The object-to-policy binding
+  would be enforced only in software, or every update would re-sign every object
+  (options B and C in [Authority rotation](#authority-rotation)).
 - **A software PCR comparison before unseal** (xKey auto-unseal today). It is
   advisory, not enforced by the TPM.
 - **A sidecar container per vTPM.** It needs a container runtime and a second

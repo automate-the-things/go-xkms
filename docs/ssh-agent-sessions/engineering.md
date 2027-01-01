@@ -1,6 +1,6 @@
 # SSH Agent Sessions — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-09-06
+> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `sdk/go/client/ssh`
 
@@ -13,6 +13,7 @@ type AgentOptions struct {
 }
 
 type AgentSession = pkgagent.Session
+type AgentShutdownReport = pkgagent.ShutdownReport
 
 func StartAgent(ctx context.Context, opts AgentOptions) (*AgentSession, error)
 
@@ -21,6 +22,9 @@ type AgentWorkDirError           = pkgagent.WorkDirError          // the directo
 type AgentListenError            = pkgagent.ListenError           // socket could not be bound
 type AgentSocketDirExistsError   = pkgagent.SocketDirExistsError  // SocketDir already exists
 type AgentInsecureSocketDirError = pkgagent.InsecureWorkDirError  // SocketDir's parent is not private
+
+var ErrAgentSocketInUse   = pkgagent.ErrSocketInUse   // cause inside *AgentListenError
+var ErrAgentPathOccupied  = pkgagent.ErrPathOccupied  // cause inside *AgentListenError
 ```
 
 There is still no option for an **existing** directory to bind in: `SocketDir`
@@ -44,15 +48,17 @@ type Session struct {
 func StartSession(ctx context.Context, req Request) (*Session, error)
 func SocketPath(workDir string) string
 func (s *Session) Done() <-chan struct{}
+func (s *Session) Err() error // serving and teardown errors; nil until Done is closed
 
 type ShutdownReport struct {
-	Abandoned int // signature operations still EXECUTING when the bound elapsed
+	Abandoned int  // signature operations still EXECUTING when the bound elapsed
+	Joined    bool // every connection handler finished
 }
 
-func (r ShutdownReport) Clean() bool
+func (r ShutdownReport) Clean() bool // Joined && Abandoned == 0
 func (s *Session) Stop(ctx context.Context) ShutdownReport
 
-func Serve(ctx context.Context, socketPath string, a sshagent.Agent) error // pre-existing
+func Serve(ctx context.Context, socketPath string, a sshagent.Agent) error // blocks until ctx ends
 
 type SocketDirExistsError struct{ Path string } // unwraps to fs.ErrExist
 
@@ -84,8 +90,12 @@ type SocketDirExistsError struct{ Path string } // unwraps to fs.ErrExist
    A unix socket's own 0600 mode does not protect its *pathname*: the
    containing directory governs who may replace it, so a shared directory lets
    another user bind their agent where a child is about to send signing
-   requests. This also closes the bind-to-chmod window in `Listen`, since in a
-   0700 directory nobody else can traverse in to reach the socket.
+   requests. This also closes the bind-to-chmod window in `listen`, since in a
+   0700 directory nobody else can traverse in to reach the socket. `Serve`
+   applies the same check to the parent directory of its `socketPath`. On a
+   platform that is not Unix the owner cannot be checked, so a supplied
+   `WorkDir` and a `SocketDir` are both refused with `*InsecureWorkDirError`;
+   only the default temporary directory works there.
 5. **RSA never signs with SHA-1.** An unflagged request is an ssh-agent
    client's default, not a choice, and x/crypto's default for RSA is the legacy
    `ssh-rsa`. RSA requests are signed `rsa-sha2-256` (or `-512` when flagged);
@@ -114,8 +124,8 @@ type SocketDirExistsError struct{ Path string } // unwraps to fs.ErrExist
    because a handler stuck inside an uninterruptible `Signer.Sign` — a TPM
    awaiting touch, a stalled KMS — cannot be woken and does not need to be
    waited for: the connection it would write its signature to is already
-   closed, so it can answer nobody. `Stop` returns a `ShutdownReport` naming
-   any it abandoned; waiting without a bound hands the caller's shutdown to a
+   closed, so it can answer nobody. `Stop` returns a `ShutdownReport` that
+   counts the signatures it abandoned and says whether every handler finished; waiting without a bound hands the caller's shutdown to a
    wedged device, and a bounded stop that reported nothing would be the same
    surprise as no bound at all. The work directory is reaped by the session's
    own reaper on the default bound, so it goes even when nobody calls `Stop`.
@@ -180,12 +190,12 @@ type SocketDirExistsError struct{ Path string } // unwraps to fs.ErrExist
 
 | Error | Raised when |
 |---|---|
-| `*InputError{Field}` | `Signers` empty or containing a nil (including typed-nil) entry; `WorkDir` supplied but not an existing directory; `SocketDir`'s parent not an existing directory; both `WorkDir` and `SocketDir` supplied |
-| `*InsecureWorkDirError{Path, Reason}` | supplied `WorkDir`, or the parent of `SocketDir`, is a symlink, foreign-owned, or group/world-writable |
+| `*InputError{Field}` | `Signers` empty or containing a nil (including typed-nil) entry; `WorkDir` supplied but not an existing directory; `SocketDir`'s parent not an existing directory; both `WorkDir` and `SocketDir` supplied; the parent of `Serve`'s `socketPath` not an existing directory |
+| `*InsecureWorkDirError{Path, Reason}` | supplied `WorkDir`, or the parent of `SocketDir`, is a symlink, foreign-owned, or group/world-writable; or the platform is not Unix |
 | `*SocketDirExistsError{Path}` | `SocketDir` already exists. Unwraps to `fs.ErrExist`; nothing at the path is created, adopted or removed |
 | `*UnsupportedAlgorithmError{Algorithm}` | an RSA signer that cannot select an algorithm, so only SHA-1 would remain |
 | `*WorkDirError{Err}` | the session's directory could not be created — the temporary one, or `SocketDir` for a reason other than occupancy |
-| `*ListenError{Err}` | the socket directory, bind, or chmod failed; or the path is occupied — `errors.Is` the cause against `ErrSocketInUse` (a live agent is listening) or `ErrPathOccupied` (not a socket) |
+| `*ListenError{Err}` | the socket directory, bind, or chmod failed; or the path is occupied — `errors.Is` the cause against `ErrSocketInUse` (a live agent is listening) or `ErrPathOccupied` (not a socket, or a socket nobody answers) |
 | `*UnknownKeyError{Format}` | a sign request names a key the session does not serve |
 | `*AcceptError{Err}` | the listener failed for a reason other than shutdown |
 | `ErrUnsupported` | `Add` / `Remove` / `Lock` / `Unlock` — the agent is read-only |
@@ -206,6 +216,7 @@ session needs arrives in `AgentOptions`. The only environment involved is the
 | unit | `sdk/go/client/ssh/agent_test.go` | The SDK surface, hermetically — in-process ssh-agent protocol, no external binary. A key generated through the SDK is advertised on the socket and its signatures verify under it; the agent refuses every mutating request; both lifetime paths, including a client held across `Stop` losing its ability to sign; cancelled context; typed bind failure; and the `SocketDir` contract as a consumer meets it — honoured path and modes, refusal of an existing path and of an insecure parent through the SDK's own error aliases, removal on `Stop`, and signing from another working directory. |
 | unit | `pkg/ssh/agent/session_socketdir_test.go` | `SocketDir` end to end: the socket lands at the predicted path with a 0700 directory and a 0600 socket and signs; the directory goes on both exit paths and the parent survives; an existing directory, an existing file, an impossible name, a missing parent, a world-writable parent, a symlinked parent and a request carrying both directory options are each refused with their own typed error and create nothing; a relative `SocketDir` resolves once, against this process, and the socket then signs for a client in a different working directory. |
 | unit | `pkg/ssh/agent/session_test.go` | Bind-before-return (a *connectable* socket, not merely a path), signature round-trip, `Env` handoff, socket mode, Stop idempotence and Stop-after-cancel, borrowed vs. owned work dir, multi-identity, frozen signers, live clients disconnected on both exit paths, and every input / bind / work-dir / dead-context failure branch. |
+| unit | `pkg/ssh/agent/agent_test.go`, `agent_gaps_test.go` | The agent itself and `Serve`: listing, signing, the read-only refusals and the error branches. |
 | integration | `test/integration/sshagent/git_signing_test.go` (`-tags integration`, `make integration-test-sshagent`) | The consumer scenario end to end: a real `git commit -S` under `SSH_AUTH_SOCK`, `git verify-commit` against an allowed-signers file naming that key, a disk walk asserting no private-key material was written, socket and work dir gone after ctx cancel. A negative twin runs the identical git invocation with no session and requires it to fail, so a pass proves the session is what made signing work. |
 
 The git path is integration-tier because it shells out to the host's `git` and
@@ -222,4 +233,4 @@ the signature returned by `SignWithFlags` still yields a commit carrying a
 `gpgsig` header — only `verify-commit` catches it. Asserting the header alone
 would pass a mutant that signs garbage.
 
-`pkg/ssh/agent` coverage: 94.4%.
+`pkg/ssh/agent` coverage: 94.7%.
