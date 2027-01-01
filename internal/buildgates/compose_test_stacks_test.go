@@ -17,17 +17,29 @@ import (
 var testStackFiles = []string{"docker-compose.yml", "test/docker/docker-compose.test.yml"}
 
 // rootSoftHSMBuild finds the root Dockerfile's SoftHSM build and the prefix it
-// passes to scripts/build-softhsm.sh.
-var rootSoftHSMBuild = regexp.MustCompile(`(?m)^RUN DESTDIR=\S+ sh /build/build-softhsm\.sh (\S+)$`)
+// passes to scripts/build-softhsm.sh, if any. softhsmDefaultPrefix finds the
+// prefix the script uses when it is given none.
+var (
+	rootSoftHSMBuild     = regexp.MustCompile(`(?m)^RUN DESTDIR=\S+ sh /build/build-softhsm\.sh(?: (\S+))?$`)
+	softhsmDefaultPrefix = regexp.MustCompile(`(?m)^prefix=\$\{1:-(/[^}\s]+)\}$`)
+)
 
 // installedSoftHSM is the PKCS#11 library the root Dockerfile installs.
 func installedSoftHSM(t *testing.T) string {
 	t.Helper()
 	m := rootSoftHSMBuild.FindStringSubmatch(readCacheFile(t, "Dockerfile"))
 	if m == nil {
-		t.Fatal("the root Dockerfile runs no build-softhsm.sh with a prefix: there is no installed library to compare with")
+		t.Fatal("the root Dockerfile runs no build-softhsm.sh: there is no installed library to compare with")
 	}
-	return m[1] + "/lib/softhsm/libsofthsm2.so"
+	prefix := m[1]
+	if prefix == "" {
+		d := softhsmDefaultPrefix.FindStringSubmatch(readCacheFile(t, softhsmScript))
+		if d == nil {
+			t.Fatalf("the root Dockerfile passes no prefix and %s names no default: there is no installed library to compare with", softhsmScript)
+		}
+		prefix = d[1]
+	}
+	return prefix + "/lib/softhsm/libsofthsm2.so"
 }
 
 // stackPairs reads a compose value written as a list of key<sep>value entries
