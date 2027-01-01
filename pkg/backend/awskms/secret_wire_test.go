@@ -88,6 +88,7 @@ type sdkBuffers struct {
 	request  []byte
 	response [][]byte
 	received [][]byte
+	blobs    blobValues
 	body     io.Reader
 }
 
@@ -162,6 +163,9 @@ func (b *sdkBuffers) DeserializeResponse(
 	resp *smithyhttp.Response, out smithy.Deserializable,
 ) error {
 	resp.Body = recordedBody{resp.Body, &b.response}
+	if o, ok := out.(*blobOutput); ok {
+		b.blobs = o.blobs
+	}
 	return b.ClientProtocol.DeserializeResponse(ctx, schema, types, resp, out)
 }
 
@@ -498,4 +502,44 @@ func TestNewBackendWithClient_KeepsTheClient(t *testing.T) {
 		mock := &MockKMSClient{}
 		assert.Same(t, mock, newBackend(mock).client)
 	})
+}
+
+// TestClient_MalformedResponse answers Decrypt with a plaintext in a body that
+// does not decode.
+func TestClient_MalformedResponse(t *testing.T) {
+	const plaintext = "the plaintext of a sealed key"
+	text := base64.StdEncoding.EncodeToString([]byte(plaintext))
+	for name, answer := range map[string]string{
+		"cut off":              `{"KeyId":"sealing-key","Plaintext":"` + text,
+		"more after the end":   `{"Plaintext":"` + text + `"}"` + text + `"`,
+		"only the text":        `"` + text + `"`,
+		"not base64":           `{"Plaintext":"` + text + `!"}`,
+		"escape in the text":   `{"Plaintext":"` + text + `\u00e9"}`,
+		"a list":               `{"Plaintext":["` + text + `"]}`,
+		"a number before text": `{"Plaintext":1"` + text + `"}`,
+		"another field":        `{"Plaintext":"` + text + `","KeyId":["sealing-key"]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			buffers := &sdkBuffers{}
+			_, err := staticKMS(t, answer).Decrypt(context.Background(),
+				&kms.DecryptInput{CiphertextBlob: []byte("sealed")}, withoutPooledSecrets, buffers.watch)
+			var malformed *smithy.DeserializationError
+			require.ErrorAs(t, err, &malformed)
+			assert.NotContains(t, err.Error(), text)
+			assert.NotContains(t, err.Error(), plaintext)
+
+			buffers.assertReceivedCleared(t)
+			for _, buf := range buffers.response {
+				assert.NotContains(t, string(buf), text, "the SDK gets no plaintext")
+			}
+			for _, blob := range buffers.blobs {
+				assert.Equal(t, make([]byte, len(blob)), blob, "the decoded plaintext is cleared")
+			}
+			if name == "another field" {
+				assert.Len(t, buffers.blobs, 1, "the plaintext was decoded before the error")
+			} else {
+				assert.ErrorIs(t, err, ErrMalformedResponse)
+			}
+		})
+	}
 }
