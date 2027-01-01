@@ -111,6 +111,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **confidential-vm-provider** — go-enclave's confidential-VM Attester (SEV-SNP and TDX over configfs-tsm) and SEV-SNP derived-key KeyProtector as `pkg/enclaveprovider/confidentialvm`, moved with history; open: the hardware round trip on an SNP guest — [#2380](../../issues/2380), ruling 1234 — open
 - **attestation-verifier** — event-log replay against signed CoRIM reference values — [#1443](../../issues/1443) — open
 - **boot-evidence** — boot event log replayed into firmware- and boot-layer claims per stage — [#3212](../../issues/3212) — open
+- **enrolment-imx95-e2e** — an i.MX 95 board enrols by `endorse-01` and then `enroll-01` against the xkmsd on a board of that type; an `http-01` order alone is no enrolment — [#2258](../../issues/2258), [docs/plans/2258.md](docs/plans/2258.md) — open: the attested steps of the script; the board run waits on [#2819](../../issues/2819), trusted-imx95 #378, #380 and #850
 - **ima-evidence** — Linux IMA measurement list appraised as os-layer evidence against reference values — [#3213](../../issues/3213) — open
 - **acme-issuance** — `sdk/go` `AssemblePossessionCSR` for device-attest-01 finalize — [trusted-firmware #28](../../../trusted-firmware/issues/28), [SPEC](docs/SPEC.md#features) — done; the server refuses any measurements (273) shape but the ruled one and matches its 32 bytes against the registered reference
 - **dice-device-identity** — alias claims in the ruled measurements (273) shape, the CoSWID's tag-id, software-name and entity the producer's (CA m463; trusted-firmware's are accepted), open until the server matches the 32 bytes against the registered reference; the root type (hardware or software UDS, from DiceTcbInfo) is in the evidence, the attestation `Result` and device-attest-01, and `dice-idevid` shipped in [#658](../../issues/658), [#1510](../../issues/1510) — [SPEC](docs/SPEC.md#features) — open
@@ -152,6 +153,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **hsm-device-protocol** — HSM device is an xkmsd node on the existing service API over mTLS, FRDM-IMX95-PRO first — [#1573](../../issues/1573) — open
 - **host-node** — one `sdk/go` entry point starts a go-qrdb node with go-xkms at every seam, for xkmsd and for every host; consumer go-quicbaas `composition` — [#3547](../../issues/3547), [docs/plans/3547.md](docs/plans/3547.md) — open
 - **hsm-self-defence** — lockdown or key wipe as predetermined HSM device responses — [#2655](../../issues/2655) — open
+- **fido2-require-resident-key** — a setting of the virtual authenticator that refuses a passkey that is not resident; consumer go-xkey — [#4173](../../issues/4173) — open
 - **device-policy-document** — a tenant's device-share policy stored, signed and served to its hosts — [#3214](../../issues/3214) — open
 - **attested-workload-identity** — issue a workload's short-lived SVID only on affirming evidence — [#3060](../../issues/3060), [docs/attested-workload-identity/](docs/attested-workload-identity/), [docs/plans/3060.md](docs/plans/3060.md) — open; the condition waits on `identity-standing` and `verifier-appraisal-seam`
 - **kubernetes-token-signer** — the external service-account signer over a tenant key held in go-xkms — [#3073](../../issues/3073) — open
@@ -163,11 +165,12 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 - **single-node-install** — one xkmsd on one Linux host from the release assets, sealed again and unsealed after a restart; Dogfood milestone — [#3659](../../issues/3659) — open
 - **node-backup-restore** — back up and restore the whole data directory of a single xkmsd; Dogfood milestone — [#3660](../../issues/3660) — blocked: go-qrdb #1777
-- **data-directory-upgrade** — an alpha opens the data directory of the release before it; Dogfood milestone — [#3661](../../issues/3661) — blocked: owner decision on `public-surface-stability`
+- **data-directory-upgrade** — before version 1 a release refuses a data directory it does not support and backs up before its first write; from version 1 it opens the directory of the release before it, by an upgrade built and tested before then — [#4462](../../issues/4462) — open
 - **android-signing** — sign an APK and an App Bundle with a key held in go-xkms, through the PKCS#11 module; Dogfood milestone — [#3662](../../issues/3662) — open
 - **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3608](../../issues/3608) — planned
 - **release-statement** — one signed statement for each release that names every asset and image by digest, made and checked by `xkmsctl release sign` and `verify` for every project — [#3991](../../issues/3991) — planned
 - **docs-match-main** — the SPEC statuses, every `docs/<feature>/` folder, the README, the API and SDK reference and the operator guides describe what main does today — [#3658](../../issues/3658) — open
+- **qrdb-client-in-xkmsctl** — `xkmsctl` carries every command of the `qrdb` client, built in from go-qrdb's package, and uses the user's hardware key for the connection and for a local node; its own commands are built into the go-quicbaas client, and it works with every node that hosts go-xkms — [#4684](../../issues/4684), [docs/plans/4684.md](docs/plans/4684.md) — open; waits on go-qrdb `client-desktop-app` (go-qrdb#3198) and `qrdb-commands`
 - **second-factor** — the second factor for the stack: TOTP and recovery codes checked by go-xkms after the first proof, one `pkg/oath` moved from go-xkey, a per-tenant setting `off`, `optional` or `required` in the assurance policy — [#3543](../../issues/3543) — blocked: `unified-login`, go-qrdb #2760 (`second-factor-ceremony`)
 - **external-issuer-sign-in** — an external issuer's token is exchanged for a session through go-qrdb's bind call; go-xkms keeps no mapping, link or lookup of its own (company ruling 2023) — [#4267](../../issues/4267), [docs/plans/4267.md](docs/plans/4267.md) — open; its first slice waits on nothing, the others on go-qrdb `idp-role-mapping`, `unified-login` and `service-principals`
 - **console-sign-in-proofs** — `@go-xkms/svelte-auth` as the passkey and PIV proofs on top of go-qrdb's sign-in package; its browser-storage token store goes; released as a signed artifact (company ruling 2229) — [#4053](../../issues/4053) — blocked: go-qrdb `browser-sign-in`, `unified-login`
@@ -233,6 +236,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **ca-continuity** — a re-created deployment keeps a CA chain its earlier clients trust — [SPEC](docs/SPEC.md#features) — open
 - **inspection-authority** — a tenant's inspection authority; one-hour signing certificates to attested callers, limited by name — [#3791](../../issues/3791), [docs/plans/3791.md](docs/plans/3791.md) — open
 - **service-principals** — the built-in name `xkms` on a role that is data, created by the install step from the release's signed declaration, in a locally signed seed where `xkmsd init` is supplied none; no grant in code — [#3796](../../issues/3796), [docs/plans/3796.md](docs/plans/3796.md) — open
+- **ele-key-import** — the wrapped blob that imports an OEM key into the i.MX 95 enclave, made inside go-xkms after it has authenticated the enclave's key; consumer trusted-imx95 — [#4313](../../issues/4313), [docs/plans/4313.md](docs/plans/4313.md) — open; its last slice needs a board
 - **se051** — key backend on the NXP EdgeLock SE051 secure element over I2C — [#2228](../../issues/2228) — blocked: `backend-conformance` (#3494)
 - **secrets-backends** — AWS, GCP and Azure secret-manager backends for go-qrdb's credential store with envelope custody — [#2821](../../issues/2821) — open
 - **backend-conformance** — one exported conformance suite for every key backend, live clouds on a schedule — [#3494](../../issues/3494) — open
@@ -255,7 +259,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **tpm-auto-configuration** — `auto: true` on each key of the TPM configuration configures that key from what the device offers, at the TCG default handle; a blank key block is ignored; a handshake key is proven at set-up; the in-memory simulator in test code only — [#3642](../../issues/3642), [docs/plans/3642.md](docs/plans/3642.md) — open
 - **tenant-own-store** — every key and record of a tenant rests in that tenant's own store behind its own seal; the system tenant's store holds only the system's — [#4480](../../issues/4480), [docs/plans/4480.md](docs/plans/4480.md) — open; slices on DAOs wait on go-qrdb `tenant-dao-opener` (go-qrdb#2732), the one for a remote datastore on go-qrdb#3735, the last on go-qrdb `tenant-isolated-by-default` (go-qrdb#1729)
 - **tenant-domain-certificates** — the server certificate of a strict tenant's trusted domain, for go-qrdb's relay and serving nodes — [#4182](../../issues/4182) — blocked: go-qrdb `tenant-l4-passthrough` (go-qrdb#2728), go-qrdb `tenant-login-routing` (go-qrdb#2733)
-- **fido2-require-resident-key** — a setting of the virtual authenticator that refuses a passkey that is not resident; consumer go-xkey — [#4173](../../issues/4173) — open
 - **enrolment-admission-hook** — a host's named admission hook decides an ACME order at new-order, at a validated attestation challenge and at finalize; a required hook must be registered before the server serves — [#3643](../../issues/3643), [docs/plans/3643.md](docs/plans/3643.md) — open
 - **enrolment-outcome-event** — one outcome event per ACME order on every path (issued, refused, failed, expired), the order read by id, the order named on its certificate — [#3644](../../issues/3644), [docs/plans/3644.md](docs/plans/3644.md) — open
 - **endorsement-approval-hook** — a host is asked before and told after an endorsement approval — [#3645](../../issues/3645), [docs/plans/3645.md](docs/plans/3645.md) — blocked: waits on `device-endorsement`
@@ -274,12 +277,13 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **attestation-verifier-nodes** — the one Verifier in four ways: embedded, in a standalone xkmsd, in each member of a cluster, or as the program `xkms-verifierd` beside any of them — [#4106](../../issues/4106), [docs/plans/4106.md](docs/plans/4106.md) — open; two of its slices wait on nothing
 - **key-custody-claims** — where each key is stored, by proof — [#3498](../../issues/3498) — open
 - **validation-registry** — module validations by certificate number, signed and logged — [#3499](../../issues/3499) — open
-- **attestation-manifest** — the layered, signed manifest of a service — [#3500](../../issues/3500), [#4136](../../issues/4136) — open
+- **attestation-manifest** — the layered, signed manifest of a service — [#3500](../../issues/3500), [#4136](../../issues/4136), [#4508](../../issues/4508) — open
 - **trust-boundary-statement** — who can read, deny or must be trusted, computed from claims — [#3501](../../issues/3501) — open
 - **tenant-limits** — go-xkms registers certificate authorities, virtual TPMs and ACME accounts as dimensions of a tenant's plan, and certificates have one limit — [#4494](../../issues/4494), [docs/plans/4494.md](docs/plans/4494.md) — blocked: go-qrdb `tenant-plans` (go-qrdb#3741)
 - **tenant-ca-definitions** — a tenant's certificate authorities as definitions: read, update, delete and lookup by name on every transport; a revocation list for each authority; a delete refused while a certificate is valid — [#4125](../../issues/4125), [docs/plans/4125.md](docs/plans/4125.md) — open; consumer go-quicbaas `iac-contract-extended`
 - **manifest-disclosure** — selective disclosure by claim, exact versions to customers by default — [#3503](../../issues/3503) — open
 - **manifest-session-binding** — fresh evidence bound to the serving key and the TLS session — [#3504](../../issues/3504) — open
+- **device-evidence** — one format and one check for the signed firmware statement of a device — [#4507](../../issues/4507), [docs/plans/4507.md](docs/plans/4507.md) — open
 - **manifest-policy** — one filter for release conditions, placement and call policy — [#3505](../../issues/3505) — open
 - **manifest-bundle-verifier** — the bundle and its offline verifier — [#3506](../../issues/3506) — open
 - **provider-identity** — one credential source by workload identity federation for every cloud backend — [#3495](../../issues/3495) — open
@@ -297,8 +301,9 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **key-migration** — plan, run, check and retire the move of many keys between backends, by copy or by a new version — [#4127](../../issues/4127), [docs/plans/4127.md](docs/plans/4127.md) — open
 - **password-group-sharing** — a vault entry is shared with go-qrdb groups, read or write; the local team store goes — [#4128](../../issues/4128), [docs/plans/4128.md](docs/plans/4128.md) — open
 - **piv-slot-profiles** — ready certificate profiles for the four PIV card keys, with the key types SP 800-78-5 allows — [#4129](../../issues/4129), [docs/plans/4129.md](docs/plans/4129.md) — open
-- **piv-card-sealing** — a CanoKey or a YubiKey seals data and holds symmetric keys through the `pkcs11` backend, the locking key staying in the card — [#4251](../../issues/4251) — open, plan first
-- **smartcard-hsm** — set up a SmartCard-HSM or Nitrokey HSM with a split backup key, and back up and restore its keys, wrapped, to a second device — [#4130](../../issues/4130), [docs/plans/4130.md](docs/plans/4130.md) — blocked: `key-migration`, `backend-conformance`
+- **piv-card-sealing** — a CanoKey or a YubiKey seals data and holds symmetric keys through the `pkcs11` backend, the locking key staying in the card — [#4251](../../issues/4251), [docs/plans/4251.md](docs/plans/4251.md) — open
+- **secret-sharing** — `xkmsctl shares split` and `join`: any secret split among holders, any M of N of whom rebuild it, each part locked for its holder — [#4612](../../issues/4612), [docs/plans/4612.md](docs/plans/4612.md) — open
+- **smartcard-hsm** — set up a SmartCard-HSM or Nitrokey HSM with a split backup key, and back up and restore its keys, wrapped, to a second device — [#4130](../../issues/4130), [docs/plans/4130.md](docs/plans/4130.md) — blocked: `backend-conformance`
 
 ## Future
 
