@@ -14,41 +14,21 @@
 // This file re-exports the closed set of go-qrdb/sdk/go types that go-xkms's
 // own crypto and identity surface is expressed in: ceremony and barrier
 // types, seal/strategy types, and error plumbing shared with them. It does
-// not yet re-export the qrdb database surface (KV, MVCC, SQL, vector,
-// time-series, index, collections, lock, lease, transaction, batch or watch
-// types): row qrdb-commands of docs/SPEC.md plans those aliases. Until they
-// are here, consumers needing the database surface import
+// NOT re-export the qrdb database surface (KV, MVCC, SQL, vector,
+// time-series, index, collections, lock, lease, transaction, batch, watch,
+// or volume-pool types) — see
+// ../../../handbook/software/docs/00-ownership-and-sdk-boundary.md L5.
+// Consumers needing the database surface import
 // github.com/jeremyhahn/go-qrdb/sdk/go directly.
 //
 // Every alias is prefixed with QRDB to avoid name collisions with
-// go-xkms's own types, except the service clients: those keep go-qrdb's own
-// names (row qrdb-commands of docs/SPEC.md).
+// go-xkms's own types.
 
 package xkms
 
 import (
 	qrdb "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 )
-
-// ==========================================================================
-// Service clients (from sdk/go/transport), under go-qrdb's own names
-// ==========================================================================
-
-// BarrierClient manages the barrier that protects a node's data at rest.
-type BarrierClient = qrdbtransport.BarrierClient
-
-// CeremonyClient runs a node's initialization ceremony.
-type CeremonyClient = qrdbtransport.CeremonyClient
-
-// BackupClient creates, lists, verifies and restores backups.
-type BackupClient = qrdbtransport.BackupClient
-
-// AuditClient writes, queries and verifies the node's audit trail.
-type AuditClient = qrdbtransport.AuditClient
-
-// InvitationClient invites a user and redeems an invitation.
-type InvitationClient = qrdbtransport.InvitationClient
 
 // ==========================================================================
 // Ceremony types (from types_ceremony.go)
@@ -484,6 +464,6 @@ var QRDBLoadOpenSSLConfig = qrdb.LoadOpenSSLConfig
 // The DAO, database manager/service, and time-series re-exports formerly
 // below this line (QRDBKVStore, QRDBAtomicKVStore, QRDBEntity,
 // QRDBGenericDAO, QRDBManager, QRDBDatabaseServicer, QRDBTimeSeriesStorage,
-// and their siblings) were the qrdb database-plane surface. Row qrdb-commands
-// of docs/SPEC.md plans its return as aliases; until then consumers that need
-// it import github.com/jeremyhahn/go-qrdb/sdk/go directly.
+// and their siblings) were the qrdb database-plane surface. go-xkms MUST NOT
+// re-export it (handbook 00-ownership-and-sdk-boundary.md L5); consumers
+// that need it import github.com/jeremyhahn/go-qrdb/sdk/go directly.

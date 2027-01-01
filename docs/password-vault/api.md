@@ -102,7 +102,7 @@ offers no passkeys. The same fields are in the proto (`PasswordVaultCredential`
 fields 7-11, `PasswordVaultKeyRef`, `PasswordVaultFactor` fields 7-13,
 `PasswordVaultStatusResponse.passkey_rp_id`).
 
-Planned (#1775; row `password-vault-usb`, point 10), for the phone's answer
+Planned (#1775; pull request #4551 adds it to row `password-vault-usb`), for the phone's answer
 over USB and for no server: a phone with no relying party sends
 `passkey_rp_id_open: true` to the one desktop that may name it. The member is
 not in the proto. The USB transport's response type, the desktop that reads it
