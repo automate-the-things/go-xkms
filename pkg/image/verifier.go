@@ -24,6 +24,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 )
 
 // RootStore is the trust-roots seam: it returns the trusted root
@@ -109,7 +110,8 @@ type Verifier struct {
 	timestampRoots   *x509.CertPool
 	requireTimestamp bool
 	signingKeys      SigningKeyResolver
-	policies         []*cryptoagility.Policy
+	operatorPolicy   *cryptoagility.Policy
+	tenantPolicy     *cryptoagility.Policy
 }
 
 // VerificationResult describes a verified image attestation.
@@ -118,7 +120,7 @@ type VerificationResult struct {
 	Digest string
 
 	// Statement is the verified in-toto statement.
-	Statement *Statement
+	Statement *dsse.Statement
 
 	// Certificate is the signing certificate.
 	Certificate *x509.Certificate
@@ -141,8 +143,7 @@ func NewVerifier[P ~string](cfg *VerifierConfig[P]) (*Verifier, error) {
 	if cfg.RequireTimestamp && cfg.TimestampRoots == nil {
 		return nil, ErrTimestampRootsRequired
 	}
-	policies := []*cryptoagility.Policy{cfg.OperatorPolicy, cfg.TenantPolicy}
-	if err := validatePolicies(policies...); err != nil {
+	if err := validatePolicies(cfg.OperatorPolicy, cfg.TenantPolicy); err != nil {
 		return nil, err
 	}
 	if isNilSource(cfg.Revocations) {
@@ -157,7 +158,8 @@ func NewVerifier[P ~string](cfg *VerifierConfig[P]) (*Verifier, error) {
 		timestampRoots:   cfg.TimestampRoots,
 		requireTimestamp: cfg.RequireTimestamp,
 		signingKeys:      cfg.SigningKeys,
-		policies:         policies,
+		operatorPolicy:   cfg.OperatorPolicy,
+		tenantPolicy:     cfg.TenantPolicy,
 	}, nil
 }
 
@@ -267,18 +269,18 @@ func (v *Verifier) verifyAttestation(ctx context.Context, attestation *Attestati
 	if err := checkCodeSigningUsage(certificate); err != nil {
 		return nil, err
 	}
-	env, err := parseEnvelope(attestation.Envelope)
+	env, err := dsse.Parse(attestation.Envelope, dsse.PayloadTypeInToto)
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyEnvelope(env, certificate.PublicKey, v.policies...); err != nil {
+	if err := verifyImageEnvelope(env, certificate.PublicKey, v.operatorPolicy, v.tenantPolicy); err != nil {
 		return nil, err
 	}
-	statement, err := parseStatement(env.Payload)
+	statement, err := dsse.ParseStatement(env.Payload, statementTypeV01)
 	if err != nil {
 		return nil, err
 	}
-	if !statement.names(digest) {
+	if !namesDigest(statement, digest) {
 		return nil, &errs.Detail{Err: ErrSubjectMismatch, Detail: digest}
 	}
 	if v.predicateType != "" && statement.PredicateType != v.predicateType {

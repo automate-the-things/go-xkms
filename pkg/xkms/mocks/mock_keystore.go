@@ -262,12 +262,12 @@ func (m *MockKeyStore) ListKeys(ctx context.Context) ([]*types.KeyAttributes, er
 	}
 
 	attrs := make([]*types.KeyAttributes, 0, len(m.keys))
-	for cn := range m.keys {
+	for cn, key := range m.keys {
 		attrs = append(attrs, &types.KeyAttributes{
 			CN:           cn,
 			KeyType:      types.KeyTypeTLS,
 			StoreType:    types.StoreSoftware,
-			KeyAlgorithm: x509.RSA,
+			KeyAlgorithm: backendmocks.KeyAlgorithm(key),
 		})
 	}
 	return attrs, nil
