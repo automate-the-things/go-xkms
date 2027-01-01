@@ -15,6 +15,7 @@ package appraisal
 
 import (
 	"bytes"
+	"crypto"
 	"crypto/sha256"
 	"crypto/sha512"
 	"encoding/hex"
@@ -382,17 +383,44 @@ func VerifyMeasurementLog(entries []MeasurementLogEntry) error {
 	return nil
 }
 
+// pcrBanks are the supported PCR banks: each bank's name, its hash and the
+// constructor of that hash.
+var pcrBanks = []struct {
+	name    string
+	hash    crypto.Hash
+	newHash func() hash.Hash
+}{
+	{"sha256", crypto.SHA256, sha256.New},
+	{"sha384", crypto.SHA384, sha512.New384},
+	{"sha512", crypto.SHA512, sha512.New},
+}
+
+// pcrBankNames returns the names of the supported PCR banks.
+func pcrBankNames() []string {
+	names := make([]string, 0, len(pcrBanks))
+	for _, b := range pcrBanks {
+		names = append(names, b.name)
+	}
+	return names
+}
+
+// pcrBankHashes returns the hashes of the supported PCR banks.
+func pcrBankHashes() []crypto.Hash {
+	hashes := make([]crypto.Hash, 0, len(pcrBanks))
+	for _, b := range pcrBanks {
+		hashes = append(hashes, b.hash)
+	}
+	return hashes
+}
+
 // pcrBankHash returns the hash constructor of a supported PCR bank.
 func pcrBankHash(bank string) (func() hash.Hash, error) {
-	switch bank {
-	case "sha256":
-		return sha256.New, nil
-	case "sha384":
-		return sha512.New384, nil
-	case "sha512":
-		return sha512.New, nil
+	for _, b := range pcrBanks {
+		if b.name == bank {
+			return b.newHash, nil
+		}
 	}
-	return nil, &PCRBankUnavailableError{Requested: bank, Available: []string{"sha256", "sha384", "sha512"}}
+	return nil, &PCRBankUnavailableError{Requested: bank, Available: pcrBankNames()}
 }
 
 // measuredTrustLevels are the trust levels whose launches are measured into

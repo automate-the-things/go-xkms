@@ -551,9 +551,10 @@ func (s *Service) release(st *scopeState) error {
 	return err
 }
 
-// reconcile finishes what a crash interrupted when a scope is opened: an
-// authority rotation in progress, approvals signed at an epoch the counter
-// has moved past, and a revoke stopped before the counter moved.
+// reconcile finishes what a crash interrupted when a scope is opened:
+// approvals signed at an epoch the counter has moved past, a revoke stopped
+// before the counter moved, and an authority rotation in progress. The
+// rotation is last, since it re-signs only approvals at the scope's epoch.
 // Re-signing every branch at the counter's value is safe: the stored PCR
 // values are the ones already approved. A failure releases the open scope,
 // so its next use reconciles again. The caller holds st.mu.
@@ -563,11 +564,6 @@ func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (
 			err = errors.Join(err, s.release(st))
 		}
 	}()
-	if scope.Rotating != nil {
-		if err := s.finishRotation(ctx, st, scope); err != nil {
-			return err
-		}
-	}
 	counter, err := st.tpm.TPM.ReadCounter(tpm2.TPMHandle(scope.Counter))
 	if err != nil {
 		return &TPMError{Scope: st.name, Op: "read counter", Err: err}
@@ -580,10 +576,21 @@ func (s *Service) reconcile(ctx context.Context, st *scopeState, scope *Scope) (
 			slog.String("scope", st.name),
 			slog.Uint64("epoch", scope.Epoch),
 			slog.Uint64("counter", counter))
-		_, err := s.resignAll(ctx, st, scope, counter, nil, nil)
+		if _, err := s.resignAll(ctx, st, scope, counter, nil, nil); err != nil {
+			return err
+		}
+	}
+	if err := s.finishRevoke(ctx, st, scope, counter); err != nil {
 		return err
 	}
-	return s.finishRevoke(ctx, st, scope, counter)
+	if scope.Rotating == nil {
+		return nil
+	}
+	// A record may have been lost since the rotation started.
+	if err := s.endUnexplainedApprovals(ctx, st, scope); err != nil {
+		return err
+	}
+	return s.finishRotation(ctx, st, scope)
 }
 
 // finishRevoke finishes a revoke a crash stopped after the scope recorded it
@@ -617,7 +624,7 @@ func (s *Service) finishRevoke(ctx context.Context, st *scopeState, scope *Scope
 // when it is still approved. The caller holds st.mu.
 func (s *Service) storeRevoked(ctx context.Context, st *scopeState, scope *Scope) error {
 	p, err := s.registry.Policy(ctx, st.name, scope.revokePolicy)
-	if errors.Is(err, ErrPolicyNotFound) {
+	if notStored(err) {
 		return nil
 	}
 	if err != nil {

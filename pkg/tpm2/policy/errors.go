@@ -163,10 +163,29 @@ var (
 	ErrUncoveredPCRUnauthenticated = errors.New("tpmpolicy: the CoRIM does not cover the PCR and no approval the policy authority signed authenticates the branch's value for it")
 
 	// ErrPCRBankNotReferenced is returned (in a ReferenceValuesError) for a
-	// signed update whose CoRIM states no digests in the PCR bank the update
-	// reads (refvalue selects SHA-256, SHA-384 and SHA-512 only, so a CoRIM
-	// never states the SHA-1 values a sha1 branch needs).
+	// signed update whose CoRIM states no digest, for any PCR, in the bank the
+	// update reads. A sha1 branch is never updated: refvalue selects SHA-256,
+	// SHA-384 and SHA-512 only, so a CoRIM never states the SHA-1 values the
+	// branch needs. The error is this one when the CoRIM covers the branch's
+	// PCRs in SHA-256.
 	ErrPCRBankNotReferenced = errors.New("tpmpolicy: signed reference values state no digests in the branch's PCR bank")
+
+	// errStoredName, errStoredPolicyRef, errStoredCondition,
+	// errStoredDefinition and errStoredIndex are the faults of a stored
+	// policy record (in a StoredPolicyError) that no create request can have.
+	errStoredName       = errors.New("tpmpolicy: the record holds a policy of another name")
+	errStoredPolicyRef  = errors.New("tpmpolicy: the record's policy reference is not the policy's own")
+	errStoredCondition  = errors.New("tpmpolicy: a condition is not in its stored form")
+	errStoredDefinition = errors.New("tpmpolicy: the policy authority did not sign the record's branches as the ones the policy was created with")
+	errStoredIndex      = errors.New("tpmpolicy: the record's NV index does not hold the policy's own authorization")
+
+	// errStoredValues is logged for an approval that is not signed again
+	// because the branch's PCR values are not the ones its digest covers.
+	errStoredValues = errors.New("tpmpolicy: the branch's PCR values do not give its PCR digest")
+
+	// errStoredApproval is logged for a stored approval that is not signed
+	// again (see Service.signedBranches).
+	errStoredApproval = errors.New("tpmpolicy: the policy authority did not sign the approval at the scope's epoch")
 )
 
 // InvalidTenantError reports a tenant ID that cannot name a scope.
@@ -317,6 +336,25 @@ type ConditionOperandError struct {
 func (e *ConditionOperandError) Error() string {
 	return fmt.Sprintf("tpmpolicy: a %s condition takes no %s", e.Type, e.Operand)
 }
+
+// StoredPolicyError reports a stored policy record that is not valid: its
+// structure is not one a create stores, or its name or reference is not the
+// policy's own. Every operation that reads one policy checks the record's
+// name; an update and a re-approval check the whole record before a branch of
+// it is approved again.
+type StoredPolicyError struct {
+	Scope  string
+	Policy string
+	Err    error
+}
+
+// Error implements the error interface.
+func (e *StoredPolicyError) Error() string {
+	return fmt.Sprintf("tpmpolicy: scope %q: the stored policy %q is not valid: %v", e.Scope, e.Policy, e.Err)
+}
+
+// Unwrap returns the underlying cause.
+func (e *StoredPolicyError) Unwrap() error { return e.Err }
 
 // InvalidBranchError reports why the branch named Branch of a policy, or of
 // a policy request, is invalid.

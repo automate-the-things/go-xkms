@@ -53,6 +53,12 @@ var (
 	// ErrRegistryRequired indicates a missing registry client.
 	ErrRegistryRequired = errors.New("image: registry client is required")
 
+	// ErrLogRequired indicates a signer configured with no transparency
+	// log: every pushed signature needs its image-signed entry
+	// (docs/SPEC.md, transparency-log), so a signer without a log is
+	// refused rather than signing unlogged.
+	ErrLogRequired = errors.New("image: transparency log is required")
+
 	// ErrIssuerRequired indicates a missing certificate issuer.
 	ErrIssuerRequired = errors.New("image: certificate issuer is required")
 

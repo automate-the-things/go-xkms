@@ -108,8 +108,8 @@ that is finite and does not grow when a new edge case appears:
 3. greater than the current tag in each of the three namespaces;
 4. not already present in any of them;
 5. in agreement with `BUMP`, when `BUMP` is given;
-6. does not grow the exported Go API of a published module under an
-   *effective* PATCH bump (see below).
+6. does not add to, remove from or change the exported Go API of a published
+   module under an *effective* PATCH bump (see below).
 
 `BUMP=patch|minor|major` is therefore a *declared intent* cross-checked against
 the stated version, never a derivation. It is what makes a breaking pre-1.0
@@ -137,18 +137,24 @@ module, skipping `internal/`, `testdata/`, `vendor/`, a directory that begins
 another Go module (has its own `go.mod`), and a `package main` (nothing ever
 imports it). It records each exported top-level function, type, const, var,
 and — for a struct or interface — each exported field or method, labelled
-`<module>:<pkg-relative-dir>.<Name>`. Given the same three published modules
-(`.`, `sdk/go`, `xkey`) materialized twice — once from the previous release's
-tag via `git archive`, once from the fetched tip about to become the new
-release — it prints what was added and what was removed. `release-alpha.sh`
-refuses the run when the derived level is `patch` and anything was added,
-naming every added symbol in the refusal.
+`<module>:<pkg-relative-dir>.<Name>`, together with its declaration in a
+stable written form. Given the same two published modules (`.`, `sdk/go`)
+materialized twice — once from the previous release's tag via `git archive`,
+once from the fetched tip about to become the new release — it prints what was
+added, what was removed and whose declaration changed. `release-alpha.sh`
+refuses the run when the derived level is `patch` and anything was printed,
+naming every symbol in the refusal: an addition belongs in a minor release, and
+a removal or a change breaks a consumer who takes a patch. A minor or major
+bump is not compared at all, because until the version 1 release-candidate
+freeze any surface may change in one.
 
 Not `go/packages` or `go list`: either would need to resolve the module graph
 (`go mod download`), which is neither fast nor offline-safe as a release
-precondition, and buys nothing here — the question is "did the declared shape
-change", which a syntax-level read answers exactly as well as a fully
-type-checked one for this purpose.
+precondition. The price is that the comparison sees only what the source
+states: "did the declared shape change" is answered from the declarations, and
+a type inferred from another package, or a change behind an unexported name, is
+not seen. [engineering.md](engineering.md#what-a-source-reader-cannot-see)
+lists those limits.
 
 ## Pin edges are declared, not counted
 

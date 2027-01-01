@@ -891,7 +891,7 @@ func (c *Client) RequestEndorsementKeyCertificate(ctx context.Context, config *E
 
 	// Create CSR with the account signer (the CA will issue a certificate
 	// for the EK public key based on the order's permanent identifier)
-	csrDER, err := x509.CreateCertificateRequest(rand.Reader, template, c.accountSigner)
+	csrDER, err := x509.CreateCertificateRequest(rand.Reader, template, c.AccountSigner())
 	if err != nil {
 		return nil, caerrors.BadCSRError("endorsement failed: failed to create CSR: %v", err)
 	}

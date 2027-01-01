@@ -148,8 +148,8 @@ func findKeyAttrs(ctx context.Context, b Backend, keyID string) (*types.KeyAttri
 		return nil, err
 	}
 	tenant := viewTenant(b)
-	for _, attr := range attrs {
-		if attr != nil && attr.CN == keyID && recordTenant(attr.TenantID) == tenant {
+	for _, attr := range keyNameHolders(attrs) {
+		if attr.CN == keyID && recordTenant(attr.TenantID) == tenant {
 			return attr, nil
 		}
 	}

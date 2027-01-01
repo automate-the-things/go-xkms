@@ -13,11 +13,12 @@
 # WHY THIS EXISTS (go-xkms#549)
 #
 # go-qrdb's pkg/secure/analyzer is a complete, unit-tested go/analysis pass
-# enforcing three rules on sensitive-material handling (raw memguard imports,
-# ssh.ParsePrivateKey, string/[]byte holder fields) -- but an analyzer
+# enforcing five rules on sensitive-material handling (raw memguard imports,
+# ssh.ParsePrivateKey, string/[]byte holder fields, string(...) of protected
+# bytes, copies of protected bytes that are never wiped) -- but an analyzer
 # enforces nothing where its make target does not run, and nothing in
 # go-qrdb reaches into this repository. Before this script go-xkms's
-# compliance with those three rules was unmeasured, not known-good.
+# compliance with those rules was unmeasured, not known-good.
 #
 # TWO TRAPS THIS SCRIPT EXISTS TO AVOID, both measured while sizing #549:
 #
@@ -92,10 +93,10 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd) ||
 # build_tool compiles the singlechecker to an ABSOLUTE path.
 #
 # Absolute because the sweep cd's into each module before invoking go vet, so
-# a relative -vettool path resolves against the wrong directory for three of
-# the four modules -- and go vet reports that as a tool it could not start,
-# not as a clean sweep, which is at least loud. Still not worth relying on
-# the difference.
+# a relative -vettool path resolves against the wrong directory for the
+# module that is not at the root -- and go vet reports that as a tool it
+# could not start, not as a clean sweep, which is at least loud. Still not
+# worth relying on the difference.
 build_tool() {
 	[ -n "${1:-}" ] || die "secure-analyzer: --build needs an output path"
 	case "$1" in
@@ -194,7 +195,7 @@ run_rung() {
 	process_diagnostics "$out" "$prefix" "$ROOT/$module"
 }
 
-echo "secure-analyzer: securecheck rules 1-7, every module, every declared combination"
+echo "secure-analyzer: securecheck rules 1-5, every module, every declared combination"
 set -- $RUNGS
 while [ $# -ge 2 ]; do
 	run_rung "$1" "$2"

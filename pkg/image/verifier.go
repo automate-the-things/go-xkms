@@ -20,6 +20,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -60,6 +61,16 @@ type VerifierConfig[P ~string] struct {
 	// refused with ErrSigningKeyMismatch. The certificate must still chain
 	// to Roots.
 	SigningKeys SigningKeyResolver
+
+	// OperatorPolicy and TenantPolicy, when set, are the crypto policies
+	// an envelope signature is checked against, under their
+	// signed-document use, before it is verified
+	// (docs/crypto-agility/engineering.md sections 4 to 6): one outside
+	// either is refused with cryptoagility.ErrNoAllowedAlgorithm, and a
+	// retired one with cryptoagility.ErrAlgorithmRetired once its
+	// verify-until date has passed. NewVerifier refuses an invalid policy.
+	// Nil limits nothing.
+	OperatorPolicy, TenantPolicy *cryptoagility.Policy
 }
 
 // SigningKeyResolver returns the public key that signs a repository's
@@ -77,6 +88,7 @@ type Verifier struct {
 	timestampRoots   *x509.CertPool
 	requireTimestamp bool
 	signingKeys      SigningKeyResolver
+	policies         []*cryptoagility.Policy
 }
 
 // VerificationResult describes a verified image attestation.
@@ -108,6 +120,10 @@ func NewVerifier[P ~string](cfg *VerifierConfig[P]) (*Verifier, error) {
 	if cfg.RequireTimestamp && cfg.TimestampRoots == nil {
 		return nil, ErrTimestampRootsRequired
 	}
+	policies := []*cryptoagility.Policy{cfg.OperatorPolicy, cfg.TenantPolicy}
+	if err := validatePolicies(policies...); err != nil {
+		return nil, err
+	}
 	store, purpose := cfg.Roots, cfg.Purpose
 	return &Verifier{
 		registry:         cfg.Registry,
@@ -116,6 +132,7 @@ func NewVerifier[P ~string](cfg *VerifierConfig[P]) (*Verifier, error) {
 		timestampRoots:   cfg.TimestampRoots,
 		requireTimestamp: cfg.RequireTimestamp,
 		signingKeys:      cfg.SigningKeys,
+		policies:         policies,
 	}, nil
 }
 
@@ -218,7 +235,7 @@ func (v *Verifier) verifyAttestation(attestation *Attestation, digest string, ro
 	if err != nil {
 		return nil, err
 	}
-	if err := verifyEnvelope(env, certificate.PublicKey); err != nil {
+	if err := verifyEnvelope(env, certificate.PublicKey, v.policies...); err != nil {
 		return nil, err
 	}
 	statement, err := parseStatement(env.Payload)

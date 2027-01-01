@@ -1276,6 +1276,8 @@ func TestHTTPStatusToError(t *testing.T) {
 		{http.StatusConflict, errors.CodeConflict},
 		{http.StatusTooManyRequests, errors.CodeRateLimited},
 		{http.StatusInternalServerError, errors.CodeInternal},
+		{http.StatusNotImplemented, errors.CodeUnimplemented},
+		{http.StatusBadGateway, errors.CodeUnavailable},
 		{http.StatusServiceUnavailable, errors.CodeUnavailable},
 		{http.StatusGatewayTimeout, errors.CodeTimeout},
 		{599, errors.CodeInternal},

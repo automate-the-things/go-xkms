@@ -26,5 +26,5 @@ function run(args) {
 }
 
 run([tsup, '--out-dir', out]);
-run([tsc, '--emitDeclarationOnly', '--outDir', out]);
+run([tsc, '-p', 'tsconfig.build.json', '--emitDeclarationOnly', '--outDir', out]);
 run([resolve(root, 'scripts', 'cjs-declarations.mjs'), out]);
