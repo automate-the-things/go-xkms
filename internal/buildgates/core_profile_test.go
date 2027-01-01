@@ -344,7 +344,7 @@ func runCoreInit(t *testing.T, bin, cfg, dir string) ([]byte, error) {
 	t.Helper()
 	w := newCoreWait(t)
 	initCmd := exec.CommandContext(w.ctx, bin, "init", "-config", cfg,
-		"-so-pin", coreSOPin, "-data-dir", filepath.Join(dir, "data"), "-hostname", "localhost")
+		"-so-pin", coreSOPin, "-data-dir", filepath.Join(dir, "data"))
 	initCmd.Dir = dir
 	initCmd.Env = coreChildEnv()
 	return runCoreCommand(w, initCmd)

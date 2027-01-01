@@ -402,24 +402,27 @@ Security Officer PIN is required:
 
 ```bash
 xkmsd init --config xkmsd.yaml \
-  --so-pin "$SO_PIN" \
-  --hostname localhost
+  --so-pin "$SO_PIN"
 ```
 
 It writes the administrator's client certificate and key, `admin-cert.pem` and
 `admin-key.pem`, to the datastore path (`--data-dir` names another directory).
-It also writes `ca-bundle.pem` and `spki-pin.txt` there. These two do not
-verify the server: its certificate comes from the embedded CA, whose bundle the
-daemon writes to `unified-tls/ca-bundle.pem` under the datastore path. The default `--barrier-strategy` is `passphrase`;
+It also writes `ca-bundle.pem` and `spki-pin.txt` there and reports them: the
+CA bundle and SPKI pin of the CA that signed the administrator's client
+certificate. These two serve client authentication only and do not verify the
+server: its certificate comes from the embedded CA, whose bundle the daemon
+writes to `unified-tls/ca-bundle.pem` under the datastore path.
+[The user guide](docs/init-ceremony/user.md) shows how clients get the
+server's own pin. The default `--barrier-strategy` is `passphrase`;
 `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` and `vault` are also
 available. Holder enrolment and Shamir custody are go-qrdb's own ceremony, run
 against the node. The default login factor for the administrator is `mtls` —
-pass `--admin-factor` to enroll something else, such as a FIDO2 security key
-(`--passkey-device` and `--passkey-pin-stdin` select and unlock it).
+pass `--admin-factor fido2` to enroll a FIDO2 security key
+(`--passkey-device` and `--passkey-pin-stdin` select and unlock it). A security
+key needs `webauthn.rp_id` in the configuration.
 
 The canonical `XKMS_*` environment variables (`XKMS_SO_PIN`,
-`XKMS_BARRIER_STRATEGY`, `XKMS_HOSTNAME`, `XKMS_SANS`) are equivalent to the
-flags. Run `xkmsd init --help` for the full list.
+`XKMS_BARRIER_STRATEGY`) are equivalent to the flags. Run `xkmsd init --help` for the full list.
 
 ### 3. Start the Server
 

@@ -48,7 +48,7 @@
 
    ```bash
    xkmsd init --config xkmsd.yaml --data-dir /var/lib/xkms \
-     --hostname kms.example.com --so-pin "$XKMS_SO_PIN" --admin-factor mtls
+     --so-pin "$XKMS_SO_PIN" --admin-factor mtls
    ```
 
    With a `passphrase` barrier the Security Officer PIN is also the
@@ -92,7 +92,11 @@
 
 ## Adding a security key
 
-Pass `--admin-factor fido2` (and `--passkey-pin-stdin` if the key has a PIN).
+Set `webauthn.rp_id` in `xkmsd.yaml` to the host name the console is opened at,
+then pass `--admin-factor fido2` (and `--passkey-pin-stdin` if the key has a
+PIN). The passkey works only for that name, so the server must run with the
+same `webauthn.rp_id`. When it is empty, init refuses before anything is
+changed.
 With several keys attached, select one with `--passkey-device`. A missing key
 fails before anything is changed, so retrying is safe.
 

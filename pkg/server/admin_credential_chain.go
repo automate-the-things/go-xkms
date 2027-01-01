@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
 )
@@ -43,6 +44,11 @@ func CompleteAdminCredentialFrom(dataDir string, caInstance any, logger *slog.Lo
 // on every start: a credential written by an earlier version is migrated in
 // place. A credential that does not verify against the bundle is left
 // unchanged and reported, never removed.
+//
+// After `xkmsd init` the administrator's certificate chains to init's own CA
+// instead, whose bundle init left in dataDir (ceremonyRootBundleName), so that
+// bundle counts as well. It decides only what is completed and reported here,
+// not which certificates may log in. A missing or unreadable one adds nothing.
 func completeAdminCredentialChain(dataDir string, caBundlePEM []byte, logger *slog.Logger) error {
 	if dataDir == "" || len(bytes.TrimSpace(caBundlePEM)) == 0 {
 		return nil
@@ -54,6 +60,9 @@ func completeAdminCredentialChain(dataDir string, caBundlePEM []byte, logger *sl
 	}
 	if err != nil {
 		return &AdminCredentialError{Path: certPath, Err: err}
+	}
+	if ceremonyPEM, err := fs.ReadFile(os.DirFS(dataDir), ceremonyRootBundleName); err == nil {
+		caBundlePEM = slices.Concat(caBundlePEM, []byte("\n"), ceremonyPEM)
 	}
 	out, intermediates, changed := completedCredentialPEM(data, caBundlePEM, certPath, logger)
 	if !changed {

@@ -196,7 +196,7 @@ unseal it.
 make build-server
 
 # Initialize once, before the first start
-build/bin/xkmsd init --config configs/xkmsd-dev.yaml --so-pin "$SO_PIN" --hostname localhost
+build/bin/xkmsd init --config configs/xkmsd-dev.yaml --so-pin "$SO_PIN"
 
 # Run with development config
 build/bin/xkmsd -c configs/xkmsd-dev.yaml

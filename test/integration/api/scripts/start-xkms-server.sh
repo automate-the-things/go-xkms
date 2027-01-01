@@ -99,7 +99,7 @@ boot() {
 if [ -f "${STORAGE}/admin-cert.pem" ] && [ -f "${STORAGE}/admin-key.pem" ]; then
 	echo "start-xkms-server: admin credential present; volume already initialized"
 else
-	XKMS_SO_PIN="$SO_PIN" "$XKMSD" init --config "$XKMS_CONFIG" --hostname xkms-server --admin-factor mtls
+	XKMS_SO_PIN="$SO_PIN" "$XKMSD" init --config "$XKMS_CONFIG" --admin-factor mtls
 	# Server.New resolves the PIN reference before the submit route exists, so a first boot without it stores it.
 	seed=/tmp/xkms-seed-config.yaml
 	grep -v 'credential://pkcs11-user-pin' "$XKMS_CONFIG" >"$seed"

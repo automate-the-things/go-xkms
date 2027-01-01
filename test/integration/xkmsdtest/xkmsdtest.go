@@ -478,7 +478,7 @@ func (s *Server) initialize(out io.Writer) error {
 		return err
 	}
 	cmd := exec.Command(s.bin, "init", "--config", config, "--data-dir", s.Data,
-		"--hostname", "localhost", "--admin-factor", "mtls")
+		"--admin-factor", "mtls")
 	cmd.Dir = s.Dir
 	cmd.Env = append(os.Environ(), "XKMS_SO_PIN="+barrierPassphrase)
 	cmd.Stdout = out

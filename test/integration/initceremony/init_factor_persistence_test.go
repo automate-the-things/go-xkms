@@ -302,7 +302,6 @@ func runInit(t *testing.T, bin, cfgPath, dataDir, soPin string) {
 	cmd := exec.CommandContext(ctx, bin, "init",
 		"--config", cfgPath,
 		"--data-dir", dataDir,
-		"--hostname", "localhost",
 		"--so-pin", soPin,
 		"--barrier-strategy", "tpm2",
 		"--admin-factor", "mtls",

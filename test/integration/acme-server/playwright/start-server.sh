@@ -135,7 +135,7 @@ go build -tags "local,iam,raft,timeseries,grpc,codec_json,codec_msgpack,codec_cb
 # becomes its passphrase and travels in the environment, never in the config.
 SO_PIN="${E2E_SO_PIN:-e2e-test-so-pin}"
 XKMS_SO_PIN="$SO_PIN" "$SERVER_BIN" init --config "$CONFIG_FILE" \
-    --data-dir "$WORK_DIR/storage" --hostname localhost --admin-factor mtls >&2
+    --data-dir "$WORK_DIR/storage" --admin-factor mtls >&2
 
 echo "Starting xkmsd (ACME listener on :${SERVER_PORT})..." >&2
 

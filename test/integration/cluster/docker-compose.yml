@@ -227,7 +227,7 @@ services:
         if [ -f /data/storage/admin-cert.pem ] && [ -f /data/storage/admin-key.pem ]; then
           echo "standalone: admin credential present; volume already initialized"
         else
-          /app/xkmsd init --config /etc/xkms/xkmsd.yaml --hostname standalone --admin-factor mtls
+          /app/xkmsd init --config /etc/xkms/xkmsd.yaml --admin-factor mtls
         fi
         exec env -u XKMS_SO_PIN /app/xkmsd -config /etc/xkms/xkmsd.yaml
     healthcheck:

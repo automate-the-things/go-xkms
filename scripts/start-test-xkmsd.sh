@@ -206,7 +206,7 @@ if [ ! -f "${STORAGE}/admin-cert.pem" ]; then
 	echo "start-test-xkmsd: initializing ${STORAGE}"
 	rm -rf "$STORAGE" "${DATA_DIR}/keys"
 	if ! XKMS_SO_PIN="$SO_PIN" "$BIN" init --config "$CONFIG" --data-dir "$STORAGE" \
-		--hostname localhost --admin-factor mtls > "$LOG_FILE" 2>&1 < /dev/null; then
+		--admin-factor mtls > "$LOG_FILE" 2>&1 < /dev/null; then
 		echo "start-test-xkmsd: xkmsd init failed; its log follows" >&2
 		tail -30 "$LOG_FILE" >&2 || true
 		exit 1

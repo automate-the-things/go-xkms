@@ -17,23 +17,25 @@ and the hardware-side concerns. The join is `Node.FirstBoot`, which honours
 interface (`CALifecycle`, `CAIssuer`, `CATrustChain`) wrapped by
 `pkg/init.CAAdapter`.
 
-`xkmsd init` first checks that every planned login factor can succeed
-(`preflightAdminFactors`), before anything changes. Then it does exactly this,
-in order (`cmd/xkmsd/init_ceremony.go` `executeBootstrap`,
-`bootstrapDurableAdmin`):
+`xkmsd init` does exactly this, in order (`runInit` in `cmd/xkmsd/init.go`,
+then `executeBootstrap` and `bootstrapDurableAdmin` in
+`cmd/xkmsd/init_ceremony.go`):
 
-1. Build a software-backed bootstrap CA and write its public artifacts
+1. Check the administrator's login factors (`mtls`, `fido2`) before anything is
+   changed: refuse any other value while the flags are parsed, a passkey
+   without `webauthn.rp_id`, and, in the preflight
+   (`preflightAdminFactors`), a factor that cannot succeed on this host.
+2. Build a software-backed bootstrap CA and write its public artifacts
    (`ca-bundle.pem`, `spki-pin.txt`) to the data directory
-   (`persistCABundle`, `cmd/xkmsd/init_ceremony.go:395`).
-2. Open the durable qrdb node from the same storage and seal configuration
+   (`persistCABundle`, `cmd/xkmsd/init_ceremony.go:397`).
+3. Open the durable qrdb node from the same storage and seal configuration
    `xkmsd run` resolves, and unseal it.
-3. Run `RunFirstBoot` (system tenant, built-in roles, the administrator and its
+4. Run `RunFirstBoot` (system tenant, built-in roles, the administrator and its
    CA-issued certificate, bound by SPKI thumbprint) and persist the
    administrator credential (`admin-cert.pem`, `admin-key.pem`).
-4. Enroll the administrator's login factors (`mtls`, `piv`,
-   `pkcs11`, `fido2`), persisting each through the node's user auth-factor
-   store.
-5. Close the node so `xkmsd run` can reopen the same Pebble directory.
+5. Enroll the planned login factors (`mtls`, `fido2`), persisting each through
+   the node's user auth-factor store.
+6. Close the node so `xkmsd run` can reopen the same Pebble directory.
 
 The bootstrap CA's key is discarded when init exits, but its root stays in
 `ca-bundle.pem`, and the administrator certificate chains to it. `xkmsd run`

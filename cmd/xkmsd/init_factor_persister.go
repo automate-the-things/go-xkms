@@ -15,9 +15,7 @@ package main
 
 import (
 	"context"
-	"crypto/x509"
 	"encoding/base64"
-	"encoding/pem"
 	"errors"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -27,14 +25,14 @@ import (
 // This file is the qrdbsdk.AdminFactorPersister the init ceremony now plugs
 // into pkg/init.AdminEnrollmentConfig.Persister: it projects the enrollment
 // pkg/init/admin_enrollment.go's EnrollAdminFactors already produced (driving
-// the real CTAP2 / PIV / mTLS hardware ceremony) onto the wire shape the
+// the real CTAP2 / mTLS ceremony) onto the wire shape the
 // running xkmsd's own auth-factor add path uses
 // (pkg/xkms/servicer_authfactor.go, qrdbtransport.UserAuthFactorClient), and
 // writes it through the SAME client -- backed by the durable node's
 // UserAuthFactorServicer -- so a factor enrolled at init authenticates
 // against the identical record the running server reads at login.
 //
-// Factor.Enroll is pure (pkg/factor/{mtls,piv,fido2}/factor.go): it drives
+// Factor.Enroll is pure (pkg/factor/{mtls,fido2}/factor.go): it drives
 // the hardware and returns public credential material, writing nothing. This
 // is the seam that gives that material a durable home.
 
@@ -71,9 +69,8 @@ func (e *FactorConversionError) Error() string {
 func (e *FactorConversionError) Unwrap() error { return e.Err }
 
 // UnsupportedPersistFactorError reports an admin factor this persister has no
-// conversion for. New admin factors must ship a conversion in the same
-// change that adds them to qrdb's EnrollableAdminFactors, per the project's
-// no-partial-backend policy.
+// conversion for. A new --admin-factor value must ship a conversion in the
+// same change that adds it to initAdminFactorNames.
 type UnsupportedPersistFactorError struct {
 	Factor string
 }
@@ -120,11 +117,6 @@ func (p *nodeFactorPersister) PersistAdminFactor(ctx context.Context, factor qrd
 //     stack-wide as the mTLS identity -- renewal-stable because it covers only
 //     the public key, and IDENTICAL to what cmd/xkmsctl's admin enrollment
 //     path binds (see xkmsLoadCertCredentialAndMetadata).
-//   - piv: Credential is SHA-256 of the enrolled certificate's DER
-//     (qrdbsdk.CredentialKey), matching the PIV slot-cert convention
-//     cmd/xkmsctl's --credential-hex documents; SPKICredential is the same
-//     SPKI thumbprint digest as mtls, so a PIV certificate renewed with the
-//     same keypair keeps resolving.
 //   - fido2: Credential is the raw WebAuthn credential ID
 //     (base64url-decoded from Metadata["credential_id"], written by
 //     pkg/factor/fido2's CTAP2 ceremony) -- qrdb's own lookup index hashes it,
@@ -151,18 +143,6 @@ func enrollmentToAuthFactor(userID uint64, factor qrdbsdk.AdminFactor, enrollmen
 		}
 		req.Credential = []byte(thumbprint)
 
-	case qrdbsdk.FactorPIV:
-		cert, err := parsePEMCertificate(enrollment.PublicKey)
-		if err != nil {
-			return nil, &FactorConversionError{Factor: name, Reason: "parsing enrolled certificate", Err: err}
-		}
-		req.Credential = qrdbsdk.CredentialKey(cert.Raw)
-		spki, err := base64.RawURLEncoding.DecodeString(qrdbsdk.ComputeSPKIThumbprint(cert))
-		if err != nil {
-			return nil, &FactorConversionError{Factor: name, Reason: "decoding SPKI thumbprint", Err: err}
-		}
-		req.SPKICredential = spki
-
 	case qrdbsdk.FactorFIDO2:
 		credentialID := enrollment.Metadata["credential_id"]
 		if credentialID == "" {
@@ -179,13 +159,4 @@ func enrollmentToAuthFactor(userID uint64, factor qrdbsdk.AdminFactor, enrollmen
 	}
 
 	return req, nil
-}
-
-// parsePEMCertificate decodes a single PEM-encoded certificate block.
-func parsePEMCertificate(pemBytes []byte) (*x509.Certificate, error) {
-	block, _ := pem.Decode(pemBytes)
-	if block == nil {
-		return nil, errors.New("no PEM block found")
-	}
-	return x509.ParseCertificate(block.Bytes)
 }

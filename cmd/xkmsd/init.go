@@ -24,6 +24,7 @@ import (
 
 	"log/slog"
 	"os"
+	"slices"
 	"strings"
 
 	pkgfido2 "github.com/jeremyhahn/go-xkms/pkg/fido2"
@@ -49,7 +50,26 @@ var (
 	// ErrPasskeyPINReadFailed is returned when --passkey-pin-stdin is set but
 	// standard input cannot be read.
 	ErrPasskeyPINReadFailed = errors.New("init: failed to read the passkey PIN from standard input")
+
+	// errPasskeyRelyingPartyRequired is returned when a passkey is planned and
+	// webauthn.rp_id is empty.
+	errPasskeyRelyingPartyRequired = errors.New("init: --admin-factor fido2 needs a relying party ID: set webauthn.rp_id in the configuration to the host name the console is opened at")
 )
+
+// unsupportedInitFactorError reports an --admin-factor value init has no
+// enrollment for. The name is empty when the value has an empty entry.
+type unsupportedInitFactorError struct {
+	name string
+}
+
+// Error implements error.
+func (e *unsupportedInitFactorError) Error() string {
+	accepted := strings.Join(initAdminFactorNames(), ", ")
+	if e.name == "" {
+		return "a login factor name is empty; accepted values: " + accepted
+	}
+	return fmt.Sprintf("init cannot enroll %q; accepted values: %s", e.name, accepted)
+}
 
 // validBarrierStrategies is the set of --barrier-strategy values `xkmsd init`
 // can complete unattended (docs/08-bootstrap-auth-architecture.md §2).
@@ -63,16 +83,36 @@ var validBarrierStrategies = map[string]struct{}{
 	"vault":      {},
 }
 
-// stringSlice implements flag.Value for repeatable string flags.
-type stringSlice []string
+// initAdminFactorNames returns the --admin-factor values init can enroll: the
+// certificate first boot issues, and a passkey on an attached authenticator.
+// The shared parser knows more factors than these; init has no key generator
+// for them.
+func initAdminFactorNames() []string {
+	return []string{qrdbsdk.FactorMTLS.String(), qrdbsdk.FactorFIDO2.String()}
+}
+
+// adminFactorSlice implements flag.Value for the repeatable, comma-separated
+// --admin-factor flag. It refuses a factor init cannot enroll while the flag
+// is parsed and keeps the values as given for qrdbsdk.ParseAdminFactors.
+type adminFactorSlice []string
 
 // String returns the comma-separated representation of the slice.
-func (s *stringSlice) String() string {
+func (s *adminFactorSlice) String() string {
 	return strings.Join(*s, ",")
 }
 
-// Set appends a value to the slice.
-func (s *stringSlice) Set(val string) error {
+// Set appends a value to the slice when init can enroll every factor it names.
+// Case and surrounding space are ignored, as in qrdbsdk.ParseAdminFactors. An
+// empty entry is refused, though that parser skips it: the default applies only
+// when the flag is not given.
+func (s *adminFactorSlice) Set(val string) error {
+	accepted := initAdminFactorNames()
+	for name := range strings.SplitSeq(val, ",") {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if !slices.Contains(accepted, name) {
+			return &unsupportedInitFactorError{name: name}
+		}
+	}
 	*s = append(*s, val)
 	return nil
 }
@@ -85,9 +125,7 @@ type initFlags struct {
 	soPin           string
 	barrierStrategy string
 	dataDir         string
-	hostname        string
-	sans            string
-	adminFactors    stringSlice
+	adminFactors    adminFactorSlice
 	passkeyDevice   string
 	passkeyPINStdin bool
 
@@ -95,6 +133,10 @@ type initFlags struct {
 	// were given on the command line.
 	flagSet *flag.FlagSet
 }
+
+// newFIDO2Enumerator lists the authenticators runInit can enroll a passkey on.
+// It is a variable so a test can fix what is attached to the host.
+var newFIDO2Enumerator = pkgfido2.NewDefaultEnumerator
 
 // runInit implements the canonical "xkmsd init" subcommand: the single
 // administrator bootstrap. It fills the flags that were not given from their
@@ -146,21 +188,11 @@ func runInit(args []string) int {
 	// Resolve data directory: flag overrides config, defaults to "/var/lib/xkms".
 	dataDir := resolveDataDir(flags, cfg)
 
-	// Resolve hostname: flag overrides config server host.
-	hostname := resolveHostname(flags, cfg)
-
 	nodeCfg := resolveInitNodeConfig(cfg, flags, dataDir)
 	if err := refuseBackendsNotCompiledIn(nodeCfg); err != nil {
 		logger.Error("configuration refused", slog.Any("error", err))
 		return 1
 	}
-
-	printInitSummary(hostname, dataDir, flags)
-
-	logger.Info("initialization configuration validated successfully",
-		slog.String("hostname", hostname),
-		slog.String("data_dir", dataDir),
-		slog.String("barrier_strategy", flags.barrierStrategy))
 
 	// Parse the requested login factors through the shared parser so
 	// --admin-factor means the same thing here as in every other daemon in
@@ -171,16 +203,28 @@ func runInit(args []string) int {
 		return 1
 	}
 
+	// A passkey is scoped to its relying party for good, so a plan with one
+	// and no relying party ID is refused rather than enrolled under a guess.
+	rpID, rpName := resolveRelyingParty(cfg)
+	if rpID == "" && plan.Includes(qrdbsdk.FactorFIDO2) {
+		logger.Error("passkey relying party unavailable", slog.Any("error", errPasskeyRelyingPartyRequired))
+		return 1
+	}
+
+	printInitSummary(dataDir, flags)
+
+	logger.Info("initialization configuration validated successfully",
+		slog.String("data_dir", dataDir),
+		slog.String("barrier_strategy", flags.barrierStrategy))
+
 	passkeyPIN, pinErr := resolvePasskeyPIN(context.Background(), flags, os.Stdin)
 	if pinErr != nil {
 		logger.Error("passkey PIN unavailable", slog.Any("error", pinErr))
 		return 1
 	}
 
-	rpID, rpName := resolveRelyingParty(cfg, hostname)
 	env := &ceremonyEnv{
 		logger:           logger,
-		hostname:         hostname,
 		dataDir:          dataDir,
 		enrollmentPlan:   plan,
 		passkeyDevice:    flags.passkeyDevice,
@@ -194,7 +238,7 @@ func runInit(args []string) int {
 	// Open the authenticator only when a passkey is actually planned, so a
 	// host with no FIDO2 support can still run an mTLS-only bootstrap.
 	if plan.Includes(qrdbsdk.FactorFIDO2) {
-		handler, herr := pkgfido2.NewHandler(nil, pkgfido2.NewDefaultEnumerator())
+		handler, herr := pkgfido2.NewHandler(nil, newFIDO2Enumerator())
 		if herr != nil {
 			logger.Error("FIDO2 subsystem unavailable", slog.Any("error", herr))
 			return exitInit(env, 1)
@@ -268,8 +312,6 @@ func parseInitFlags(args []string) (*initFlags, error) {
 		_, _ = fmt.Fprintln(fs.Output(), "Canonical environment variables (a flag given on the command line wins):")
 		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_SO_PIN              equivalent to --so-pin")
 		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_BARRIER_STRATEGY    equivalent to --barrier-strategy")
-		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_HOSTNAME            equivalent to --hostname")
-		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_SANS                equivalent to --sans")
 		_, _ = fmt.Fprintln(fs.Output(), "  XKMS_PASSKEY_PIN         FIDO2 authenticator PIN (prefer --passkey-pin-stdin)")
 		_, _ = fmt.Fprintln(fs.Output(), "")
 		_, _ = fmt.Fprintln(fs.Output(), "Flags:")
@@ -282,13 +324,9 @@ func parseInitFlags(args []string) (*initFlags, error) {
 	fs.StringVar(&flags.barrierStrategy, "barrier-strategy", "passphrase",
 		"Barrier sealing strategy: passphrase | pkcs11 | tpm2 | awskms | gcpkms | azurekv | vault")
 	fs.StringVar(&flags.dataDir, "data-dir", "", "Data directory for public artifacts")
-	fs.StringVar(&flags.hostname, "hostname", "",
-		"FQDN written into the admin/server certificate CN")
-	fs.StringVar(&flags.sans, "sans", "",
-		"Comma-separated additional DNS / IP SANs")
 	fs.Var(&flags.adminFactors, "admin-factor",
 		"Login factor to enroll for the administrator; repeatable or comma-separated ("+
-			strings.Join(qrdbsdk.AdminFactorNames(), "|")+"). Defaults to mtls.")
+			strings.Join(initAdminFactorNames(), "|")+"). Defaults to mtls.")
 	fs.StringVar(&flags.passkeyDevice, "passkey-device", "",
 		"Select one FIDO2 authenticator when several are attached: a device path, "+
 			"or part of the product, manufacturer, or serial number.")
@@ -316,8 +354,6 @@ func resolveInitEnvFallbacks(f *initFlags) {
 	}{
 		{"so-pin", "XKMS_SO_PIN", &f.soPin},
 		{"barrier-strategy", "XKMS_BARRIER_STRATEGY", &f.barrierStrategy},
-		{"hostname", "XKMS_HOSTNAME", &f.hostname},
-		{"sans", "XKMS_SANS", &f.sans},
 	}
 	for _, fb := range fallbacks {
 		if flagWasSet(f.flagSet, fb.flagName) {
@@ -384,24 +420,11 @@ func resolveDataDir(flags *initFlags, cfg *config.Config) string {
 	return "/var/lib/xkms"
 }
 
-// resolveHostname determines the hostname from flags and config,
-// defaulting to "localhost".
-func resolveHostname(flags *initFlags, cfg *config.Config) string {
-	if flags.hostname != "" {
-		return flags.hostname
-	}
-	if cfg != nil && cfg.Server.Host != "" {
-		return cfg.Server.Host
-	}
-	return "localhost"
-}
-
 // printInitSummary outputs a human-readable summary of the validated
 // initialization configuration to stdout.
-func printInitSummary(hostname, dataDir string, flags *initFlags) {
+func printInitSummary(dataDir string, flags *initFlags) {
 	fmt.Println("=== xkmsd init: Configuration Summary ===")
 	fmt.Println()
-	fmt.Printf("  Hostname:             %s\n", hostname)
 	fmt.Printf("  Data Directory:       %s\n", dataDir)
 	fmt.Printf("  Barrier Strategy:     %s\n", flags.barrierStrategy)
 	fmt.Printf("  SO PIN:               [provided]\n")
@@ -412,19 +435,20 @@ func printInitSummary(hostname, dataDir string, flags *initFlags) {
 // resolveRelyingParty determines the WebAuthn relying party an enrolled
 // passkey is scoped to.
 //
-// The configured rp_id wins; otherwise the ceremony hostname is used. Getting
-// this wrong is silent: the credential enrolls cleanly and fails at every
-// login, because the browser computes the RP ID from the URL bar and the
-// server compares it to what was stored.
-func resolveRelyingParty(cfg *config.Config, hostname string) (string, string) {
+// It is webauthn.rp_id and nothing else, because that is the only setting the
+// server reads its relying party ID from. Both results are empty when it is
+// not set. Getting this wrong is silent: the credential enrolls cleanly and
+// fails at every login, because the browser computes the RP ID from the URL
+// bar and the server compares it to what was stored.
+func resolveRelyingParty(cfg *config.Config) (string, string) {
 	// WebAuthn is an optional config section, so it is nil far more often than
 	// it is populated — every config without a webauthn block reaches here.
-	if cfg != nil && cfg.WebAuthn != nil && cfg.WebAuthn.RPID != "" {
-		name := cfg.WebAuthn.RPDisplayName
-		if name == "" {
-			name = cfg.WebAuthn.RPID
-		}
-		return cfg.WebAuthn.RPID, name
+	if cfg == nil || cfg.WebAuthn == nil || cfg.WebAuthn.RPID == "" {
+		return "", ""
 	}
-	return hostname, hostname
+	name := cfg.WebAuthn.RPDisplayName
+	if name == "" {
+		name = cfg.WebAuthn.RPID
+	}
+	return cfg.WebAuthn.RPID, name
 }

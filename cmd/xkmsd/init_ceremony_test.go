@@ -80,7 +80,7 @@ func generateECDSACSR(t *testing.T, cn string) []byte {
 // =============================================================================
 
 func TestNewBootstrapCA_Success(t *testing.T) {
-	env := &ceremonyEnv{logger: silentLogger(), hostname: "localhost", dataDir: t.TempDir()}
+	env := &ceremonyEnv{logger: silentLogger(), dataDir: t.TempDir()}
 	caInstance, err := newBootstrapCA(context.Background(), env, testutil.NewMemoryDAOFactory())
 	if err != nil {
 		t.Fatalf("newBootstrapCA: %v", err)
@@ -215,10 +215,9 @@ func TestCAArtifacts_ReadFailures(t *testing.T) {
 func TestExecuteBootstrap_WritesArtifacts(t *testing.T) {
 	dataDir := t.TempDir()
 	env := &ceremonyEnv{
-		logger:   silentLogger(),
-		hostname: "test.example.com",
-		dataDir:  dataDir,
-		nodeCfg:  testNodeConfig(dataDir),
+		logger:  silentLogger(),
+		dataDir: dataDir,
+		nodeCfg: testNodeConfig(dataDir),
 	}
 
 	result, err := executeBootstrap(context.Background(), env)
@@ -252,7 +251,7 @@ func TestExecuteBootstrap_WritesArtifacts(t *testing.T) {
 }
 
 func TestExecuteBootstrap_NodeConfigRequired(t *testing.T) {
-	env := &ceremonyEnv{logger: silentLogger(), hostname: "localhost", dataDir: t.TempDir()}
+	env := &ceremonyEnv{logger: silentLogger(), dataDir: t.TempDir()}
 	if _, err := executeBootstrap(context.Background(), env); !errors.Is(err, ErrNodeConfigRequired) {
 		t.Fatalf("expected ErrNodeConfigRequired, got %v", err)
 	}
@@ -272,7 +271,6 @@ func TestExecuteBootstrap_AuthEnabledResolvesAdmin(t *testing.T) {
 	}
 	env := &ceremonyEnv{
 		logger:         silentLogger(),
-		hostname:       "test.example.com",
 		dataDir:        dataDir,
 		nodeCfg:        nodeCfg,
 		enrollmentPlan: plan,
@@ -401,6 +399,14 @@ func TestPrintBootstrapOutcome_ReportsArtifacts(t *testing.T) {
 			t.Errorf("expected output to contain %q; got:\n%s", want, out)
 		}
 	}
+	// Neither artifact verifies the server, so every line that prints one
+	// says what it is for.
+	for line := range strings.Lines(out) {
+		if (strings.Contains(line, "SPKI Pin") || strings.Contains(line, "CA Bundle")) &&
+			!strings.Contains(line, "client authentication only") {
+			t.Errorf("line does not say the artifact serves client authentication only: %q", line)
+		}
+	}
 }
 
 // TestPrintBootstrapOutcome_ListsEnrolledFactors proves the "Login factors:"
@@ -436,19 +442,19 @@ func TestPreflightAdminFactors_NilPlanIsANoOp(t *testing.T) {
 }
 
 // TestPreflightAdminFactors_RefusesAPlanItCannotEnroll proves the whole point
-// of running preflight before the bootstrap changes any state: a planned PIV
-// factor with no PIV hardware handler configured must be refused up front,
+// of running preflight before the bootstrap changes any state: a planned
+// passkey with no FIDO2 handler attached must be refused up front,
 // costing the operator one retry instead of an initialized barrier behind a
 // half-enrolled administrator.
 func TestPreflightAdminFactors_RefusesAPlanItCannotEnroll(t *testing.T) {
-	plan, err := qrdbsdk.NewAdminEnrollmentPlan([]qrdbsdk.AdminFactor{qrdbsdk.FactorPIV})
+	plan, err := qrdbsdk.NewAdminEnrollmentPlan([]qrdbsdk.AdminFactor{qrdbsdk.FactorFIDO2})
 	if err != nil {
 		t.Fatalf("NewAdminEnrollmentPlan: %v", err)
 	}
 	env := &ceremonyEnv{logger: silentLogger(), enrollmentPlan: plan}
 
 	if err := preflightAdminFactors(context.Background(), env); err == nil {
-		t.Fatal("preflightAdminFactors accepted a PIV plan with no PIV hardware configured")
+		t.Fatal("preflightAdminFactors accepted a passkey plan with no FIDO2 handler attached")
 	}
 }
 

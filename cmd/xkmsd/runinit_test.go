@@ -27,6 +27,7 @@ package main
 // by the certificate first-boot itself issues).
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -34,6 +35,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	pkgfido2 "github.com/jeremyhahn/go-xkms/pkg/fido2"
 	xkmsserver "github.com/jeremyhahn/go-xkms/pkg/server"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -52,7 +54,6 @@ func runInitArgs(t *testing.T) []string {
 		"--config", "",
 		"--so-pin", "test-so-pin",
 		"--data-dir", t.TempDir(),
-		"--hostname", "xkmsd-init-test.example.com",
 	}
 }
 
@@ -90,7 +91,7 @@ func TestRunInit_FlagParseFailure(t *testing.T) {
 // fails validateInitFlags (here, a missing --so-pin) is also reported as
 // exit code 1, before anything is built.
 func TestRunInit_ValidationFailure(t *testing.T) {
-	if code := runInit([]string{"--hostname", "only-a-hostname"}); code != 1 {
+	if code := runInit([]string{"--barrier-strategy", "passphrase"}); code != 1 {
 		t.Fatalf("runInit(missing --so-pin) = %d, want 1", code)
 	}
 }
@@ -104,16 +105,115 @@ func TestRunInit_ConfigLoadFailure(t *testing.T) {
 	}
 }
 
-// TestRunInit_PreflightFailure exercises exitInit: a --admin-factor piv plan
-// fails preflightAdminFactors on a host with no PIV hardware configured (see
-// TestPreflightAdminFactors_RefusesAPlanItCannotEnroll in
-// init_ceremony_test.go), so runInit must route the failure through
-// exitInit(env, 1) -- releasing the (here absent) FIDO2 handler.
-func TestRunInit_PreflightFailure(t *testing.T) {
-	args := append(runInitArgs(t), "--admin-factor", "piv")
-	if code := runInit(args); code != 1 {
-		t.Fatalf("runInit(--admin-factor piv, no PIV hardware) = %d, want 1", code)
+// writeInitConfig writes a configuration file init accepts, with its storage in
+// a fresh temp dir, and returns the file's path and the datastore path in it.
+// The tls section is the last one: extra continues it, or starts new sections.
+func writeInitConfig(t *testing.T, extra string) (path, storage string) {
+	t.Helper()
+	dir := t.TempDir()
+	storage = filepath.Join(dir, "storage")
+	content := "server:\n  host: \"127.0.0.1\"\n" +
+		"protocols:\n  unix: true\n" +
+		"unix:\n  enabled: true\n  socket_path: \"" + filepath.Join(dir, "xkms.sock") + "\"\n  protocol: \"grpc\"\n" +
+		"datastore:\n  engine: \"pebble\"\n  mode: \"standalone\"\n  path: \"" + storage + "\"\n" +
+		"barrier:\n  enabled: true\n  strategy: \"none\"\n" +
+		"logging:\n  level: \"error\"\n  format: \"json\"\n" +
+		"default_backend: \"software\"\n" +
+		"backends:\n  software:\n    enabled: true\n    path: \"" + filepath.Join(dir, "software") + "\"\n" +
+		"tls:\n  enabled: true\n" +
+		extra
+	path = filepath.Join(dir, "xkmsd.yaml")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatalf("write config: %v", err)
 	}
+	return path, storage
+}
+
+// requireInitRefused runs init, requires exit code 1 with every want string on
+// standard error, and requires that init did not create the data directory.
+func requireInitRefused(t *testing.T, dataDir string, args []string, want ...string) {
+	t.Helper()
+	var code int
+	errOut := captureStderr(t, func() {
+		captureStdout(t, func() { code = runInit(args) })
+	})
+	if code != 1 {
+		t.Fatalf("runInit(%v) = %d, want 1; stderr:\n%s", args, code, errOut)
+	}
+	for _, w := range want {
+		if !strings.Contains(errOut, w) {
+			t.Errorf("stderr does not contain %q; got:\n%s", w, errOut)
+		}
+	}
+	if _, err := os.Stat(dataDir); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("init wrote to %s before it refused (stat error: %v)", dataDir, err)
+	}
+}
+
+// noAuthenticators is an enumerator of a host with no security key attached.
+type noAuthenticators struct{}
+
+func (noAuthenticators) Enumerate(uint16, uint16) ([]pkgfido2.HIDDevice, error) { return nil, nil }
+
+func (noAuthenticators) Open(string) (pkgfido2.HIDDevice, error) {
+	return nil, errors.New("no authenticator attached")
+}
+
+// withNoAuthenticators makes runInit see a host with no security key, whatever
+// is attached to the host the test runs on.
+func withNoAuthenticators(t *testing.T) {
+	t.Helper()
+	original := newFIDO2Enumerator
+	newFIDO2Enumerator = func() pkgfido2.HIDDeviceEnumerator { return noAuthenticators{} }
+	t.Cleanup(func() { newFIDO2Enumerator = original })
+}
+
+// TestRunInit_PreflightFailure exercises exitInit: a planned passkey fails
+// preflightAdminFactors on a host with no security key attached, so runInit
+// must route the failure through exitInit(env, 1) -- releasing the FIDO2
+// handler it opened -- before anything is written.
+func TestRunInit_PreflightFailure(t *testing.T) {
+	withNoAuthenticators(t)
+	path, storage := writeInitConfig(t, "webauthn:\n  rp_id: \"xkms.example.com\"\n")
+	requireInitRefused(t, storage,
+		[]string{"--config", path, "--so-pin", "test-so-pin", "--admin-factor", "fido2"},
+		"admin factor preflight failed", "no FIDO2 authenticator detected")
+}
+
+// TestRunInit_RefusesPasskeyWithoutRelyingParty proves a planned passkey with
+// an empty webauthn.rp_id is refused before anything is written, with a message
+// that names the setting to give. tls.server_cn does not stand in for it: the
+// server reads webauthn.rp_id only, so it could not use such a passkey.
+func TestRunInit_RefusesPasskeyWithoutRelyingParty(t *testing.T) {
+	withNoAuthenticators(t)
+	for name, extra := range map[string]string{
+		"configuration without a name": "",
+		"tls.server_cn set":            "  server_cn: \"xkms.example.com\"\n",
+		"empty webauthn.rp_id":         "  server_cn: \"xkms.example.com\"\nwebauthn:\n  rp_id: \"\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, storage := writeInitConfig(t, extra)
+			requireInitRefused(t, storage,
+				[]string{"--config", path, "--so-pin", "test-so-pin", "--admin-factor", "mtls,fido2"},
+				"passkey relying party unavailable", "webauthn.rp_id")
+		})
+	}
+	t.Run("no configuration file", func(t *testing.T) {
+		dataDir := filepath.Join(t.TempDir(), "data")
+		requireInitRefused(t, dataDir,
+			append(runInitArgs(t), "--data-dir", dataDir, "--admin-factor", "fido2"),
+			"webauthn.rp_id")
+	})
+}
+
+// TestRunInit_RefusesPIV starts from the command's own configuration file and
+// proves `--admin-factor piv` is refused while the flags are parsed: init has
+// no PIV key generator, so a run that got further could only fail later.
+func TestRunInit_RefusesPIV(t *testing.T) {
+	path, storage := writeInitConfig(t, "webauthn:\n  rp_id: \"xkms.example.com\"\n")
+	requireInitRefused(t, storage,
+		[]string{"--config", path, "--so-pin", "test-so-pin", "--admin-factor", "piv"},
+		"flag parsing failed", "accepted values: mtls, fido2")
 }
 
 func TestRunInit_InvalidAdminFactor(t *testing.T) {
@@ -163,31 +263,66 @@ func TestRunInit_BootstrapFailure(t *testing.T) {
 }
 
 // TestRunInit_LoadsConfigFile runs a full bootstrap from a configuration file
-// and checks the file's server host became the ceremony hostname when no
-// --hostname flag is given.
+// and checks the file's datastore path became the data directory when no
+// --data-dir flag is given.
 func TestRunInit_LoadsConfigFile(t *testing.T) {
-	dir := t.TempDir()
-	content := "server:\n  host: \"init-config.example.com\"\n" +
-		"protocols:\n  unix: true\n" +
-		"tls:\n  enabled: true\n" +
-		"unix:\n  enabled: true\n  socket_path: \"" + filepath.Join(dir, "xkms.sock") + "\"\n  protocol: \"grpc\"\n" +
-		"datastore:\n  engine: \"pebble\"\n  mode: \"standalone\"\n  path: \"" + filepath.Join(dir, "storage") + "\"\n" +
-		"barrier:\n  enabled: true\n  strategy: \"none\"\n" +
-		"logging:\n  level: \"error\"\n  format: \"json\"\n" +
-		"default_backend: \"software\"\n" +
-		"backends:\n  software:\n    enabled: true\n    path: \"" + filepath.Join(dir, "software") + "\"\n"
-	path := filepath.Join(dir, "xkmsd.yaml")
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatalf("write config: %v", err)
-	}
-	args := []string{"--config", path, "--so-pin", "test-so-pin", "--data-dir", t.TempDir()}
+	path, storage := writeInitConfig(t, "")
+	args := []string{"--config", path, "--so-pin", "test-so-pin"}
 	var code int
 	out := captureStdout(t, func() { code = runInit(args) })
 	if code != 0 {
 		t.Fatalf("runInit(--config %s) = %d, want 0", path, code)
 	}
-	if !strings.Contains(out, "Hostname:             init-config.example.com") {
-		t.Errorf("runInit() did not take the hostname from the config file; got:\n%s", out)
+	if !strings.Contains(out, "Data Directory:       "+storage) {
+		t.Errorf("runInit() did not take the data directory from the config file; got:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(storage, "ca-bundle.pem")); err != nil {
+		t.Errorf("runInit() wrote no CA bundle to the configured data directory: %v", err)
+	}
+}
+
+// TestRunInit_FirstStartAcceptsAdminCredential runs init and then starts the
+// server on the same configuration. The administrator's certificate init wrote
+// chains to init's own CA, not to the server's, so the start must check it
+// against that CA too instead of reporting a good credential as broken.
+func TestRunInit_FirstStartAcceptsAdminCredential(t *testing.T) {
+	path := writeRunLifecycleConfig(t)
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatalf("config.Load: %v", err)
+	}
+	cfg.Logging.Level = "warn"
+
+	var code int
+	captureStdout(t, func() { code = runInit([]string{"--config", path, "--so-pin", "test-so-pin"}) })
+	if code != 0 {
+		t.Fatalf("runInit() = %d, want 0", code)
+	}
+	certPath := filepath.Join(cfg.Datastore.Path, "admin-cert.pem")
+	issued, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatalf("read the certificate init wrote: %v", err)
+	}
+
+	logs := captureStdout(t, func() {
+		srv, err := xkmsserver.New(cfg)
+		if err != nil {
+			t.Errorf("server.New: %v", err)
+			return
+		}
+		if err := srv.Shutdown(); err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	})
+	if strings.Contains(logs, "admin credential:") {
+		t.Errorf("the first start after init reported the administrator's credential; got:\n%s", logs)
+	}
+	after, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatalf("read the certificate after the start: %v", err)
+	}
+	if !bytes.Equal(issued, after) {
+		t.Error("the first start changed the certificate init wrote")
 	}
 }
 
