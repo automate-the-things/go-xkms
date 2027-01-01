@@ -474,6 +474,16 @@ func (p *pushParser) call(name string, args []any) any {
 			return args[0]
 		}
 		return array
+	case "format":
+		// v1.95.0: preflight's runs-on puts CI_LIGHT_RUNNER into its label list.
+		if len(args) < 1 {
+			return p.fail(fmt.Errorf("format takes at least 1 argument"))
+		}
+		s := pushString(args[0])
+		for i, a := range args[1:] {
+			s = strings.ReplaceAll(s, fmt.Sprintf("{%d}", i), pushString(a))
+		}
+		return s
 	case "contains", "startsWith", "endsWith":
 		if len(args) != 2 {
 			return p.fail(fmt.Errorf("%s takes 2 arguments", name))
@@ -484,6 +494,13 @@ func (p *pushParser) call(name string, args []any) any {
 		s, ok := args[0].(string)
 		if !ok {
 			return false // null (an absent array) contains nothing
+		}
+		// The text of a fromJSON array is searched by whole element, as GitHub
+		// does: an unset variable is not in it.
+		var list []string
+		if name == "contains" && strings.HasPrefix(s, "[") && json.Unmarshal([]byte(s), &list) == nil {
+			want := pushString(args[1])
+			return slices.ContainsFunc(list, func(e string) bool { return strings.EqualFold(e, want) })
 		}
 		s, sub := strings.ToLower(s), strings.ToLower(pushString(args[1]))
 		switch name {
@@ -654,11 +671,11 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		}
 	}
 
-	// v1.89.1: preflight on ubuntu-latest on every event, the queue label set
-	// or not; its diff step keeps integration_paths true off a pull request.
+	// v1.95.0: preflight on ubuntu-latest for a push to main, whatever the
+	// variables hold (TestCIPreflightPlacement); its diff step keeps integration_paths true off a pull request.
 	pre := cw.Jobs["preflight"]
 	if pre.RunsOn.Value != preflightRunsOn {
-		problems = append(problems, "ci.yml: preflight runs-on is not ubuntu-latest on every event")
+		problems = append(problems, "ci.yml: preflight runs-on is not the v1.95.0 placement")
 	}
 	outputs := map[string]string{}
 	found := false
@@ -905,9 +922,9 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 			"&& github.event_name == 'pull_request' && !(vars.CI_MERGE_QUEUE == 'true'",
 			"CI Gate job"},
 		{"preflight placed by the pull request", "ci",
-			"    runs-on: " + preflightRunsOn + "   # v1.76\n",
+			"    runs-on: " + preflightRunsOn + "   # a light job\n",
 			"    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'self-hosted' }}\n",
-			"preflight runs-on is not ubuntu-latest on every event"},
+			"preflight runs-on is not the v1.95.0 placement"},
 	}
 	if got := pushEventProblems([]byte(ci), []byte(ti), []byte(script), t.TempDir()); len(got) != 0 {
 		t.Fatalf("unmutated workflows: %s", strings.Join(got, "; "))
