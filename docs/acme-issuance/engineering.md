@@ -1382,7 +1382,7 @@ with `ErrInvalidPolicyConfig`.
 
 **Log configuration is validated before use.** `LogGroup.validate`
 (`types.go:197`) runs for every configured log and for `AddLog`
-(`policy.go:333`). It refuses:
+(`policy.go:351`). It refuses:
 
 | Problem | Error |
 |---|---|
@@ -1482,14 +1482,18 @@ the precertificate before it signs the final certificate:
    `SubmissionTimeout`, and waits for every log to answer or time out, so each
    failure is reported. Each SCT is verified against its log's key (§3.2,
    above) before it counts, and an SCT that is
-   not verified within `SubmissionTimeout` does not count: its log fails with
-   `ErrCTSubmissionTimeout`. Every log gives one SCT or one failure: when the
+   not verified within `SubmissionTimeout` does not count. The deadline is
+   compared with the clock when the submitter returns (`contextErrAt`,
+   `policy.go:267`), so an SCT is late even when the context has not yet
+   reported its end. A log that ran out of `SubmissionTimeout` fails with both
+   `ErrCTSubmissionTimeout` and `context.DeadlineExceeded`, also when a
+   submitter such as the circuit breaker's returns only the latter. Every log gives one SCT or one failure: when the
    caller's context ends first, each log whose SCT was not yet accepted fails
    with the context's error, also when its SCT arrives afterwards. A log whose
    `MaxChainLength` the precertificate and its chain exceed is not sent them
-   and fails with `ErrCTSubmissionFailed`, naming the limit (`policy.go:212`);
+   and fails with `ErrCTSubmissionFailed`, naming the limit (`policy.go:213`);
    an ended context is reported first.
-3. **Apply the policy.** `collectSCTs` (`policy.go:262`) requires at least
+3. **Apply the policy.** `collectSCTs` (`policy.go:279`) requires at least
    `MinSCTs` verified SCTs from at least `MinOperators` distinct operators,
    and one from an RFC 6962 (not tiled) log when `RequireRFC6962Log` is set.
    When the eligible logs have fewer than `MinOperators` operators, `Submit`
@@ -1519,9 +1523,9 @@ final certificate is signed, and finalize moves the order to `invalid`. Audit
 fails closed here as for the other stages.
 
 **The CT problem document.** `issuanceProblem`
-(`pkg/acme/server/handlers/order_finalize.go:2391`) maps
+(`pkg/acme/server/handlers/order_finalize.go:2400`) maps
 `ErrCertificateTransparency` to `certificateTransparencyProblem`
-(`order_finalize.go:2411`). RFC 8555 §6.7 has no CT type: the CSR is sound
+(`order_finalize.go:2422`). RFC 8555 §6.7 has no CT type: the CSR is sound
 and the CA could not obtain the SCTs it embeds, so the type is
 `serverInternal`. The detail names the unmet requirement and adds whether a
 log refused or timed out. It never includes a log's URL or error:
@@ -1534,6 +1538,10 @@ log refused or timed out. It never includes a log's URL or error:
 | any other CT failure | `Certificate transparency submission failed` |
 | plus a log timed out (`ErrCTSubmissionTimeout`) | `; a log did not respond in time` |
 | plus another `*CTSubmissionError` | `; a log returned no valid SCT` |
+
+The refusal over `available operators` adds neither: its `*CTSubmissionError`s
+have the `*PolicyViolationError` as their cause, because no log was sent the
+precertificate.
 
 **What is not logged.** Only certificates issued through `Issuer.Issue` are
 CT-logged:

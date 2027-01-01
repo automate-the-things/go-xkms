@@ -16,12 +16,14 @@
 package handlers
 
 import (
+	"context"
 	"crypto/elliptic"
 	"crypto/x509"
 	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,6 +115,39 @@ func TestIssuanceProblemNamesTheUnmetCTPolicy(t *testing.T) {
 	}
 }
 
+// A submission ended by the deadline of the request, not by the log's own,
+// does not tell the client that a log was slow.
+func TestIssuanceProblemForTheCallersDeadline(t *testing.T) {
+	const slowLog = "a log did not respond in time"
+	const deadline = 200 * time.Millisecond
+
+	for _, tt := range []struct {
+		name              string
+		callerTimeout     time.Duration
+		submissionTimeout time.Duration
+		blamesLog         bool
+	}{
+		{"caller's deadline", deadline, time.Hour, false},
+		{"log's deadline", time.Hour, deadline, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			params := singleLogParams(cttest.NewLog(t, cttest.Hangs), tt.submissionTimeout)
+			policy, err := ct.NewCTPolicy(params.CT, ct.NewHTTPLogSubmitter(nil))
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), tt.callerTimeout)
+			defer cancel()
+
+			_, err = policy.Submit(ctx, []byte("precert"), [][]byte{[]byte("issuer")}, time.Now().Add(time.Hour))
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			problem := issuanceProblem(&errs.Joined{Lead: issuance.ErrCertificateTransparency, Cause: err})
+
+			assert.Equal(t, serverInternalType, problem.Type)
+			assert.Contains(t, problem.Detail, "0 SCTs obtained, 1 required")
+			assert.Equal(t, tt.blamesLog, strings.Contains(problem.Detail, slowLog), problem.Detail)
+		})
+	}
+}
+
 func TestFinalizeEnforcesTheCTPolicy(t *testing.T) {
 	dns := entities.ACMEIdentifier{Type: common.AuthzTypeDNS, Value: "example.com"}
 
@@ -131,6 +166,17 @@ func TestFinalizeEnforcesTheCTPolicy(t *testing.T) {
 		resp := finalizeIdentifierThroughCA(t, elliptic.P256(), singleLogParams(log, time.Minute), dns)
 
 		assertCTProblem(t, resp, "Certificate transparency policy not met: 0 SCTs obtained, 1 required; a log returned no valid SCT")
+	})
+
+	t.Run("too few operators available", func(t *testing.T) {
+		log := cttest.NewLog(t, cttest.Issues)
+		params := singleLogParams(log, time.Minute)
+		params.CT.MinOperators = 2
+
+		resp := finalizeIdentifierThroughCA(t, elliptic.P256(), params, dns)
+
+		assertCTProblem(t, resp, "Certificate transparency policy not met: 1 available operators obtained, 2 required")
+		assert.Empty(t, log.Submitted(), "the precertificate went to the log")
 	})
 
 	t.Run("log unreachable", func(t *testing.T) {

@@ -203,8 +203,10 @@ func (p *CTPolicy) submitToLogs(ctx context.Context, config PolicyConfig, precer
 
 // submitToLog waits for delay and then for a slot, and submits the
 // precertificate to log within timeout. When ctx ends before the SCT is
-// accepted, the error matches ctx's. An SCT returned after timeout is
-// ErrCTSubmissionTimeout.
+// accepted, the error matches ctx's and not ErrCTSubmissionTimeout: the log is
+// not to blame for the caller's deadline. An SCT returned after timeout, or a
+// submission that timeout ended, is ErrCTSubmissionTimeout and
+// context.DeadlineExceeded.
 func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, timeout time.Duration, precertDER []byte, chain [][]byte, log LogGroup) (*SignedCertificateTimestamp, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -239,21 +241,45 @@ func (p *CTPolicy) submitToLog(ctx context.Context, slots chan struct{}, delay, 
 	defer cancel()
 
 	sct, err := p.submitter.SubmitPrecert(submitCtx, precertDER, chain, log)
+	returned := time.Now()
 	// Read before ctx's error, so that when ctx is still active only the
 	// log's own deadline can have ended submitCtx.
-	submitErr := submitCtx.Err()
-	ctxErr := ctx.Err()
+	submitErr := contextErrAt(submitCtx, returned)
+	ctxErr := contextErrAt(ctx, returned)
 	switch {
-	case ctxErr == nil && err == nil && submitErr != nil:
+	case ctxErr == nil && submitErr != nil && err == nil:
 		return nil, &errs.Joined{Lead: ErrCTSubmissionTimeout, Detail: "accepting the SCT", Cause: submitErr}
+	case ctxErr == nil && submitErr != nil && errors.Is(err, submitErr) && !errors.Is(err, ErrCTSubmissionTimeout):
+		return nil, &errs.Joined{Lead: ErrCTSubmissionTimeout, Cause: err}
 	case ctxErr == nil:
 		return sct, err
 	case err == nil:
 		return nil, ctxErr
+	case errors.Is(err, ErrCTSubmissionTimeout):
+		// The submitter cannot tell the caller's deadline from the log's, so
+		// only the text of its error is kept.
+		return nil, &errs.Detail{Err: ctxErr, Detail: err.Error()}
 	case errors.Is(err, ctxErr):
 		return nil, err
 	default:
 		return nil, &errs.Joined{Lead: ctxErr, Cause: err}
+	}
+}
+
+// contextErrAt returns the error with which ctx had ended at the time at. A
+// deadline is compared with at and not read from ctx's error: a timer sets
+// that error, and it can run after the deadline, or between at and this call.
+// A cancellation has no recorded time, so one that ctx reports counts.
+func contextErrAt(ctx context.Context, at time.Time) error {
+	err := ctx.Err()
+	deadline, ok := ctx.Deadline()
+	switch {
+	case !ok || (err != nil && !errors.Is(err, context.DeadlineExceeded)):
+		return err
+	case at.Before(deadline):
+		return nil
+	default:
+		return context.DeadlineExceeded
 	}
 }
 

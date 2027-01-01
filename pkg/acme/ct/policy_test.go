@@ -16,9 +16,13 @@ package ct
 import (
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1426,6 +1430,7 @@ func TestSubmit_Limits(t *testing.T) {
 		assert.Len(t, submission.SCTs, 3)
 		require.Len(t, submission.Failures, 1)
 		assert.Equal(t, logs[0].URL, submission.Failures[0].LogURL)
+		assert.ErrorIs(t, submission.Failures[0], ErrCTSubmissionTimeout)
 		assert.ErrorIs(t, submission.Failures[0], context.DeadlineExceeded)
 	})
 
@@ -1478,6 +1483,146 @@ func TestSubmit_Limits(t *testing.T) {
 			assert.NotEqual(t, logs[0].URL, sent.Log.URL)
 		}
 	})
+}
+
+// TestSubmit_DeadlineBeforeItsTimer covers a submitter that returns an SCT at
+// the deadline without waiting for its context: Submit refuses the SCT and
+// charges the deadline that ended it. The context's timer and the submitter
+// wake at the same instant in either order, so each case runs often enough to
+// meet both; TestContextErrAt covers the late timer on its own.
+func TestSubmit_DeadlineBeforeItsTimer(t *testing.T) {
+	const (
+		timeout = 10 * time.Second
+		rounds  = 200
+	)
+	logs := createTestLogGroups(t)
+	expiry := time.Now().AddDate(0, 3, 0)
+
+	for _, tt := range []struct {
+		name          string
+		callerTimeout time.Duration
+		answersAfter  time.Duration
+		timedOut      bool
+	}{
+		{"submission deadline", time.Hour, timeout, true},
+		{"caller's deadline", timeout / 2, timeout / 2, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				policy, err := NewCTPolicy(PolicyConfig{
+					MinSCTs:           1,
+					MinOperators:      1,
+					SubmissionTimeout: timeout,
+					LogGroups:         logs,
+				}, submitterFunc(func(context.Context, LogGroup) (*SignedCertificateTimestamp, error) {
+					time.Sleep(tt.answersAfter)
+					sct := createTestSCT(1)
+					return &sct, nil
+				}))
+				require.NoError(t, err)
+
+				for range rounds {
+					ctx, cancel := context.WithTimeout(context.Background(), tt.callerTimeout)
+					submission, err := policy.Submit(ctx, []byte("precert"), nil, expiry)
+					cancel()
+
+					require.Error(t, err)
+					require.NotNil(t, submission)
+					require.Empty(t, submission.SCTs)
+					require.Len(t, submission.Failures, len(logs))
+					for _, failure := range submission.Failures {
+						require.ErrorIs(t, failure, context.DeadlineExceeded)
+						require.Equal(t, tt.timedOut, errors.Is(failure, ErrCTSubmissionTimeout), failure)
+					}
+				}
+			})
+		})
+	}
+}
+
+// TestSubmit_HTTPDeadline covers an HTTP submission that is in flight when a
+// deadline ends it: the log timed out only when the deadline was its own.
+func TestSubmit_HTTPDeadline(t *testing.T) {
+	const deadline = 200 * time.Millisecond
+	for _, tt := range []struct {
+		name              string
+		callerTimeout     time.Duration
+		submissionTimeout time.Duration
+		timedOut          bool
+	}{
+		{"caller's deadline", deadline, time.Hour, false},
+		{"submission deadline", time.Hour, deadline, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				// The server sees the client leave only once the body is read.
+				_, err := io.Copy(io.Discard, r.Body)
+				assert.NoError(t, err)
+				requests.Add(1)
+				<-r.Context().Done()
+			}))
+			t.Cleanup(server.Close)
+			policy, err := NewCTPolicy(PolicyConfig{
+				MinSCTs:           1,
+				MinOperators:      1,
+				SubmissionTimeout: tt.submissionTimeout,
+				LogGroups:         enableLogs(t, []LogGroup{{Name: "Log", Operator: "Operator", URL: server.URL}}),
+			}, NewHTTPLogSubmitter(nil))
+			require.NoError(t, err)
+			ctx, cancel := context.WithTimeout(context.Background(), tt.callerTimeout)
+			defer cancel()
+
+			submission, err := policy.Submit(ctx, []byte("precert"), nil, time.Now().AddDate(0, 3, 0))
+			require.NotNil(t, submission)
+			require.Len(t, submission.Failures, 1)
+			for _, got := range []error{err, submission.Failures[0]} {
+				assert.ErrorIs(t, got, context.DeadlineExceeded)
+				assert.Equal(t, tt.timedOut, errors.Is(got, ErrCTSubmissionTimeout), got)
+				assert.ErrorContains(t, got, "sending request", "the cause stays readable")
+			}
+			assert.Equal(t, int32(1), requests.Load(), "the submission was in flight")
+		})
+	}
+}
+
+// TestContextErrAt covers a context's state at a recorded time, which can
+// differ from what the context reports when it is asked.
+func TestContextErrAt(t *testing.T) {
+	later := time.Now().Add(time.Hour)
+	past := time.Unix(1_700_000_000, 0)
+
+	open, cancelOpen := context.WithDeadline(context.Background(), later)
+	defer cancelOpen()
+	expired, cancelExpired := context.WithDeadline(context.Background(), past)
+	defer cancelExpired()
+	cancelled, cancel := context.WithDeadline(context.Background(), later)
+	cancel()
+	cancelledNoDeadline, cancel := context.WithCancel(context.Background())
+	cancel()
+	require.NoError(t, open.Err())
+	require.ErrorIs(t, expired.Err(), context.DeadlineExceeded)
+
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		at   time.Time
+		want error
+	}{
+		{"no deadline", context.Background(), later, nil},
+		{"open, before its deadline", open, later.Add(-1), nil},
+		{"open, at its deadline", open, later, context.DeadlineExceeded},
+		{"open, after its deadline", open, later.Add(1), context.DeadlineExceeded},
+		{"expired, before its deadline", expired, past.Add(-1), nil},
+		{"expired, at its deadline", expired, past, context.DeadlineExceeded},
+		{"cancelled, before its deadline", cancelled, later.Add(-1), context.Canceled},
+		{"cancelled, after its deadline", cancelled, later.Add(1), context.Canceled},
+		{"cancelled, no deadline", cancelledNoDeadline, later, context.Canceled},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, contextErrAt(tt.ctx, tt.at))
+		})
+	}
 }
 
 // createTestLogGroups returns four enabled logs from different operators.
