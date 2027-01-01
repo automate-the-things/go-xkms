@@ -379,14 +379,9 @@ type KMSSigner interface {
 
 // IsKMSStore reports whether store keeps its private keys out of the
 // process, behind a TPM, a PKCS#11 token or a cloud KMS: the stores SPEC row
-// image-signing allows. The software store, whose keys sign in process
-// memory, and every other store are not KMS stores.
+// image-signing allows. The set is types.IsKMSStore's.
 func IsKMSStore(store types.StoreType) bool {
-	switch store {
-	case types.StoreTPM2, types.StorePKCS11, types.StoreAWSKMS, types.StoreGCPKMS, types.StoreAzureKV:
-		return true
-	}
-	return false
+	return types.IsKMSStore(store)
 }
 
 // checkKMSSigner refuses a signer whose key is not held by a KMS: one that
