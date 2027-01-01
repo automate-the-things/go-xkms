@@ -109,6 +109,7 @@ func TestImageErrorsAreTheCanonicalSentinels(t *testing.T) {
 		{"signer required", xkms.ErrImageSignerRequired, image.ErrSignerRequired},
 		{"certificate required", xkms.ErrImageCertificateRequired, image.ErrCertificateRequired},
 		{"registry required", xkms.ErrImageRegistryRequired, image.ErrRegistryRequired},
+		{"log required", xkms.ErrImageLogRequired, image.ErrLogRequired},
 		{"issuer required", xkms.ErrImageIssuerRequired, image.ErrIssuerRequired},
 		{"common name required", xkms.ErrImageCommonNameRequired, image.ErrCommonNameRequired},
 		{"key mismatch", xkms.ErrImageKeyMismatch, image.ErrKeyMismatch},

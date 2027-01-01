@@ -568,9 +568,16 @@ func (b *Backend) Close() error {
 
 // CreateKey creates a new KMS key with the specified attributes.
 // Returns the key ID of the created key.
+//
+// Capabilities declares no post-quantum parameter set, so attributes that name
+// one are refused with backend.ErrNotSupported before anything is created in
+// KMS, whatever classical KeyAlgorithm they also carry.
 func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	if attrs == nil {
 		return "", backend.ErrInvalidAttributes
+	}
+	if attrs.QuantumAttributes != nil {
+		return "", &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("post-quantum key generation: %s", attrs.QuantumAttributes.Algorithm)}
 	}
 
 	ctx := context.Background()
@@ -1490,6 +1497,14 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 				attrs.KeyAlgorithm = x509.RSA
 			case awstypes.KeySpecEccNistP256, awstypes.KeySpecEccNistP384, awstypes.KeySpecEccNistP521:
 				attrs.KeyAlgorithm = x509.ECDSA
+			case awstypes.KeySpecSymmetricDefault:
+				// Without an algorithm the key reads as asymmetric, and a
+				// rotation would look for a public key it has none of. A
+				// SYMMETRIC_DEFAULT key is AES-256-GCM whatever name its
+				// record stores: GenerateSymmetricKey once accepted the
+				// ChaCha20 names, and reporting one would lift the AES-GCM
+				// invocation limit from the key (go-xkms#3266).
+				attrs.SymmetricAlgorithm = types.SymmetricAES256GCM
 			}
 		}
 
@@ -1633,15 +1648,27 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 
 	// Reset AEAD tracking after successful rotation
 	if b.tracker != nil && attrs.IsSymmetric() {
-		trackingKeyID := attrs.ID()
-		if err := b.tracker.ResetTracking(trackingKeyID); err != nil {
-			// Log but don't fail the rotation - tracking reset is not critical
-			// The rotation has already succeeded in AWS KMS
+		// Log but don't fail the rotation - tracking reset is not critical
+		// The rotation has already succeeded in AWS KMS
+		if err := b.resetTracking(ctx, attrs); err != nil {
 			fmt.Printf("warning: failed to reset AEAD tracking after key rotation: %v\n", err)
 		}
 	}
 
 	return nil
+}
+
+// resetTracking restarts the AEAD safety count of the symmetric key of attrs.
+func (b *Backend) resetTracking(ctx context.Context, attrs *types.KeyAttributes) error {
+	ref, err := newKeyRef(attrs)
+	if err != nil {
+		return err
+	}
+	_, _, metadata, _, err := b.readRecord(ctx, ref)
+	if err != nil {
+		return err
+	}
+	return b.tracker.ResetTracking(trackingKeyID(attrs, metadata))
 }
 
 // Public returns the public key corresponding to the KMS signing key.

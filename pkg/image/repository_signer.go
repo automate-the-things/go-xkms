@@ -16,8 +16,9 @@ type RepositorySigners interface {
 
 // NewRepositorySigner returns a Signer of the repository's images. When cfg
 // sets no Signer, the repository's key from signers signs (the release key
-// by default); a Signer cfg sets is kept. cfg is not modified, and its
-// Certificate must certify the key that signs (see NewSigner).
+// by default); a Signer cfg sets is kept. cfg is not modified, its
+// Certificate must certify the key that signs and its Log must be set (see
+// NewSigner).
 func NewRepositorySigner(ctx context.Context, signers RepositorySigners, repository string, cfg *SignerConfig) (*Signer, error) {
 	if cfg == nil {
 		return nil, ErrSignerRequired
@@ -30,6 +31,11 @@ func NewRepositorySigner(ctx context.Context, signers RepositorySigners, reposit
 	}
 	if repository == "" {
 		return nil, ErrRepositoryRequired
+	}
+	// A signer without a log is refused before the repository's key is
+	// asked for.
+	if cfg.Log == nil {
+		return nil, ErrLogRequired
 	}
 	signer, err := signers.RepositorySigner(ctx, repository)
 	if err != nil {

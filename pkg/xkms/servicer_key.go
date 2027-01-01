@@ -673,7 +673,7 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 // backends reports a default size or curve. With no policy store wired
 // there is nothing to judge and the key is not read.
 func (s *XKMSService) permitKeyRotation(ctx context.Context, b Backend, backendName, keyID string) error {
-	if s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil {
+	if store, err := s.cryptoPolicyState(); err == nil && store == nil {
 		return nil
 	}
 	k, err := s.resolveKey(ctx, b, backendName, keyID)

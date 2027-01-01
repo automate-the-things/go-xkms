@@ -22,6 +22,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -209,6 +211,59 @@ func TestEnforce_FailedPolicyStoreRefuses(t *testing.T) {
 	require.NoError(t, err)
 	svc.SetCryptoPolicyStore(store)
 	sign(t, svc, "signer", []byte("d"))
+}
+
+// TestEnforce_ConcurrentStoreFailureIsNoEmptyPolicy: a policy read that a
+// store failure or recovery overtakes answers the operator policy or the
+// fault, never "no store was configured", which limits nothing.
+func TestEnforce_ConcurrentStoreFailureIsNoEmptyPolicy(t *testing.T) {
+	ctx := context.Background()
+	store, err := policystore.New(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	_, err = store.PutOperator(ctx, 0, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+		Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{cryptoagility.Name(types.SigEd25519)},
+	}}})
+	require.NoError(t, err)
+	svc := setupDeriveService(t)
+	svc.SetCryptoPolicyStore(store)
+
+	stop, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				svc.SetCryptoPolicyStoreFailed(errors.New("disk gone"))
+				svc.SetCryptoPolicyStore(store)
+			}
+		}
+	}()
+	var unrestricted atomic.Int64
+	var readers sync.WaitGroup
+	for range 4 {
+		readers.Go(func() {
+			for range 50000 {
+				operator, _, err := svc.enforcedCryptoPolicies(ctx)
+				if err == nil && operator == nil {
+					unrestricted.Add(1)
+				}
+			}
+		})
+	}
+	readers.Wait()
+	close(stop)
+	<-stopped
+	assert.Zero(t, unrestricted.Load(), "reads that saw no policy store")
+
+	// The loop above always ends on SetCryptoPolicyStore, so with it stopped
+	// a read must return the policy: none of the failures it raced sticks.
+	operator, _, err := svc.enforcedCryptoPolicies(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, operator)
+	require.Len(t, operator.Uses, 1)
+	assert.Equal(t, cryptoagility.UseSignedDocument, operator.Uses[0].Use)
 }
 
 // peMLDSA returns a policy enforcer whose service also has a quantum

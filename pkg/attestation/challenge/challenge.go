@@ -25,12 +25,14 @@ package challenge
 import (
 	"context"
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // NonceSize is the length of an issued nonce in bytes.
@@ -42,6 +44,12 @@ const DefaultLifetime = 2 * time.Minute
 // nonceSegment holds the issued nonces under a tenant's key prefix.
 const nonceSegment = "/challenge/nonce/"
 
+// sweepPerIssue is how many of the tenant's records Issue examines for
+// expiry each time it stores a nonce. Each issue adds one record and
+// examines this many from a random place, so expired records stay a
+// fraction of about 1/(sweepPerIssue-1) of the live ones.
+const sweepPerIssue = 8
+
 var (
 	// ErrConfig is returned by New without a store or with a lifetime
 	// that is not positive.
@@ -50,8 +58,11 @@ var (
 	// ErrInvalidTenant reports a tenant name that cannot be a key prefix.
 	ErrInvalidTenant = errors.New("attestation challenge: invalid tenant name")
 
-	// ErrInvalidBinding reports a binding without a caller.
-	ErrInvalidBinding = errors.New("attestation challenge: the nonce must be bound to a caller")
+	// ErrInvalidBinding reports a binding without a caller, or with a
+	// caller or resource that is not valid UTF-8: the stored record
+	// would hold a different string than the one the nonce was issued
+	// for.
+	ErrInvalidBinding = errors.New("attestation challenge: the nonce must be bound to a caller, in valid UTF-8")
 
 	// ErrUnknownNonce reports a nonce that was not issued to this tenant
 	// and binding. A nonce issued to another caller gets the same error,
@@ -76,6 +87,11 @@ type Store interface {
 	// CompareAndSwap replaces key's value with next only when it still
 	// equals expected.
 	CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error)
+	// CompareAndDelete removes key only when its value still equals
+	// expected.
+	CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error)
+	// List returns the keys that start with prefix.
+	List(ctx context.Context, prefix string) ([]string, error)
 }
 
 // Binding is what a nonce is bound to. Only a use with the same binding,
@@ -170,12 +186,17 @@ func (i *Issuer) Issue(ctx context.Context, tenant string, binding Binding) (*No
 		// random source is broken.
 		return nil, errors.New("attestation challenge: the drawn nonce is already stored")
 	}
+	// Reclaim expired records, used or abandoned. Cleanup is best
+	// effort: the nonce is stored, and the next issue sweeps again.
+	_, _ = i.sweep(ctx, tenant, int(binary.BigEndian.Uint16(value)), sweepPerIssue)
 	return &Nonce{Value: value, IssuedAt: rec.IssuedAt, ExpiresAt: rec.ExpiresAt}, nil
 }
 
 // Use accepts value once, when it was issued to the tenant and binding
-// and has not expired, and returns the nonce as issued. A refused use
-// does not spend the nonce.
+// and its use is recorded before it expires, and returns the nonce as
+// issued. A refused use does not spend the nonce, except one whose
+// record was written only as the nonce expired: that nonce is spent and
+// refused.
 func (i *Issuer) Use(ctx context.Context, tenant string, binding Binding, value []byte) (*Nonce, error) {
 	if err := validate(tenant, binding); err != nil {
 		return nil, err
@@ -217,15 +238,83 @@ func (i *Issuer) Use(ctx context.Context, tenant string, binding Binding, value 
 		// The only change a stored nonce sees is its use.
 		return nil, ErrNonceUsed
 	}
+	// The swap committed at some instant before it returned. Read the
+	// clock again: only when it is still before the expiry did the
+	// commit happen in the nonce's lifetime. A store that stalled past
+	// the expiry spent the nonce, but the use is not granted.
+	if !i.now().Before(rec.ExpiresAt) {
+		return nil, ErrNonceExpired
+	}
 	return &Nonce{Value: value, IssuedAt: rec.IssuedAt, ExpiresAt: rec.ExpiresAt}, nil
+}
+
+// Sweep removes every record of the tenant's nonces that has expired,
+// used or never presented, and returns how many it removed. Issue
+// reclaims a few on each call; Sweep reclaims them all, for a periodic
+// task. A removed nonce is still refused: Use reports it unknown.
+func (i *Issuer) Sweep(ctx context.Context, tenant string) (int, error) {
+	return i.sweep(ctx, tenant, 0, -1)
+}
+
+// sweep examines up to examine records of the tenant (all when
+// negative), from position start of the listing on, and removes the
+// expired ones. A record is removed only while it still holds the value
+// it was read with, and a record that does not decode is left alone.
+func (i *Issuer) sweep(ctx context.Context, tenant string, start, examine int) (int, error) {
+	if err := validateTenant(tenant); err != nil {
+		return 0, err
+	}
+	keys, err := i.store.List(ctx, tenant+nonceSegment)
+	if err != nil {
+		return 0, fmt.Errorf("attestation challenge: list nonces: %w", err)
+	}
+	if examine < 0 || examine > len(keys) {
+		examine = len(keys)
+	}
+	removed := 0
+	for n := range examine {
+		key := keys[(start%len(keys)+n)%len(keys)]
+		data, found, err := i.store.Get(ctx, key)
+		if err != nil {
+			return removed, fmt.Errorf("attestation challenge: read nonce: %w", err)
+		}
+		if !found {
+			continue
+		}
+		var rec record
+		if json.Unmarshal(data, &rec) != nil || i.now().Before(rec.ExpiresAt) {
+			continue
+		}
+		deleted, err := i.store.CompareAndDelete(ctx, key, data)
+		if err != nil {
+			return removed, fmt.Errorf("attestation challenge: remove expired nonce: %w", err)
+		}
+		if deleted {
+			removed++
+		}
+	}
+	return removed, nil
+}
+
+// validateTenant checks that tenant can be a key prefix.
+func validateTenant(tenant string) error {
+	if tenant == "" || strings.ContainsAny(tenant, "/\x00") || tenant == "." || tenant == ".." {
+		return ErrInvalidTenant
+	}
+	return nil
 }
 
 // validate checks the tenant name and the binding.
 func validate(tenant string, binding Binding) error {
-	if tenant == "" || strings.ContainsAny(tenant, "/\x00") || tenant == "." || tenant == ".." {
-		return ErrInvalidTenant
+	if err := validateTenant(tenant); err != nil {
+		return err
 	}
 	if binding.Caller == "" {
+		return ErrInvalidBinding
+	}
+	// encoding/json replaces invalid UTF-8 with U+FFFD, so such a
+	// binding would be stored as another string.
+	if !utf8.ValidString(binding.Caller) || !utf8.ValidString(binding.Resource) {
 		return ErrInvalidBinding
 	}
 	return nil

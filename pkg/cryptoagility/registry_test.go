@@ -49,7 +49,10 @@ func TestRegistryMap_RoundTrip(t *testing.T) {
 		if seenName[fwd{e.Registry, e.Kind, e.Name}] {
 			t.Errorf("%s %s %q mapped twice", e.Registry, e.Kind, e.Name)
 		}
-		if seenValue[rev{e.Registry, e.Kind, e.Value}] {
+		// The AKP key type is the one value several names share.
+		akp := e.Kind == KindKeyAlgorithm &&
+			(e.Registry == RegistryJOSE && e.Value == "AKP" || e.Registry == RegistryCOSE && e.Value == "7")
+		if seenValue[rev{e.Registry, e.Kind, e.Value}] && !akp {
 			t.Errorf("%s %s value %q mapped twice", e.Registry, e.Kind, e.Value)
 		}
 		seenName[fwd{e.Registry, e.Kind, e.Name}] = true
@@ -58,6 +61,9 @@ func TestRegistryMap_RoundTrip(t *testing.T) {
 		v, err := ToRegistry(e.Registry, e.Kind, e.Name)
 		if err != nil || v != e.Value {
 			t.Errorf("ToRegistry(%s, %s, %q) = %q, %v; want %q", e.Registry, e.Kind, e.Name, v, err, e.Value)
+		}
+		if akp {
+			continue // TestRegistry_AKPKeyType
 		}
 		n, err := FromRegistry(e.Registry, e.Kind, e.Value)
 		if err != nil || n != e.Name {
@@ -131,6 +137,42 @@ func TestRegistryMap_UnknownRefused(t *testing.T) {
 	} {
 		if _, err := FromRegistry(tc.r, tc.k, tc.v); !errors.Is(err, ErrNoRegistryMapping) {
 			t.Errorf("FromRegistry(%s, %s, %q) err = %v, want ErrNoRegistryMapping", tc.r, tc.k, tc.v, err)
+		}
+	}
+}
+
+// TestRegistry_AKPKeyType: the three ML-DSA names map to the one AKP key
+// type of JOSE and COSE. The key type alone names no algorithm, so the
+// reverse lookup refuses it and the key's "alg" gives the name back.
+func TestRegistry_AKPKeyType(t *testing.T) {
+	for _, tc := range []struct {
+		r   Registry
+		kty string
+	}{
+		{RegistryJOSE, "AKP"},
+		{RegistryCOSE, "7"},
+	} {
+		for _, name := range []Name{
+			Name(types.QuantumAlgorithmMLDSA44),
+			Name(types.QuantumAlgorithmMLDSA65),
+			Name(types.QuantumAlgorithmMLDSA87),
+		} {
+			kty, err := ToRegistry(tc.r, KindKeyAlgorithm, name)
+			if err != nil || kty != tc.kty {
+				t.Errorf("ToRegistry(%s, %s, %q) = %q, %v; want %q", tc.r, KindKeyAlgorithm, name, kty, err, tc.kty)
+			}
+			alg, err := ToRegistry(tc.r, KindSignature, name)
+			if err != nil {
+				t.Errorf("ToRegistry(%s, %s, %q): %v", tc.r, KindSignature, name, err)
+				continue
+			}
+			back, err := FromRegistry(tc.r, KindSignature, alg)
+			if err != nil || back != name {
+				t.Errorf("FromRegistry(%s, %s, %q) = %q, %v; want %q", tc.r, KindSignature, alg, back, err, name)
+			}
+		}
+		if n, err := FromRegistry(tc.r, KindKeyAlgorithm, tc.kty); !errors.Is(err, ErrNoRegistryMapping) {
+			t.Errorf("FromRegistry(%s, %s, %q) = %q, %v; want ErrNoRegistryMapping", tc.r, KindKeyAlgorithm, tc.kty, n, err)
 		}
 	}
 }

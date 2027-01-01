@@ -17,6 +17,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"errors"
@@ -125,6 +126,45 @@ func TestKeyFromPublic(t *testing.T) {
 	// the policy set, since RSA keys that meet the minimum exist.
 	if got := mustAllowed(t, UseSignedDocument, supportedAll(), op, nil, nil); !got.Contains(pss) {
 		t.Errorf("no key under a 3072-bit minimum: allowed %v lacks %s", sortedNames(got), pss)
+	}
+}
+
+// TestKeyFromPublic_MLDSA: an ML-DSA public key is rated by its parameter
+// set, and a policy evaluated with it allows that ML-DSA name alone.
+func TestKeyFromPublic_MLDSA(t *testing.T) {
+	supported := NewSet(Name(types.QuantumAlgorithmMLDSA44), Name(types.QuantumAlgorithmMLDSA65),
+		Name(types.QuantumAlgorithmMLDSA87), Name(types.SigEd25519))
+	for _, tc := range []struct {
+		params   mldsa.Parameters
+		name     types.QuantumAlgorithm
+		strength int
+	}{
+		{mldsa.MLDSA44(), types.QuantumAlgorithmMLDSA44, 128},
+		{mldsa.MLDSA65(), types.QuantumAlgorithmMLDSA65, 192},
+		{mldsa.MLDSA87(), types.QuantumAlgorithmMLDSA87, 256},
+	} {
+		priv, err := mldsa.GenerateKey(tc.params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := KeyFromPublic(priv.PublicKey())
+		if err != nil {
+			t.Errorf("KeyFromPublic(%s): %v", tc.name, err)
+			continue
+		}
+		if key.Algorithm != Name(tc.name) || key.Bits != 0 || key.Curve != "" || key.Names != nil {
+			t.Errorf("KeyFromPublic(%s) = %+v, want only the algorithm", tc.name, key)
+		}
+		if got, err := key.Strength(); err != nil || got != tc.strength {
+			t.Errorf("%s strength = %d, %v; want %d", tc.name, got, err, tc.strength)
+		}
+		allowed, err := Allowed(UseSignedDocument, supported, nil, nil, key)
+		if err != nil || len(allowed) != 1 || !allowed.Contains(Name(tc.name)) {
+			t.Errorf("allowed under an %s key = %v, %v; want that name alone", tc.name, allowed, err)
+		}
+	}
+	if _, err := KeyFromPublic((*mldsa.PublicKey)(nil)); !errors.Is(err, ErrInvalidKey) {
+		t.Errorf("KeyFromPublic(nil ML-DSA key) error %v, want ErrInvalidKey", err)
 	}
 }
 
