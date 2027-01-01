@@ -50,13 +50,14 @@ func NewKeys() *Keys {
 
 // Put replaces provider's keys with published, the key set in the form the
 // provider publishes it (for GCP, the JSON Web Key Set), to be used until
-// expires. A set that is refused as [ErrMalformed] leaves the held one in
+// expires. A set with a key to verify with and a zero expires is
+// [ErrMalformed]. A set that is refused as ErrMalformed leaves the held one in
 // place.
 //
 // A set that can be read but holds no key to verify with, an empty one
-// included, is the provider's withdrawal of its keys: Put drops the held set,
-// so that no document verifies under it any more, and returns
-// [ErrKeysUnavailable] to tell the caller that no keys are held.
+// included, is the provider's withdrawal of its keys: whatever expires is, Put
+// drops the held set, so that no document verifies under it any more, and
+// returns [ErrKeysUnavailable] to tell the caller that no keys are held.
 func (k *Keys) Put(provider Provider, published []byte, expires time.Time) error {
 	var parse func([]byte) (keySet, error)
 	switch provider {
@@ -64,9 +65,6 @@ func (k *Keys) Put(provider Provider, published []byte, expires time.Time) error
 		parse = parseRSAKeySet
 	default:
 		return fmt.Errorf("%w: %q", ErrUnknownProvider, provider)
-	}
-	if expires.IsZero() {
-		return fmt.Errorf("%w: %s key set has no expiry", ErrMalformed, provider)
 	}
 	set, err := parse(published)
 	if err != nil {
@@ -76,6 +74,9 @@ func (k *Keys) Put(provider Provider, published []byte, expires time.Time) error
 			delete(k.sets, provider)
 		}
 		return fmt.Errorf("%s key set: %w", provider, err)
+	}
+	if expires.IsZero() {
+		return fmt.Errorf("%w: %s key set has no expiry", ErrMalformed, provider)
 	}
 	set.expires = expires
 	k.mu.Lock()
