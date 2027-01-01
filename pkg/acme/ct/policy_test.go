@@ -19,6 +19,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -1426,6 +1427,7 @@ func TestSubmit_Limits(t *testing.T) {
 		assert.Len(t, submission.SCTs, 3)
 		require.Len(t, submission.Failures, 1)
 		assert.Equal(t, logs[0].URL, submission.Failures[0].LogURL)
+		assert.ErrorIs(t, submission.Failures[0], ErrCTSubmissionTimeout)
 		assert.ErrorIs(t, submission.Failures[0], context.DeadlineExceeded)
 	})
 
@@ -1478,6 +1480,60 @@ func TestSubmit_Limits(t *testing.T) {
 			assert.NotEqual(t, logs[0].URL, sent.Log.URL)
 		}
 	})
+}
+
+// TestSubmit_DeadlineBeforeItsTimer covers a submitter that returns an SCT at
+// the deadline without waiting for its context. The context's timer and the
+// submitter wake at the same instant in either order, so each case runs often
+// enough to meet a context that does not report its end yet.
+func TestSubmit_DeadlineBeforeItsTimer(t *testing.T) {
+	const (
+		timeout = 10 * time.Second
+		rounds  = 200
+	)
+	logs := createTestLogGroups(t)
+	expiry := time.Now().AddDate(0, 3, 0)
+
+	for _, tt := range []struct {
+		name          string
+		callerTimeout time.Duration
+		answersAfter  time.Duration
+		timedOut      bool
+	}{
+		{"submission deadline", time.Hour, timeout, true},
+		{"caller's deadline", timeout / 2, timeout / 2, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				policy, err := NewCTPolicy(PolicyConfig{
+					MinSCTs:           1,
+					MinOperators:      1,
+					SubmissionTimeout: timeout,
+					LogGroups:         logs,
+				}, submitterFunc(func(context.Context, LogGroup) (*SignedCertificateTimestamp, error) {
+					time.Sleep(tt.answersAfter)
+					sct := createTestSCT(1)
+					return &sct, nil
+				}))
+				require.NoError(t, err)
+
+				for range rounds {
+					ctx, cancel := context.WithTimeout(context.Background(), tt.callerTimeout)
+					submission, err := policy.Submit(ctx, []byte("precert"), nil, expiry)
+					cancel()
+
+					require.Error(t, err)
+					require.NotNil(t, submission)
+					require.Empty(t, submission.SCTs)
+					require.Len(t, submission.Failures, len(logs))
+					for _, failure := range submission.Failures {
+						require.ErrorIs(t, failure, context.DeadlineExceeded)
+						require.Equal(t, tt.timedOut, errors.Is(failure, ErrCTSubmissionTimeout), failure)
+					}
+				}
+			})
+		})
+	}
 }
 
 // createTestLogGroups returns four enabled logs from different operators.

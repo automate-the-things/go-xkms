@@ -2422,7 +2422,9 @@ func issuanceProblem(err error) *entities.Error {
 // for an order the Certificate Transparency policy refused. The CSR is
 // sound: the CA could not obtain the SCTs its certificates embed (RFC 6962
 // §3.3), so the type is serverInternal. The detail names the unmet policy
-// requirement and whether a log failed, never a log's URL or error.
+// requirement and whether a log failed, never a log's URL or error. A failure
+// whose cause is itself a policy violation is of a log that was sent nothing,
+// so the detail does not blame that log.
 func certificateTransparencyProblem(err error) *entities.Error {
 	detail := "Certificate transparency submission failed"
 	var violation *ct.PolicyViolationError
@@ -2437,10 +2439,11 @@ func certificateTransparencyProblem(err error) *entities.Error {
 	}
 
 	var failure *ct.CTSubmissionError
+	var notSent *ct.PolicyViolationError
 	switch {
 	case errors.Is(err, ct.ErrCTSubmissionTimeout):
 		detail += "; a log did not respond in time"
-	case errors.As(err, &failure):
+	case errors.As(err, &failure) && !errors.As(failure.Cause, &notSent):
 		detail += "; a log returned no valid SCT"
 	}
 	return common.ServerInternal(detail)
