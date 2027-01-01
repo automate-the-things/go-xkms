@@ -222,7 +222,8 @@ func (tpm *TPM2) ClearForReprovision() (rebootRequired bool, err error) {
 //
 // The reset is best-effort: each handle and NV index is processed
 // independently, and the first error encountered is returned after all
-// operations complete.
+// operations complete. A TPM2 that has no transport, or loses it on the way,
+// ends the reset with ErrTransportNotInitialized.
 func (tpm *TPM2) FactoryReset(ownerAuth []byte) error {
 	return tpm.factoryResetInternal(ownerAuth, false)
 }
@@ -290,6 +291,9 @@ func (tpm *TPM2) factoryResetInternal(ownerAuth []byte, attemptClear bool) error
 		// has explicitly opted into the destructive recovery path.
 		tpm.logger.Info("FactoryResetWithClear: attempting TPM2_Clear via empty lockout hierarchy (DESTRUCTIVE — caller opted in)")
 		if clearErr := tpm.Clear(nil); clearErr != nil {
+			if errors.Is(clearErr, ErrTransportNotInitialized) {
+				return &errs.Joined{Lead: ErrFactoryReset, Cause: clearErr}
+			}
 			tpm.logger.Warn("TPM2_Clear via empty lockout failed (continuing with EvictControl pass)",
 				slog.String("error", clearErr.Error()))
 		} else {
@@ -302,7 +306,19 @@ func (tpm *TPM2) factoryResetInternal(ownerAuth []byte, attemptClear bool) error
 	}
 
 	defer tpm.lockSessions()()
+	// What was evicted before an early return left the cache behind the TPM.
+	defer tpm.dropHierarchyCache()
+
+	// failed records the first failure of a step. It reports whether the TPM
+	// has no transport left, which ends the reset: no later step can succeed.
 	var firstErr error
+	failed := func(step string, err error) (ended bool) {
+		ended = errors.Is(err, ErrTransportNotInitialized)
+		if firstErr == nil || ended {
+			firstErr = &errs.Joined{Lead: ErrFactoryReset, Detail: step, Cause: err}
+		}
+		return ended
+	}
 
 	// Manufacturer-provisioned EKs must be preserved: they are the persistent
 	// objects FactoryReset did not create and cannot recreate, and the TPM
@@ -341,6 +357,9 @@ func (tpm *TPM2) factoryResetInternal(ownerAuth []byte, attemptClear bool) error
 	handles, err := persistentHandles(tpm.transport)
 	if err != nil {
 		tpm.logger.Warn("Failed to enumerate persistent handles", slog.String("error", err.Error()))
+		if failed("enumerate persistent handles", err) {
+			return firstErr
+		}
 	} else {
 		for _, handle := range handles {
 			if preserveHandles[handle] {
@@ -351,6 +370,10 @@ func (tpm *TPM2) factoryResetInternal(ownerAuth []byte, attemptClear bool) error
 
 			name, _, err := tpm.ReadHandle(handle)
 			if err != nil {
+				if errors.Is(err, ErrTransportNotInitialized) {
+					failed(fmt.Sprintf("read handle 0x%08X", handle), err)
+					return firstErr
+				}
 				tpm.logger.Debug("Cannot read handle, skipping",
 					slog.String("handle", fmt.Sprintf("0x%08X", handle)))
 				continue
@@ -364,8 +387,8 @@ func (tpm *TPM2) factoryResetInternal(ownerAuth []byte, attemptClear bool) error
 				tpm.logger.Error("Failed to evict handle",
 					slog.String("handle", fmt.Sprintf("0x%08X", handle)),
 					slog.String("error", err.Error()))
-				if firstErr == nil {
-					firstErr = &errs.Detail{Err: ErrFactoryReset, Detail: fmt.Sprintf("evict handle 0x%08X: %v", handle, err)}
+				if failed(fmt.Sprintf("evict handle 0x%08X", handle), err) {
+					return firstErr
 				}
 			} else {
 				tpm.logger.Info("Evicted persistent handle",
@@ -394,8 +417,17 @@ func (tpm *TPM2) factoryResetInternal(ownerAuth []byte, attemptClear bool) error
 		readPubRsp, err := tpm2.NVReadPublic{
 			NVIndex: nvIndex,
 		}.Execute(tpm.transport)
-		if err != nil {
+		if isAbsentHandle(err) {
 			continue // NV index doesn't exist, skip
+		}
+		if err != nil {
+			tpm.logger.Error("Failed to read NV index",
+				slog.String("index", fmt.Sprintf("0x%08X", nvIndex)),
+				slog.String("error", err.Error()))
+			if failed(fmt.Sprintf("read NV 0x%08X", nvIndex), err) {
+				return firstErr
+			}
+			continue
 		}
 
 		err = tpm.withHierarchyAuth(tpm2.TPMRHOwner, ownerAuth, encryptNone, func(authHandle tpm2.AuthHandle) error {
@@ -412,17 +444,14 @@ func (tpm *TPM2) factoryResetInternal(ownerAuth []byte, attemptClear bool) error
 			tpm.logger.Error("Failed to undefine NV index",
 				slog.String("index", fmt.Sprintf("0x%08X", nvIndex)),
 				slog.String("error", err.Error()))
-			if firstErr == nil {
-				firstErr = &errs.Detail{Err: ErrFactoryReset, Detail: fmt.Sprintf("undefine NV 0x%08X: %v", nvIndex, err)}
+			if failed(fmt.Sprintf("undefine NV 0x%08X", nvIndex), err) {
+				return firstErr
 			}
 		} else {
 			tpm.logger.Info("Undefined NV index",
 				slog.String("index", fmt.Sprintf("0x%08X", nvIndex)))
 		}
 	}
-
-	// 4. Clear cached attributes
-	tpm.dropHierarchyCache()
 
 	return firstErr
 }

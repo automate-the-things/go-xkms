@@ -1,0 +1,1 @@
+- **A factory reset that could not read the TPM no longer reports success.** `FactoryReset` and `FactoryResetWithClear` return `ErrTransportNotInitialized` when the TPM is closed before or during the reset, and report a refused list of persistent handles and a refused NV index read as `ErrFactoryReset`; an NV index the TPM does not have is still skipped (#3642).
