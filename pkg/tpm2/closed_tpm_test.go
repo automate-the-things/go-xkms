@@ -4,6 +4,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -42,4 +43,57 @@ func TestClearForReprovision_ClosedTPM(t *testing.T) {
 		assert.False(t, reboot)
 		assert.Zero(t, requests, "a clear was requested from the firmware")
 	})
+}
+
+// factoryResets are the two functions that share one reset.
+var factoryResets = map[string]func(*TPM2, []byte) error{
+	"FactoryReset":          (*TPM2).FactoryReset,
+	"FactoryResetWithClear": (*TPM2).FactoryResetWithClear,
+}
+
+// TestFactoryReset_ClosedTPM: a reset that reached no TPM did not succeed.
+func TestFactoryReset_ClosedTPM(t *testing.T) {
+	for name, reset := range factoryResets {
+		t.Run(name, func(t *testing.T) {
+			forEachClosedTPM(t, func(t *testing.T, tpm *TPM2) {
+				err := reset(tpm, nil)
+				assert.ErrorIs(t, err, ErrTransportNotInitialized)
+				assert.ErrorIs(t, err, ErrFactoryReset)
+			})
+		})
+	}
+}
+
+// TestFactoryReset_ReportsARefusedRead: a list of persistent handles and an NV
+// index the TPM does not read are failures, an NV index it does not have is
+// none.
+func TestFactoryReset_ReportsARefusedRead(t *testing.T) {
+	const refused, absent = tpm2.TPMRC(0x101), tpm2.TPMRC(0x18b) // TPM_RC_FAILURE, TPM_RC_HANDLE
+	for name, tc := range map[string]struct {
+		fail map[tpm2.TPMCC]tpm2.TPMRC
+		want string
+	}{
+		"handles refused": {
+			fail: map[tpm2.TPMCC]tpm2.TPMRC{tpm2.TPMCCGetCapability: refused, tpm2.TPMCCNVReadPublic: absent},
+			want: "enumerate persistent handles",
+		},
+		"NV read refused": {
+			fail: map[tpm2.TPMCC]tpm2.TPMRC{tpm2.TPMCCNVReadPublic: refused},
+			want: "read NV 0x01C90001",
+		},
+		"NV absent": {fail: map[tpm2.TPMCC]tpm2.TPMRC{tpm2.TPMCCNVReadPublic: absent}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			device := fullProfileDevice()
+			device.fail = tc.fail
+			err := bareTPM(device).FactoryReset(nil)
+			if tc.want == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorIs(t, err, ErrFactoryReset)
+			assert.ErrorIs(t, err, refused)
+			assert.ErrorContains(t, err, tc.want)
+		})
+	}
 }
