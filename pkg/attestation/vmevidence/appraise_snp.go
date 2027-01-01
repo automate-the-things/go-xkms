@@ -291,9 +291,10 @@ type SNPAppraisal struct {
 //
 // coll is the tenant's cached collateral; the appraisal makes no network
 // call, and reads the lists, the reference values and the reference signers
-// from one snapshot of it. The ASK or ASVK must be covered by a CRL coll holds for the
-// report's product, signed by the ARK and current at the time of the
-// appraisal, that does not list it, and so must any further intermediate of
+// from one snapshot of it. The chain, the lists and the signed reference
+// values are all judged at the time AppraiseSNP began. The ASK or ASVK must be
+// covered by a CRL coll holds for the report's product, signed by the ARK and
+// current at that time, that does not list it, and so must any further intermediate of
 // the verified chain, and any report-signing certificate that is not a VCEK
 // issued by the product's ASK or a VLEK issued by its ASVK, by a CRL its
 // issuer signed: missing, stale, partial or unauthenticated collateral is
@@ -313,6 +314,8 @@ type SNPAppraisal struct {
 // collateral.ErrRevoked. Every other refusal wraps one of the package's
 // sentinels.
 func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report []byte, chain [][]byte, binding SNPBinding, ref SNPReference) (*SNPAppraisal, error) {
+	// One time for the chain, the lists and the signed reference values.
+	v = v.atOneMoment()
 	if err := checkSNPReference(ref); err != nil {
 		return nil, err
 	}
@@ -590,7 +593,7 @@ func checkCompleteCRL(crl *x509.RevocationList) error {
 }
 
 // snpMeasurements reads the signed CoRIM coll stores under name, verifies it
-// now against the tenant's current reference signers (the CA certificates
+// at v's time against the tenant's current reference signers (the CA certificates
 // as x5chain anchors, then each pinned key), and returns its SEV-SNP
 // reference-value triples: vendor SNPReferenceVendor, model
 // SNPReferenceModel or an SNPProductModel.

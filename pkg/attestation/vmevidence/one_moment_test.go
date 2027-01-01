@@ -7,7 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
+	"github.com/veraison/corim/corim"
+	cose "github.com/veraison/go-cose"
+	"github.com/veraison/swid"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/vmevidence"
 )
 
@@ -158,5 +164,78 @@ func TestAppraiseSNP_RefusesWithoutSnapshot(t *testing.T) {
 				t.Fatalf("AppraiseSNP = %+v, %v, want ErrCollateral", got, err)
 			}
 		})
+	}
+}
+
+// clockAfter reads first once and later from then on.
+func clockAfter(first, later time.Time) func() time.Time {
+	now := first
+	return func() time.Time {
+		at := now
+		now = later
+		return at
+	}
+}
+
+// The chain ends during the appraisal, and a list or the signed reference
+// values are valid only after that. At no time is everything valid, so the
+// report is refused at each.
+func TestAppraiseSNP_OneEvaluationTime(t *testing.T) {
+	f := newSNPFixture(t, defaultLeaf())
+	arkKey, _ := amdKeys(t)
+	report := snpReportWith(t, f, boundData(t), withHostData)
+	before, begins, after := f.leaf.NotAfter.Add(-time.Minute), f.leaf.NotAfter.Add(time.Minute), f.leaf.NotAfter.Add(time.Hour)
+	expires := f.leaf.NotAfter.Add(24 * time.Hour)
+	list := func(from time.Time) []byte {
+		return signCRL(t, crlSpec{thisUpdate: from, nextUpdate: expires}, f.ark, arkKey)
+	}
+	values := func(from time.Time) []byte {
+		t.Helper()
+		c := corim.NewUnsignedCorim()
+		if err := c.FromCBOR(unsignedSNPCoRIM(t, snpLaunch("Milan", swid.Sha384, measurement()))); err != nil {
+			t.Fatalf("read the unsigned corim: %v", err)
+		}
+		unsigned, err := c.SetRimValidity(expires, &from).ToCBOR()
+		if err != nil {
+			t.Fatalf("unsigned corim: %v", err)
+		}
+		signed, err := refvalue.Sign(context.Background(), unsigned, refSignerKey, cose.AlgorithmES256, "tenant reference signer")
+		if err != nil {
+			t.Fatalf("sign corim: %v", err)
+		}
+		return signed
+	}
+	current := f.leaf.NotBefore
+
+	for _, tc := range []struct {
+		name         string
+		list, values []byte
+		want         error // at the time before the chain ends
+	}{
+		{"everything is valid before the chain ends", list(current), values(current), nil},
+		{"the list begins after the chain ends", list(begins), values(current), vmevidence.ErrCollateral},
+		{"the reference values begin after the chain ends", list(current), values(begins), vmevidence.ErrReferenceSigner},
+	} {
+		for _, clock := range []struct {
+			name string
+			now  func() time.Time
+			want error
+		}{
+			{"the clock moves", clockAfter(before, after), tc.want},
+			{"before", clockAfter(before, before), tc.want},
+			{"after", clockAfter(after, after), vmevidence.ErrChain},
+		} {
+			t.Run(tc.name+", "+clock.name, func(t *testing.T) {
+				v := rootsVerifier(t, listView(t, list(current)), f.ark)
+				vmevidence.SetClock(v, clock.now)
+				c := collateralFor(t, f)
+				c.crls["Milan"] = [][]byte{tc.list}
+				c.corims["snp-guest"] = tc.values
+				got, err := v.AppraiseSNP(context.Background(), c, report, f.chain(), testBinding(), snpReference())
+				if !errors.Is(err, clock.want) || (got == nil) != (clock.want != nil) {
+					t.Fatalf("AppraiseSNP = %+v, %v, want %v", got, err, clock.want)
+				}
+			})
+		}
 	}
 }
