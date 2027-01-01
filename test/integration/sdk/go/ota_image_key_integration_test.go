@@ -27,6 +27,7 @@ import (
 
 	"github.com/fxamacker/cbor/v2"
 
+	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
@@ -58,6 +59,7 @@ func createOTAServiceClient(t *testing.T) xkms.Client {
 	if err := xkmssvc.Initialize(&xkmssvc.ServiceConfig{
 		Backends:       map[string]xkmssvc.Backend{"software": backend},
 		DefaultBackend: "software",
+		KeyUseAudit:    audittest.Discard{},
 	}); err != nil {
 		t.Fatalf("Initialize: %v", err)
 	}
