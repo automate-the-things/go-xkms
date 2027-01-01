@@ -1,6 +1,7 @@
 package buildgates
 
 import (
+	"encoding/json"
 	"fmt"
 	"path"
 	"regexp"
@@ -427,8 +428,12 @@ func suiteCommandProblem(files []string, content map[string]string, service stri
 }
 
 var (
-	// redirection is an operator that takes the next word as its file.
-	redirection = regexp.MustCompile(`^(&>>?|<<[<-]?|<[>&]?|>[>&|]?)`)
+	// redirection is an operator of /bin/sh that takes the next word as its
+	// file. For this shell &> is an & that ends the command and a > that opens a
+	// file for the next one.
+	redirection = regexp.MustCompile(`^(<<[<-]?|<[>&]?|>[>&|]?)`)
+	// bashRedirection is redirection for a shell that has &> and &>> too.
+	bashRedirection = regexp.MustCompile(`^(&>>?|<<[<-]?|<[>&]?|>[>&|]?)`)
 	// descriptor is the number that can stand right before a redirection.
 	descriptor = regexp.MustCompile(`^[0-9]+$`)
 )
@@ -436,7 +441,8 @@ var (
 // shellCommands splits a shell line into its simple commands and those into
 // words. A quoted separator is text, and a comment ends the line. A redirection
 // and its file are left out: they are no arguments and do not end the command.
-func shellCommands(script string) [][]string {
+// operators matches a redirection of the shell that runs the line.
+func shellCommands(script string, operators *regexp.Regexp) [][]string {
 	var commands [][]string
 	var words []string
 	var word strings.Builder
@@ -481,13 +487,13 @@ scan:
 			break scan
 		case unicode.IsSpace(r):
 			endWord()
-		case redirection.MatchString(script[i:]):
+		case operators.MatchString(script[i:]):
 			if r != '&' && descriptor.MatchString(word.String()) {
 				word.Reset()
 			}
 			endWord()
 			file = true
-			next = i + len(redirection.FindString(script[i:]))
+			next = i + len(operators.FindString(script[i:]))
 		case strings.ContainsRune(";&|()", r):
 			endCommand()
 		default:
@@ -564,10 +570,24 @@ func aptInstalls(command []string, pkg string) bool {
 	return named
 }
 
+// shellRedirection returns the redirections of the shell that a SHELL
+// instruction with these arguments selects.
+func shellRedirection(args string) *regexp.Regexp {
+	var shell []string
+	if json.Unmarshal([]byte(args), &shell) == nil && len(shell) > 0 && slices.Contains([]string{"bash", "zsh"}, path.Base(shell[0])) {
+		return bashRedirection
+	}
+	return redirection
+}
+
 // finalStageInstalls reports whether a command in the last stage of a
 // Dockerfile, the one its image is made of, installs the package with apt.
+// A RUN line is read as the shell in force there reads it: /bin/sh, or the one of
+// the last SHELL before it in its stage or in the stage it is built from.
 func finalStageInstalls(dockerfile, pkg string) bool {
 	installs := false
+	stage, operators := "", redirection
+	stages := map[string]*regexp.Regexp{} // the redirections at the end of a named stage
 	instruction := ""
 	for line := range strings.Lines(dockerfile) {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {
@@ -579,16 +599,28 @@ func finalStageInstalls(dockerfile, pkg string) bool {
 			continue
 		}
 		words := strings.Fields(instruction)
-		script := strings.TrimPrefix(strings.TrimSpace(instruction), "RUN")
+		args := strings.TrimSpace(instruction)
 		instruction = ""
 		if len(words) == 0 {
 			continue
 		}
+		args = strings.TrimPrefix(args, words[0])
 		switch words[0] {
 		case "FROM":
 			installs = false
+			stages[stage] = operators
+			stage, operators = "", redirection
+			from := slices.DeleteFunc(words[1:], func(w string) bool { return strings.HasPrefix(w, "--") })
+			if len(from) > 0 && stages[strings.ToLower(from[0])] != nil {
+				operators = stages[strings.ToLower(from[0])]
+			}
+			if len(from) == 3 && strings.EqualFold(from[1], "AS") {
+				stage = strings.ToLower(from[2])
+			}
+		case "SHELL":
+			operators = shellRedirection(args)
 		case "RUN":
-			for _, command := range shellCommands(script) {
+			for _, command := range shellCommands(args, operators) {
 				installs = installs || aptInstalls(command, pkg)
 			}
 		}
@@ -810,10 +842,18 @@ func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
 // TestComposeRunnerImageCheckCatchesARegression: only a package argument of an
 // apt install in the last stage counts.
 // TestComposeShellCommandsLeaveOutRedirections: a redirection and its file are
-// no words of a command and do not end it; a plain & and && do.
+// no words of a command and do not end it; a plain & and && do, and so does the
+// & of &> in a shell that has no such operator.
 func TestComposeShellCommandsLeaveOutRedirections(t *testing.T) {
 	joined := [][]string{{"a", "b"}}
 	split := [][]string{{"a"}, {"b"}}
+	// What bash reads otherwise than /bin/sh.
+	inBash := map[string][][]string{
+		"a &>file b":  joined,
+		"a &> file b": joined,
+		"a &>>file b": joined,
+		"a 2&>file b": {{"a", "2", "b"}},
+	}
 	for _, c := range []struct {
 		script string
 		want   [][]string
@@ -822,9 +862,9 @@ func TestComposeShellCommandsLeaveOutRedirections(t *testing.T) {
 		{"a 2>& 1 b", joined},
 		{"a >&2 b", joined},
 		{"a >& 2 b", joined},
-		{"a &>file b", joined},
-		{"a &> file b", joined},
-		{"a &>>file b", joined},
+		{"a &>file b", split},
+		{"a &> file b", split},
+		{"a &>>file b", split},
 		{"a 2>file b", joined},
 		{"a 2> file b", joined},
 		{"a 2>>file b", joined},
@@ -835,6 +875,8 @@ func TestComposeShellCommandsLeaveOutRedirections(t *testing.T) {
 		{">file a b", joined},
 		{"a b 2>&1", joined},
 		{"a >file 2>&1 b", joined},
+		{"a 2&>file b", [][]string{{"a", "2"}, {"b"}}},
+		{"a & >file b", split},
 		{"a & b", split},
 		{"a&b", split},
 		{"a && b", split},
@@ -850,15 +892,22 @@ func TestComposeShellCommandsLeaveOutRedirections(t *testing.T) {
 		{"a \\> b", [][]string{{"a", ">", "b"}}},
 	} {
 		t.Run(c.script, func(t *testing.T) {
-			got := shellCommands(c.script)
-			if !slices.EqualFunc(got, c.want, slices.Equal[[]string]) {
-				t.Errorf("got %q; want %q", got, c.want)
+			if got := shellCommands(c.script, redirection); !slices.EqualFunc(got, c.want, slices.Equal[[]string]) {
+				t.Errorf("sh: got %q; want %q", got, c.want)
+			}
+			want, ok := inBash[c.script]
+			if !ok {
+				want = c.want
+			}
+			if got := shellCommands(c.script, bashRedirection); !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+				t.Errorf("bash: got %q; want %q", got, want)
 			}
 		})
 	}
 }
 
 func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
+	const bash = "SHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]\n"
 	for _, c := range []struct {
 		name, dockerfile string
 		want             bool
@@ -890,8 +939,15 @@ func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
 		{"a value after combined options", "FROM a\nRUN apt-get install -yt jq x\n", false},
 		{"a package after 2>&1", "FROM a\nRUN apt-get install -y 2>&1 jq\n", true},
 		{"a package after >&2", "FROM a\nRUN apt-get install -y >&2 jq\n", true},
-		{"a package after &>file", "FROM a\nRUN apt-get install -y &>/x jq\n", true},
-		{"a package after &> file", "FROM a\nRUN apt-get install -y &> /x jq\n", true},
+		{"a package after &>file", "FROM a\nRUN apt-get install -y &>/x jq\n", false},
+		{"a package after &> file", "FROM a\nRUN apt-get install -y &> /x jq\n", false},
+		{"a package after &>>file", "FROM a\nRUN apt-get install -y &>>/x jq\n", false},
+		{"a package after &>file in bash", "FROM a\n" + bash + "RUN apt-get install -y &>/x jq\n", true},
+		{"a package after &>> file in bash", "FROM a\n" + bash + "RUN apt-get install -y &>> /x jq\n", true},
+		{"a package after &>file before bash", "FROM a\nRUN apt-get install -y &>/x jq\n" + bash, false},
+		{"a package after &>file when sh is back", "FROM a\n" + bash + "SHELL [\"/bin/sh\", \"-c\"]\nRUN apt-get install -y &>/x jq\n", false},
+		{"a package after &>file with bash in another stage", "FROM a AS b\n" + bash + "FROM c\nRUN apt-get install -y &>/x jq\n", false},
+		{"a package after &>file with bash in the base stage", "FROM a AS b\n" + bash + "FROM --platform=x B AS c\nRUN echo\nFROM c\nRUN apt-get install -y &>/x jq\n", true},
 		{"a package after 2>file", "FROM a\nRUN apt-get install -y 2>/x jq\n", true},
 		{"a package after 2> file", "FROM a\nRUN apt-get install -y 2> /x jq\n", true},
 		{"a file after &>", "FROM a\nRUN apt-get install -y x &>jq\n", false},
