@@ -243,8 +243,11 @@ func (m *openedModule) close() error {
 }
 
 // ensureP11Context opens the configured module if the backend has no context
-// yet. It joins a module that is initialized already, and Close gives back
-// what it took. Must be called with b.mu held.
+// yet. It joins a module that another counted user initialized, and Close gives
+// back what it took. It refuses one that a part of the program initialized
+// which does not share it: the module may want its calls one at a time, and
+// the users of the session pool call it directly. Must be called with b.mu
+// held.
 func (b *Backend) ensureP11Context() error {
 	if b.p11ctx != nil {
 		return nil
@@ -254,7 +257,7 @@ func (b *Backend) ensureP11Context() error {
 	if p == nil {
 		return &errs.Message{Msg: fmt.Sprintf("failed to load PKCS#11 library: %s", b.config.Library)}
 	}
-	hold, err := pkcs11module.Acquire(b.config.Library, initializeModule(p), p.Finalize)
+	hold, err := pkcs11module.AcquireOwned(b.config.Library, initializeModule(p), pkcs11module.Finalizer[pkcs11.Error](p.Finalize))
 	if err != nil {
 		p.Destroy()
 		return err

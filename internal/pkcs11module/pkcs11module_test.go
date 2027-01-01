@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -126,9 +127,7 @@ func TestAcquire_FailedFinalize(t *testing.T) {
 	refused, failure := errors.New("refused"), errors.New("failed")
 	for name, leaveInitialized := range map[string]func(*testing.T, string, *fakeModule){
 		"release": func(t *testing.T, file string, m *fakeModule) {
-			h := m.acquire(t, file)
-			require.ErrorIs(t, h.Release(), refused)
-			require.NoError(t, h.Release())
+			require.ErrorIs(t, m.acquire(t, file).Release(), refused)
 		},
 		"initialize": func(t *testing.T, file string, m *fakeModule) {
 			m.initializeErr = failure
@@ -155,6 +154,144 @@ func TestAcquire_FailedFinalize(t *testing.T) {
 			require.False(t, m.initialized)
 		})
 	}
+}
+
+// TestRelease_TriesAFailedFinalizeAgain: a second release reports what the
+// module answers then, and leaves a module alone that has a user again.
+func TestRelease_TriesAFailedFinalizeAgain(t *testing.T) {
+	first, second := errors.New("first"), errors.New("second")
+	file, m := newFile(t), &fakeModule{finalizeErrs: []error{first, second}}
+	h := m.acquire(t, file)
+	require.ErrorIs(t, h.Release(), first)
+	require.ErrorIs(t, h.Release(), second)
+
+	user := m.acquire(t, file)
+	require.NoError(t, h.Release())
+	require.Equal(t, 2, m.finalizes, "the module of another user was finalized")
+	require.NoError(t, user.Release())
+	require.Equal(t, 3, m.finalizes)
+	require.NoError(t, h.Release())
+	require.Equal(t, 3, m.finalizes)
+
+	m.finalizeErrs = []error{first}
+	h = m.acquire(t, file)
+	require.ErrorIs(t, h.Release(), first)
+	require.NoError(t, h.Release())
+	require.Equal(t, 5, m.finalizes)
+	require.False(t, m.initialized)
+}
+
+// returnValue is an error that carries a module's return value.
+type returnValue uint
+
+func (v returnValue) Error() string { return "return value" }
+
+// TestAcquire_FinalizedByAnother: after CKR_CRYPTOKI_NOT_INITIALIZED the
+// module is nobody's, and the one who initializes it next is its owner.
+func TestAcquire_FinalizedByAnother(t *testing.T) {
+	gone := returnValue(ckrCryptokiNotInitialized)
+	file, m := newFile(t), &fakeModule{finalizeErrs: []error{gone}}
+	h, err := Acquire(file, m.initialize, Finalizer[returnValue](m.finalize))
+	require.NoError(t, err)
+	err = h.Release()
+	require.ErrorIs(t, err, ErrNotInitialized)
+	require.ErrorIs(t, err, gone)
+	require.NoError(t, h.Release())
+	require.Equal(t, 1, m.finalizes)
+
+	// The module stands initialized, now by the other part of the program.
+	h = m.acquire(t, file)
+	require.True(t, h.Foreign())
+	require.NoError(t, h.Release())
+	require.Equal(t, 1, m.finalizes, "a foreign module was finalized")
+}
+
+func TestFinalizer_OtherAnswers(t *testing.T) {
+	require.NoError(t, Finalizer[returnValue](func() error { return nil })())
+	err := Finalizer[returnValue](func() error { return returnValue(5) })()
+	require.ErrorIs(t, err, returnValue(5))
+	require.NotErrorIs(t, err, ErrNotInitialized)
+}
+
+func TestAcquireOwned(t *testing.T) {
+	file, m := newFile(t), &fakeModule{initialized: true}
+	h, err := AcquireOwned(file, m.initialize, m.finalize)
+	require.ErrorIs(t, err, ErrForeign)
+	require.Nil(t, h)
+	require.Zero(t, m.finalizes)
+
+	m.initialized = false
+	h, err = AcquireOwned(file, m.initialize, m.finalize)
+	require.NoError(t, err)
+	require.NoError(t, h.Release())
+
+	failure := errors.New("failed")
+	_, err = AcquireOwned(file, func() (bool, error) { return false, failure }, m.finalize)
+	require.ErrorIs(t, err, failure)
+}
+
+// TestCall: the calls of two users overlap in a module of their own, and do
+// not in a foreign one.
+func TestCall(t *testing.T) {
+	for name, foreign := range map[string]bool{"own": false, "foreign": true} {
+		t.Run(name, func(t *testing.T) {
+			file, m := newFile(t), &fakeModule{initialized: foreign}
+			first, second := m.acquire(t, file), m.acquire(t, file)
+			inside, done := make(chan struct{}), make(chan struct{})
+			Call(first, func() error {
+				go func() {
+					defer close(done)
+					Call(second, func() error {
+						close(inside)
+						return nil
+					})
+				}()
+				if !foreign {
+					<-inside
+					return nil
+				}
+				select {
+				case <-inside:
+					t.Error("two calls overlap in a foreign module")
+				case <-time.After(50 * time.Millisecond):
+				}
+				return nil
+			})
+			<-done
+			require.Equal(t, 7, Call(first, func() int { return 7 }))
+			require.NoError(t, first.Release())
+			require.NoError(t, second.Release())
+		})
+	}
+}
+
+func TestHoldAlone(t *testing.T) {
+	unused := func() error {
+		t.Error("use was called")
+		return nil
+	}
+	file, m := newFile(t), &fakeModule{}
+	h, other := m.acquire(t, file), m.acquire(t, file)
+	require.ErrorIs(t, h.Alone(unused), ErrInUse)
+	require.NoError(t, other.Release())
+
+	failure := errors.New("failed")
+	joined := make(chan *Hold, 1)
+	require.ErrorIs(t, h.Alone(func() error {
+		go func() { joined <- m.acquire(t, file) }()
+		awaitUsers(file, 2)
+		require.Empty(t, joined)
+		return failure
+	}), failure)
+	require.NoError(t, (<-joined).Release())
+	require.NoError(t, h.Release())
+	require.ErrorIs(t, h.Alone(unused), ErrInUse, "the hold was given back")
+	require.Equal(t, 1, m.initializes)
+
+	m.initialized = true
+	h = m.acquire(t, file)
+	require.ErrorIs(t, h.Alone(unused), ErrInUse, "the module is foreign")
+	require.NoError(t, h.Release())
 }
 
 func TestAlone(t *testing.T) {
@@ -212,10 +349,10 @@ func TestAlone(t *testing.T) {
 
 // awaitUsers waits until n users hold the module in file or wait for it.
 func awaitUsers(file string, n int) {
-	name, info := identify(file)
+	info := identify(file)
 	for {
 		table.Lock()
-		e := find(name, info)
+		e := find(file, info)
 		reached := e != nil && e.refs >= n
 		table.Unlock()
 		if reached {
@@ -246,6 +383,27 @@ func TestAcquire_OneModuleUnderSeveralPaths(t *testing.T) {
 		require.NoError(t, h.Release())
 	}
 	require.Equal(t, 1, m.finalizes)
+}
+
+// TestAcquire_ParentOfALink: "link/.." is the parent of the directory the link
+// leads to, not the directory the link is in.
+func TestAcquire_ParentOfALink(t *testing.T) {
+	near, far := newFile(t), newFile(t)
+	below := filepath.Join(filepath.Dir(far), "below")
+	require.NoError(t, os.Mkdir(below, 0o700))
+	link := filepath.Join(filepath.Dir(near), "link")
+	require.NoError(t, os.Symlink(below, link))
+	across := link + "/../module.so"
+
+	nearModule, farModule := &fakeModule{}, &fakeModule{}
+	holds := []*Hold{nearModule.acquire(t, near), farModule.acquire(t, across), farModule.acquire(t, far)}
+	require.Equal(t, 1, nearModule.initializes)
+	require.Equal(t, 1, farModule.initializes, "two modules were counted as one, or one as two")
+	for _, h := range holds {
+		require.NoError(t, h.Release())
+	}
+	require.Equal(t, 1, nearModule.finalizes)
+	require.Equal(t, 1, farModule.finalizes)
 }
 
 // TestAcquire_NameIsNotAPath: a name without a slash is not the file of that

@@ -112,8 +112,7 @@ type moduleRef struct {
 	ctx  *p11.Ctx
 	refs int
 	// hold is this package's one hold on the library among all its users in
-	// the program: the last of them finalizes it, and nobody here does when
-	// another consumer had initialized it first.
+	// the program: the last of them finalizes it.
 	hold *pkcs11module.Hold
 }
 
@@ -139,13 +138,16 @@ func acquireModule(libPath string) (*moduleRef, error) {
 			&errs.Message{Msg: fmt.Sprintf("pkcs11: failed to load library: %s", libPath)})
 	}
 
-	hold, err := pkcs11module.Acquire(libPath, func() (bool, error) {
+	// The certificate storage calls the context itself, so its calls cannot be
+	// kept apart from those of other users in a module that wants them one at a
+	// time.
+	hold, err := pkcs11module.AcquireOwned(libPath, func() (bool, error) {
 		err := ctx.Initialize()
 		if isPKCS11Error(err, p11.CKR_CRYPTOKI_ALREADY_INITIALIZED) {
 			return false, nil
 		}
 		return err == nil, err
-	}, ctx.Finalize)
+	}, pkcs11module.Finalizer[p11.Error](ctx.Finalize))
 	if err != nil {
 		ctx.Destroy()
 		return nil, pivcert.NewStorageTypeError("New", pivcert.StorageTypePKCS11,
@@ -206,6 +208,8 @@ type PKCS11CertStorage struct {
 // New creates a new PKCS#11-backed PIV certificate storage.
 // It initializes the PKCS#11 library, resolves the token slot, creates a
 // session pool, and delegates cert operations to hardware.PKCS11CertStorage.
+// It refuses a library that a part of the program initialized which does not
+// share it with the other users.
 func New(config *pivcert.PKCS11StorageConfig) (*PKCS11CertStorage, error) {
 	if config == nil {
 		return nil, pivcert.NewStorageTypeError("New", pivcert.StorageTypePKCS11, pivcert.ErrInvalidConfig)

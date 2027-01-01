@@ -56,18 +56,14 @@ func openModule(path string) (*module, error) {
 //
 // Calls run side by side in a module that was initialized with the operating
 // system's locks, as each counted user does. In one that another part of the
-// program initialized, the package's calls run one at a time.
+// program initialized, the calls of all counted users run one at a time.
 func (m *module) call(f function, args ...uintptr) ulong {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.closed {
 		return ckrCryptokiNotInitialized
 	}
-	if m.hold.Foreign() {
-		m.lib.single.Lock()
-		defer m.lib.single.Unlock()
-	}
-	return m.lib.call(f, args...)
+	return pkcs11module.Call(m.hold, func() ulong { return m.lib.call(f, args...) })
 }
 
 // close ends this user's hold once its calls have returned. The module's last
@@ -86,11 +82,6 @@ func (m *module) close() error {
 // library is a PKCS#11 module mapped into the process.
 type library struct {
 	functions [functionCount]uintptr
-
-	// single is held through each call of a user whose hold is foreign. The
-	// part of the program that initialized the module may have left it to
-	// assume that calls come one at a time, and nothing says whether it did.
-	single sync.Mutex
 }
 
 // libraries holds every module this process has loaded, by the loader's
@@ -196,7 +187,11 @@ func (l *library) initialize(path string) (bool, error) {
 
 // finalize finalizes the module.
 func (l *library) finalize() error {
-	return answered(fnFinalize, l.call(fnFinalize, 0))
+	rv := l.call(fnFinalize, 0)
+	if rv == ckrCryptokiNotInitialized {
+		return errors.Join(pkcs11module.ErrNotInitialized, answered(fnFinalize, rv))
+	}
+	return answered(fnFinalize, rv)
 }
 
 // call calls f in the module. A function the module leaves out of its list

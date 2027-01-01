@@ -56,14 +56,15 @@ func newPKCS11Resolver(config *PKCS11Config) (Resolver, error) {
 	}
 
 	// Other parts of the program may use the same module: the last one to give
-	// its hold back finalizes it.
+	// its hold back finalizes it. Each call below goes through pkcs11module.Call,
+	// which keeps the calls apart in a module that wants them one at a time.
 	hold, err := pkcs11module.Acquire(config.Module, func() (bool, error) {
 		err := ctx.Initialize()
 		if errors.Is(err, pkcs11.Error(pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED)) {
 			return false, nil
 		}
 		return err == nil, err
-	}, ctx.Finalize)
+	}, pkcs11module.Finalizer[pkcs11.Error](ctx.Finalize))
 	if err != nil {
 		ctx.Destroy()
 		return nil, &errs.Wrapped{Msg: "failed to initialize PKCS#11", Err: err}
@@ -71,7 +72,10 @@ func newPKCS11Resolver(config *PKCS11Config) (Resolver, error) {
 
 	// Call GetSlotList to activate slots in this context
 	// This is required by some PKCS#11 implementations (e.g., YubiKey)
-	_, err = ctx.GetSlotList(true)
+	err = pkcs11module.Call(hold, func() error {
+		_, err := ctx.GetSlotList(true)
+		return err
+	})
 	if err != nil {
 		releaseErr := hold.Release()
 		ctx.Destroy()
@@ -79,7 +83,11 @@ func newPKCS11Resolver(config *PKCS11Config) (Resolver, error) {
 	}
 
 	// Open session
-	session, err := ctx.OpenSession(config.SlotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
+	var session pkcs11.SessionHandle
+	err = pkcs11module.Call(hold, func() (err error) {
+		session, err = ctx.OpenSession(config.SlotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
+		return err
+	})
 	if err != nil {
 		releaseErr := hold.Release()
 		ctx.Destroy()
@@ -90,7 +98,7 @@ func newPKCS11Resolver(config *PKCS11Config) (Resolver, error) {
 	if config.PINRequired && config.PIN != nil {
 		buf, openErr := config.PIN.Open(context.Background())
 		if openErr != nil {
-			closeErr := ctx.CloseSession(session)
+			closeErr := pkcs11module.Call(hold, func() error { return ctx.CloseSession(session) })
 			releaseErr := hold.Release()
 			ctx.Destroy()
 			return nil, errors.Join(&errs.Wrapped{Msg: "failed to open PKCS#11 PIN", Err: openErr}, closeErr, releaseErr)
@@ -99,13 +107,15 @@ func newPKCS11Resolver(config *PKCS11Config) (Resolver, error) {
 		// opened buffer into an unwipeable copy for the duration of the
 		// call -- an unavoidable copy at that library boundary.
 		loginErr := buf.WithBytes(func(pin []byte) error {
-			return ctx.Login(session, pkcs11.CKU_USER, string(pin))
+			return pkcs11module.Call(hold, func() error {
+				return ctx.Login(session, pkcs11.CKU_USER, string(pin))
+			})
 		})
 		buf.Destroy()
 		// A login belongs to the process: another user of the token may have
 		// made it.
 		if loginErr != nil && !errors.Is(loginErr, pkcs11.Error(pkcs11.CKR_USER_ALREADY_LOGGED_IN)) {
-			closeErr := ctx.CloseSession(session)
+			closeErr := pkcs11module.Call(hold, func() error { return ctx.CloseSession(session) })
 			releaseErr := hold.Release()
 			ctx.Destroy()
 			return nil, errors.Join(&errs.Wrapped{Msg: "failed to authenticate with PKCS#11", Err: loginErr}, closeErr, releaseErr)
@@ -133,7 +143,11 @@ func (p *pkcs11Resolver) Rand(n int) ([]byte, error) {
 	}
 
 	// Use PKCS#11 GenerateRandom function
-	result, err := p.ctx.GenerateRandom(p.session, n)
+	var result []byte
+	err := pkcs11module.Call(p.hold, func() (err error) {
+		result, err = p.ctx.GenerateRandom(p.session, n)
+		return err
+	})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "PKCS#11 random generation failed", Err: err}
 	}
@@ -174,7 +188,7 @@ func (p *pkcs11Resolver) Close() error {
 
 	// No logout: it would end the login of every other user of the token. The
 	// token ends the login itself with the last session of the process.
-	closeErr := p.ctx.CloseSession(p.session)
+	closeErr := pkcs11module.Call(p.hold, func() error { return p.ctx.CloseSession(p.session) })
 	releaseErr := p.hold.Release()
 	p.ctx.Destroy()
 	p.ctx = nil
