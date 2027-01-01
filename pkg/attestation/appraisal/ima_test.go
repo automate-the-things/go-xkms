@@ -1052,10 +1052,13 @@ func relabel(e appraisaltest.IMAEntry) appraisaltest.IMAEntry {
 
 // TestAppraise_TemplateNameNeverChangesTheVerdict: the quote covers an
 // entry's data, not its template name, and ima-sig and ima-buf data have the
-// same fields. The name written over with the other never changes what the
-// entry is compared with, and it refuses the list where the data show the
-// change. An entry whose data fits a file and a buffer alike has the same
-// verdict under both names, and never affirms.
+// same fields. The name written over with the other never changes the verdict
+// on the entry: whether it is matched, excused, forged or unknown. It refuses
+// the list as well where the data show the change. The data do not show it for
+// a file with an empty third field, which either name may stand on, nor for an
+// entry that fits a file and a buffer alike, which never affirms. An entry that
+// fits neither is refused under both names, for that and not for its name.
+// The test helpers build the lists; no kernel recorded them.
 func TestAppraise_TemplateNameNeverChangesTheVerdict(t *testing.T) {
 	const signedPath, inFolder = "/usr/bin/signed", "/var/lib/data/x"
 	signature := []byte{0x03, 0x02, 0x04, 0x01}
@@ -1074,17 +1077,22 @@ func TestAppraise_TemplateNameNeverChangesTheVerdict(t *testing.T) {
 		outcome          AppraisalOutcome
 		matched, excused int
 		forged, unknown  []string
+		// shown: the data show that the name was written over.
+		shown bool
 	}{
-		"signed file":              {sigFile(signedPath, []byte("signed"), signature), AppraisalPass, 1, 0, nil, nil},
-		"empty file":               {sigFile("/usr/bin/empty", nil, nil), AppraisalPass, 1, 0, nil, nil},
-		"altered file":             {sigFile(signedPath, []byte("other"), signature), AppraisalForged, 0, 0, []string{signedPath}, nil},
-		"file in a signed folder":  {sigFile(inFolder, []byte("x"), signature), AppraisalPass, 0, 1, nil, nil},
-		"buffer":                   {appraisaltest.IMABuffer("kexec-cmdline", []byte("quiet")), AppraisalPass, 1, 0, nil, nil},
-		"altered buffer":           {appraisaltest.IMABuffer("kexec-cmdline", []byte("other")), AppraisalForged, 0, 0, []string{"kexec-cmdline"}, nil},
-		"buffer named in a folder": {appraisaltest.IMABuffer(inFolder, []byte("x")), AppraisalAbsent, 0, 0, nil, []string{inFolder}},
-		"either, in a folder":      {appraisaltest.IMABuffer(inFolder, signature), AppraisalAbsent, 0, 0, nil, []string{inFolder}},
-		"either, a signed path":    {appraisaltest.IMABuffer("/usr/bin/either", signature), AppraisalAbsent, 0, 0, nil, []string{"/usr/bin/either"}},
-		"either, a signed buffer":  {appraisaltest.IMABuffer("either", signature), AppraisalAbsent, 0, 0, nil, []string{"either"}},
+		"signed file":              {sigFile(signedPath, []byte("signed"), signature), AppraisalPass, 1, 0, nil, nil, true},
+		"file, no signature":       {sigFile(signedPath, []byte("signed"), nil), AppraisalPass, 1, 0, nil, nil, false},
+		"altered, no signature":    {sigFile(signedPath, []byte("other"), nil), AppraisalForged, 0, 0, []string{signedPath}, nil, false},
+		"empty file":               {sigFile("/usr/bin/empty", nil, nil), AppraisalPass, 1, 0, nil, nil, false},
+		"altered file":             {sigFile(signedPath, []byte("other"), signature), AppraisalForged, 0, 0, []string{signedPath}, nil, true},
+		"file in a signed folder":  {sigFile(inFolder, []byte("x"), signature), AppraisalPass, 0, 1, nil, nil, true},
+		"buffer":                   {appraisaltest.IMABuffer("kexec-cmdline", []byte("quiet")), AppraisalPass, 1, 0, nil, nil, true},
+		"altered buffer":           {appraisaltest.IMABuffer("kexec-cmdline", []byte("other")), AppraisalForged, 0, 0, []string{"kexec-cmdline"}, nil, true},
+		"buffer named in a folder": {appraisaltest.IMABuffer(inFolder, []byte("x")), AppraisalAbsent, 0, 0, nil, []string{inFolder}, true},
+		"either, in a folder":      {appraisaltest.IMABuffer(inFolder, signature), AppraisalAbsent, 0, 0, nil, []string{inFolder}, false},
+		"either, a signed path":    {appraisaltest.IMABuffer("/usr/bin/either", signature), AppraisalAbsent, 0, 0, nil, []string{"/usr/bin/either"}, false},
+		"either, a signed buffer":  {appraisaltest.IMABuffer("either", signature), AppraisalAbsent, 0, 0, nil, []string{"either"}, false},
+		"neither":                  {sigFile(signedPath, []byte("signed"), []byte("no signature")), AppraisalForged, 0, 0, nil, []string{signedPath}, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			list, pcr10 := genuineIMAList(tc.entry)
@@ -1094,7 +1102,7 @@ func TestAppraise_TemplateNameNeverChangesTheVerdict(t *testing.T) {
 			}
 			undecided := strings.HasPrefix(name, "either")
 			for i, l := range [][]byte{list, relabelled} {
-				outcome, contradicted := tc.outcome, i == 1 && !undecided
+				outcome, contradicted := tc.outcome, i == 1 && tc.shown
 				if contradicted {
 					outcome = AppraisalForged
 				}
@@ -1125,7 +1133,8 @@ func TestAppraise_ContradictedTemplateIsRefusedWithoutReferenceValues(t *testing
 	const contradiction = "the template name contradicts the entry's own data: "
 	nonce := []byte("ima-nonce")
 	boot := appraisaltest.IMABootAggregate(imaBoot())
-	boot.Template = evidence.IMATemplateBuf
+	// A file's signature under ima-buf: without it the name shows nothing.
+	boot.Template, boot.Buffer = evidence.IMATemplateBuf, []byte{imaXattrDigsig, 2}
 	list, pcr10 := appraisaltest.IMAList(append([]appraisaltest.IMAEntry{boot}, imaEntries()...)...)
 	result := newIMAWorld(t, imaBoot()).appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
 	check := findCheck(result, AppraisalCheckIMALog)
@@ -1146,6 +1155,85 @@ func TestAppraise_ContradictedTemplateIsRefusedWithoutReferenceValues(t *testing
 		check = findCheck(result, AppraisalCheckIMALog)
 		if check.Outcome != AppraisalAbsent || !strings.Contains(check.Reason, "unanchored") || !strings.Contains(check.Reason, contradiction+`"kexec-cmdline"`) || result.Verified {
 			t.Fatalf("unanchored, %s: ima-log = %+v, verified = %t; want absent naming the buffer", name, check, result.Verified)
+		}
+	}
+}
+
+// TestAppraise_FileUnderTheBufferTemplateIsNoContradiction: a measurement rule
+// may name the template its files are recorded under, and a file recorded under
+// ima-buf has an empty third field. It is judged as a file: a list of such
+// entries passes, and one that differs is forged for its digest alone. The
+// test helpers build the lists; no kernel recorded them.
+func TestAppraise_FileUnderTheBufferTemplateIsNoContradiction(t *testing.T) {
+	nonce := []byte("ima-nonce")
+	w := newIMAWorld(t, imaBoot())
+	entries := append([]appraisaltest.IMAEntry{appraisaltest.IMABootAggregate(imaBoot())}, imaEntries()...)
+	for i := range entries {
+		entries[i].Template = evidence.IMATemplateBuf
+	}
+	list, pcr10 := appraisaltest.IMAList(entries...)
+	result := w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce)
+	check, m := findCheck(result, AppraisalCheckIMALog), result.IMAMeasurements
+	if check.Outcome != AppraisalPass || !result.Verified || m.Matched != len(imaTestFiles) || m.BootAggregate != imaBootMatched {
+		t.Fatalf("ima-log = %+v, measurements = %+v; want every file matched", check, m)
+	}
+
+	altered := appraisaltest.IMAFile("/usr/bin/bash", []byte("other"))
+	altered.Template = evidence.IMATemplateBuf
+	list, pcr10 = genuineIMAList(altered)
+	check = findCheck(w.appraiseIMA(t, withPCR(10, pcr10), list, nonce, nonce), AppraisalCheckIMALog)
+	if want := `files or buffers differ from the signed reference values: "/usr/bin/bash"`; check.Outcome != AppraisalForged || check.Reason != want {
+		t.Fatalf("ima-log = %+v, want forged: %s", check, want)
+	}
+}
+
+// TestAppraise_EntryNeitherFileNorBufferIsRefused: a third field that is no
+// signature and whose digest is not the entry's own is neither a file's nor a
+// buffer's. A proven list is refused for it, with or without signed files, and
+// the entry is never matched, although its digest is the signed file's. An
+// unanchored list proves nothing: it stays unanchored and names the entry. The
+// test helpers build the lists; no kernel recorded them.
+func TestAppraise_EntryNeitherFileNorBufferIsRefused(t *testing.T) {
+	const path = "/usr/bin/signed"
+	const reason = `the entry's own data is neither a file's nor a measured buffer's: "` + path + `"`
+	nonce := []byte("ima-nonce")
+	signed := withBuffers(map[string][]byte{path: []byte("signed")})
+	for name, field := range map[string][]byte{
+		"over the signature limit": append([]byte{imaXattrDigsig}, make([]byte, imaMaxXattrSize)...),
+		"no signature":             {0x04, 0x04, 0x01},
+	} {
+		for _, template := range []string{evidence.IMATemplateSig, evidence.IMATemplateBuf} {
+			t.Run(name+", "+template, func(t *testing.T) {
+				entry := appraisaltest.IMAFile(path, signed[path])
+				entry.Template, entry.Signature, entry.Buffer = template, field, field
+				list, pcr10 := genuineIMAList(entry)
+				proven := withPCR(10, pcr10)
+				for test, tc := range map[string]struct {
+					ref, pcrs map[uint32][]byte
+					files     map[string][]byte
+					values    string
+					matched   int
+				}{
+					"files signed":            {imaBoot(), proven, signed, "golden", len(imaTestFiles)},
+					"registers only":          {proven, proven, nil, "golden", 0},
+					"no manifest":             {imaBoot(), proven, signed, "missing", 0},
+					"unanchored":              {imaBoot(), imaBoot(), signed, "golden", len(imaTestFiles)},
+					"unanchored, no manifest": {imaBoot(), imaBoot(), signed, "missing", 0},
+				} {
+					result := newIMAWorldFiles(t, tc.ref, tc.files).appraiseIMANamed(t, tc.pcrs, list, nonce, nonce, tc.values)
+					check, m := findCheck(result, AppraisalCheckIMALog), result.IMAMeasurements
+					named := check.Outcome == AppraisalForged && check.Reason == reason
+					if m.Unanchored {
+						named = check.Outcome == AppraisalAbsent && strings.HasPrefix(check.Reason, "unanchored") && strings.HasSuffix(check.Reason, "; "+reason)
+					}
+					if !named || result.Verified || m.Unanchored != strings.HasPrefix(test, "unanchored") {
+						t.Fatalf("%s: ima-log = %+v, verified = %t; want the entry refused: %s", test, check, result.Verified, reason)
+					}
+					if m.Matched != tc.matched || len(m.Forged) != 0 || !slices.Equal(m.Unknown, []string{path}) {
+						t.Fatalf("%s: measurements = %+v; want %d matched and %s unknown", test, m, tc.matched, path)
+					}
+				}
+			})
 		}
 	}
 }
@@ -1216,6 +1304,42 @@ func TestAppraise_UndecidedEntryIsNotCalledUnlisted(t *testing.T) {
 	}
 }
 
+// TestAppraise_UndecidedEntryIsNamedWithoutReferenceValues: an entry whose
+// data fits a file and a buffer alike is named whatever reference values there
+// are. With none to look it up in, no text speaks of a comparison. The test
+// helpers build the lists; no kernel recorded them.
+func TestAppraise_UndecidedEntryIsNamedWithoutReferenceValues(t *testing.T) {
+	const undecided = `; entries that could be a file or a measured buffer by their data: "either"`
+	const noManifest = "not evaluated: no signed reference values"
+	nonce := []byte("ima-nonce")
+	list, pcr10 := genuineIMAList(appraisaltest.IMABuffer("either", []byte{imaXattrDigsig, 2}))
+	proven := withPCR(10, pcr10)
+	for name, tc := range map[string]struct {
+		ref, pcrs      map[uint32][]byte
+		values, reason string
+	}{
+		"no manifest":                {proven, proven, "missing", noManifest},
+		"registers only":             {proven, proven, "golden", reasonNoFilePolicy},
+		"unanchored, no manifest":    {imaBoot(), imaBoot(), "missing", noManifest},
+		"unanchored, registers only": {imaBoot(), imaBoot(), "golden", reasonNoFilePolicy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			result := newIMAWorldFiles(t, tc.ref, nil).appraiseIMANamed(t, tc.pcrs, list, nonce, nonce, tc.values)
+			check, m := findCheck(result, AppraisalCheckIMALog), result.IMAMeasurements
+			want := tc.reason + undecided
+			if m.Unanchored {
+				want = "unanchored: the quote does not select register 10; " + want
+			}
+			if check.Outcome != AppraisalAbsent || check.Reason != want || result.Verified {
+				t.Fatalf("ima-log = %+v, verified = %t; want absent: %s", check, result.Verified, want)
+			}
+			if m.Unanchored != strings.HasPrefix(name, "unanchored") || m.Matched != 0 || !slices.Equal(m.Unknown, []string{"either"}) {
+				t.Fatalf("measurements = %+v, want the entry unknown and nothing matched", m)
+			}
+		})
+	}
+}
+
 // parseIMAEntry parses a list of one entry with the template data fields.
 func parseIMAEntry(t *testing.T, template string, fields ...[]byte) *evidence.IMAEntry {
 	t.Helper()
@@ -1264,6 +1388,10 @@ func TestIMA_KindIsReadFromTheQuotedData(t *testing.T) {
 		"unknown algorithm, signature": {"sm3", sum([]byte("bash")), signature, imaKindUndecided},
 		"unknown algorithm, buffer":    {"sm3", sum([]byte("quiet")), []byte("quiet"), imaKindBuffer},
 		"unknown algorithm, no field":  {"sm3", sum([]byte("bash")), nil, imaKindFile},
+		"unknown algorithm, over":      {"sm3", sum([]byte("bash")), over, imaKindBuffer},
+		// A digest that is not the field's and a field that is no signature.
+		"neither, over a signature": {"sha256", sum([]byte("bash")), over, imaKindNeither},
+		"neither, no signature":     {"sha256", sum([]byte("bash")), []byte{0x04, 0x02}, imaKindNeither},
 	} {
 		t.Run(name, func(t *testing.T) {
 			digest := append([]byte(tc.algo+":\x00"), tc.digest...)
