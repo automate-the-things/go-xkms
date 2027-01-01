@@ -18,10 +18,12 @@ const responseIDMember = "id"
 var (
 	errResponseNotObject = errors.New("the response is not a JSON object")
 	errResponseIDMember  = errors.New(`the response names its ID twice, or not as "id"`)
+	errResponseIDMissing = errors.New("the response has no ID, or a null one")
 )
 
-// decodeResponseID returns the ID of a JSON response, zero when it has none
-// or a null one. encoding/json matches member names without regard to case
+// decodeResponseID returns the ID of a JSON response. A response without one,
+// or with a null one, is an error, so that neither reads as the ID zero.
+// encoding/json matches member names without regard to case
 // and keeps the last of several, so on its own it would let a second member
 // replace the ID; here one that is repeated or spelled otherwise is an error.
 func decodeResponseID(data []byte) (uint64, error) {
@@ -59,9 +61,15 @@ func decodeResponseID(data []byte) (uint64, error) {
 			return 0, errResponseIDMember
 		}
 		seen = true
+		if bytes.Equal(value, []byte("null")) {
+			return 0, errResponseIDMissing
+		}
 		if err := json.Unmarshal(value, &id); err != nil {
 			return 0, err
 		}
+	}
+	if !seen {
+		return 0, errResponseIDMissing
 	}
 	return id, nil
 }

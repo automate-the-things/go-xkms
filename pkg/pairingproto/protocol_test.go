@@ -168,6 +168,30 @@ func TestDecodeResponse_ExactID(t *testing.T) {
 	assert.JSONEq(t, `{"ID":1,"id":"a"}`, string(resp.Result))
 }
 
+// TestDecodeResponse_MissingID checks that a response without an ID, or with a
+// null one, is not taken for one whose ID is zero.
+func TestDecodeResponse_MissingID(t *testing.T) {
+	refused := map[string]string{
+		"missing":          `{"jsonrpc":"2.0","result":{}}`,
+		"only in a result": `{"jsonrpc":"2.0","result":{"id":0}}`,
+		"empty object":     `{}`,
+		"null":             `{"jsonrpc":"2.0","id":null,"result":{}}`,
+		"null in an error": `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`,
+	}
+	for name, data := range refused {
+		t.Run(name, func(t *testing.T) {
+			resp, err := DecodeResponse([]byte(data))
+			require.ErrorIs(t, err, errResponseIDMissing)
+			assert.Nil(t, resp)
+		})
+	}
+
+	resp, err := DecodeResponse([]byte(`{"jsonrpc":"2.0","id":0,"result":{}}`))
+	require.NoError(t, err)
+	assert.Zero(t, resp.ID)
+	assert.JSONEq(t, `{}`, string(resp.Result))
+}
+
 // TestDecodeResponse_KeepsTheIDOfABadRest checks that an error in the rest of
 // a response comes with its ID and nothing else.
 func TestDecodeResponse_KeepsTheIDOfABadRest(t *testing.T) {

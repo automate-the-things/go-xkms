@@ -646,6 +646,39 @@ func TestRequestRefusesAReplyWithoutOneExactID(t *testing.T) {
 	}
 }
 
+// TestRequestRefusesAReplyWithoutAnID answers without an ID or with a null
+// one: such a reply is refused for that reason, not read as one with ID zero,
+// and disconnects the transport like one with another request's ID.
+func TestRequestRefusesAReplyWithoutAnID(t *testing.T) {
+	answers := map[string]string{
+		"missing":       `{"jsonrpc":"2.0","result":{}}`,
+		"null":          `{"jsonrpc":"2.0","id":null,"result":{}}`,
+		"error/missing": `{"jsonrpc":"2.0","error":{"code":-32045,"message":"refused"}}`,
+		"error/null":    `{"jsonrpc":"2.0","id":null,"error":{"code":-32045,"message":"refused"}}`,
+	}
+	for name, answer := range answers {
+		t.Run(name, func(t *testing.T) {
+			resp, matched, err := decodeReply([]byte(answer), 0)
+			require.Error(t, err)
+			assert.False(t, matched, "the reply matched a request with ID zero")
+			assert.Nil(t, resp)
+
+			tr, _, ok := newVectorTransport(t, answer)
+			if !ok {
+				return
+			}
+			err = tr.Request(context.Background(), methodPasswordVaultStatus, nil, nil)
+			require.ErrorIs(t, err, transport.ErrInvalidResponse)
+			assert.NotErrorIs(t, err, ErrRequestFailed)
+			assert.ErrorContains(t, err, "the response has no ID")
+
+			assert.False(t, tr.Healthy(context.Background()))
+			err = tr.Request(context.Background(), methodPasswordVaultStatus, nil, nil)
+			assert.ErrorIs(t, err, ErrNotConnected)
+		})
+	}
+}
+
 // TestRequestKeepsTheConnectionForAMatchedReply answers with the request's own
 // ID and an error that does not decode: the exchange is in step.
 func TestRequestKeepsTheConnectionForAMatchedReply(t *testing.T) {
