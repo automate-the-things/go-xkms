@@ -16,6 +16,8 @@
 package handlers
 
 import (
+	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -43,6 +45,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // enrollingEKCertificate returns a self-signed endorsement key certificate
@@ -193,11 +196,21 @@ type clusterEnrollment struct {
 	hooks       []OrderPreSignHook              // run before signing
 	configureCA func(*ca.MultiIdentityCAConfig) // changes the CA's configuration, when set
 	clusterCACN string                          // the identity that signs, when set
+	wrapCA      func(ca.TCGCA) ca.TCGCA         // stands in front of the CA, when set
 }
 
 // finalize returns the delivered PEM chain and the endorsement key
 // certificate the CSR carried.
 func (e clusterEnrollment) finalize(t *testing.T) (chain []byte, ekCert *x509.Certificate, err error) {
+	t.Helper()
+	attempt, ekCert := e.ready(t)
+	chain, err = attempt()
+	return chain, ekCert, err
+}
+
+// ready returns the finalize request of a ready order, which a client may
+// repeat, and the endorsement key certificate its CSR carries.
+func (e clusterEnrollment) ready(t *testing.T) (attempt func() ([]byte, error), ekCert *x509.Certificate) {
 	t.Helper()
 	ekCert = enrollingEKCertificate(t)
 	anchors := filepath.Join(t.TempDir(), "ek-roots.pem")
@@ -205,14 +218,18 @@ func (e clusterEnrollment) finalize(t *testing.T) (chain []byte, ekCert *x509.Ce
 
 	service, _, cleanup := setupTestService(t)
 	t.Cleanup(cleanup)
-	setCA(t, service, newIssuanceCA(t, func(config *ca.MultiIdentityCAConfig) {
+	issuanceCA := newIssuanceCA(t, func(config *ca.MultiIdentityCAConfig) {
 		config.TCGConfig = &ca.TCGConfig{
 			TrustAnchors: &truststore.Config{ExternalRootPaths: []string{anchors}},
 		}
 		if e.configureCA != nil {
 			e.configureCA(config)
 		}
-	}))
+	})
+	if e.wrapCA != nil {
+		issuanceCA = e.wrapCA(issuanceCA)
+	}
+	setCA(t, service, issuanceCA)
 	service.clusterCACN = e.clusterCACN
 	registry := NewOrderPreSignHookRegistry()
 	for _, hook := range e.hooks {
@@ -226,10 +243,12 @@ func (e clusterEnrollment) finalize(t *testing.T) (chain []byte, ekCert *x509.Ce
 		order.Identifiers = append(order.Identifiers,
 			entities.ACMEIdentifier{Type: common.AuthzTypePermanentIdentifier, Value: address})
 	}
-	req := httptest.NewRequest("POST", service.baseRESTURI+"/acme/order/3826/finalize", nil)
-	_, _, chain, _, err = service.finalizeTCGCSR(
-		"198.51.100.20:4444", signedTCGCSR(t, ekCert), req, account, order, e.validated)
-	return chain, ekCert, err
+	csr := signedTCGCSR(t, ekCert)
+	return func() ([]byte, error) {
+		req := httptest.NewRequest("POST", service.baseRESTURI+"/acme/order/3826/finalize", nil)
+		_, _, chain, _, err := service.finalizeTCGCSR("198.51.100.20:4444", csr, req, account, order, e.validated)
+		return chain, err
+	}, ekCert
 }
 
 // enrollThroughHookAndCA finalizes a TCG-CSR-IDEVID order for address through
@@ -460,6 +479,82 @@ func TestClusterMemberEnrollment_DeliversTheSigningIssuersChain(t *testing.T) {
 			}
 		})
 	}
+}
+
+// unreadableOnceCA is a CA whose certificate store fails the first read of the
+// certificate named cn. It counts the TCG-CSRs it is asked to sign.
+type unreadableOnceCA struct {
+	ca.TCGCA
+	cn     string
+	failed bool
+	signed int
+}
+
+func (c *unreadableOnceCA) Certificate(ctx context.Context, attrs *types.KeyAttributes) (*x509.Certificate, error) {
+	if attrs.CN == c.cn && !c.failed {
+		c.failed = true
+		return nil, ca.ErrCertificateNotFound
+	}
+	return c.TCGCA.Certificate(ctx, attrs)
+}
+
+func (c *unreadableOnceCA) IssuerForIdentity(ctx context.Context, cn string) (crypto.Signer, *x509.Certificate, error) {
+	return c.TCGCA.(ca.IdentityIssuer).IssuerForIdentity(ctx, cn)
+}
+
+func (c *unreadableOnceCA) SignTCGCSRIDevID(ctx context.Context, csr *tpm2.TCG_CSR_IDEVID, request *ca.CertificateRequest) (iakDER, idevidDER []byte, err error) {
+	c.signed++
+	return c.TCGCA.SignTCGCSRIDevID(ctx, csr, request)
+}
+
+// TestClusterMemberEnrollment_UnreadableParentSignsNothing finalizes an order
+// while the parent of the cluster issuer cannot be read: nothing is signed. An
+// attempt after the store recovered delivers the whole chain.
+func TestClusterMemberEnrollment_UnreadableParentSignsNothing(t *testing.T) {
+	const (
+		rootCN  = "Finalize Issuance Test CA"
+		groupCN = "Finalize Issuance Group CA"
+	)
+	store := &unreadableOnceCA{cn: groupCN}
+	attempt, _ := clusterEnrollment{
+		addresses: []string{"10.0.0.1:8300"},
+		validated: []string{common.ChallengeTypeEnroll01},
+		hooks:     []OrderPreSignHook{NewClusterNodeURISANHook(testTrustDomain, testMembers)},
+		configureCA: func(config *ca.MultiIdentityCAConfig) {
+			config.Identity[0].MaxPathLength = 2
+			endorsement := intermediateCA("Finalize Issuance Endorsement CA", rootCN, true)
+			endorsement.Purpose = ca.IdentityPurposeTPMEndorsement
+			config.Identity = append(config.Identity,
+				intermediateCA("Finalize Issuance Default CA", rootCN, true),
+				intermediateCA(groupCN, rootCN, false),
+				intermediateCA(clusterIssuerCN, groupCN, true),
+				endorsement)
+			config.SelectedCA = 1
+		},
+		clusterCACN: clusterIssuerCN,
+		wrapCA: func(inner ca.TCGCA) ca.TCGCA {
+			store.TCGCA = inner
+			return store
+		},
+	}.ready(t)
+
+	chain, err := attempt()
+	var problem *entities.Error
+	if assert.ErrorAs(t, err, &problem) {
+		assert.Equal(t, http.StatusInternalServerError, problem.Status)
+	}
+	assert.Empty(t, chain)
+	assert.True(t, store.failed, "the parent was read")
+	assert.Zero(t, store.signed, "nothing is signed without the issuer's path")
+
+	chain, err = attempt()
+	require.NoError(t, err)
+	var subjects []string
+	for _, issuer := range parsePEMChain(t, chain)[2:] {
+		subjects = append(subjects, issuer.Subject.CommonName)
+	}
+	assert.Equal(t, []string{clusterIssuerCN, groupCN, rootCN}, subjects)
+	assert.Equal(t, 1, store.signed)
 }
 
 // TestClusterMemberEnrollment_RefusesPreEncodedSAN pins the CA's refusal of a

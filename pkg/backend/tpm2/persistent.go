@@ -46,6 +46,19 @@ func persistentHandle(attrs *types.KeyAttributes) tpm2.TPMHandle {
 	return attrs.TPMAttributes.PersistentHandle
 }
 
+// signingHandle returns the handle pkg/tpm2 signs at with the key of attrs, or
+// 0 for a key it loads from its blobs. It never loads an IDevID: without a
+// persistent handle of its own that key signs at the handle it was read from.
+func signingHandle(attrs *types.KeyAttributes) tpm2.TPMHandle {
+	if handle := persistentHandle(attrs); handle != 0 {
+		return handle
+	}
+	if attrs != nil && attrs.TPMAttributes != nil && attrs.KeyType == types.KeyTypeIDevID {
+		return attrs.TPMAttributes.Handle
+	}
+	return 0
+}
+
 // refusePersistentTenant refuses a persistent handle on a tenant key. The
 // persistent handle range is one namespace for the whole TPM, so a tenant
 // naming a handle could reach a key another tenant, or the system, keeps
