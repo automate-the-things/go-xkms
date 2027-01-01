@@ -50,6 +50,10 @@ func handsImagesOver(run string) bool {
 // 10 runs the Kubernetes API server acceptance alone (#3488).
 var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
 
+// challengesCompanion is the one suite integration-test-challenges shares its
+// shard with (#3079); any other could take the shard over 10 min.
+const challengesCompanion = "integration-test-state-key-provider"
+
 // gatedSuites pins the integration-test shard of each suite a SPEC row names
 // as its gate: the generic checks hold every suite of integration-test in a
 // shard, but not that a row's suite is in integration-test at all.
@@ -61,6 +65,9 @@ var gatedSuites = map[string]string{
 	// SPEC row kubernetes-kms-plugin: acceptance against an unmodified
 	// kube-apiserver of every supported minor (#3488).
 	"integration-test-kubernetes": "10",
+	// SPEC row state-key-provider: xkmsctl key state-provider on every
+	// transport, and OpenTofu itself (#3079).
+	"integration-test-state-key-provider": "7",
 }
 
 // integrationSuites returns the integration-test-* prerequisites of target.
@@ -211,8 +218,13 @@ func integrationShardProblems(mk string, ci []byte) []string {
 				leafOwner[l] = target
 			}
 		}
-		if slices.Contains(suites, "integration-test-challenges") && len(suites) != 1 {
-			problems = append(problems, fmt.Sprintf("%s: integration-test-challenges must be alone in its shard, it has %q", target, suites))
+		if slices.Contains(suites, "integration-test-challenges") {
+			for _, s := range suites {
+				if s != "integration-test-challenges" && s != challengesCompanion {
+					problems = append(problems, fmt.Sprintf("%s: integration-test-challenges must be alone in its shard but for %s, it has %q", target, challengesCompanion, suites))
+					break
+				}
+			}
 		}
 		if got := targetSpecificVars(mk, target); !slices.Equal(got, fullVars) {
 			problems = append(problems, fmt.Sprintf("%s: target-specific variables %q, integration-test has %q", target, got, fullVars))
@@ -498,6 +510,12 @@ func TestIntegrationShardProblems_CanFail(t *testing.T) {
 	good := full + shard("1", "integration-test-a integration-test-b") + shard("2", "integration-test-challenges")
 	if p := integrationShardProblems(good, []byte(ci)); len(p) != 0 {
 		t.Fatalf("good layout: %q", p)
+	}
+	// challenges shares its shard with its one companion (#3079).
+	companion := strings.NewReplacer("integration-test-challenges\n", "integration-test-challenges "+challengesCompanion+"\n",
+		"integration-test-challenges integration-test-b\n", "integration-test-challenges "+challengesCompanion+" integration-test-b\n")
+	if p := integrationShardProblems(companion.Replace(good)+challengesCompanion+":\n", []byte(companion.Replace(ci))); len(p) != 0 {
+		t.Fatalf("challenges with its companion: %q", p)
 	}
 	// A suite split over groups is covered when each of its suites is; the
 	// Makefile shards name the same sub-suites as the groups (#2961).

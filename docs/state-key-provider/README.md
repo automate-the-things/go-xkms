@@ -212,8 +212,8 @@ block above in their stacks. This repository ships the program, the
 - `cmd/xkmsctl` (`key state-provider`);
 - `test/integration/state-key-provider`, run with
   `make integration-test-state-key-provider`, against a real xkmsd on every
-  transport. No CI workflow runs this suite yet, `TestOpenTofu` included: run
-  it by hand after a change here. `TestOpenTofu` runs OpenTofu 1.13.11 over
+  transport. CI runs it, `TestOpenTofu` included, in integration shard 7 and in
+  the nightly run. `TestOpenTofu` runs OpenTofu 1.13.11 over
   REST with the `key_provider "external"` block above: `init`, `apply`,
   `xkmsctl key rotate`, `apply` again with the stack unchanged, and a saved
   plan. It checks that the state and plan files are encrypted, that the state
