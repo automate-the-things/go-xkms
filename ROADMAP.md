@@ -304,6 +304,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **piv-card-sealing** — a CanoKey or a YubiKey seals data and holds symmetric keys through the `pkcs11` backend, the locking key staying in the card — [#4251](../../issues/4251), [docs/plans/4251.md](docs/plans/4251.md) — open
 - **secret-sharing** — `xkmsctl shares split` and `join`: any secret split among holders, any M of N of whom rebuild it, each part locked for its holder — [#4612](../../issues/4612), [docs/plans/4612.md](docs/plans/4612.md) — open
 - **smartcard-hsm** — set up a SmartCard-HSM or Nitrokey HSM with a split backup key, and back up and restore its keys, wrapped, to a second device — [#4130](../../issues/4130), [docs/plans/4130.md](docs/plans/4130.md) — blocked: `backend-conformance`
+- **state-bound-device-key** — a tenant may require that a device's key signs only in a state the tenant approved: the tenant's own key as the policy's authority, the chip's proof at enrolment, and the approval on the device before an update — [#4785](../../issues/4785), [docs/plans/4785.md](docs/plans/4785.md) — open; its first three slices wait on nothing outside
 
 ## Future
 
