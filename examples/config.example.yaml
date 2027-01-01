@@ -1,13 +1,12 @@
 # Example configuration for xkms server
 #
 # By default, xkmsd only listens on Unix socket for local IPC.
-# Enable REST, gRPC, QUIC, or MCP protocols as needed for remote access.
+# Enable REST (with HTTP/3), gRPC, or MCP protocols as needed for remote access.
 
 server:
   host: "0.0.0.0"
   rest_port: 8443
   grpc_port: 9443
-  quic_port: 8444
   mcp_port: 9444
 
 # Protocol settings
@@ -17,7 +16,6 @@ protocols:
   unix: true           # Local Unix socket (default: true)
   rest: false          # REST/HTTP API (enable for remote access)
   grpc: false          # gRPC API (enable for remote access)
-  quic: false          # QUIC/HTTP3 API (enable for remote access)
   mcp: false           # MCP JSON-RPC API (enable for AI/LLM integration)
 
 # Unix socket configuration
@@ -30,17 +28,23 @@ logging:
 
 tls:
   enabled: true
-  cert_file: "/path/to/cert.pem"
-  key_file: "/path/to/key.pem"
-  ca_file: "/path/to/ca.pem"  # Optional, for mTLS
+  # The embedded CA below issues the server certificate for this name on the
+  # first start. Set it to the host name clients use. To serve a certificate of
+  # your own instead, remove server_cn and set cert_file and key_file.
+  server_cn: "localhost"
   min_version: "1.3"  # 1.0, 1.1, 1.2, 1.3
 
   # Client certificate policy. "require_and_verify" is what makes the mTLS
   # authenticator below enforcing: every client must present a certificate
-  # issued by one of the CAs in client_cas.
+  # issued by the embedded CA, by `xkmsd init` or by one of the CAs in
+  # client_cas.
   client_auth: "require_and_verify"  # none, request, require, verify, require_and_verify
+  #
+  # The entry is the CA of the administrator certificate, both written by
+  # `xkmsd init --data-dir /var/lib/xkms`. A sealed node verifies clients
+  # against this list alone, so without it nobody can unseal the node.
   client_cas:
-    - "/path/to/client-ca.pem"
+    - "/var/lib/xkms/ca-bundle.pem"
 
 # Authentication
 #
@@ -58,14 +62,14 @@ tls:
 #               (config.ComplianceGaps reports it; there is no override).
 #
 # mTLS is the recommended production configuration: identity is bound to a
-# client certificate verified against tls.client_cas, and nothing extra has to
+# client certificate verified against the client CAs, and nothing extra has to
 # be provisioned or rotated on the server beyond the CA.
 auth:
   enabled: true
   type: "mtls"  # noop, mtls, jwt, adaptive, composite
   mtls: true
-  # Role-based authorization for every transport (REST, gRPC, QUIC, MCP).
-  # Requires storage.backend "qrdb" -- see the note there.
+  # Role-based authorization for every transport (REST, gRPC, HTTP/3, MCP).
+  # Roles and permissions live in the go-qrdb node xkmsd embeds.
   enable_rbac: true
 
   # Required for type "jwt" and for type "adaptive": the PEM public key used to
@@ -82,13 +86,8 @@ auth:
   #   methods: ["jwt", "mtls"]
 
 # Metadata storage for keys, certificates and service state.
-# backend: pebble (durable embedded default), file (one plain file per key),
-# qrdb (shared hosted node) or memory (tests only).
-#
-# "qrdb" is required by auth.enable_rbac above: roles and permissions live in
-# the qrdb identity plane, and it is the only backend that provides one. With
-# any other backend the authorizer cannot be built and every transport would
-# authorize every request, so the daemon refuses to start in that combination.
+# engine: pebble (durable embedded default), file (one plain file per key) or
+# memory (tests only).
 datastore:
   engine: pebble
   path: "/var/lib/xkms/storage"
@@ -98,23 +97,39 @@ default_backend: "pkcs8"
 
 # At least one backend must be enabled.
 backends:
+  # Holds the key of the embedded CA at the end of this file.
+  software:
+    enabled: true
+    path: "/var/lib/xkms/ca-keys"
+
   pkcs8:
     enabled: true
     path: "/var/lib/xkms/keys"
 
   # tpm2:
   #   enabled: true
-  #   device: "/dev/tpmrm0"
-  #   key_dir: "/var/lib/xkms/keys/tpm2"
+  #   device_path: "/dev/tpmrm0"
 
   # pkcs11:
   #   enabled: true
-  #   library_path: "/usr/lib/softhsm/libsofthsm2.so"
-  #   token_label: "xkms"
-  #   pin: "1234"  # prefer an environment variable in production
+  #   library: "/usr/lib/softhsm/libsofthsm2.so"
+  #   token: "xkms"  # the token label
+  #   pin: "credential://pkcs11-pin"  # a stored credential; a literal PIN is refused
+
+# Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
+# never auto-unseals: an operator unseals the node after every start. For an
+# unattended start configure a hardware strategy ("tpm2" or "pkcs11").
+barrier:
+  enabled: true
+  strategy: passphrase
+  # A sealed node serves its unseal window on server.host, and xkmsd refuses to
+  # do that beyond loopback without this setting. The window is not
+  # authenticated: restrict the port to a trusted management network, or set
+  # server.host to 127.0.0.1 and remove this line.
+  sealed_window_allow_remote: true
 
 # Rate limiting configuration
-# Applied uniformly across all APIs (REST, gRPC, QUIC, MCP)
+# Applied uniformly across all APIs (REST, gRPC, HTTP/3, MCP)
 ratelimit:
   enabled: true
   requests_per_min: 600    # Sustained rate: 600 requests per minute (10/sec)
@@ -147,7 +162,7 @@ health:
 #   XKMS_RNG_FALLBACK_MODE - Override fallback mode
 #   XKMS_RNG_TPM2_DEVICE   - TPM device path
 #   XKMS_RNG_PKCS11_MODULE - PKCS#11 module path
-#   XKMS_RNG_PKCS11_PIN    - PKCS#11 PIN (prefer env var over config)
+#   XKMS_RNG_PKCS11_PIN    - PKCS#11 PIN, as a credential:// reference
 rng:
   mode: "auto"             # auto, software, tpm2, pkcs11
   fallback_mode: "software"  # Fallback if primary fails
@@ -164,4 +179,23 @@ rng:
   #   module: "/usr/lib/libsofthsm2.so"  # PKCS#11 library path
   #   slot_id: 0                          # Token slot ID
   #   pin_required: true                  # Whether PIN is needed
-  #   # pin: "1234"                       # PIN (prefer XKMS_RNG_PKCS11_PIN env var)
+  #   pin: "credential://pkcs11-pin"     # a stored credential; a literal PIN is refused
+
+# Embedded certificate authority: xkmsd creates this root on the first start and
+# issues its own TLS server certificate from it.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+          store: "software"  # a hardware backend enabled above is better; "pkcs8" is not a CA store
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365

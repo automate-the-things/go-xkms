@@ -83,8 +83,13 @@ type sessionGuard struct {
 	settled bool
 }
 
-// guardSession returns the guard of a session closed by closer.
+// guardSession returns the guard of a session closed by closer. A nil closer
+// is a session that needs no flush: close and the closer handOver returns can
+// be called all the same.
 func guardSession(closer func() error) *sessionGuard {
+	if closer == nil {
+		closer = noopCloser
+	}
 	return &sessionGuard{closer: closer}
 }
 
@@ -1077,7 +1082,7 @@ func (tpm *TPM2) LoadKeyPair(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
-	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	keyAttrs, end, err := tpm.lockForLoad(keyAttrs, session)
 	if err != nil {
 		return nil, err
 	}
@@ -1220,7 +1225,7 @@ func (tpm *TPM2) LoadKeyPairFromBlobs(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
-	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	keyAttrs, end, err := tpm.lockForLoad(keyAttrs, session)
 	if err != nil {
 		return nil, err
 	}
