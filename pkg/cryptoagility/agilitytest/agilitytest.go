@@ -544,7 +544,67 @@ func checkRequiredClass(t testing.TB, c Config) error {
 	})
 }
 
+// bothLimit are the policies that each set a limit of their own on the use.
+func (c Config) bothLimit(operator, tenant cryptoagility.UsePolicy) Policies {
+	return Policies{Operator: c.limit(operator), Tenant: c.limit(tenant)}
+}
+
+// checkBothMinimums sets a minimum strength in both policies: the stricter
+// one applies, whichever policy has it.
+func checkBothMinimums(t testing.TB, c Config) error {
+	lowest, restrictive, err := c.minimums()
+	if err != nil {
+		return err
+	}
+	// A minimum of zero sets none.
+	lowest = max(lowest, 1)
+	if restrictive <= lowest {
+		t.Logf("use %s: no minimum strength beside %d refuses a name, so no two minimums were tried together", c.Use, lowest)
+		return nil
+	}
+	low, high := cryptoagility.UsePolicy{MinStrength: lowest}, cryptoagility.UsePolicy{MinStrength: restrictive}
+	return c.each(func(name cryptoagility.Name) error {
+		return errors.Join(
+			labelled("the operator's minimum strength is the higher", c.keepsMinimum(t, c.bothLimit(high, low), name, restrictive)),
+			labelled("the tenant's minimum strength is the higher", c.keepsMinimum(t, c.bothLimit(low, high), name, restrictive)),
+		)
+	})
+}
+
+// checkBothClasses requires a different class in each policy, which leaves
+// nothing.
+func checkBothClasses(t testing.TB, c Config) error {
+	return c.each(func(name cryptoagility.Name) error {
+		var errs []error
+		for _, operator := range classes {
+			for _, tenant := range classes {
+				if operator == tenant {
+					continue
+				}
+				p := c.bothLimit(cryptoagility.UsePolicy{RequiredClass: operator}, cryptoagility.UsePolicy{RequiredClass: tenant})
+				errs = append(errs, labelled(
+					fmt.Sprintf("the operator requires class %s, the tenant %s", operator, tenant), c.refuses(t, p, name)))
+			}
+		}
+		return errors.Join(errs...)
+	})
+}
+
+// labelled says in which case err, when there is one, came up.
+func labelled(what string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
 func checkTenantNarrows(t testing.TB, c Config) error {
+	return errors.Join(checkNarrowedNames(t, c), checkBothMinimums(t, c), checkBothClasses(t, c))
+}
+
+// checkNarrowedNames sets the allow-lists and the retirements of the two
+// policies against each other.
+func checkNarrowedNames(t testing.TB, c Config) error {
 	return c.each(func(name cryptoagility.Name) error {
 		other, err := c.other(name)
 		if err != nil {
@@ -561,11 +621,7 @@ func checkTenantNarrows(t testing.TB, c Config) error {
 		inGrace := Policies{Tenant: c.retire(name, c.now().Add(grace))}
 		pastGrace := Policies{Tenant: c.retire(name, c.now().Add(-grace))}
 		var errs []error
-		add := func(what string, err error) {
-			if err != nil {
-				errs = append(errs, fmt.Errorf("%s: %w", what, err))
-			}
-		}
+		add := func(what string, err error) { errs = append(errs, labelled(what, err)) }
 		add("the tenant allows the name too", c.works(t, Policies{Operator: both, Tenant: c.allow(name)}, name))
 		add("the tenant leaves the name out", c.refuses(t, narrowed, name))
 		add("the tenant adds a name", c.refuses(t, widened, name))
