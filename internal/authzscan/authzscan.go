@@ -315,6 +315,7 @@ func Constants() map[string]string {
 		"ActionChallenge":          auth.ActionChallenge,
 		"ActionToken":              auth.ActionToken,
 		"ActionApprove":            auth.ActionApprove,
+		"ActionWaiveEvidence":      auth.ActionWaiveEvidence,
 		"ActionConfigure":          auth.ActionConfigure,
 
 		"ResourceACMEDeviceConfigurations": auth.ResourceACMEDeviceConfigurations,
