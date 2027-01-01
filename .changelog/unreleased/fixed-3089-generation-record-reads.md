@@ -1,0 +1,1 @@
+- **vTPM generation records that cannot be read (#3089).** A stored generation record with an empty value is refused with `ErrGenerationStore` by `GenerationRecords.Generation`, `Record` and `Forget`, also on a store that answers an empty value as it answers an absent key; it was taken as no record. A store that cannot say whether the record exists is the same error.

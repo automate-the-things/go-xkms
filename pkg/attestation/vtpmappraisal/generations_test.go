@@ -636,6 +636,119 @@ func TestGenerations_AnotherVersionIsNotDecoded(t *testing.T) {
 	}
 }
 
+// storeReads is a memory store whose reads a test replaces.
+type storeReads struct {
+	*qrdbsdk.MemoryKVStore
+	get    func(ctx context.Context, key string) ([]byte, error)
+	exists func(ctx context.Context, key string) (bool, error)
+}
+
+func (s *storeReads) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.get != nil {
+		return s.get(ctx, key)
+	}
+	return s.MemoryKVStore.Get(ctx, key)
+}
+
+func (s *storeReads) Exists(ctx context.Context, key string) (bool, error) {
+	if s.exists != nil {
+		return s.exists(ctx, key)
+	}
+	return s.MemoryKVStore.Exists(ctx, key)
+}
+
+// wantRefusedInPlace requires each call for testVM to fail with every error
+// of want and to leave value as the one record of kv.
+func wantRefusedInPlace(t *testing.T, r *GenerationRecords, kv *qrdbsdk.MemoryKVStore, value []byte, want ...error) {
+	t.Helper()
+	// Record tries again for as long as its context is live.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, c := range []struct {
+		name string
+		call func() error
+	}{
+		{"Generation", func() error {
+			_, found, err := r.Generation(ctx, testVM())
+			if found {
+				t.Error("Generation found a record it must refuse")
+			}
+			return err
+		}},
+		{"Record", func() error { return r.Record(ctx, testVM(), 8) }},
+		{"Forget", func() error { return r.Forget(ctx, testVM()) }},
+	} {
+		err := c.call()
+		for _, want := range want {
+			if !errors.Is(err, want) {
+				t.Errorf("%s = %v, want %v", c.name, err, want)
+			}
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("%s did not return before its context ended", c.name)
+		}
+		if key, stored := storedGeneration(t, kv); key != storedGenerationKey || !bytes.Equal(stored, value) {
+			t.Fatalf("after %s the store holds %q under %s, want %q", c.name, stored, key, value)
+		}
+	}
+}
+
+// A store may answer an empty value as it answers an absent key. The empty
+// record is refused, never taken as absent.
+func TestGenerations_EmptyRecordIsNotAbsent(t *testing.T) {
+	open := func(t *testing.T) (*GenerationRecords, *storeReads) {
+		t.Helper()
+		kv := &storeReads{MemoryKVStore: qrdbsdk.NewMemoryKVStore()}
+		kv.get = func(ctx context.Context, key string) ([]byte, error) {
+			value, err := kv.MemoryKVStore.Get(ctx, key)
+			if len(value) == 0 {
+				return nil, err
+			}
+			return value, err
+		}
+		return newGenerationRecords(t, dao.NewStoreFactory(kv)), kv
+	}
+	down := func(context.Context, string) (bool, error) { return false, errStoreDown }
+	empty := func(t *testing.T, kv *storeReads) {
+		t.Helper()
+		if err := kv.Put(context.Background(), storedGenerationKey, []byte{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("empty", func(t *testing.T) {
+		r, kv := open(t)
+		empty(t, kv)
+		wantRefusedInPlace(t, r, kv.MemoryKVStore, nil, ErrGenerationStore)
+	})
+	t.Run("empty, and the store cannot confirm it", func(t *testing.T) {
+		r, kv := open(t)
+		empty(t, kv)
+		kv.exists = down
+		wantRefusedInPlace(t, r, kv.MemoryKVStore, nil, ErrGenerationStore, errStoreDown)
+	})
+	t.Run("absent", func(t *testing.T) {
+		r, _ := open(t)
+		wantGeneration(t, r, testVM(), 0)
+		if err := r.Forget(context.Background(), testVM()); err != nil {
+			t.Errorf("Forget: %v", err)
+		}
+		mustRecord(t, r, testVM(), 1)
+		wantGeneration(t, r, testVM(), 1)
+	})
+	// A first record written between the read and its confirmation is read.
+	t.Run("written before the confirmation", func(t *testing.T) {
+		r, kv := open(t)
+		kv.exists = func(ctx context.Context, key string) (bool, error) {
+			if err := kv.Put(ctx, key, storedForm(t, 1, "7")); err != nil {
+				t.Error(err)
+			}
+			return kv.MemoryKVStore.Exists(ctx, key)
+		}
+		wantGeneration(t, r, testVM(), 7)
+	})
+}
+
 func TestAppraise_GenerationFromTheRecord(t *testing.T) {
 	w := newWorld(t)
 	r := newGenerationRecords(t, testutil.NewMemoryDAOFactory())
