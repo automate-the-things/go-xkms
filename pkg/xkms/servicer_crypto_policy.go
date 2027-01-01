@@ -242,6 +242,15 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 // that changes a class or the default of a use.
 const auditActionCryptoPolicyClass = "crypto_policy:class:set"
 
+var (
+	// errCryptoPolicyClassUnaudited refuses a class change on a service
+	// with no audit sink to record it.
+	errCryptoPolicyClassUnaudited = fmt.Errorf("%w: an audit sink is required to change a class or a default of a crypto policy", ErrNotConfigured)
+	// errCryptoPolicyClassUnidentified refuses a class change by a caller
+	// the event could not name.
+	errCryptoPolicyClassUnidentified = fmt.Errorf("%w: changing a class or a default of a crypto policy needs a caller identity", auth.ErrUnauthenticated)
+)
+
 // auditCryptoPolicyClass records the classes and defaults a policy write
 // changes (contract §4), each as "old -> new", beside the authorization
 // event of the call. It is emitted before the write, so a sink that fails
@@ -250,6 +259,12 @@ const auditActionCryptoPolicyClass = "crypto_policy:class:set"
 // at another revision than the one read is refused here with the store's
 // conflict: the store could reach that revision before the write does, and
 // would then take a change that was never compared or recorded.
+//
+// A change that cannot be recorded is refused as well: with no sink
+// (errCryptoPolicyClassUnaudited), and with no caller to name
+// (errCryptoPolicyClassUnidentified). The service's own in-process work,
+// which carries no identity, is named auth.LocalServiceSubject when its
+// context is marked with auth.WithLocalCaller.
 func (s *XKMSService) auditCryptoPolicyClass(ctx context.Context, req *transport.CryptoPolicySetRequest, tenant string, current *policystore.Record, next *cryptoagility.Policy) error {
 	if current.Revision != req.Revision {
 		name := "operator"
@@ -262,6 +277,13 @@ func (s *XKMSService) auditCryptoPolicyClass(ctx context.Context, req *transport
 	if len(details) == 0 {
 		return nil
 	}
+	if s.auditLogger == nil {
+		return errCryptoPolicyClassUnaudited
+	}
+	subject := auth.AuditActor(ctx)
+	if subject == "" {
+		return errCryptoPolicyClassUnidentified
+	}
 	details["layer"] = "service"
 	details["scope"] = req.Scope
 	if tenant != "" {
@@ -269,13 +291,11 @@ func (s *XKMSService) auditCryptoPolicyClass(ctx context.Context, req *transport
 	}
 	event := &audit.Event{
 		Timestamp: time.Now(),
+		Subject:   subject,
 		Action:    auditActionCryptoPolicyClass,
 		Resource:  auth.ResourceCryptoPolicy,
 		Outcome:   audit.OutcomeAllow,
 		Details:   details,
-	}
-	if identity := auth.GetIdentity(ctx); identity != nil {
-		event.Subject = identity.Subject
 	}
 	return audit.Emit(ctx, s.auditLogger, event)
 }
