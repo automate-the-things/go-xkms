@@ -248,6 +248,43 @@ func TestConfigValidate_SourceReplacesStaticKeys(t *testing.T) {
 	}
 }
 
+// pointerSource is a cloudidentity.Source whose method needs its receiver.
+type pointerSource struct{ cred cloudidentity.Credential }
+
+func (p *pointerSource) Credential(context.Context, string) (*cloudidentity.Credential, error) {
+	return &p.cred, nil
+}
+
+// TestNewBackend_RefusesSourceThatHoldsNil proves a nil function or pointer of
+// a source type is refused at construction, whatever static credentials stand
+// beside it, instead of a panic at the first request.
+func TestNewBackend_RefusesSourceThatHoldsNil(t *testing.T) {
+	sources := map[string]cloudidentity.Source{
+		"nil function": sourceFunc(nil),
+		"nil pointer":  (*pointerSource)(nil),
+	}
+	for static, base := range map[string]Config{
+		"no static keys":  {},
+		"access key only": {AccessKeyID: "AKIASTATIC"},
+		"secret only":     {SecretAccessKey: "static-secret"},
+	} {
+		for name, source := range sources {
+			t.Run(name+" with "+static, func(t *testing.T) {
+				cfg := base
+				cfg.Region = "us-east-1"
+				cfg.Credentials = source
+				cfg.KeyStorage = storage.New()
+				cfg.CertStorage = storage.New()
+
+				b, err := NewBackend(&cfg)
+				require.ErrorIs(t, err, ErrInvalidConfig)
+				require.ErrorContains(t, err, "credential source must not be nil")
+				require.Nil(t, b)
+			})
+		}
+	}
+}
+
 func TestConfigString_StatesCredentialSource(t *testing.T) {
 	cfg := &Config{Region: "us-east-1"}
 	assert.Contains(t, cfg.String(), "CredentialSource: false")

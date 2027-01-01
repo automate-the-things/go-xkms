@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -1383,12 +1384,18 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// it is audited now rather than after delivery. A finalization hook or a
 	// storage failure below may still abort the response, but it cannot unsign
 	// the certificate, and an audit trail that omitted it would be wrong.
+	var rooting []map[string]interface{}
+	if isEndorse01Order {
+		// Whether the EK was proven to be rooted in hardware is part of the
+		// record (go-xkms#2819).
+		rooting = append(rooting, endorseCertificateDetails(validated))
+	}
 	if auditErr := s.recordAudit(audit.EventCertificateIssued, audit.LogCertificateIssued(auditContext(r), s.auditLog,
 		auditAccountID(account.ID),
 		strconv.FormatUint(order.ID, 10),
 		cert.Subject.CommonName,
 		auditValidityDays(cert),
-		cert.SerialNumber.String())); auditErr != nil {
+		cert.SerialNumber.String(), rooting...)); auditErr != nil {
 		s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to record audit event"))
 		return
 	}
@@ -1930,6 +1937,13 @@ func (s *RestService) finalizeTCGCSR(
 		return "", time.Time{}, nil, nil, common.MalformedError("Failed to parse TCG-CSR-IDEVID", nil)
 	}
 
+	// Read the EK certificate as the challenge does, one DER certificate or a
+	// PEM bundle with the leaf first, and before anything is signed.
+	ekcert, _, err := evidence.ParseEKCertificateChain(tcgCSR.CsrContents.EkCert)
+	if err != nil {
+		return "", time.Time{}, nil, nil, common.BadCSR("Failed to parse EK certificate")
+	}
+
 	// Get the CA's issuing certificate to populate the subject fields
 	// Use TrustedIntermediate if available, otherwise TrustedRoot
 	caCert, err := s.ca.TrustedIntermediate()
@@ -1992,12 +2006,6 @@ func (s *RestService) finalizeTCGCSR(
 	if s.params != nil && s.params.PreIssuanceHooks != nil && s.params.PreIssuanceHooks.Count() > 0 {
 		// Resolve compliance configuration for this account
 		complianceConfig := s.resolveTenantComplianceConfig(ctx, account)
-
-		// Parse EK certificate for hook context (same as post-issuance hooks)
-		ekcert, ekErr := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
-		if ekErr != nil {
-			return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse EK certificate for pre-issuance hook")
-		}
 
 		// Build TCG enrollment data for hook context
 		tcgData := &TCGEnrollmentData{
@@ -2121,12 +2129,6 @@ func (s *RestService) finalizeTCGCSR(
 		pem = append(pem, clusterChain...)
 	} else {
 		pem = s.appendIssuingChain(pem)
-	}
-
-	// Parse EK certificate for hook context
-	ekcert, err := x509.ParseCertificate(tcgCSR.CsrContents.EkCert)
-	if err != nil {
-		return "", time.Time{}, nil, nil, common.ServerInternal("Failed to parse EK certificate")
 	}
 
 	// enroll-01 binds a device identity to a TPM, so the trail records both the
