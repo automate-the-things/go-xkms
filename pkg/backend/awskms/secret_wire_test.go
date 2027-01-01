@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -263,11 +264,20 @@ func TestClient_LeavesNoKeyInPooledBuffers(t *testing.T) {
 // whose server gives answer to every request.
 func staticKMS(t *testing.T, answer string) *kms.Client {
 	t.Helper()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+	return localKMS(t, func(w http.ResponseWriter, _ *http.Request) {
 		if _, err := io.WriteString(w, answer); err != nil {
 			t.Errorf("write the answer: %v", err)
 		}
+	})
+}
+
+// localKMS returns a client of the SDK without the backend's protection, whose
+// server is handler.
+func localKMS(t *testing.T, handler http.HandlerFunc) *kms.Client {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/x-amz-json-1.1")
+		handler(w, r)
 	}))
 	t.Cleanup(server.Close)
 	return kms.New(kms.Options{
@@ -350,4 +360,57 @@ func TestClient_DecodesLikeTheSDK(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, want.KeyMetadata, got.KeyMetadata)
 	})
+}
+
+// TestClient_LimitsTheResponse sends responses up to the limit and beyond it,
+// with and without their length in the header.
+func TestClient_LimitsTheResponse(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		size     int
+		declared bool
+		received int // of a response that is refused
+	}{
+		{name: "at the limit, declared", size: maxResponseSize, declared: true},
+		{name: "at the limit, not declared", size: maxResponseSize},
+		{name: "above the limit, declared", size: maxResponseSize + 1, declared: true},
+		{name: "above the limit, not declared", size: 4 * maxResponseSize, received: maxResponseSize + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := localKMS(t, func(w http.ResponseWriter, _ *http.Request) {
+				if tc.declared {
+					w.Header().Set("Content-Length", strconv.Itoa(tc.size))
+				} else {
+					w.(http.Flusher).Flush()
+				}
+				const start, end = `{"Plaintext":"c2VjcmV0"`, `}`
+				answer := start + strings.Repeat(" ", tc.size-len(start)-len(end)) + end
+				if _, err := io.WriteString(w, answer); err != nil && tc.size <= maxResponseSize {
+					t.Errorf("write the answer: %v", err)
+				}
+			})
+			buffers := &sdkBuffers{}
+			out, err := client.Decrypt(context.Background(), &kms.DecryptInput{CiphertextBlob: []byte("sealed")},
+				withoutPooledSecrets, buffers.watch)
+			if tc.size <= maxResponseSize {
+				require.NoError(t, err)
+				assert.Equal(t, "secret", string(out.Plaintext))
+				buffers.assertReceivedCleared(t)
+				return
+			}
+
+			var tooLong *responseSizeError
+			require.ErrorAs(t, err, &tooLong)
+			assert.Equal(t, maxResponseSize, tooLong.limit)
+			assert.Empty(t, buffers.response, "the SDK gets nothing of the response")
+			received := 0
+			for _, buf := range buffers.received {
+				received += len(buf)
+			}
+			assert.Equal(t, tc.received, received, "bytes read before the response is refused")
+			if received > 0 {
+				buffers.assertReceivedCleared(t)
+			}
+		})
+	}
 }

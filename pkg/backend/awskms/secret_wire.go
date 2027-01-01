@@ -23,6 +23,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"slices"
 	"strconv"
 	"sync"
@@ -42,6 +43,13 @@ const (
 	placeholderSize = 32
 	// minResponseBuffer is the smallest buffer a response is read into.
 	minResponseBuffer = 8 * 1024
+	// maxResponseSize is the longest response that is read. The longest one the
+	// backend asks for describes a key: the AWS KMS API allows a description of
+	// 8192 characters, which take up to 12 bytes each as JSON escapes, so 96
+	// KiB. The other 32 KiB are for the rest of that response, and are more than
+	// the import token of 6144 bytes and the public key of 8192 bytes that
+	// GetParametersForImport returns take as base64 text.
+	maxResponseSize = 128 * 1024
 )
 
 // withoutPooledSecrets keeps the plaintexts of requests and responses out of
@@ -119,6 +127,11 @@ func (p *secretProtocol) DeserializeResponse(
 	data, err := readSecret(resp.Body, resp.ContentLength)
 	defer func() { clear(data[:cap(data)]) }()
 	if err != nil {
+		// The SDK would read the rest into a pooled buffer and then close it.
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			err = errors.Join(err, closeErr)
+		}
+		resp.Body = http.NoBody
 		return &smithy.DeserializationError{Err: err}
 	}
 
@@ -140,17 +153,31 @@ func (p *secretProtocol) DeserializeResponse(
 	return err
 }
 
-// readSecret reads r to its end and leaves no copy of it but the returned one,
-// which it also returns, as far as it was read, next to an error.
+// responseSizeError is the error for a response that is longer than limit.
+type responseSizeError struct {
+	limit int
+}
+
+// Error implements the error interface.
+func (e *responseSizeError) Error() string {
+	return "awskms: the response of AWS KMS is longer than " + strconv.Itoa(e.limit) + " bytes"
+}
+
+// readSecret reads r, of length bytes or of an unknown length when that is
+// negative, to its end. It leaves no copy of it but the returned one, which it
+// also returns, as far as it was read, next to an error. A response longer than
+// maxResponseSize is a *responseSizeError.
 func readSecret(r io.Reader, length int64) ([]byte, error) {
-	size := minResponseBuffer
-	if length >= minResponseBuffer && length < 1<<20 {
-		size = int(length) + 1
+	if length > maxResponseSize {
+		return nil, &responseSizeError{limit: maxResponseSize}
 	}
-	data := make([]byte, 0, size)
+	data := make([]byte, 0, max(minResponseBuffer, int(length)+1))
 	for {
 		n, err := r.Read(data[len(data):cap(data)])
 		data = data[:len(data)+n]
+		if len(data) > maxResponseSize {
+			return data, &responseSizeError{limit: maxResponseSize}
+		}
 		if errors.Is(err, io.EOF) {
 			return data, nil
 		}
@@ -158,7 +185,8 @@ func readSecret(r io.Reader, length int64) ([]byte, error) {
 			return data, err
 		}
 		if len(data) == cap(data) {
-			grown := append(make([]byte, 0, 2*cap(data)), data...)
+			// The byte after the limit shows that a response is too long.
+			grown := append(make([]byte, 0, min(2*cap(data), maxResponseSize+1)), data...)
 			clear(data[:cap(data)])
 			data = grown
 		}
