@@ -35,6 +35,7 @@ import (
 
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport/internal/otapair"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
@@ -1068,6 +1069,9 @@ func otaImageKeyQuery(req *transport.OTAImageKeyRequest) string {
 // CreateOTAImageKey creates the ES256 OTA image-signing key of one
 // trusted-firmware board.
 func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.GenerateKeyResponse, error) {
+	if err := otapair.CheckKeyRequest(req); err != nil {
+		return nil, err
+	}
 	path := fmt.Sprintf("/api/v1/ota-image-keys/%s", url.PathEscape(req.BoardID))
 	body := otaImageKeyBody(req)
 
@@ -1087,6 +1091,9 @@ func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAIma
 // RotateOTAImageKey creates the next version of a board's OTA image-signing
 // key and makes it current.
 func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.RotateKeyResponse, error) {
+	if err := otapair.CheckKeyRequest(req); err != nil {
+		return nil, err
+	}
 	path := fmt.Sprintf("/api/v1/ota-image-keys/%s/rotate", url.PathEscape(req.BoardID))
 	body := otaImageKeyBody(req)
 
@@ -1106,6 +1113,12 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 // ExportOTAImagePublicKey returns the public half of a board's current OTA
 // image-signing key: GET /api/v1/ota-image-keys/{board}/public-key.
 func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
+	return otapair.Export(ctx, req, t.exportOTAImagePublicKey)
+}
+
+// exportOTAImagePublicKey sends an export request and returns the answer as it
+// is.
+func (t *Transport) exportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
 	path := fmt.Sprintf("/api/v1/ota-image-keys/%s/public-key", url.PathEscape(req.BoardID)) + otaImageKeyQuery(req)
 
 	data, err := t.DoRawRequest(ctx, http.MethodGet, path, nil)
@@ -1124,6 +1137,11 @@ func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.
 // SignOTAImage signs an OTA image with the current version of its board's
 // key, which the response's KeyVersion names.
 func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
+	return otapair.Sign(ctx, req, t.exportOTAImagePublicKey, t.signOTAImage)
+}
+
+// signOTAImage sends a sign request and returns the answer as it is.
+func (t *Transport) signOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
 	path := fmt.Sprintf("/api/v1/ota-image-keys/%s/sign", url.PathEscape(req.BoardID))
 	body := map[string]interface{}{
 		"backend":        req.Backend,
