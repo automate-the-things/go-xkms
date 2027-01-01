@@ -25,14 +25,19 @@ package ca
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/asn1"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"math/big"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
 // TCGConfig holds the CA's TCG TPM 2.0 Keys for Device Identity and
@@ -217,12 +222,15 @@ func namesVirtualTPMPolicy(value []byte) (bool, error) {
 // issues no EK certificate for a virtual TPM of this CA's hosts. The
 // certificate must carry the virtual TPM policy and the subject the vTPM EK
 // issuer writes, must have a record of its issue for tenantID, which may not
-// be empty, and must not be revoked.
+// be empty, must have the record VTPMEKIssuer writes once it has verified the
+// host, and must not be revoked. The policy and the tenant alone do not show
+// that a host was verified: any certificate the endorsement intermediate
+// signs can carry them.
 //
 // Returns ErrTCGEKCertUntrusted when the CA has no endorsement intermediate or
-// the certificate is not one it issued for a virtual TPM of tenantID, and
-// ErrCertificateRevoked when it is revoked. A tenant or a revocation that
-// cannot be read refuses.
+// the certificate is not one it issued for a virtual TPM of tenantID on a
+// verified host, and ErrCertificateRevoked when it is revoked. A record or a
+// revocation that cannot be read refuses.
 func (ca *CA) verifyVirtualEKCertificate(ctx context.Context, leaf *x509.Certificate, tenantID string) error {
 	if !evidence.HasVirtualTPMPolicy(leaf) {
 		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: "the ek certificate carries no virtual TPM policy"}
@@ -254,6 +262,9 @@ func (ca *CA) verifyVirtualEKCertificate(ctx context.Context, leaf *x509.Certifi
 		// The owner is not named: the caller is another tenant.
 		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: "the virtual TPM ek certificate was not issued for the request's tenant"}
 	}
+	if err := ca.checkVirtualEKCeremony(ctx, leaf, tenantID); err != nil {
+		return err
+	}
 	return ca.checkVirtualEKNotRevoked(ctx, leaf.SerialNumber)
 }
 
@@ -269,6 +280,70 @@ func (ca *CA) checkVirtualEKNotRevoked(ctx context.Context, serial *big.Int) err
 	}
 	if revoked != nil {
 		return &errs.Detail{Err: ErrCertificateRevoked, Detail: "virtual TPM ek certificate " + serial.Text(16)}
+	}
+	return nil
+}
+
+// virtualEKPrefix is the object-store key prefix of the records of the EK
+// certificates VTPMEKIssuer issued, "vtpm-ek/<serial-decimal>.json", in the
+// store the revocations and the certificate tenants are in.
+const virtualEKPrefix = "vtpm-ek/"
+
+// persistedVirtualEK records that VTPMEKIssuer issued an EK certificate for a
+// virtual TPM of TenantID after it verified the host. SHA256 is the digest of
+// the certificate's DER encoding in hexadecimal, so the record holds for that
+// one certificate and not for another of the same serial number.
+type persistedVirtualEK struct {
+	Serial   string `json:"serial"`
+	TenantID string `json:"tenant_id"`
+	SHA256   string `json:"sha256"`
+}
+
+// virtualEKStorageKey returns the object-store key of the record of the
+// virtual TPM EK certificate with serial.
+func virtualEKStorageKey(serial *big.Int) string {
+	return virtualEKPrefix + serial.Text(10) + ".json"
+}
+
+// newVirtualEKRecord returns the record of cert issued for tenantID.
+func newVirtualEKRecord(cert *x509.Certificate, tenantID string) persistedVirtualEK {
+	digest := sha256.Sum256(cert.Raw)
+	return persistedVirtualEK{
+		Serial:   cert.SerialNumber.Text(10),
+		TenantID: tenantID,
+		SHA256:   hex.EncodeToString(digest[:]),
+	}
+}
+
+// recordVirtualEK records that cert is the EK certificate of a virtual TPM of
+// tenantID whose host was verified. Only VTPMEKIssuer calls it: AK activation
+// takes the record as the proof of that verification.
+func (ca *CA) recordVirtualEK(ctx context.Context, cert *x509.Certificate, tenantID string) error {
+	buf, err := json.Marshal(newVirtualEKRecord(cert, tenantID))
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: marshal virtual TPM ek record", Err: err}
+	}
+	if err := ca.revocationStore.Put(ctx, virtualEKStorageKey(cert.SerialNumber), buf); err != nil {
+		return &errs.Wrapped{Msg: "ca: persist virtual TPM ek record", Err: err}
+	}
+	return nil
+}
+
+// checkVirtualEKCeremony refuses the EK certificate of a virtual TPM that
+// VTPMEKIssuer has no record of for tenantID, or whose record cannot be read.
+func (ca *CA) checkVirtualEKCeremony(ctx context.Context, leaf *x509.Certificate, tenantID string) error {
+	data, err := ca.revocationStore.Get(ctx, virtualEKStorageKey(leaf.SerialNumber))
+	if err != nil && !errors.Is(err, storage.ErrNotFound) {
+		return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "record of the virtual TPM ek certificate", Cause: err}
+	}
+	var rec persistedVirtualEK
+	if err == nil {
+		if err := json.Unmarshal(data, &rec); err != nil {
+			return &errs.Joined{Lead: ErrTCGEKCertUntrusted, Detail: "record of the virtual TPM ek certificate", Cause: err}
+		}
+	}
+	if rec != newVirtualEKRecord(leaf, tenantID) {
+		return &errs.Detail{Err: ErrTCGEKCertUntrusted, Detail: "the virtual TPM ek certificate was not issued for a verified host"}
 	}
 	return nil
 }
