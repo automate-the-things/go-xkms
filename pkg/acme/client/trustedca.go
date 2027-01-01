@@ -405,7 +405,7 @@ func (tca *TrustedCA) Serve(ctx context.Context) (runErr error) {
 		// advertises its name, never a host glued to a raw bind address.
 		derived, err := derivedURL(ctx, acmeListenAddr)
 		if err != nil {
-			return caerrors.InternalServerError("failed to derive external URL: %v", err)
+			return caerrors.Wrap(caerrors.InternalServer, err, "failed to derive external URL: %v", err)
 		}
 		externalURL = derived
 		urlName = fmt.Sprintf("external URL derived from listen address %q", acmeListenAddr)
