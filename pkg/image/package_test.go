@@ -26,7 +26,8 @@ import (
 
 // TestSignImage_ArtifactManifest proves a package, an OCI artifact manifest,
 // is signed and verified by the calls an image is, whether the registry
-// serves the referrers API or only cosign's ".att" tag.
+// serves the referrers API or only cosign's ".att" tag, and that its
+// attestation is refused for any other manifest.
 func TestSignImage_ArtifactManifest(t *testing.T) {
 	const repository = "plugins/demo"
 	for name, config := range map[string]registryConfig{
@@ -41,6 +42,10 @@ func TestSignImage_ArtifactManifest(t *testing.T) {
 			var manifest Manifest
 			require.NoError(t, json.Unmarshal(stored.body, &manifest))
 			require.Equal(t, testArtifactType, manifest.ArtifactType)
+			f.registry.pullBlob(t, repository, manifest.Config)
+			require.Len(t, manifest.Layers, 1)
+			requireTarGzip(t, f.registry.pullBlob(t, repository, manifest.Layers[0]),
+				testArtifactFile, artifactContent(repository, "v1"))
 
 			verifier := f.verifier(t, VerifierConfig[purpose]{})
 			_, err := verifier.VerifyImage(t.Context(), ref)
@@ -51,6 +56,10 @@ func TestSignImage_ArtifactManifest(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, digest, result.Digest)
 			assert.Equal(t, config.referrers, result.Push.ReferrerIndexed)
+			if config.referrers {
+				require.True(t, f.registry.removeManifest(repository, result.Push.AttestationTag),
+					"the signer publishes the attestation tag beside the referrer")
+			}
 
 			verified, err := verifier.VerifyImage(t.Context(), ref)
 			require.NoError(t, err)
@@ -63,6 +72,12 @@ func TestSignImage_ArtifactManifest(t *testing.T) {
 
 			_, err = verifier.VerifyImage(t.Context(), f.ref)
 			assert.ErrorIs(t, err, ErrNoAttestation, "the package's signature does not cover the image beside it")
+
+			otherRef, other := f.registry.seedArtifact(t, repository, "v2")
+			require.NotEqual(t, digest, other)
+			f.registry.serveAttestationsFor(t, repository, digest, other)
+			_, err = verifier.VerifyImage(t.Context(), otherRef)
+			assert.ErrorIs(t, err, ErrSubjectMismatch, "the package's attestation does not cover another manifest")
 		})
 	}
 }
