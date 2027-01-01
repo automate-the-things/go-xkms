@@ -187,7 +187,14 @@ func (h *HandlerContext) ExportOTAImagePublicKeyHandler(w http.ResponseWriter, r
 	if !h.serviceReady(w) {
 		return
 	}
-	req, err := otaImageKeyQuery(r.URL.Query())
+	// r.URL.Query() drops a parameter it cannot decode, and a request without
+	// its algorithm or a pair field would select ES256.
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
+		return
+	}
+	req, err := otaImageKeyQuery(query)
 	if err != nil {
 		writeError(w, ErrInvalidRequest, http.StatusBadRequest)
 		return
