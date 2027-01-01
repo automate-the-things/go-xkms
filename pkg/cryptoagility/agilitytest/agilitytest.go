@@ -57,6 +57,11 @@ type Choice struct {
 	Default cryptoagility.Name
 	// Names are the names it picks from; empty is Config.Names.
 	Names []cryptoagility.Name
+	// Strengths gives the strength in bits of a name under the key Choose
+	// uses, where that is not the rating of the name: with a P-256 key,
+	// ECDSA-SHA512 has 128. Nil is Config.Strengths; an empty map, for a
+	// Choose with no key, ranks every name by its rating.
+	Strengths map[cryptoagility.Name]int
 	// Choose makes something under the policies with no name stated, and
 	// returns the name it was made with.
 	Choose func(t testing.TB, p Policies) (cryptoagility.Name, error)
@@ -180,6 +185,9 @@ func (c Config) validate() error {
 	}
 	if c.Choice != nil && c.Choice.Choose == nil {
 		return fmt.Errorf("use %s: Choice.Choose is required", c.Use)
+	}
+	if c.Choice != nil {
+		return c.validateStrengths("Choice.Strengths", c.Choice.Strengths, c.choiceNames())
 	}
 	return nil
 }
@@ -634,17 +642,25 @@ func checkNarrowedNames(t testing.TB, c Config) error {
 	})
 }
 
+// choiceNames are the names the choice picks from.
+func (c Config) choiceNames() []cryptoagility.Name {
+	if len(c.Choice.Names) == 0 {
+		return c.Names
+	}
+	return c.Choice.Names
+}
+
 // checkChoice takes the default out of the policy, then each next choice,
 // so every name the implementation picks from is the expected one once.
 func checkChoice(t testing.TB, c Config) error {
 	if c.Choice == nil {
 		return nil
 	}
-	names := c.Choice.Names
-	if len(names) == 0 {
-		names = c.Names
+	// The choice ranks the names under its own key.
+	if c.Choice.Strengths != nil {
+		c.Strengths = c.Choice.Strengths
 	}
-	left := cryptoagility.NewSet(names...)
+	left := cryptoagility.NewSet(c.choiceNames()...)
 	next, err := c.pick(left)
 	if err != nil {
 		return err
@@ -674,8 +690,8 @@ func checkChoice(t testing.TB, c Config) error {
 }
 
 // pick is the contract's choice among the names: the first default of the
-// use that is one of them, else the strongest, ties broken by the lower
-// name. It does not call cryptoagility.Choose, which an implementation may
+// use that is one of them, else the strongest under the key (Strengths), ties
+// broken by the lower name. It does not call cryptoagility.Choose, which an implementation may
 // be built on.
 func (c Config) pick(names cryptoagility.Set) (cryptoagility.Name, error) {
 	for _, d := range append(c.Use.Defaults(), cryptoagility.Name(c.Use.FormatDefault())) {
