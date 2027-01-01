@@ -111,28 +111,27 @@ resources go-qrdb does not know, such as `tpm_policy`, are declared in
 
 Escrow has no counterpart in that registry: `escrow`, or any per-operation
 equivalent, does not exist in go-qrdb's `pkg/permission/constants.go` as of
-`v0.16.3-alpha`. So gating a REST route, an SDK call, or a CLI verb the normal
-way — `perm(method, pattern, auth.ResourceEscrow, auth.ActionX, handler)` —
-needs a decision first. The options are:
+`v0.16.3-alpha`. Escrow gets a permission family of its own, which go-xkms declares, as it does
+for `tpm_policy`: the resource `escrow` in `pkg/auth/permissions.go`, with its
+tenancy scope in `pkg/apimodule/module_scopes.go` (the project owner's decision, company ruling 2424).
 
-1. Filing an issue against `go-qrdb` to add an `escrow:*` permission family to
-   its canonical registry (the precedent every other resource in
-   `permissions.go` follows), and wiring the xkms route table to it once that
-   ships;
-2. Declaring an xkms-only `escrow` resource and registering its scope, as
-   `tpm_policy` does; or
-3. Reusing an existing qrdb permission whose semantics already fit — the
-   closest candidates being `keys:export` (escrowing = exporting wrapped key
-   material to an external system) and `keys:import` (recovery = importing it
-   back) — as an explicit, approved exception to "one route, one purpose-built
-   permission."
+| Permission | Method |
+|---|---|
+| `escrow:submit` | `EscrowKey` |
+| `escrow:recover` | `RecoverKey` |
+| `escrow:list` | `ListEscrowed` |
+| `escrow:revoke` | `RevokeEscrow` |
 
-These are genuine security-policy decisions, not implementation details, so
-this change stops short of registering the transport surface and leaves the
-choice to the repository owner. See [`api.md`](api.md) and [`cli.md`](cli.md)
-for what that leaves reachable today (the embedded Go SDK only, with no RBAC
-gate beyond "the caller is running in-process") versus what ships once the
-permission question is resolved.
+Not taken: a family in go-qrdb's registry, because escrow is go-xkms's subject
+and a product declares its own permissions; and `keys:export` or `keys:import`,
+because a grant to export a key is not a grant to send it to an external
+system, and an audit must tell the two apart.
+
+The four permissions are not declared yet, so no transport registers an escrow
+route. See [`api.md`](api.md) and [`cli.md`](cli.md)
+for what is reachable today (the embedded Go SDK only, with no RBAC
+gate beyond "the caller is running in-process") and what is served once they
+are.
 
 ## Rejected alternatives
 

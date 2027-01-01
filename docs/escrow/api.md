@@ -9,14 +9,14 @@ Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 
 | Capability | REST / gRPC / Unix / QUIC / MCP / USB | Embedded (`EscrowService.`) | Permission |
 |---|---|---|---|
-| Escrow a key | not implemented | `EscrowKey` | **unresolved — see below** |
-| Recover a key | not implemented | `RecoverKey` | **unresolved — see below** |
-| List escrowed keys | not implemented | `ListEscrowed` | **unresolved — see below** |
-| Revoke an escrowed key | not implemented | `RevokeEscrow` | **unresolved — see below** |
+| Escrow a key | planned (#3714) | `EscrowKey` | `escrow:submit` |
+| Recover a key | planned (#3714) | `RecoverKey` | `escrow:recover` |
+| List escrowed keys | planned (#3714) | `ListEscrowed` | `escrow:list` |
+| Revoke an escrowed key | planned (#3714) | `RevokeEscrow` | `escrow:revoke` |
 
 `transport.EscrowService` (`pkg/api/transport/client.go`) and
 `transport.EscrowServicer` (`pkg/api/transport/servicer.go`) are not embedded
-in `Client` / `XKMSServicer`. Escrow's RBAC model is unresolved — see below —
+in `Client` / `XKMSServicer`. Escrow's permissions are not declared yet — see below —
 and nothing about REST, gRPC, QUIC, Unix, MCP or USB routes to escrow: none
 of the six transports implements the four methods.
 
@@ -66,7 +66,7 @@ The embedded transport carries **no permission check** — it is a same-process
 call into whichever `*xkms.XKMSService` the embedding program constructed,
 which is also true of every other embedded-only capability (for
 example `SealStore*`). This is why embedded reachability does not require
-resolving the open question below: the embedding process is already the
+any of the permissions below: the embedding process is already the
 trust boundary.
 
 ## Why no network transport implements it
@@ -74,15 +74,11 @@ trust boundary.
 Every existing key-material REST route in `pkg/api/rest/routes.go` is gated by
 an RBAC `resource:action` permission: one of go-qrdb's canonical registry
 (`go-qrdb/pkg/permission/constants.go`), or one of the few xkms declares itself
-in `pkg/auth/permissions.go`. go-qrdb's registry has no `escrow`
-resource as of `v0.16.3-alpha`, so there is no RBAC pair to gate a route with
-— and adding one unilaterally, or silently reusing an existing one (the
-closest candidates are `keys:export` for escrowing and `keys:import` for
-recovery), is a security-policy decision this change does not make on its
-own. See [`architecture.md`](architecture.md#what-is-not-wired-yet-and-why)
-for the full reasoning and the concrete paths to resolve it.
+in `pkg/auth/permissions.go`. Escrow's are go-xkms's own, `escrow:submit`,
+`escrow:recover`, `escrow:list` and `escrow:revoke`, and they are not declared
+yet. See [`architecture.md`](architecture.md#what-is-not-wired-yet-and-why).
 
-Once resolved, wiring a transport back in is mechanical: add the four `EscrowKey`/`RecoverKey`/`ListEscrowed`/`RevokeEscrow`
+Once they are declared, wiring a transport back in is mechanical: add the four `EscrowKey`/`RecoverKey`/`ListEscrowed`/`RevokeEscrow`
 methods to that transport's `Transport` type (delegating to the wire call,
 exactly as every other implemented capability does), four `perm(...)` entries
 to `pkg/api/rest/routes.go` calling `s.escrowHandlers.*Handler` (a new

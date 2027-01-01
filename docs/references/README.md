@@ -121,8 +121,21 @@ RFC 5246. TLS itself is RFC 9846.
       2.23.133.2.23 to tcgCredentialSpecification and 2.23.133.2.25 to
       tcgCredentialType;
     - tcg-at-platformManufacturer, tcg-at-platformModel and
-      tcg-at-platformVersion are used under 2.23.133.2.4 to 2.23.133.2.6,
-      which no current TCG document defines.
+      tcg-at-platformVersion under 2.23.133.2.4 to 2.23.133.2.6 are
+      deprecated in the TCG OID Registry, Version 1.00 (20 December 2024),
+      which names 2.23.133.5.1.1, 5.1.2, 5.1.4 and 5.1.5 in their place;
+      `docs/plans/4116.md`, decision S11, moves to those (the project owner's
+      decision, company ruling 2461).
+  - TCG "Credential Profiles For TPM Family 1.2; Level 2", Specification
+    Version 1.2 Revision 8, 3 July 2013, Published. Not kept here: its licence
+    page allows copies "for internal use only". Read it at
+    https://trustedcomputinggroup.org/wp-content/uploads/Credential_Profiles_V1.2_Level2_Revision8.pdf.
+    SHA-256 of the file this repository was written against:
+    `0e2e29fe37a9774224bcfe7c412a51e9a444a75e08df77fad61a56395d0abe30`. §5
+    registers tcg-at-platformManufacturer, tcg-at-platformModel and
+    tcg-at-platformVersion as attributes 4, 5 and 6 of 2.23.133.2, and §3.1.4
+    gives each a UTF8String with a value of the manufacturer's. It is the
+    source of the identifiers the registry has since deprecated.
   - `TCG-TPM-v2.0-Provisioning-Guidance-v1.0-r1.0.pdf` — TCG "TCG TPM v2.0
     Provisioning Guidance", Version 1.0 Revision 1.0, 15 March 2017,
     Published: the TCG guidance on the TPM provisioning roles and the
@@ -193,6 +206,20 @@ RFC 5246. TLS itself is RFC 9846.
   `pkg/escrow/kmip` is the KMIP client, built on `github.com/ovh/kmip-go`.
   Version 1.4 stays because the client speaks it. Not followed yet: the
   client offers 1.0 to 1.4 and no 2.1.
+- `kmip-profiles-v2.1-os.pdf` — OASIS "Key Management Interoperability Protocol
+  Profiles", version 2.1, OASIS Standard, 14 December 2020
+  (<https://docs.oasis-open.org/kmip/kmip-profiles/v2.1/os/kmip-profiles-v2.1-os.pdf>).
+  The rows `kmip-server` and `kmip-backend` take from it the operations of each
+  profile and its test cases.
+- `kmip-spec-v3.0-csd02.pdf`, `kmip-profiles-v3.0-csd02.pdf` — OASIS "Key
+  Management Interoperability Protocol Specification" and "Profiles", version 3.0,
+  Committee Specification Draft 02, 7 May 2026 and 21 May 2026
+  (<https://docs.oasis-open.org/kmip/kmip-spec/v3.0/csd02/kmip-spec-v3.0-csd02.pdf>,
+  <https://docs.oasis-open.org/kmip/kmip-profiles/v3.0/csd02/kmip-profiles-v3.0-csd02.pdf>).
+  A draft and no standard. It gives ML-KEM, ML-DSA and SLH-DSA values of their
+  own, and the rows `kmip-server` and `kmip-backend` follow this revision beside
+  2.1 and mark it as a draft. A new revision replaces these files together with
+  the code that follows it.
 - `NIST.SP.800-73pt1-5.pdf`, `NIST.SP.800-73pt2-5.pdf`,
   `NIST.SP.800-73pt3-5.pdf` — NIST SP 800-73 revision 5, "Interfaces for
   Personal Identity Verification", parts 1-3, July 2024, the PIV card
@@ -204,6 +231,14 @@ RFC 5246. TLS itself is RFC 9846.
   exporter (§7.5), and `pkg/cryptoagility` names the signature schemes
   (§4.3.3) and groups (§4.3.7). Not followed yet: the limit on the use of a
   key (§5.5) is not held by go-xkms; it waits for go-qrdb's functions.
+- `rfc-5280.txt` — IETF RFC 5280, "Internet X.509 Public Key Infrastructure
+  Certificate and Certificate Revocation List (CRL) Profile", May 2008, copied
+  verbatim from https://www.rfc-editor.org/rfc/rfc5280.txt. Updated by RFC 6818,
+  8398, 8399, 9549, 9598, 9608, 9618, 9925 and 10007. Errata: 5802, 5938, 6414,
+  7661 and 9259. §4.1.2.5 gives `99991231235959Z` for a certificate with no
+  well-defined expiration date, and names a device's certificate that binds its
+  model and serial number to its key as the example (`tcgNotAfter`,
+  `pkg/ca/tcg.go`).
 - `rfc-5246.txt` — IETF RFC 5246, "The Transport Layer Security (TLS) Protocol
   Version 1.2", August 2008. Obsoleted by RFC 8446 and RFC 9846, updated by
   RFC 5746, 5878, 6176, 7465, 7507, 7568, 7627, 7685, 7905, 7919, 8447, 9155

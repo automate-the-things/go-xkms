@@ -275,6 +275,42 @@ IDevID with no `tcg-dice-Ueid`, since the profile copies only the extension
 ACME, where the order's `permanentIdentifier` is the hex UEID read by
 `DeviceUeid`.
 
+### Planned: the certificate holds no nonce, and the alias key signs the answer
+
+Planned ([plan 4726](../plans/4726.md), the project owner's decision, company
+ruling 2465). It replaces the placement of the nonce that
+[the decision on freshness](#freshness-is-the-verifiers-nonce-always)
+describes; the nonce stays the verifier's and stays required.
+
+```
+device                      CA / verifier
+------                      -------------
+start program certifies
+the alias key; the
+certificate has no nonce
+                      <---  challenge, 32 bytes
+alias key signs an answer
+that holds the challenge
+                       --->  chain + answer
+                             1. the chain, as above; a nonce in the
+                                certificate is refused
+                             2. the answer verifies under the alias key
+                             3. its challenge is the verifier's
+```
+
+- **Why.** What a DICE certificate says was part of the layer's CDI (TCG DICE
+  Attestation Architecture 1.2, sections 6.1.1 and 6.1.5), and a nonce cannot
+  be. The layering text places it in a signed response to an attestation
+  request (TCG DICE Layering Architecture 1.0 revision 0.19, section 8.1.1.2).
+  The DeviceID key then signs in the start program only.
+- **The request at finalize** keeps its template: the alias key signs it, and
+  it holds the order's challenge.
+- **No second form.** The first release with this form takes no certificate
+  with a nonce. There is no compatibility before version 1.
+- **A new start program** gives a new DeviceID. The device enrols again and
+  stays the same device: row `dice-re-enrolment`,
+  [plan 4727](../plans/4727.md).
+
 ### Possession at finalize: the device signs a fixed template
 
 A template-minting device has no ASN.1 encoder, and its alias key is its static

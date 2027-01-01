@@ -10,16 +10,27 @@ issue #1573. The build plan is
 
 - xkmsd runs in the device's Linux portion. The NXP FRDM-IMX95-PRO is the
   first device.
-- xkmsd and the device speak the existing go-xkms service API over mTLS.
-  There is no second wire protocol and no device-only subset of the API.
-- The same holds for a direct-attached HSM and for a network HSM over 10G
-  or 1G: the link changes, the protocol does not.
-- Third-party network HSMs that are not go-xkms nodes are not this row.
-  They are reached through KMIP: rows `kmip-backend` and `kmip-server`.
+- A host's go-xkms uses the device's keys by KMIP, the OASIS standard, over
+  mutual TLS 1.3 (the project owner's decision, company ruling 2431). The
+  device serves it (row `kmip-server`), and the host names the device as a key
+  store of its KMIP key backend (row `kmip-backend`). There is no protocol of
+  this project for it.
+- The same holds over a network, 10G or 1G, and over USB: the link changes, the
+  protocol does not. On USB no network interface is made on either side.
+- An HSM of another maker that serves KMIP is used through the same backend.
+- KMIP carries keys. The device is administered by go-xkms's own API (the project
+  owner's decision, company ruling 2433). On a device with no network port open
+  it is a second service on the USB link, on its own stream and with its own
+  administrator certificates: the attached server's key certificate administers
+  nothing. An administrator's connection can pass through the attached server,
+  which can block it and can neither read nor change it.
 
 ## What go-xkms provides
 
-Nothing device-specific. The device node is an ordinary xkmsd:
+The USB link with its two services, the relay on the attached server and the hand-over
+of an image update ([plans/1573.md](../plans/1573.md), slices 2 to 6), and nothing
+else that is specific to a device. The device node is an ordinary
+xkmsd:
 
 - The TLS listener and its client certificate mode come from the `tls`
   section of the xkmsd configuration: `client_auth` and `client_cas`
@@ -55,16 +66,10 @@ Nothing device-specific. The device node is an ordinary xkmsd:
 |---|---|---|
 | trusted-imx95#24 | provides | the device's Linux portion that runs xkmsd, and its secure key handling |
 | go-trusted-platform | provides | the device node's mTLS certificate (provisioning) and its attestation |
-| `kmip-backend`, `kmip-server` | sibling rows | third-party HSMs that are not go-xkms nodes |
+| `kmip-server`, `kmip-backend` | consumes | the protocol: served by the device, spoken by the host |
 | `hsm-self-defence` | consumes | this row: the responses run on the device node |
 | `ele-cross-domain-lock` | consumes | this row |
 
 ## Open
 
-- How a host xkmsd uses a device node's keys (a key backend, cluster
-  membership, the escrow federation client, or clients calling the device
-  directly) is an owner question; see [plans/1573.md](../plans/1573.md),
-  Owner questions Q1.
-- How a host finds a direct-attached device node on the link (static
-  configuration or discovery) is owner question Q2.
-- The go-trusted-platform provisioning seam has no issue number yet (Q3).
+None.
