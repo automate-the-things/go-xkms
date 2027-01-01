@@ -163,7 +163,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 - **single-node-install** — one xkmsd on one Linux host from the release assets, sealed again and unsealed after a restart; Dogfood milestone — [#3659](../../issues/3659) — open
 - **node-backup-restore** — back up and restore the whole data directory of a single xkmsd; Dogfood milestone — [#3660](../../issues/3660) — blocked: go-qrdb #1777
-- **data-directory-upgrade** — an alpha opens the data directory of the release before it; Dogfood milestone — [#3661](../../issues/3661) — blocked: owner decision on `public-surface-stability`
+- **data-directory-upgrade** — before version 1 a release refuses a data directory it does not support and backs up before its first write; from version 1 it opens the directory of the release before it, by an upgrade built and tested before then — [#4462](../../issues/4462) — open
 - **android-signing** — sign an APK and an App Bundle with a key held in go-xkms, through the PKCS#11 module; Dogfood milestone — [#3662](../../issues/3662) — open
 - **sbom** — signed CycloneDX SBOM per released artifact; licence check on every PR against `docs/licence-allowlist` (owner rulings 2121, 2122) — [#3608](../../issues/3608) — planned
 - **release-statement** — one signed statement for each release that names every asset and image by digest, made and checked by `xkmsctl release sign` and `verify` for every project — [#3991](../../issues/3991) — planned
