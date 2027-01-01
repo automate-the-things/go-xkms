@@ -212,5 +212,5 @@ make test-coverage
 
 ## License
 
-Dual-licensed under AGPL-3.0 and Commercial License.
+Dual-licensed: the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`), or a commercial licence.
 See [LICENSE](../../../LICENSE) for details.

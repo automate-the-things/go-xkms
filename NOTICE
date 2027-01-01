@@ -4,13 +4,24 @@ Copyright (c) 2025 Automate The Things, LLC
 
 This software is dual-licensed:
 
-1. GNU Affero General Public License v3.0 (AGPL-3.0)
+1. GNU Affero General Public License, version 3 only (AGPL-3.0-only)
    See LICENSE file for full license text
    https://www.gnu.org/licenses/agpl-3.0.html
 
 2. Commercial License
    Contact: licensing@automatethethings.com
-   See LICENSE-COMMERCIAL file for details
+   See LICENSE-COMMERCIAL.md file for details
+
+---
+
+COMPONENTS OF THE SAME OWNER
+
+## jeremyhahn/go-qrdb
+go-xkms builds go-qrdb in. It is under the same two licences. The notices of
+go-qrdb, in its NOTICE file and the files that file names, hold for go-xkms too,
+the one on the terms of the FIDO Alliance's Metadata Service included, from the
+release of go-qrdb that has it.
+https://github.com/jeremyhahn/go-qrdb
 
 ---
 

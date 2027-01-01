@@ -1,7 +1,7 @@
 # go-xkms
 
 [![Go Version][go-badge]][go-site]
-[![AGPL-3.0 License][agpl-badge]](LICENSE)
+[![AGPL-3.0-only License][agpl-badge]](LICENSE)
 [![Commercial License][commercial-badge]](LICENSE-COMMERCIAL.md)
 
 A secure cryptographic key and certificate management solution for on-prem, hybrid, and/or cloud.
@@ -1145,16 +1145,16 @@ make integration-test
 
 go-xkms is available under a **dual-license model**:
 
-### Option 1: GNU Affero General Public License v3.0 (AGPL-3.0)
+### Option 1: GNU Affero General Public License, version 3 only (AGPL-3.0-only)
 
-The open-source version of go-xkms is licensed under the [AGPL-3.0](LICENSE).
+The open-source version of go-xkms is licensed under the [GNU Affero General Public License, version 3 only](LICENSE) (SPDX identifier `AGPL-3.0-only`). No later version applies.
 
 **What does this mean?**
 
 - ✓ Free to use, modify, and distribute
 - ✓ Perfect for open-source projects
 - ⚠️ If you modify and deploy as a network service (SaaS), you **must** disclose your source code
-- ⚠️ Derivative works must also be licensed under AGPL-3.0
+- ⚠️ Derivative works must also be licensed under AGPL-3.0-only
 
 The AGPL-3.0 requires that if you modify this software and provide it as a service over a network (including SaaS deployments), you must make your modified source code available under the same license.
 
@@ -1189,9 +1189,9 @@ One folder has a licence of its own: [`pkg/attestation/manifestspec/`](pkg/attes
 
 | Use Case | Recommended License |
 |----------|-------------------|
-| Open-source projects | AGPL-3.0 |
-| Internal use with source disclosure | AGPL-3.0 |
-| SaaS/Cloud services (open-source) | AGPL-3.0 |
+| Open-source projects | AGPL-3.0-only |
+| Internal use with source disclosure | AGPL-3.0-only |
+| SaaS/Cloud services (open-source) | AGPL-3.0-only |
 | Proprietary SaaS products | Commercial |
 | Closed-source applications | Commercial |
 | Embedded in commercial products | Commercial |
@@ -1214,7 +1214,7 @@ https://www.linkedin.com/in/jeremyhahn
 
 [go-badge]: https://img.shields.io/badge/Go-1.27.5-blue.svg
 [go-site]: https://golang.org
-[agpl-badge]: https://img.shields.io/badge/license-AGPL--3.0-blue.svg
+[agpl-badge]: https://img.shields.io/badge/license-AGPL--3.0--only-blue.svg
 [commercial-badge]: https://img.shields.io/badge/license-Commercial-green.svg
 [agpl-logo]: https://www.gnu.org/graphics/agplv3-155x51.png
 [agpl-text]: https://www.gnu.org/licenses/agpl-3.0.html

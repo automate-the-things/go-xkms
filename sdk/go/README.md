@@ -354,4 +354,4 @@ the server's text. It does not match `xkms.ErrKeyNotFound`.
 
 ## License
 
-Dual-licensed under AGPL-3.0 and Commercial License.
+Dual-licensed: the GNU Affero General Public License, version 3 only (`AGPL-3.0-only`), or a commercial licence.
