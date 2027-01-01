@@ -224,6 +224,7 @@ func buildAttestationAppraiser(daos *qrdbsdk.DAOFactory, svc *xkms.XKMSService, 
 		// under a tenant intermediate classes by that record's current
 		// status, and one under a revoked intermediate gets no root class.
 		opts = append(opts, appraisal.WithSigningKeySource(svc),
+			appraisal.WithSignaturePolicies(svc.SignaturePolicies),
 			appraisal.WithTenantEndorsementIntermediates(svc.TenantEndorsementIntermediates))
 	}
 	if issuer != nil {

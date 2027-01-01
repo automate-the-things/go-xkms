@@ -566,6 +566,9 @@ type Appraiser struct {
 	store       *Store
 	now         func() time.Time
 	signingKeys SigningKeySource
+	// signaturePolicies are the policies a reference value's signature is
+	// judged by; nil applies none.
+	signaturePolicies SignaturePolicySource
 	// platformRoots is the platform trust-root store; an ak-root it holds
 	// in quarantine or has removed anchors no attestation key. Nil
 	// consults no store.
@@ -971,8 +974,9 @@ func (a *Appraiser) PutReferenceValues(ctx context.Context, tenant string, req *
 }
 
 // verifyCoRIM verifies a signed CoRIM against the tenant's reference-signer
-// endorsements: CA certificates as the x5chain roots, then each pinned key.
-func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byte) (*refvalue.Manifest, error) {
+// endorsements: CA certificates as the x5chain roots, then each pinned key,
+// each with the time and policies of opts.
+func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byte, opts refvalue.VerifyOptions) (*refvalue.Manifest, error) {
 	signers, err := a.loadEndorsements(ctx, tenant, EndorsementReferenceSigner)
 	if err != nil {
 		return nil, err
@@ -980,7 +984,6 @@ func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byt
 	if len(signers) == 0 {
 		return nil, &ReferenceValuesRejectedError{Reason: "no reference-signer endorsement is stored; reference values are never trusted on first use"}
 	}
-	now := a.now()
 	var failures []error
 	roots := x509.NewCertPool()
 	haveRoots := false
@@ -997,7 +1000,9 @@ func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byt
 		haveRoots = true
 	}
 	if haveRoots {
-		manifest, err := refvalue.VerifySigned(signed, refvalue.VerifyOptions{Roots: roots, Now: now})
+		anchored := opts
+		anchored.Roots = roots
+		manifest, err := refvalue.VerifySigned(signed, anchored)
 		if err == nil {
 			return manifest, nil
 		}
@@ -1012,7 +1017,9 @@ func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byt
 			failures = append(failures, err)
 			continue
 		}
-		manifest, err := refvalue.VerifySigned(signed, refvalue.VerifyOptions{PublicKey: key, Now: now})
+		pinned := opts
+		pinned.PublicKey = key
+		manifest, err := refvalue.VerifySigned(signed, pinned)
 		if err == nil {
 			return manifest, nil
 		}

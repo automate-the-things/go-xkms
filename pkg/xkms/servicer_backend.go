@@ -119,11 +119,11 @@ func capabilitiesToTransport(caps types.Capabilities) transport.BackendCapabilit
 // both policies when it happens (cryptoagility.Allowed), so the missing set
 // admits nothing.
 func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error) {
-	resp := s.discoverAlgorithms()
+	resp, inventory := s.discoverAlgorithms()
 	if auth.GetIdentity(ctx) == nil {
 		return resp, nil
 	}
-	allowed, err := s.callerAllowedAlgorithms(ctx, resp)
+	allowed, err := s.callerAllowedAlgorithms(ctx, resp, inventory)
 	if err != nil {
 		slog.Warn("algorithm discovery: the caller's allowed set could not be computed; serving the public answer",
 			slog.Any("error", err))
@@ -135,29 +135,31 @@ func (s *XKMSService) Algorithms(ctx context.Context) (*transport.AlgorithmsResp
 
 // discoverAlgorithms is DiscoverAlgorithms for the backends configured on
 // s rather than on the process-wide service: an instance built with
-// NewService advertises what its own backends declare.
-func (s *XKMSService) discoverAlgorithms() *types.AlgorithmsResponse {
-	names, caps := s.backendCapabilities()
+// NewService advertises what its own backends declare. The inventory is that
+// of the same backends, read at the same moment.
+func (s *XKMSService) discoverAlgorithms() (*types.AlgorithmsResponse, declaredInventory) {
+	names, caps, providers := s.backendCapabilities()
 	sortBackends(names)
-	return BuildAlgorithmsResponse(names, func(name string) (types.Capabilities, error) {
+	return buildInventory(names, func(name string) (types.Capabilities, error) {
 		c, ok := caps[name]
 		if !ok {
 			return types.Capabilities{}, ErrBackendNotFound
 		}
 		return c, nil
-	})
+	}, func(name string) types.BackendType { return providers[name] })
 }
 
-// backendCapabilities returns the names and capabilities of the backends
-// configured on s, read under the service's read lock, which is released
+// backendCapabilities returns the names, capabilities and key provider
+// types of the backends configured on s, read under the service's read lock, which is released
 // on every exit. A nil backend, or one whose key provider is nil,
 // declares nothing and is left out, so an anonymous discovery request
 // never dereferences it.
-func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Capabilities) {
+func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Capabilities, map[string]types.BackendType) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	names := make([]BackendType, 0, len(s.backends))
 	caps := make(map[string]types.Capabilities, len(s.backends))
+	providers := make(map[string]types.BackendType, len(s.backends))
 	for name, b := range s.backends {
 		if b == nil {
 			continue
@@ -166,15 +168,16 @@ func (s *XKMSService) backendCapabilities() ([]BackendType, map[string]types.Cap
 		if kp == nil {
 			continue
 		}
+		providers[name] = kp.Type()
 		names = append(names, BackendType(name))
 		caps[name] = kp.Capabilities()
 	}
-	return names, caps
+	return names, caps, providers
 }
 
 // callerAllowedAlgorithms is the set the caller's tenant may use: the
 // supported names of resp filtered by the operator policy and the tenant's.
-func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transport.AlgorithmsResponse) (*types.AllowedAlgorithms, error) {
+func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transport.AlgorithmsResponse, inventory declaredInventory) (*types.AllowedAlgorithms, error) {
 	tenant, err := policyTenant(ctx, "discover algorithms", "")
 	if err != nil {
 		return nil, err
@@ -183,8 +186,8 @@ func (s *XKMSService) callerAllowedAlgorithms(ctx context.Context, resp *transpo
 	if err != nil {
 		return nil, err
 	}
-	keys := append(declaredKeys(resp), s.declaredSymmetricKeys()...)
-	return allowedAlgorithmsUnder(resp, keys, tenant, operator, tenantPolicy, s.tenantIssuerKey(ctx, tenant), s.signerKey())
+	inventory.keys = append(inventory.keys, s.declaredSymmetricKeys()...)
+	return allowedAlgorithmsUnder(resp, inventory, tenant, operator, tenantPolicy, s.tenantIssuerKey(ctx, tenant), s.signerKey())
 }
 
 // declaredSymmetricKeys returns the AES keys the configured backends
@@ -293,11 +296,17 @@ func framedAEADWraps(name cryptoagility.Name) bool {
 // LUKS2's and the formats') less the ones excluded reports: the names an
 // AES key can be used with when some wraps cannot run under it.
 func withoutWraps(excluded func(cryptoagility.Name) bool) cryptoagility.Set {
+	return withoutNames(func(id cryptoagility.Identifier) bool { return excluded(id.Name) })
+}
+
+// withoutNames is every name of the identifier tables less the identifiers
+// excluded reports: the names a declared key can be used with.
+func withoutNames(excluded func(cryptoagility.Identifier) bool) cryptoagility.Set {
 	set := make(cryptoagility.Set)
 	for _, ids := range [][]cryptoagility.Identifier{cryptoagility.Identifiers(),
 		cryptoagility.LUKS2Identifiers(), cryptoagility.FormatIdentifiers()} {
 		for _, id := range ids {
-			if !excluded(id.Name) {
+			if !excluded(id) {
 				set[id.Name] = struct{}{}
 			}
 		}

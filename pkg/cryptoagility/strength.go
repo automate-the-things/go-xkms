@@ -131,6 +131,11 @@ var strengthTable = map[Kind]map[Name]int{
 	KindOCICryptCipher: {
 		ocicryptDefaultCipher: 256,
 	},
+	// Both exchanges must be broken: the pair is as strong as the stronger
+	// one, and P-384 and ML-KEM-768 are both rated at 192 bits.
+	kindKeyExchangePair: {
+		p384MLKEM768Pair: 192,
+	},
 	// A hybrid group is rated by its stronger half, as a hybrid KEM is
 	// (Strength).
 	KindKeyExchangeGroup: {

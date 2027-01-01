@@ -32,6 +32,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -49,7 +50,8 @@ type (
 // (appraisal.ReleaseSigningKeyID) unless a binding names another. The key is
 // looked up in the caller's tenant only and signs through its backend's
 // crypto.Signer, so the private key never leaves the backend. The caller
-// needs attestation_signing_keys:sign.
+// needs attestation_signing_keys:sign. The operator's and the tenant's
+// policies for reference values must allow the signature and the key.
 func (s *XKMSService) SignReleaseCoRIM(ctx context.Context, req *SignReleaseCoRIMRequest) (*SignReleaseCoRIMResponse, error) {
 	if req == nil {
 		return nil, appraisal.ErrNilRequest
@@ -62,9 +64,16 @@ func (s *XKMSService) SignReleaseCoRIM(ctx context.Context, req *SignReleaseCoRI
 	if err != nil {
 		return nil, err
 	}
+	operator, tenantPolicy, err := s.enforcedCryptoPolicies(ctx)
+	if err != nil {
+		return nil, err
+	}
 	// The signer is named by the repository whose key signs, never by
 	// the caller.
-	signed, err := refvalue.Sign(ctx, req.CoRIM, signer, alg, req.Repository)
+	signed, err := refvalue.Sign(ctx, req.CoRIM, signer, alg, req.Repository, operator, tenantPolicy)
+	if errors.Is(err, cryptoagility.ErrNoAllowedAlgorithm) || errors.Is(err, cryptoagility.ErrAlgorithmRetired) {
+		return nil, policyRefusal(err)
+	}
 	if err != nil {
 		return nil, err
 	}

@@ -41,7 +41,12 @@ func (s *XKMSService) tenantPolicies(ctx context.Context, op, requested string) 
 	if err != nil {
 		return nil, err
 	}
-	return NewTenantTPMPolicies(s.tpmPolicies.load(), tenant)
+	policies, err := NewTenantTPMPolicies(s.tpmPolicies.load(), tenant)
+	if err != nil {
+		return nil, err
+	}
+	policies.policies = s.SignaturePolicies
+	return policies, nil
 }
 
 // tenantTPMService resolves the policy service for the tenant TPM mode and vTPM

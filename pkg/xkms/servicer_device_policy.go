@@ -85,7 +85,7 @@ func (s *XKMSService) SetDeviceSharePolicy(ctx context.Context, req *transport.S
 		return nil, errDeviceSharePolicyUnaudited
 	}
 	permit := func() error {
-		return s.permitAlgorithm(ctx, cryptoagility.UseSignedDocument, cryptoagility.Name(types.SigEd25519))
+		return s.permitAlgorithm(ctx, cryptoagility.UseDevicePolicyStatement, cryptoagility.Name(types.SigEd25519))
 	}
 	tenant := callerTenant(ctx)
 	var signer crypto.Signer
