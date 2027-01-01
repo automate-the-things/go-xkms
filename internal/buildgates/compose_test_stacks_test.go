@@ -3,6 +3,7 @@ package buildgates
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -46,8 +47,9 @@ func installedSoftHSM(t *testing.T) string {
 
 // stackDocs parses the compose files and applies the tags !reset and !override
 // as compose does: both drop what the earlier files hold at the tagged key, and
-// a reset drops its own value too, whatever it is. What is left of the files
-// can be merged without a look at the tags.
+// a reset drops its own value too, whatever it is. A list-form environment is a
+// mapping by then, so that a tag reaches one variable of it. What is left of the
+// files can be merged without a look at the tags.
 func stackDocs(files []string, content map[string]string) ([]*yaml.Node, error) {
 	var docs []*yaml.Node
 	for _, f := range files {
@@ -62,6 +64,7 @@ func stackDocs(files []string, content map[string]string) ([]*yaml.Node, error) 
 		if err != nil {
 			return nil, fmt.Errorf("parse %s: %w", f, err)
 		}
+		mapEnvironments(doc)
 		applyStackTags(doc, nil, docs)
 		docs = append(docs, doc)
 	}
@@ -120,6 +123,58 @@ func mergeStackKeys(n, from *yaml.Node) {
 		if !held {
 			n.Content = append(n.Content, from.Content[i], from.Content[i+1])
 		}
+	}
+}
+
+// mapEnvironments turns the list-form environments of the services of a file
+// without aliases into mappings.
+func mapEnvironments(doc *yaml.Node) {
+	services := stackValue(doc, "services")
+	if services == nil || services.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 1; i < len(services.Content); i += 2 {
+		if env := stackValue(services.Content[i], "environment"); env != nil && env.Kind == yaml.SequenceNode {
+			mapEnvironment(env)
+		}
+	}
+}
+
+// stackValue returns the value of a key of n, or nil when n has none.
+func stackValue(n *yaml.Node, key string) *yaml.Node {
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// mapEnvironment turns a list of variables into a mapping and keeps the tag of
+// the list. The last entry of a variable wins, and one without = has no value. A
+// reset entry drops only itself, so it is left out here.
+func mapEnvironment(env *yaml.Node) {
+	entries := env.Content
+	env.Kind, env.Content = yaml.MappingNode, nil
+	if env.Tag == "!!seq" {
+		env.Tag = "!!map"
+	}
+	for _, e := range entries {
+		if e.Tag == "!reset" {
+			continue
+		}
+		name, value, found := strings.Cut(e.Value, "=")
+		tag := "!!str"
+		if !found {
+			tag = "!!null"
+		}
+		dropStackKey(env, []string{name})
+		env.Content = append(env.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name, Line: e.Line},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: value, Line: e.Line})
 	}
 }
 
@@ -684,6 +739,7 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 		{"a library that is not installed", "{build: ., environment: {PKCS11_LIBRARY: " + other + "}}", "{}", 1},
 		{"an overlay that resets the library", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{environment: !reset []}", 0},
 		{"an overlay that resets one variable", "{build: ., environment: {PKCS11_LIBRARY: " + other + "}}", "{environment: {PKCS11_LIBRARY: !reset null}}", 0},
+		{"an overlay that resets one variable of a list", "{build: ., environment: [X=y, PKCS11_LIBRARY=" + other + "]}", "{environment: {PKCS11_LIBRARY: !reset null}}", 0},
 		{"an overlay that overrides the variables", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{environment: !override [X=y]}", 0},
 		{"an overlay that resets the build", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{image: x, build: !reset {context: .}}", 0},
 		{"an overlay that resets mounts above the root", "{volumes: ['..:/workspace']}", "{volumes: !reset ['../x:/x']}", 0},
@@ -699,6 +755,34 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 				t.Errorf("got problems %q; want %d", problems, c.want)
 			}
 		})
+	}
+}
+
+// TestComposeListFormEnvironmentBecomesAMapping: an entry without = has no
+// value, the last entry of a variable wins, and an entry that is reset is gone.
+func TestComposeListFormEnvironmentBecomesAMapping(t *testing.T) {
+	docs, err := stackDocs([]string{"base"}, map[string]string{"base": "services: {s: {environment: [A=1, B, C=, D=x=y, A=2, !reset E=3]}}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Environment map[string]*string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	if err := docs[0].Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for k, v := range doc.Services["s"].Environment {
+		got[k] = "no value"
+		if v != nil {
+			got[k] = "=" + *v
+		}
+	}
+	want := map[string]string{"A": "=2", "B": "no value", "C": "=", "D": "=x=y"}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %q; want %q", got, want)
 	}
 }
 
@@ -722,6 +806,8 @@ func TestComposeStackTagBelowAnAlias(t *testing.T) {
 		{"a merge of a list", "x-image: &image {build: .}\n" + common + "services: {s: {<<: [*image, *common]}, u: {<<: [*image, *common]}}", reset},
 		{"a merge of a merge", common + "x-more: &more {<<: *common, restart: 'no'}\nservices: {s: {<<: *more}, u: {<<: *more}}", reset},
 		{"an alias below the service", "x-env: &env {PKCS11_LIBRARY: " + other + "}\nservices: {s: {build: ., environment: *env}, u: {build: ., environment: *env}}", "services: {s: {environment: {PKCS11_LIBRARY: !reset null}}}"},
+		{"an alias of a list below the service", "x-env: &env [PKCS11_LIBRARY=" + other + "]\nservices: {s: {build: ., environment: *env}, u: {build: ., environment: *env}}", "services: {s: {environment: {PKCS11_LIBRARY: !reset null}}}"},
+		{"a merge with a list", "x-list: &list {build: ., environment: [PKCS11_LIBRARY=" + other + "]}\nservices: {s: {<<: *list}, u: {<<: *list}}", "services: {s: {environment: {PKCS11_LIBRARY: !reset null}}}"},
 		{"an override", common + "services: {s: *common, u: *common}", "services: {s: {environment: !override {X: y}}}"},
 		{"a tag in the overlay's own anchor", common + "services: {s: *common, u: *common}", "x-none: &none {environment: !reset {}}\nservices: {s: *none}"},
 		{"a tag in the overlay's own merge", common + "services: {s: *common, u: *common}", "x-none: &none {environment: !reset {}}\nservices: {s: {<<: *none}}"},
