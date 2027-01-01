@@ -28,10 +28,13 @@
 //     behalf and make the address checked meaningless.
 //
 // netguard supplies the address classification (ReservedAddr), the dialer
-// guard (DialControl, GuardedTransport) and a size-capped body read
-// (ReadLimited). It does not decide what a caller is willing to fetch --
-// redirect policy, per-call size limits, URL scheme and userinfo checks,
-// and opting a specific caller into reserved targets all stay with the
-// caller, because those decisions differ between an AIA/CRL fetch and an
-// ACME challenge fetch.
+// guard (DialControl, GuardedTransport), a size-capped body read
+// (ReadLimited) and the rule for a caller whose operator lists the reserved
+// networks it may call (ParseRanges, AllowRanges). Under that rule loopback,
+// link-local, multicast, unspecified and cloud metadata addresses are
+// refused whatever the operator lists. netguard does not decide what a
+// caller is willing to fetch -- redirect policy, per-call size limits, URL
+// scheme and userinfo checks, and whether a caller has such a list at all,
+// stay with the caller, because those decisions differ between an AIA/CRL
+// fetch and an ACME challenge fetch.
 package netguard
