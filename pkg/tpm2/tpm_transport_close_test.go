@@ -14,6 +14,7 @@
 package tpm2
 
 import (
+	"fmt"
 	"runtime"
 	"sync"
 	"sync/atomic"
@@ -154,4 +155,52 @@ func TestClose_OpenOpensAgain(t *testing.T) {
 	require.True(t, tpm.CanSeal())
 	_, err = held.Send(nil)
 	require.NoError(t, err)
+}
+
+// TestHold_OpenAndCloseWait: while the transport is held an open and a close
+// of the TPM wait, and the commands of the holder still reach the TPM it
+// began with. That holds for a TPM that runs over the transport of another
+// one too.
+func TestHold_OpenAndCloseWait(t *testing.T) {
+	for change, run := range map[string]func(*TPM2) error{
+		"open":  func(tpm *TPM2) error { return tpm.installTransport(&rcTransport{}, nil, nil, nil) },
+		"close": (*TPM2).Close,
+	} {
+		for _, over := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, over another TPM %v", change, over), func(t *testing.T) {
+				sent := 0
+				tpm := bareTPM(sendFunc(func(cmd []byte) ([]byte, error) {
+					sent++
+					return (&rcTransport{rc: 0x101}).Send(cmd)
+				}))
+				conn := &closeRecorder{}
+				tpm.conn = conn
+				held := tpm.wrapTransport()
+				user := tpm
+				if over {
+					user = bareTPM(held)
+				}
+
+				release := user.wrapTransport().Hold()
+				var runErr error
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					runErr = run(tpm)
+				}()
+				waitForWriter(t, &held.hold, done)
+				for range 3 {
+					_, err := user.Transport().Send(nil)
+					require.NoError(t, err)
+				}
+				require.Equal(t, 3, sent, "a command of the holder reached another transport")
+				require.False(t, conn.closed.Load(), "the held connection was closed")
+
+				release()
+				<-done
+				require.NoError(t, runErr)
+				require.True(t, conn.closed.Load())
+			})
+		}
+	}
 }

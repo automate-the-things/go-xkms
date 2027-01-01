@@ -39,8 +39,8 @@ var (
 	// loaded the key states neither a TPM device nor a simulator.
 	errCustodyProvenance = errors.New("tpm2: key custody refused: the TPM that loaded the key has no known provenance")
 
-	// errCustodyTransportReplaced is returned by KeyCustody when the TPM's
-	// transport was replaced or closed while the key was read: the answers
+	// errCustodyTransportReplaced is returned by KeyCustody when a TPM whose
+	// transport cannot be held says it was replaced or closed while the key was read: the answers
 	// may come from two TPMs, and no locality holds for both.
 	errCustodyTransportReplaced = errors.New("tpm2: key custody refused: the TPM transport was replaced while the key was read")
 
@@ -117,8 +117,9 @@ func deletesAs(alg x509.PublicKeyAlgorithm, pub tpm2.TPMTPublic) bool {
 // on a TPM device included, has no known provenance and is refused with
 // errCustodyProvenance (see loadedInSoftware). The locality is stated only for
 // a TPM this backend opened (see tpmLocality), and is that of the transport
-// the key was read over: a report whose transport was replaced meanwhile is
-// refused with errCustodyTransportReplaced. The report's module identity
+// the key was read over: an open or a close of the TPM waits for the query, and a
+// report whose transport was replaced all the same is refused with
+// errCustodyTransportReplaced. The report's module identity
 // is empty: the TPM's identity properties are not read. Attributes naming a
 // persistent handle are refused with
 // errCustodyPersistentHandle: DeleteKey would evict that handle, not the
@@ -154,26 +155,44 @@ func (b *Backend) KeyCustody(ctx context.Context, attrs *types.KeyAttributes) (t
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	return b.locatedCustody(scope.tpm, func(open openTransport) (types.KeyCustodyReport, error) {
-		return scopeCustody(scope, attrs, open)
-	})
-}
-
-// locatedCustody returns the report query reads from the TPM t, with the
-// locality of the transport that carried it. The transport is read before
-// and after the query rather than pinned: the query's commands go through
-// t's live transport, which a pin would deadlock against a waiting open.
-func (b *Backend) locatedCustody(t pkgtpm2.TrustedPlatformModule, query func(openTransport) (types.KeyCustodyReport, error)) (types.KeyCustodyReport, error) {
-	open := openTransportOf(t)
-	report, err := query(open)
+	report, open, err := scopeCustody(scope, attrs)
 	if err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	if openTransportOf(t).generation != open.generation {
-		return types.KeyCustodyReport{}, errCustodyTransportReplaced
+	report.Locality = b.tpmLocality(scope.tpm, open.sameHost)
+	return report, nil
+}
+
+// locatedCustody returns the report query reads from the TPM t, with the
+// locality of the transport that carried it.
+func (b *Backend) locatedCustody(t pkgtpm2.TrustedPlatformModule, query func(openTransport) (types.KeyCustodyReport, error)) (types.KeyCustodyReport, error) {
+	report, open, err := heldCustody(t, query)
+	if err != nil {
+		return types.KeyCustodyReport{}, err
 	}
 	report.Locality = b.tpmLocality(t, open.sameHost)
 	return report, nil
+}
+
+// heldCustody returns the report query reads from the TPM t, and the
+// transport that carried it. The transport is held from before the first
+// command until after the last, so an open or a close of t waits and the
+// object query loads is read and flushed where it was loaded. The query must
+// not open or close t. A TPM whose transport cannot be held is asked before
+// and after the query which one it has, and gives no report when they differ.
+func heldCustody(t pkgtpm2.TrustedPlatformModule, query func(openTransport) (types.KeyCustodyReport, error)) (types.KeyCustodyReport, openTransport, error) {
+	if h, ok := t.Transport().(interface{ Hold() (release func()) }); ok {
+		defer h.Hold()()
+	}
+	open := openTransportOf(t)
+	report, err := query(open)
+	if err != nil {
+		return types.KeyCustodyReport{}, open, err
+	}
+	if openTransportOf(t).generation != open.generation {
+		return types.KeyCustodyReport{}, open, errCustodyTransportReplaced
+	}
+	return report, open, nil
 }
 
 // openTransport is what a TPM recorded of a transport when it got it.
@@ -200,15 +219,24 @@ func openTransportOf(t pkgtpm2.TrustedPlatformModule) openTransport {
 	return openTransport{generation: generation, sameHost: sameHost, software: software}
 }
 
-// scopeCustody reports the custody of the key attrs names in scope, and
-// closes scope. A scope that does not close gives no report.
-func scopeCustody(scope *keyScope, attrs *types.KeyAttributes, open openTransport) (report types.KeyCustodyReport, err error) {
+// scopeCustody reports the custody of the key attrs names in scope, and the
+// transport it was read over, and closes scope. The close comes after the
+// transport is let go of, since it may close the scope's TPM. A scope that
+// does not close gives no report.
+func scopeCustody(scope *keyScope, attrs *types.KeyAttributes) (report types.KeyCustodyReport, open openTransport, err error) {
 	defer func() {
 		if err = errors.Join(err, scope.close()); err != nil {
 			report = types.KeyCustodyReport{}
 		}
 	}()
+	return heldCustody(scope.tpm, func(open openTransport) (types.KeyCustodyReport, error) {
+		return loadedCustody(scope, attrs, open)
+	})
+}
 
+// loadedCustody loads the key attrs names in scope over open, reports its
+// custody and flushes it.
+func loadedCustody(scope *keyScope, attrs *types.KeyAttributes, open openTransport) (types.KeyCustodyReport, error) {
 	// DeriveKeyECDH sets the store type and binds the parent on the
 	// caller's attributes; the custody query resolves the same object on a
 	// copy, leaving the caller's attributes as they were.
