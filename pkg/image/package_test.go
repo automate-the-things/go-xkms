@@ -20,6 +20,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 )
 
 // TestSignImage_ArtifactManifest proves a package, an OCI artifact manifest,
@@ -54,7 +56,7 @@ func TestSignImage_ArtifactManifest(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, digest, verified.Digest)
 			assert.True(t, key.PublicKey.Equal(verified.Certificate.PublicKey))
-			assert.Equal(t, []Subject{{
+			assert.Equal(t, []dsse.Subject{{
 				Name:   f.registry.host() + "/" + repository,
 				Digest: map[string]string{"sha256": strings.TrimPrefix(digest, "sha256:")},
 			}}, verified.Statement.Subject, "the subject is the artifact's manifest")

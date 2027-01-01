@@ -287,9 +287,10 @@ func TestImagePackageSignedAndVerifiedThroughTheSDK(t *testing.T) {
 
 	key, certificate, root := newPackageSigner(t)
 	verifier, err := xkms.NewImageVerifier(&xkms.ImageVerifierConfig[purpose]{
-		Registry: client,
-		Roots:    rootStore{roots: []*x509.Certificate{root}},
-		Purpose:  "image-signer",
+		Registry:    client,
+		Roots:       rootStore{roots: []*x509.Certificate{root}},
+		Purpose:     "image-signer",
+		Revocations: revocations{},
 	})
 	require.NoError(t, err)
 	_, err = verifier.VerifyImage(t.Context(), ref)
