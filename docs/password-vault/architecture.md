@@ -366,8 +366,9 @@ one.
    passkey for that ID and sends the ID as `rp_id`; the phone refuses one that
    is no DNS name, and stores it with the enrollment or not at all. With
    neither member the desktop refuses before it touches the key, as on a
-   server. A server never sends `passkey_rp_id_open`. Planned (#1775), with
-   the exchange in the shared vectors.
+   server. A server never sends `passkey_rp_id_open`. Planned (#1775): the
+   USB transport's response type, the desktop and the shared vectors gain the
+   member together, before a phone sends it.
 6. **Every factor `pkg/staticpw` takes.** These are passphrase, passkey,
    PIV, certificate and TPM, plus the recovery code
    (`vault.go:73`-`85`). For a key factor the phone only seals S to the
