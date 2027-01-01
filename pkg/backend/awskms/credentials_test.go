@@ -255,13 +255,21 @@ func (p *pointerSource) Credential(context.Context, string) (*cloudidentity.Cred
 	return &p.cred, nil
 }
 
-// TestNewBackend_RefusesSourceThatHoldsNil proves a nil function or pointer of
-// a source type is refused at construction, whatever static credentials stand
-// beside it, instead of a panic at the first request.
+// mapSource is a source whose type is a map, which can be nil.
+type mapSource map[string]*cloudidentity.Credential
+
+func (m mapSource) Credential(_ context.Context, audience string) (*cloudidentity.Credential, error) {
+	return m[audience], nil
+}
+
+// TestNewBackend_RefusesSourceThatHoldsNil proves a nil value of a source type,
+// of whatever kind, is refused at construction, whatever static credentials
+// stand beside it, instead of a failure at the first request.
 func TestNewBackend_RefusesSourceThatHoldsNil(t *testing.T) {
 	sources := map[string]cloudidentity.Source{
 		"nil function": sourceFunc(nil),
 		"nil pointer":  (*pointerSource)(nil),
+		"nil map":      mapSource(nil),
 	}
 	for static, base := range map[string]Config{
 		"no static keys":  {},
