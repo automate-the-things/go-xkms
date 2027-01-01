@@ -950,7 +950,7 @@ jobs:
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
-    timeout-minutes: 10       # v1.34: the three jobs had 5 each
+    timeout-minutes: 25       # room for the gates on a self-hosted unit
     permissions:
       actions: read
       contents: read
