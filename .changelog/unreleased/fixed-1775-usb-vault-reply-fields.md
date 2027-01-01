@@ -1,0 +1,1 @@
+- **The USB transport refuses a reply without an ID (#1775).** `pairingproto.DecodeResponse` read a reply with a missing or null `id` as one with the ID zero. It now returns an error for both, and an explicit zero stays valid. `pkg/api/transport/usb` returns `transport.ErrInvalidResponse` for such a reply and disconnects, as it does for another request's ID.
