@@ -44,7 +44,7 @@ import (
 // algorithm, and the hash each algorithm applies to what it signs.
 var phoneKeyAlgorithms = map[string]crypto.Hash{
 	"ES256": crypto.SHA256, "ES384": crypto.SHA384, "RS256": crypto.SHA256,
-	"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512,
+	"PS256": crypto.SHA256, "PS384": crypto.SHA384, "PS512": crypto.SHA512, "RS512": crypto.SHA512,
 }
 
 // isPSS reports whether algorithm is one of the phone's RSA-PSS algorithms.
@@ -57,6 +57,9 @@ type hashingPhone struct {
 
 	// signed holds the data of every local.sign request that arrived.
 	signed [][]byte
+
+	// answer, when set, answers a local.sign request in the keys' place.
+	answer func(req *pairingproto.Request) (*pairingproto.Response, error)
 }
 
 func (p *hashingPhone) SendRequest(_ context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
@@ -91,6 +94,9 @@ func (p *hashingPhone) SendRequest(_ context.Context, req *pairingproto.Request)
 		result = pairingproto.LocalGetPublicKeyResult{PublicKey: der, Format: "der", Algorithm: params.KeyID}
 	case pairingproto.MethodLocalSign:
 		p.signed = append(p.signed, params.Data)
+		if p.answer != nil {
+			return p.answer(req)
+		}
 		sig, err := p.keys[params.KeyID].Sign(rand.Reader, phoneDigest(params.Algorithm, params.Data), phoneSignerOpts(params.Algorithm))
 		if err != nil {
 			return nil, err
@@ -138,7 +144,7 @@ func setupPhoneService(t *testing.T) (*xkms.XKMSService, *hashingPhone) {
 	_, edKey, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
 	device := &hashingPhone{keys: map[string]crypto.Signer{
-		"ES256": p256, "ES384": p384, "RS256": rsaKey, "PS256": rsaKey, "PS384": rsaKey, "PS512": rsaKey, "EdDSA": edKey,
+		"ES256": p256, "ES384": p384, "RS256": rsaKey, "PS256": rsaKey, "PS384": rsaKey, "PS512": rsaKey, "RS512": rsaKey, "EdDSA": edKey,
 	}}
 
 	provider, err := phone.NewBackend(&phone.Config{

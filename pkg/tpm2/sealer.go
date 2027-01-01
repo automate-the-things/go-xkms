@@ -429,8 +429,7 @@ func (tpm *TPM2) unsealBlobs(
 	if err != nil {
 		return nil, err
 	}
-	defer end()
-	return runSealOperation(keyAttrs, attrs, func() ([]byte, error) {
+	return runSealOperation(keyAttrs, attrs, end, func() ([]byte, error) {
 		return tpm.unsealFromBlobs(ctx, attrs, backend, tpmPublic, tpmPrivate)
 	})
 }
@@ -462,21 +461,21 @@ func (tpm *TPM2) sealKey(
 	if err != nil {
 		return nil, err
 	}
-	defer end()
-	if err := requireSealProtection(attrs); err != nil {
-		return nil, err
-	}
-	// The seal generates a secret the caller did not supply; the caller
-	// receives it also when a later step fails, as with attributes that need
-	// no copy, and never when a panic cut the seal short.
-	generates := attrs.SealData == nil
-	response, err := runSealOperation(keyAttrs, attrs, func() (*tpm2.CreateResponse, error) {
-		return tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
+	return runSealOperation(keyAttrs, attrs, end, func() (*tpm2.CreateResponse, error) {
+		if err := requireSealProtection(attrs); err != nil {
+			return nil, err
+		}
+		// The seal generates a secret the caller did not supply. The caller
+		// receives it also when a later step fails, as with attributes that
+		// need no copy, and never when a panic cuts the seal short. It is
+		// handed back here because end releases the operation lock.
+		generates := attrs.SealData == nil
+		response, err := tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
+		if generates && attrs.SealData != nil {
+			handBackSealData(keyAttrs, attrs)
+		}
+		return response, err
 	})
-	if generates && attrs.SealData != nil {
-		handBackSealData(keyAttrs, attrs)
-	}
-	return response, err
 }
 
 // UnsealKey is the internal method that returns sealed data for a keyed hash.
@@ -490,26 +489,49 @@ func (tpm *TPM2) UnsealKey(
 	if err != nil {
 		return nil, err
 	}
-	defer end()
-	return runSealOperation(keyAttrs, attrs, func() ([]byte, error) {
+	return runSealOperation(keyAttrs, attrs, end, func() ([]byte, error) {
 		return tpm.unsealKeyInternal(attrs, backend)
 	})
 }
 
 // runSealOperation runs a seal or unseal on attrs, the attributes lockForKey
-// returned for keyAttrs. The end function of lockForKey is deferred, so it
-// copies the outputs on attrs to keyAttrs also while a panic unwinds. An
-// operation that did not return has no outputs: attrs then gets the caller's
-// values back before the end function runs, and keyAttrs stays as it was.
+// returned for keyAttrs, and then end, the function lockForKey returned with
+// them. end runs also while a panic unwinds. When the operation panics, TPM
+// attributes newly set on a separate copy of the attributes are not handed
+// back: the copy gets the caller's values again before end copies them. When
+// end panics, it has not copied them.
+//
+// A seal without SealData generates it, and hands it back to keyAttrs as its
+// last step, before end runs (see sealKey). After a panic, also one in end,
+// nobody takes it over, so it is wiped, and dropped from both attributes so
+// that no later seal of them takes the wiped bytes for a secret. Data the
+// caller supplied is never wiped.
 func runSealOperation[T any](
 	keyAttrs, attrs *types.KeyAttributes,
+	end func(),
 	operation func() (T, error)) (T, error) {
 
-	returned := false
+	generates := attrs != nil && attrs.SealData == nil
+	wipeGenerated := func() {
+		if generates && attrs.SealData != nil {
+			attrs.SealData.Clear()
+			attrs.SealData = nil
+			keyAttrs.SealData = nil
+		}
+	}
+	returned, ended := false, false
+	defer func() {
+		if !ended {
+			wipeGenerated()
+		}
+	}()
 	defer func() {
 		if !returned {
+			wipeGenerated()
 			copySealOutputs(attrs, keyAttrs)
 		}
+		end()
+		ended = true
 	}()
 	result, err := operation()
 	returned = true
@@ -577,10 +599,11 @@ func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(
 
 // copySealOutputs hands the TPM attributes an operation filled in on its
 // resolved copy back to the caller's attributes; the caller's passwords are
-// never touched. A seal or unseal hands them back once it has returned, with
-// or without an error, and never when a panic cut it short (see
-// runSealOperation). Seal data is not handed back here: only a seal assigns it
-// (see handBackSealData).
+// never touched. A seal or unseal hands them back once it has returned and its
+// parent is flushed, with or without an error. When it panics, TPM attributes
+// newly set on a separate copy are not handed back (see runSealOperation).
+// Seal data is not handed back here: only a seal assigns it (see
+// handBackSealData).
 func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst == nil || src == nil || dst == src {
 		return
