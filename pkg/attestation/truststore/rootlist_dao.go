@@ -81,7 +81,7 @@ func (s *DAOStore) rootList(ctx context.Context, purpose CertPurpose) (*TrustRoo
 }
 
 // ApplyRootList replaces the roots of authority.Purpose with the roots of a
-// signed list (a RootListEnvelope) and records the list's position. The
+// signed list (a dsse.Envelope) and records the list's position. The
 // list must be signed by the authority's key (ErrRootListUnsigned,
 // ErrRootListAuthority) and carry a sequence above the list held for the
 // purpose (ErrRootListStale). The replacement is one compare-and-swap of

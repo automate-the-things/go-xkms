@@ -54,7 +54,7 @@ const (
 )
 
 // errRotated reports a proof that go-xkms sealed under another version than
-// the one just read as current.
+// the one just read as current. The proof counts for the version that sealed.
 var errRotated = errors.New("kmsplugin: the key was rotated during the check")
 
 // Client is the part of the go-xkms client (sdk/go) the plugin uses. The
@@ -273,7 +273,7 @@ func (s *Service) usable(ctx context.Context) (keyID, error) {
 		if id, err = s.current(ctx); err != nil {
 			return keyID{}, err
 		}
-		if err = s.prove(ctx, id); err == nil {
+		if id, err = s.prove(ctx, id); err == nil {
 			return id, nil
 		}
 		if !errors.Is(err, errRotated) {
@@ -346,52 +346,65 @@ func (s *Service) current(ctx context.Context) (keyID, error) {
 	return keyID{}, fmt.Errorf("kmsplugin: key %q lists no current version %d", s.encryptKey, cur)
 }
 
-// prove seals and opens one random value under the key version id names,
+// prove seals and opens one random value under the key's current version,
 // once per version, so a key whose backend cannot fill the ciphertext format
-// is reported before the API server stores anything. Only a success is
-// remembered: a failure may be a passing fault, and the next call proves the
-// version again.
+// is reported before the API server stores anything. It returns the proven
+// key_id: id, or that of a later version when the key was rotated since id
+// was read. Only a success is remembered: a failure may be a passing fault,
+// and the next call proves the version again.
 //
-// One proof runs at a time. A call that overlaps it waits and then finds the
-// version proven, or proves it itself when the other proof failed; it returns
-// its context's error when that ends first.
-func (s *Service) prove(ctx context.Context, id keyID) error {
+// One proof runs at a time. A call that overlaps it waits, reads the current
+// version again, and then finds it proven, or proves it itself when the other
+// proof failed; it returns its context's error when that ends first.
+//
+// When a rotation overtakes the seal, the value is opened under the version
+// that sealed it, which is then proven, and prove returns errRotated: the
+// caller reads the current version again and finds it proven.
+func (s *Service) prove(ctx context.Context, id keyID) (keyID, error) {
 	if s.proven.Load() == id.version {
-		return nil
+		return id, nil
 	}
 	select {
 	case s.proving <- struct{}{}:
 		defer func() { <-s.proving }()
 	case <-ctx.Done():
-		return fmt.Errorf("kmsplugin: waiting for the check of %s: %w", id, ctx.Err())
+		return keyID{}, fmt.Errorf("kmsplugin: waiting for the check of %s: %w", id, ctx.Err())
+	}
+	id, err := s.current(ctx)
+	if err != nil {
+		return keyID{}, err
 	}
 	if s.proven.Load() == id.version {
-		return nil
+		return id, nil
 	}
 	value := make([]byte, proofSize)
 	if _, err := rand.Read(value); err != nil {
-		return fmt.Errorf("kmsplugin: random value: %w", err)
+		return keyID{}, fmt.Errorf("kmsplugin: random value: %w", err)
 	}
 	enc, err := s.Encrypt(ctx, "", value)
 	if err != nil {
-		return fmt.Errorf("kmsplugin: key %q cannot seal for the plugin: %w", s.encryptKey, err)
+		return keyID{}, fmt.Errorf("kmsplugin: key %q cannot seal for the plugin: %w", s.encryptKey, err)
 	}
-	if enc.KeyID != id.String() {
-		return fmt.Errorf("%w: %s was current, %s sealed", errRotated, id, enc.KeyID)
+	sealer, err := parseKeyID(enc.KeyID)
+	if err != nil {
+		return keyID{}, fmt.Errorf("kmsplugin: key %q cannot seal for the plugin: %w", s.encryptKey, err)
 	}
 	ct, err := parseSealed(enc.Ciphertext)
 	if err != nil {
-		return fmt.Errorf("kmsplugin: key %q cannot seal for the plugin: %w", s.encryptKey, err)
+		return keyID{}, fmt.Errorf("kmsplugin: key %q cannot seal for the plugin: %w", s.encryptKey, err)
 	}
-	got, err := s.open(ctx, id, ct)
+	got, err := s.open(ctx, sealer, ct)
 	if err != nil {
-		return fmt.Errorf("kmsplugin: key %q cannot open what it sealed: %w", s.encryptKey, err)
+		return keyID{}, fmt.Errorf("kmsplugin: key %q cannot open what it sealed: %w", s.encryptKey, err)
 	}
 	if !bytes.Equal(got, value) {
-		return fmt.Errorf("%w: %s opened to other bytes than it sealed", ErrKeyService, id)
+		return keyID{}, fmt.Errorf("%w: %s opened to other bytes than it sealed", ErrKeyService, sealer)
 	}
-	s.proven.Store(id.version)
-	return nil
+	s.proven.Store(sealer.version)
+	if sealer != id {
+		return keyID{}, fmt.Errorf("%w: %s was current, %s sealed", errRotated, id, sealer)
+	}
+	return id, nil
 }
 
 // aeadName returns the AEAD a go-xkms key algorithm names, as the crypto

@@ -109,6 +109,7 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"KindAEAD", KindAEAD, pkgca.KindAEAD},
 		{"KindKeyWrap", KindKeyWrap, pkgca.KindKeyWrap},
 		{"KindSuite", KindSuite, pkgca.KindSuite},
+		{"KindKeyExchangeGroup", KindKeyExchangeGroup, pkgca.KindKeyExchangeGroup},
 		{"ClassNone", ClassNone, pkgca.ClassNone},
 		{"ClassClassical", ClassClassical, pkgca.ClassClassical},
 		{"ClassPostQuantum", ClassPostQuantum, pkgca.ClassPostQuantum},
@@ -130,6 +131,19 @@ func TestSDK_CryptoAgilityAliases(t *testing.T) {
 		{"UseStateDataKey", UseStateDataKey, pkgca.UseStateDataKey},
 		{"UseStoredSecret", UseStoredSecret, pkgca.UseStoredSecret},
 		{"UseKeyServiceWrap", UseKeyServiceWrap, pkgca.UseKeyServiceWrap},
+		{"UseChannelKeyExchange", UseChannelKeyExchange, pkgca.UseChannelKeyExchange},
+		{"UseSeedSignature", UseSeedSignature, pkgca.UseSeedSignature},
+		{"UseDevicePolicyStatement", UseDevicePolicyStatement, pkgca.UseDevicePolicyStatement},
+		{"UseReferenceValue", UseReferenceValue, pkgca.UseReferenceValue},
+		{"UseKeyServiceSignature", UseKeyServiceSignature, pkgca.UseKeyServiceSignature},
+		{"UseDPoPProof", UseDPoPProof, pkgca.UseDPoPProof},
+		{"UseAccessTokenSignature", UseAccessTokenSignature, pkgca.UseAccessTokenSignature},
+		{"UseIDTokenSignature", UseIDTokenSignature, pkgca.UseIDTokenSignature},
+		{"UseImageSignature", UseImageSignature, pkgca.UseImageSignature},
+		{"UseProvenanceSignature", UseProvenanceSignature, pkgca.UseProvenanceSignature},
+		{"UsePackageSignature", UsePackageSignature, pkgca.UsePackageSignature},
+		{"UseIPsecKeyExchange", UseIPsecKeyExchange, pkgca.UseIPsecKeyExchange},
+		{"UseIPsecAuthentication", UseIPsecAuthentication, pkgca.UseIPsecAuthentication},
 	} {
 		if tc.sdk != tc.src || reflect.TypeOf(tc.sdk) != reflect.TypeOf(tc.src) {
 			t.Errorf("%s = %v (%T), want %v (%T)", tc.name, tc.sdk, tc.sdk, tc.src, tc.src)
