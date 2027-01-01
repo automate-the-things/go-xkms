@@ -399,7 +399,11 @@ written here for the move (`e0953c105`).
   register 10 in the fixed comparison; their buffers are still compared, and
   one that differs is forged. The quote does not cover an entry's template
   name, so whether it measures a file or a buffer is read from its data; an
-  entry whose data fits both is `unknown` and never affirms. Every transport
+  entry whose data fits both is `unknown` and never affirms. A proven list is
+  forged when an entry's data fits neither, or shows that its template name
+  was written over; an unanchored list stays `absent` and the check names the
+  entry. A file with no signature recorded under `ima-buf` is judged as a
+  file, because a measurement rule may name its template. Every transport
   carries the list except USB, which has no appraisal, and each but the
   embedded one limits the size of the request: see [`api.md`](api.md)
   §"The IMA list". A client
