@@ -14,6 +14,9 @@
 package xkms_test
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -134,6 +137,7 @@ const packageRepository = "plugins/demo"
 // packageRepository, without the referrers API.
 type packageRegistry struct {
 	t         *testing.T
+	server    *httptest.Server
 	mu        sync.Mutex
 	manifests map[string][]byte // by tag and by digest
 	blobs     map[string][]byte // by digest
@@ -164,6 +168,7 @@ func newPackageRegistry(t *testing.T) (*packageRegistry, string, xkms.ImageRegis
 	})
 	server := httptest.NewTLSServer(mux)
 	t.Cleanup(server.Close)
+	r.server = server
 
 	roots := x509.NewCertPool()
 	roots.AddCert(server.Certificate())
@@ -195,6 +200,56 @@ func (r *packageRegistry) store(w http.ResponseWriter, req *http.Request, held m
 	held["sha256:"+sha256Hex(content)] = content
 	r.mu.Unlock()
 	w.WriteHeader(http.StatusCreated)
+}
+
+// pullBlob downloads the blob descriptor declares and requires it to have the
+// declared digest and size.
+func (r *packageRegistry) pullBlob(t *testing.T, descriptor xkms.ImageDescriptor) []byte {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		r.server.URL+"/v2/"+packageRepository+"/blobs/"+descriptor.Digest, http.NoBody)
+	require.NoError(t, err)
+	resp, err := r.server.Client().Do(req)
+	require.NoError(t, err)
+	blob, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode, "blob %s is served", descriptor.Digest)
+	require.Equal(t, descriptor.Digest, "sha256:"+sha256Hex(blob))
+	require.Equal(t, descriptor.Size, int64(len(blob)))
+	return blob
+}
+
+// packageLayer returns a gzip-compressed tar archive holding one file.
+func packageLayer(t *testing.T, name, content string) []byte {
+	t.Helper()
+	var archive bytes.Buffer
+	compressor := gzip.NewWriter(&archive)
+	writer := tar.NewWriter(compressor)
+	require.NoError(t, writer.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}))
+	_, err := io.WriteString(writer, content)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	require.NoError(t, compressor.Close())
+	return archive.Bytes()
+}
+
+// requirePackageLayer requires layer to be a gzip-compressed tar archive
+// holding one file, name, with content.
+func requirePackageLayer(t *testing.T, layer []byte, name, content string) {
+	t.Helper()
+	decompressor, err := gzip.NewReader(bytes.NewReader(layer))
+	require.NoError(t, err)
+	reader := tar.NewReader(decompressor)
+	header, err := reader.Next()
+	require.NoError(t, err)
+	require.Equal(t, name, header.Name)
+	unpacked, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Equal(t, content, string(unpacked))
+	_, err = reader.Next()
+	require.ErrorIs(t, err, io.EOF, "the archive holds one file")
+	require.NoError(t, decompressor.Close())
 }
 
 // sha256Hex returns the hex SHA-256 digest of content.
@@ -266,24 +321,35 @@ func (r *packageLogRecorder) Append(_ context.Context, log string, entry []byte)
 // under the package's manifest digest.
 func TestImagePackageSignedAndVerifiedThroughTheSDK(t *testing.T) {
 	registry, host, client := newPackageRegistry(t)
-	layer := []byte("package layer")
+	const file, content = "plugin.txt", "package content"
+	config, layer := []byte("{}"), packageLayer(t, file, content)
+	configDescriptor := xkms.ImageDescriptor{
+		MediaType: image.MediaTypeEmptyJSON,
+		Digest:    "sha256:" + sha256Hex(config),
+		Size:      int64(len(config)),
+	}
+	layerDescriptor := xkms.ImageDescriptor{
+		MediaType: "application/vnd.example.plugin.layer.v1.tar+gzip",
+		Digest:    "sha256:" + sha256Hex(layer),
+		Size:      int64(len(layer)),
+	}
 	manifest, err := json.Marshal(map[string]any{
 		"schemaVersion": 2,
 		"mediaType":     image.MediaTypeOCIManifest,
 		"artifactType":  "application/vnd.example.plugin.v1+json",
-		"config":        xkms.ImageDescriptor{MediaType: image.MediaTypeEmptyJSON, Digest: "sha256:" + sha256Hex([]byte("{}")), Size: 2},
-		"layers": []xkms.ImageDescriptor{{
-			MediaType: "application/vnd.example.plugin.layer.v1.tar+gzip",
-			Digest:    "sha256:" + sha256Hex(layer),
-			Size:      int64(len(layer)),
-		}},
+		"config":        configDescriptor,
+		"layers":        []xkms.ImageDescriptor{layerDescriptor},
 	})
 	require.NoError(t, err)
 	registry.mu.Lock()
+	registry.blobs[configDescriptor.Digest] = config
+	registry.blobs[layerDescriptor.Digest] = layer
 	registry.manifests["v1"] = manifest
 	registry.manifests["sha256:"+sha256Hex(manifest)] = manifest
 	registry.mu.Unlock()
 	ref := host + "/" + packageRepository + ":v1"
+	registry.pullBlob(t, configDescriptor)
+	requirePackageLayer(t, registry.pullBlob(t, layerDescriptor), file, content)
 
 	key, certificate, root := newPackageSigner(t)
 	verifier, err := xkms.NewImageVerifier(&xkms.ImageVerifierConfig[purpose]{
