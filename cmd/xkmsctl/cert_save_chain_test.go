@@ -166,6 +166,14 @@ func TestCertSaveChainCmd_StoresEveryCertificate(t *testing.T) {
 	markerComment := []byte("# Copy from -----BEGIN CERTIFICATE----- onward\n" +
 		"# and stop after -----END CERTIFICATE----- at the latest\n")
 
+	// A PKCS #10 request begins as a version 1 certificate does.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	requestDER, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{DNSNames: []string{"leaf.example.com"}}, key)
+	require.NoError(t, err)
+	require.True(t, beginsCertificate(requestDER))
+	request := base64.StdEncoding.EncodeToString(requestDER)
+
 	for name, tc := range map[string]struct {
 		files []string
 		want  []string
@@ -255,6 +263,12 @@ func TestCertSaveChainCmd_StoresEveryCertificate(t *testing.T) {
 			want:  []string{"leaf", "root"},
 			count: "(2 certificates)",
 		},
+		"a URL with a certificate request in its query": {
+			files: []string{writeChainFile(t, "request.pem", leaf,
+				[]byte("# https://ca.example.com/enroll?csr="+request+"&format=pem\n"), root)},
+			want:  []string{"leaf", "root"},
+			count: "(2 certificates)",
+		},
 		"a URL with a long path in quotes": {
 			files: []string{writeChainFile(t, "url.pem", leaf,
 				[]byte("source=\"https://[2001:db8::1]:8443"+longDirectory+"\", <http://192.0.2.1"+longDirectory+">\n"), root)},
@@ -340,6 +354,8 @@ func TestCertSaveChainCmd_RefusesWhatItCannotStore(t *testing.T) {
 
 	// A piece of 128 characters that is not the start of its certificate. The
 	// bytes are fixed: no piece of a random key decides the test.
+	// start holds the header of a version 3 certificate and nothing after it.
+	const start = "MIIDEDCCAfigAwIBAgIQ"
 	piece := strings.Repeat("BAMCA0gAMEUCIQDk7xWq9/mT2vYb5Zr8", 4)
 	versionOne := base64.StdEncoding.EncodeToString(withoutVersion(t, middleBlock.Bytes))
 
@@ -392,6 +408,12 @@ func TestCertSaveChainCmd_RefusesWhatItCannotStore(t *testing.T) {
 		"a piece in quotes before a URL":           {leaf, []byte("\"" + piece + "\",\"https://example.com/a\"\n"), root},
 		"a piece in quotes after a URL":            {leaf, []byte("\"https://example.com/a\",\"" + piece + "\"\n"), root},
 		"a piece where the port of a URL stands":   {leaf, []byte("https://example.com:" + piece + "\n"), root},
+		"a start with a file ending":               {leaf, []byte(start + ".pem\n"), root},
+		"a start as a directory":                   {leaf, []byte("/" + start + "/root.pem\n"), root},
+		"a start as the host of a URL":             {leaf, []byte("https://" + start + ".example.com/a\n"), root},
+		"a start joined to a URL":                  {leaf, []byte(start + "https://example.com/a\n"), root},
+		"a start in quotes after a URL":            {leaf, []byte("\"https://example.com/a\",\"" + start + "\"\n"), root},
+		"a start with an unknown scheme":           {leaf, []byte("cert://example.com/" + start + "\n"), root},
 	} {
 		t.Run(name, func(t *testing.T) {
 			good := writeChainFile(t, "good.pem", leaf)
