@@ -51,25 +51,47 @@ type factorResult struct {
 	transport.PasswordVaultEnrollResponse
 
 	// Code takes the recovery_code member in place of the response's own
-	// field, which is empty for a member that is missing, empty or null. It
-	// is nil only when the member is missing.
-	Code json.RawMessage `json:"recovery_code"`
+	// field, which is empty for a member that is missing, empty or null, and
+	// keeps the last of several.
+	Code recoveryCodeMember `json:"recovery_code"`
+}
+
+// recoveryCodeMember is the recovery_code member of a result. encoding/json
+// matches the name without regard to case and decodes each member that
+// matches, a null one included, into the same value, so count is the number
+// of them.
+type recoveryCodeMember struct {
+	count int
+	code  string // of the first member
+	err   error  // from decoding code
+}
+
+// UnmarshalJSON records a member. It leaves every refusal to the caller.
+func (m *recoveryCodeMember) UnmarshalJSON(data []byte) error {
+	m.count++
+	if m.count == 1 {
+		m.err = json.Unmarshal(data, &m.code)
+	}
+	return nil
 }
 
 // vaultFactorRequest performs a vault verb whose result is an enrolled
-// factor, and refuses a result without one. hasCode reports whether the
-// result has a recovery_code member, whatever its value.
+// factor, and refuses a result without one or with more than one recovery_code
+// member. hasCode reports whether the result has that member, whatever its
+// value.
 func (t *Transport) vaultFactorRequest(ctx context.Context, method string, req any) (resp *transport.PasswordVaultEnrollResponse, hasCode bool, err error) {
 	var result factorResult
 	if err := t.vaultRequest(ctx, method, req, &result); err != nil {
 		return nil, false, err
 	}
-	resp, hasCode = &result.PasswordVaultEnrollResponse, result.Code != nil
-	if hasCode {
-		if err := json.Unmarshal(result.Code, &resp.RecoveryCode); err != nil {
-			return nil, false, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "failed to unmarshal the recovery code: " + err.Error()}
-		}
+	if result.Code.count > 1 {
+		return nil, false, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the result of " + method + " names the recovery code twice"}
 	}
+	if err := result.Code.err; err != nil {
+		return nil, false, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "failed to unmarshal the recovery code: " + err.Error()}
+	}
+	resp, hasCode = &result.PasswordVaultEnrollResponse, result.Code.count == 1
+	resp.RecoveryCode = result.Code.code
 	if resp.Factor.ID == "" || resp.Factor.Factor == "" {
 		return nil, false, &errs.Detail{Err: transport.ErrInvalidResponse, Detail: "the result of " + method + " has no factor"}
 	}
