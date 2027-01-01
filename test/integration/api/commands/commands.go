@@ -251,6 +251,7 @@ func AllCommands() []CommandDefinition {
 		ClusterCommands(),
 		RebalanceCommands(),
 		BootstrapCommands(),
+		SecretCommands(),
 	)
 }
 
