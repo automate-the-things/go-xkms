@@ -93,8 +93,8 @@ func TestReleaseBuildsFIPSOnThePinnedModule(t *testing.T) {
 	if len(exports) != 1 || exports[0][1] != fipsModulePin {
 		t.Errorf("build-binaries exports %v, want GOFIPS140=%s once", exports, fipsModulePin)
 	}
-	if !strings.Contains(build.Run, `FIPS_TAG=",fips"`) || strings.Count(build.Run, "${FIPS_TAG}") != 2 {
-		t.Error("the FIPS leg does not add the fips build tag to both of its tag lists")
+	if !strings.Contains(build.Run, `FIPS_TAG=",fips"`) || strings.Count(build.Run, "${FIPS_TAG}") != 3 {
+		t.Error("the FIPS leg does not add the fips build tag to all three of its tag lists")
 	}
 
 	at := func(sub string) int {
@@ -104,10 +104,16 @@ func TestReleaseBuildsFIPSOnThePinnedModule(t *testing.T) {
 	if check < 0 || upload < 0 || check > upload {
 		t.Fatalf("build-binaries runs the FIPS check at step %d and the upload at step %d, want the check first", check, upload)
 	}
-	for _, bin := range []string{"xkmsctl", "xkmsd", "xkms-kubernetes-kms"} {
+	for _, bin := range []string{"xkmsctl", "xkmsd", "xkms-kubernetes-kms", "xkms-kubernetes-signer"} {
 		if !strings.Contains(job.Steps[check].Run, `"`+bin+`-${V}-${SUFFIX}"`) {
 			t.Errorf("the FIPS check does not read %s", bin)
 		}
+	}
+	if !strings.Contains(job.Steps[check].Run, `check-fips-artifacts.sh "${binaries[@]}"`) {
+		t.Error("the FIPS check does not pass every binary it lists to the script")
+	}
+	if !strings.Contains(job.Steps[check].Run, "if [ -d cmd/xkms-kubernetes-signer ]; then\n") {
+		t.Error("the FIPS check does not ask whether the tag has the signer")
 	}
 
 	for _, line := range strings.Split(text, "\n") {

@@ -4,6 +4,10 @@ import (
 	"context"
 	"crypto"
 	"crypto/rsa"
+	"errors"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 )
 
 // RepositorySigners returns the signer of a repository's images: a tenant's
@@ -44,19 +48,20 @@ func NewRepositorySigner(ctx context.Context, signers RepositorySigners, reposit
 	if signer == nil {
 		return nil, ErrSignerRequired
 	}
-	// Image verification checks RSA envelopes as PKCS#1 v1.5 over the hash
-	// signatureInput names, so a key whose backend fixes another padding or
+	// An RSA envelope is signed as PKCS#1 v1.5 over SHA-256
+	// (envelopeAlgorithm), so a key whose backend fixes another padding or
 	// another hash is refused before it signs.
 	if _, isRSA := signer.Public().(*rsa.PublicKey); isRSA {
-		_, hash, err := signatureInput(signer.Public(), nil)
+		algorithm, err := envelopeAlgorithm(signer.Public())
 		if err != nil {
 			return nil, err
 		}
-		if p, ok := signer.(interface{ SignsPKCS1v15() bool }); ok && !p.SignsPKCS1v15() {
-			return nil, &UnsupportedRSAKeyError{Hash: hash}
+		_, err = dsse.NewSigner(signer, dsse.SignOptions{Algorithm: algorithm, Use: cryptoagility.UseSignedDocument})
+		if errors.Is(err, dsse.ErrAlgorithm) {
+			return nil, &UnsupportedRSAKeyError{Hash: crypto.SHA256}
 		}
-		if p, ok := signer.(interface{ SignsPKCS1v15With(crypto.Hash) bool }); ok && !p.SignsPKCS1v15With(hash) {
-			return nil, &UnsupportedRSAKeyError{Hash: hash}
+		if err != nil {
+			return nil, err
 		}
 	}
 	resolved := *cfg
