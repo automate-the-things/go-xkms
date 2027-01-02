@@ -661,7 +661,7 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 
 	account, payload, err := s.parseKID(ctx, r)
 	if err != nil {
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 
@@ -1509,7 +1509,7 @@ func (s *RestService) sendFinalizeResponse(
 	metrics.NewMetricsCollector(account.TenantID).RecordCertificateIssued()
 	metrics.ObserveCertificateIssuanceDuration(time.Since(start).Seconds())
 
-	s.orderResponse(w, order)
+	s.orderResponse(w, order, http.StatusOK)
 }
 
 // runOrderFinalizeCommitHooks runs the registered order finalize commit hooks

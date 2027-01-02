@@ -59,12 +59,7 @@ func (s *RestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, r *
 
 	account, payload, err := s.parseKID(ctx, r)
 	if err != nil {
-		var kidProblem *entities.Error
-		if errors.As(err, &kidProblem) {
-			s.writeProblemWithNonce(w, kidProblem)
-			return
-		}
-		s.writeProblemWithNonce(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 
@@ -145,13 +140,17 @@ func (s *RestService) OrderDeviceConfigurationHandler(w http.ResponseWriter, r *
 
 // writeProblemWithNonce writes problem with a fresh Replay-Nonce (RFC 8555
 // §6.5), so a client retries a badNonce or any other refusal without asking
-// newNonce first. A nonce that cannot be minted leaves the header out.
+// newNonce first. When no nonce can be minted the answer is serverInternal: a
+// badNonce without a nonce would tell the client to retry with nothing.
 func (s *RestService) writeProblemWithNonce(w http.ResponseWriter, problem *entities.Error) {
-	if nonce, err := s.generateNonce(); err == nil {
-		w.Header().Set("Replay-Nonce", nonce)
-	} else {
-		s.logger.Error("Unable to generate nonce for a problem response", "error", err)
+	nonce, err := s.generateNonce()
+	if err != nil {
+		s.logger.Error("Unable to generate nonce for a problem response",
+			"error", err, "problem", problem.Type)
+		writeError(w, common.ServerInternal("Unable to generate nonce"))
+		return
 	}
+	w.Header().Set("Replay-Nonce", nonce)
 	writeError(w, problem)
 }
 

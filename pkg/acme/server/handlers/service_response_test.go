@@ -149,7 +149,7 @@ func TestCoveragePush_OrderResponse_NonceError(t *testing.T) {
 	}
 
 	w := httptest.NewRecorder()
-	service.orderResponse(w, order)
+	service.orderResponse(w, order, http.StatusOK)
 
 	assert.Equal(t, http.StatusInternalServerError, w.Code)
 }

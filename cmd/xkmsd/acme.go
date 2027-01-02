@@ -895,7 +895,43 @@ func buildACMERouter(svc handlers.RestServicer, directoryPath string, rateLimitM
 	r.HandleFunc(directoryPath+"/key-change", svc.KeyChangeHandler).Methods(http.MethodPost)
 	r.HandleFunc(directoryPath+"/ca-bundle", svc.CABundleHandler).Methods(http.MethodGet, http.MethodHead)
 	r.HandleFunc(directoryPath+"/health", svc.HealthHandler).Methods(http.MethodGet)
+	r.MethodNotAllowedHandler = acmeMethodNotAllowed(svc, r)
 	return r
+}
+
+// acmeMethodNotAllowed answers a request whose path is a route of r but whose
+// method is not: with a problem document and an Allow header (RFC 9110 Section
+// 15.5.6) on the routes that r holds now, which are the ACME routes, and with
+// the bare 405 of mux on a route that is mounted on r later.
+func acmeMethodNotAllowed(svc handlers.RestServicer, r *mux.Router) http.Handler {
+	var routes []*mux.Route
+	// The walk function returns no error, so Walk returns none.
+	_ = r.Walk(func(route *mux.Route, _ *mux.Router, _ []*mux.Route) error {
+		routes = append(routes, route)
+		return nil
+	})
+	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		var allowed []string
+		for _, route := range routes {
+			methods, err := route.GetMethods()
+			if err != nil || len(methods) == 0 {
+				continue
+			}
+			// The same request with a method of the route matches the route
+			// when its path does.
+			probe := *req
+			probe.Method = methods[0]
+			if route.Match(&probe, &mux.RouteMatch{}) {
+				allowed = append(allowed, methods...)
+			}
+		}
+		if len(allowed) == 0 {
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Allow", strings.Join(allowed, ", "))
+		svc.MethodNotAllowedHandler(w, req)
+	})
 }
 
 // composeACMEHTTPRouter is the ACME listener's complete router, the one

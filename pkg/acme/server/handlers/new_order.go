@@ -60,11 +60,17 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 	account, payload, err := s.parseKID(ctx, r)
 	if err != nil {
 		s.logger.Error("NewOrderHandler: parseKID failed", "error", err.Error())
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 
-	var req NewOrderRequest
+	// The raw members shadow the strings of NewOrderRequest: they tell an absent
+	// member, which is nil, from one that is empty or null.
+	var req struct {
+		NewOrderRequest
+		NotBefore json.RawMessage `json:"notBefore"`
+		NotAfter  json.RawMessage `json:"notAfter"`
+	}
 
 	// Parse the payload
 	if err := json.Unmarshal(payload, &req); err != nil {
@@ -76,6 +82,17 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 	// RFC 8555 Section 6.7 "malformed": the request as a whole is refused,
 	// not any single identifier in it (which is what rejectedIdentifier
 	// means), and nothing is persisted.
+	if len(req.Identifiers) == 0 {
+		writeError(w, common.MalformedError("Order has no identifiers", nil))
+		return
+	}
+	// The issuer's profile decides a certificate's validity. Section 7.4 has
+	// the server issue with the requested dates or refuse the order, so the
+	// presence of a member decides, whatever its value.
+	if req.NotBefore != nil || req.NotAfter != nil {
+		writeError(w, common.MalformedError("notBefore and notAfter are not supported: the certificate profile sets the validity", nil))
+		return
+	}
 	if len(req.Identifiers) > maxOrderIdentifiers {
 		writeError(w, common.MalformedError(fmt.Sprintf(
 			"Order has %d identifiers; at most %d are allowed", len(req.Identifiers), maxOrderIdentifiers), nil))
@@ -256,8 +273,6 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 		Replaces:       replaces,
 		Expires:        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
 		Identifiers:    req.Identifiers,
-		NotBefore:      req.NotBefore,
-		NotAfter:       req.NotAfter,
 		Authorizations: authzURLs,
 		Finalize:       finalizeURL,
 		URL:            orderURL,
@@ -284,8 +299,7 @@ func (s *RestService) NewOrderHandler(w http.ResponseWriter, r *http.Request) {
 
 	// Respond with the order object
 	w.Header().Set("Location", orderURL)
-	w.WriteHeader(http.StatusCreated)
-	s.orderResponse(w, order)
+	s.orderResponse(w, order, http.StatusCreated)
 }
 
 // Create challenges for the given account and authorization

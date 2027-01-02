@@ -62,7 +62,7 @@ func TestErrorTypes(t *testing.T) {
 			name:           "AccountDoesNotExist",
 			errorFunc:      common.AccountDoesNotExist,
 			expectedType:   "urn:ietf:params:acme:error:accountDoesNotExist",
-			expectedStatus: http.StatusNotFound,
+			expectedStatus: http.StatusBadRequest,
 		},
 		{
 			name:           "AlreadyRevoked",

@@ -298,50 +298,6 @@ func TestNewOrderHandler_Success_PermanentIdentifier(t *testing.T) {
 	assert.Equal(t, common.AuthzTypePermanentIdentifier, order.Identifiers[0].Type)
 }
 
-func TestNewOrderHandler_Success_WithNotBeforeNotAfter(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	// Add DNS challenges to the challenge map
-	service.challengeMap["http-01"] = func(resolver *net.Resolver, ca common.CertificateAuthority, authzValue, challengePort, challengeToken, expectedKeyAuth string) error {
-		return nil
-	}
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Create new order request with notBefore and notAfter
-	payload := NewOrderRequest{
-		Identifiers: []entities.ACMEIdentifier{
-			{
-				Type:  common.AuthzTypeDNS,
-				Value: "example.com",
-			},
-		},
-		NotBefore: "2025-01-01T00:00:00Z",
-		NotAfter:  "2026-01-01T00:00:00Z",
-	}
-
-	url := service.baseRESTURI + "/acme/new-order"
-	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
-
-	// Execute request
-	resp := httptest.NewRecorder()
-	service.NewOrderHandler(resp, req)
-
-	// Verify response
-	require.Equal(t, http.StatusCreated, resp.Code)
-
-	// Parse response body
-	var order entities.ACMEOrder
-	err := json.NewDecoder(resp.Body).Decode(&order)
-	require.NoError(t, err)
-
-	assert.Equal(t, common.StatusPending, order.Status)
-	assert.Equal(t, "2025-01-01T00:00:00Z", order.NotBefore)
-	assert.Equal(t, "2026-01-01T00:00:00Z", order.NotAfter)
-}
-
 func TestNewOrderHandler_InvalidIdentifierType(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -368,37 +324,6 @@ func TestNewOrderHandler_InvalidIdentifierType(t *testing.T) {
 
 	// Should return unsupportedIdentifier error
 	assertErrorType(t, resp, common.ErrTypeUnsupportedIdentifier, http.StatusBadRequest)
-}
-
-func TestNewOrderHandler_MissingIdentifiers(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Create new order request with empty identifiers
-	payload := NewOrderRequest{
-		Identifiers: []entities.ACMEIdentifier{},
-	}
-
-	url := service.baseRESTURI + "/acme/new-order"
-	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
-
-	// Execute request
-	resp := httptest.NewRecorder()
-	service.NewOrderHandler(resp, req)
-
-	// Should succeed but create an order with no authorizations
-	require.Equal(t, http.StatusCreated, resp.Code)
-
-	// Parse response body
-	var order entities.ACMEOrder
-	err := json.NewDecoder(resp.Body).Decode(&order)
-	require.NoError(t, err)
-
-	assert.Len(t, order.Identifiers, 0)
-	assert.Len(t, order.Authorizations, 0)
 }
 
 func TestNewOrderHandler_MalformedJSON(t *testing.T) {
@@ -1186,8 +1111,7 @@ func TestNewOrderHandlerDeactivatedAccount(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.NewOrderHandler(rr, req)
 
-	// Should return error due to deactivated account
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assertErrorType(t, rr, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 func TestNewOrderHandlerUnsupportedIdentifierType(t *testing.T) {

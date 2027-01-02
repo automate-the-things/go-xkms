@@ -30,6 +30,21 @@ info:
 
     All POST requests require a valid nonce in the `Replay-Nonce` header.
     Obtain nonces via HEAD/GET to `/new-nonce` endpoint.
+    A used, expired or unknown nonce is answered 400 `badNonce` by every signed
+    endpoint. That answer carries a fresh `Replay-Nonce`: sign the request again
+    with it.
+
+    ## Errors
+
+    Every refusal is an `application/problem+json` document whose type is
+    `urn:ietf:params:acme:error:<type>`. Every signed endpoint answers a request
+    it cannot authenticate in the same way:
+
+    - 400 `badNonce`: the nonce is used, expired or unknown
+    - 400 `malformed`: the JWS cannot be parsed or its signature is not valid
+    - 400 `accountDoesNotExist`: the `kid` names no account
+    - 401 `unauthorized`: the account is deactivated
+    - 500 `serverInternal`: the server could not read its store; try again
 
   version: 1.0.0
   contact:
@@ -189,12 +204,16 @@ paths:
                 $ref: '#/components/schemas/Account'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '403':
           description: Terms of service not agreed
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /account/{accountId}:
     post:
@@ -228,10 +247,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
-        '404':
-          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /new-order:
     post:
@@ -245,6 +266,9 @@ paths:
         - Identifiers can be DNS names, IP addresses, or permanent identifiers
         - Returns authorizations that must be completed
         - Order expires if not finalized within the validity period
+        - An order with no identifier answers 400 `malformed`
+        - An order with `notBefore` or `notAfter` answers 400 `malformed`: the
+          certificate profile sets the validity
 
         Per RFC 9773 Section 5, the payload may carry `replaces`: the
         certificate identifier (as in /renewal-info/{certID}) of a
@@ -278,6 +302,8 @@ paths:
                 $ref: '#/components/schemas/Order'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '403':
           description: Authorization failed (e.g., CAA check failed)
           content:
@@ -293,6 +319,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /order/{orderId}:
     post:
@@ -321,8 +349,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Order'
-        '404':
-          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /order/{orderId}/finalize:
     post:
@@ -360,6 +392,10 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Order'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '403':
           description: Order not ready for finalization
           content:
@@ -375,6 +411,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /orders/{accountId}:
     post:
@@ -412,6 +450,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OrdersList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /authz/{authzId}:
     post:
@@ -440,8 +484,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Authorization'
-        '404':
-          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /challenge/{challengeId}:
     post:
@@ -483,8 +531,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Challenge'
-        '404':
-          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /cert/{certId}:
     post:
@@ -521,8 +573,10 @@ paths:
                 -----BEGIN CERTIFICATE-----
                 MIIBfDCCASOgAwIBAgIJAL...
                 -----END CERTIFICATE-----
-        '404':
-          $ref: '#/components/responses/NotFound'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /renewal-info/{certID}:
     get:
@@ -580,6 +634,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '405':
           description: Method not allowed (only GET is served)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /revoke-cert:
     post:
@@ -592,6 +652,8 @@ paths:
         Per RFC 8555 Section 7.6:
         - Can be authenticated by account key or certificate key
         - Optional reason code per RFC 5280
+        - A certificate that is already revoked answers 400 `alreadyRevoked`,
+          to a requester that may revoke it
 
       operationId: revokeCertificate
       requestBody:
@@ -607,17 +669,24 @@ paths:
             Replay-Nonce:
               $ref: '#/components/headers/ReplayNonce'
         '400':
-          description: Already revoked or invalid certificate
+          description: |
+            The certificate is already revoked (`alreadyRevoked`), the reason
+            code is not assigned (`badRevocationReason`), or the certificate
+            cannot be decoded or is not on record (`malformed`)
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
-        '403':
-          description: Not authorized to revoke
+        '401':
+          description: |
+            The account is deactivated, or the requester is not authorized to
+            revoke this certificate
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /key-change:
     post:
@@ -644,12 +713,18 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
         '409':
           description: New key already in use
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '500':
+          $ref: '#/components/responses/ServerInternal'
 
   /ca-bundle:
     get:
@@ -879,14 +954,6 @@ components:
           type: string
           format: date-time
           description: When the order expires
-        notBefore:
-          type: string
-          format: date-time
-          description: Requested certificate notBefore
-        notAfter:
-          type: string
-          format: date-time
-          description: Requested certificate notAfter
         identifiers:
           type: array
           items:
@@ -1094,9 +1161,26 @@ components:
           schema:
             $ref: '#/components/schemas/ProblemDetails'
           example:
-            type: "urn:ietf:params:acme:error:accountDoesNotExist"
-            detail: "Account not found"
+            type: "urn:ietf:params:acme:error:malformed"
+            detail: "Certificate not found"
             status: 404
+
+    ServerInternal:
+      description: |
+        The server failed, for example because its store could not be read. The
+        request can be tried again: this is never the answer for a record that
+        does not exist
+      headers:
+        Replay-Nonce:
+          $ref: '#/components/headers/ReplayNonce'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "urn:ietf:params:acme:error:serverInternal"
+            detail: "Failed to read the certificate"
+            status: 500
 
     RateLimited:
       description: Rate limit exceeded

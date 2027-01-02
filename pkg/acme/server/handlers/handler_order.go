@@ -29,12 +29,12 @@ func (s *RestService) OrderHandler(w http.ResponseWriter, r *http.Request) {
 
 	account, _, err := s.parseKID(ctx, r)
 	if err != nil {
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 
 	if r.Method != http.MethodPost {
-		http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+		s.writeProblemWithNonce(w, methodNotAllowed())
 		return
 	}
 
@@ -67,5 +67,5 @@ func (s *RestService) OrderHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	s.orderResponse(w, order)
+	s.orderResponse(w, order, http.StatusOK)
 }

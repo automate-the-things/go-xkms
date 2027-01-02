@@ -15,8 +15,6 @@ package handlers
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 
 	"github.com/go-jose/go-jose/v4"
@@ -56,12 +54,7 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	account, outerPayload, err := s.parseKID(ctx, r)
 	if err != nil {
-		// RFC 8555 Section 7.3.6: Return 401 Unauthorized for deactivated accounts
-		if errors.Is(err, ErrAccountDeactivated) {
-			writeError(w, common.Unauthorized("Account is deactivated"))
-			return
-		}
-		http.Error(w, "Invalid request", http.StatusBadRequest)
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 
@@ -87,10 +80,12 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Decode the old public key for later comparison
+	// Decode the old public key for later comparison. The server stored it, so
+	// a key that does not decode is no fault of the request.
 	oldPublicKey, err := xkmssdk.DecodePublicKeyPEM([]byte(account.Key))
 	if err != nil {
-		writeError(w, common.MalformedError("Invalid account key", nil))
+		s.logger.Error("Failed to decode the stored account key", "account_id", account.ID, "error", err)
+		writeError(w, common.ServerInternal("Failed to read the account key"))
 		return
 	}
 
@@ -136,7 +131,12 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 
 	// (6) Check that the "url" parameters of the inner and outer JWSs are the same
 	// The outer JWS URL should match the HTTP request URL
-	expectedURL := fmt.Sprintf("%s%s", s.baseRESTURI, r.URL.Path)
+	expectedURL, err := s.requestURL(r)
+	if err != nil {
+		s.logger.Error("Failed to build the request URL", "error", err)
+		writeError(w, common.ServerInternal("Failed to build the request URL"))
+		return
+	}
 	innerURL, ok := protectedHeader.ExtraHeaders["url"].(string)
 	if !ok || innerURL != expectedURL {
 		writeError(w, common.MalformedError("inner and outer JWS URL parameters don't match", nil))
@@ -201,17 +201,20 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 			// RFC 8555 Section 7.3.5: "If there is an existing account with the new key
 			// provided, then the server SHOULD use status code 409 (Conflict) and provide
 			// the URL of that account in the Location header field."
-			existingAccountURL := s.accountURL(acc)
-			w.Header().Set("Location", existingAccountURL)
-			w.Header().Set("Content-Type", "application/problem+json")
-			w.WriteHeader(http.StatusConflict)
-			s.encodeJSON(w, map[string]interface{}{
-				"type":   "urn:ietf:params:acme:error:malformed",
-				"detail": "New account key already exists on another account",
-				"status": http.StatusConflict,
-			})
+			w.Header().Set("Location", s.accountURL(acc))
+			s.writeProblemWithNonce(w, entities.NewError(common.ErrTypeMalformedError,
+				"New account key already exists on another account", http.StatusConflict, nil))
 			return
 		}
+	}
+
+	// Mint the nonce of the answer before the key is replaced: a client that is
+	// answered with an error keeps the key it has.
+	nonce, err := s.generateNonce()
+	if err != nil {
+		s.logger.Error("Unable to generate nonce for a key change", "error", err)
+		writeError(w, common.ServerInternal("Unable to generate nonce"))
+		return
 	}
 
 	// Update the persisted account (not the partial account from parseKID)
@@ -219,6 +222,7 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 	persistedAccount.Key = string(newSerializedKey)
 
 	if err := accountDAO.Save(ctx, persistedAccount); err != nil {
+		s.logger.Error("Failed to update account", "error", err)
 		writeError(w, common.ServerInternal("Failed to update account"))
 		return
 	}
@@ -232,6 +236,7 @@ func (s *RestService) KeyChangeHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Respond with success
+	w.Header().Set("Replay-Nonce", nonce)
 	response := KeyChangeResponse{Message: "Key-change completed successfully"}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)

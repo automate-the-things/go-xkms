@@ -212,6 +212,12 @@ type RestServicer interface {
 	// directory and CA-bundle endpoints are currently serving degraded
 	// (cached) responses. Non-RFC 8555.
 	HealthHandler(w http.ResponseWriter, r *http.Request)
+
+	// MethodNotAllowedHandler answers a method that the resource does not
+	// answer with its problem document. A router that matches methods calls it
+	// for its ACME routes, whose handlers such a request never reaches, and
+	// sets the Allow header, because only the router knows the methods.
+	MethodNotAllowedHandler(w http.ResponseWriter, r *http.Request)
 }
 
 const (
@@ -1204,7 +1210,7 @@ func (s *RestService) respondWithAccount(
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Replay-Nonce", nonce)
-	w.Header().Set("Link", fmt.Sprintf("%s/acme/directory>;rel=\"index\"", s.baseRESTURI))
+	w.Header().Set("Link", s.indexLink())
 	w.Header().Set("Location", s.accountURL(account))
 	w.WriteHeader(statusCode)
 
@@ -1223,6 +1229,12 @@ func (s *RestService) respondWithAccount(
 	}
 
 	s.encodeJSON(w, clientAccount)
+}
+
+// indexLink returns the Link header value that names the directory with the
+// "index" relation (RFC 8555 Section 7.1).
+func (s *RestService) indexLink() string {
+	return fmt.Sprintf("<%s/acme/directory>;rel=\"index\"", s.baseRESTURI)
 }
 
 // accountURL returns the URL for an account resource.
@@ -1253,8 +1265,10 @@ func ValidateContactURLs(contacts []string) *entities.Error {
 	return nil
 }
 
-// orderResponse writes an ACME order response to the HTTP response writer.
-func (s *RestService) orderResponse(w http.ResponseWriter, order *entities.ACMEOrder) {
+// orderResponse writes an ACME order response with statusCode to the HTTP
+// response writer. It writes the status itself, after its headers: a header set
+// after WriteHeader never reaches the client.
+func (s *RestService) orderResponse(w http.ResponseWriter, order *entities.ACMEOrder, statusCode int) {
 	nonce, err := s.generateNonce()
 	if err != nil {
 		writeError(w, common.ServerInternal("Unable to generate nonce"))
@@ -1289,7 +1303,8 @@ func (s *RestService) orderResponse(w http.ResponseWriter, order *entities.ACMEO
 
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Replay-Nonce", nonce)
-	w.Header().Set("Link", fmt.Sprintf("<%s/acme/directory>;rel=\"index\"", s.baseRESTURI))
+	w.Header().Set("Link", s.indexLink())
+	w.WriteHeader(statusCode)
 	s.encodeJSON(w, clientOrder)
 }
 
@@ -1341,6 +1356,51 @@ func writeError(w http.ResponseWriter, err *entities.Error) {
 	}
 	w.WriteHeader(err.Status)
 	encodeJSONWithLogger(w, err, nil)
+}
+
+// signedRequestProblem maps an error of parseKID or parseJWS to its problem
+// document. Every signed endpoint answers a request it could not authenticate
+// through it, so the same failure has the same type everywhere:
+//
+//   - an error that already is a problem keeps its type. That is badNonce, on
+//     which RFC 8555 Section 6.5 has the client retry with the nonce of this
+//     answer.
+//   - an unknown account is accountDoesNotExist, a deactivated one unauthorized
+//     (Section 7.3.6).
+//   - a store that cannot be read, an audit record that cannot be written and
+//     any other fault of this server is serverInternal. It is logged, because
+//     the answer does not carry the cause.
+//   - anything else is the client's: malformed.
+func (s *RestService) signedRequestProblem(err error) *entities.Error {
+	var problem *entities.Error
+	if errors.As(err, &problem) {
+		return problem
+	}
+
+	var auditErr *audit.ErrAuditWriteFailed
+	switch {
+	case errors.Is(err, ErrAccountNotFound):
+		return common.AccountDoesNotExist("Account not found")
+	case errors.Is(err, ErrAccountDeactivated):
+		return common.Unauthorized("Account is deactivated")
+	case errors.As(err, &auditErr):
+		return common.ServerInternal("Failed to record audit event")
+	case caerrors.IsType(err, caerrors.StorageFailure), caerrors.IsType(err, caerrors.InternalServer):
+		s.logger.Error("Failed to authenticate a signed request", slog.String("error", err.Error()))
+		return common.ServerInternal("Failed to authenticate the request")
+	}
+	return common.MalformedError("Failed to verify the request signature", nil)
+}
+
+// methodNotAllowed is the problem for a method the resource does not answer.
+func methodNotAllowed() *entities.Error {
+	return entities.NewError(common.ErrTypeMalformedError, "Method not allowed", http.StatusMethodNotAllowed, nil)
+}
+
+// MethodNotAllowedHandler answers with the methodNotAllowed problem. See
+// RestServicer.
+func (s *RestService) MethodNotAllowedHandler(w http.ResponseWriter, _ *http.Request) {
+	writeError(w, methodNotAllowed())
 }
 
 // requestURL reconstructs the full request URL from the base REST URI and
@@ -1495,7 +1555,8 @@ func (s *RestService) parseKID(ctx context.Context, r *http.Request) (*entities.
 
 	publicKey, err := xkmssdk.DecodePublicKeyPEM([]byte(account.Key))
 	if err != nil {
-		return nil, nil, caerrors.MalformedError("failed to decode account public key")
+		return nil, nil, caerrors.InternalServerError(
+			"failed to decode the stored key of account %d: %v", account.ID, err)
 	}
 
 	payload, err := jws.Verify(publicKey)

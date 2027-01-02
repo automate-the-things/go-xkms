@@ -43,7 +43,7 @@ func (s *RestService) OrdersListHandler(w http.ResponseWriter, r *http.Request) 
 
 	account, _, err := s.parseKID(ctx, r)
 	if err != nil {
-		writeError(w, common.MalformedError("Failed to parse account key", nil))
+		s.writeProblemWithNonce(w, s.signedRequestProblem(err))
 		return
 	}
 
@@ -62,6 +62,7 @@ func (s *RestService) OrdersListHandler(w http.ResponseWriter, r *http.Request) 
 			return nil
 		})
 		if err != nil {
+			s.logger.Error("Storage error listing orders", "error", err)
 			writeError(w, common.ServerInternal("Failed to retrieve orders"))
 			return
 		}
@@ -87,7 +88,7 @@ func (s *RestService) OrdersListHandler(w http.ResponseWriter, r *http.Request) 
 		s.encodeJSON(w, response)
 
 	} else {
-		writeError(w, common.MalformedError("Method not allowed", nil))
+		s.writeProblemWithNonce(w, methodNotAllowed())
 	}
 }
 
