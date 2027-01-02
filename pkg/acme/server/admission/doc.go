@@ -45,7 +45,14 @@
 // deny (*DeniedError), and also a hook that returns an error, panics, or
 // returns an answer that is none of the four, such as the zero Decision
 // (*HookFailedError). No hook after a failed one is asked. A context that has
-// ended stops the walk before the next hook, with the context's error.
+// ended stops the walk before the next hook, and refuses an Allow or a Pending
+// given after it ended, with the context's error.
+//
+// Each hook gets its own copy of the Request. An account's external account
+// binding is copied only when it is decoded or raw JSON, the JWS a client sends
+// or a stored entities.ExternalAccountBinding. With any other, or with JSON
+// that holds another type or contains itself, the order is refused with ErrInvalidRequest and no
+// hook is asked.
 //
 // Registry.Require refuses an order whose required hook is not registered
 // (*MissingHookError).
@@ -54,12 +61,18 @@
 //
 // Each decision is recorded once, as audit.EventAdmissionDecided: a hook's
 // answer or failure with the hook's name and version, or a NoDecision of all
-// the hooks asked. Nothing is recorded when no hook is registered, or when the
+// the hooks asked. Of a failure the trail gets a category (hook-error,
+// hook-panic or invalid-answer); the hook's own error is only the cause of the
+// *HookFailedError. Nothing is recorded when no hook is registered, or when the
 // context ended before a hook decided, because nothing was decided.
 //
-// The write goes through audit.HandleWriteFailure, as the ACME order events
-// do. Those are progress events, classified informational, and an order goes on
-// when one cannot be written. An admission decision is classified security, the
-// default for a decision: when it cannot be written, Decide returns an
-// *audit.ErrAuditWriteFailed and the order is refused, whatever the answer was.
+// An admission counts only when its record is written, so Decide writes the
+// record with audit.LogAcknowledged before it returns. The ACME order events
+// are progress events, classified informational: they may be queued, and an
+// order goes on when one cannot be written. An admission decision is
+// classified security, the default for a decision. When it cannot be written,
+// Decide returns an *audit.ErrAuditWriteFailed and the order is refused,
+// whatever the answer was. That includes a trail that is nil or disabled
+// (audit.ErrNoTrail) and one that cannot say whether it wrote an event
+// (audit.ErrNotAcknowledged).
 package admission

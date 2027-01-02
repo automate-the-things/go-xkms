@@ -47,13 +47,14 @@ var _ xkms.ClusterClient = (*clusterClientAdapter)(nil)
 // the named API protocol. An unknown protocol name is rejected by the qrdb SDK
 // with a typed error rather than silently returning no endpoint.
 //
-// xkmsd's QUIC API is HTTP/3 on the REST port, so a QUIC caller is sent to the
-// leader's REST endpoint. go-qrdb's own "quic" endpoint is its native binary
-// transport, which xkmsd does not serve and no node publishes.
+// A QUIC caller is given no address. xkmsd's QUIC API is HTTP/3 on the REST
+// port, which a member turns off with rest.http3, and go-qrdb does not publish
+// that setting: the leader's REST endpoint may not answer HTTP/3. go-qrdb's own
+// "quic" endpoint is its native binary transport, which xkmsd does not serve.
 func (a *clusterClientAdapter) LeaderEndpoint(ctx context.Context, shardID uint64, protocol string) (string, error) {
 	p := qrdbsdk.APIProtocol(protocol)
 	if p == qrdbsdk.APIProtocolQUIC {
-		p = qrdbsdk.APIProtocolREST
+		return "", nil
 	}
 	ctx, err := a.callContext(ctx)
 	if err != nil {
