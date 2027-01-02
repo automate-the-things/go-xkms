@@ -347,8 +347,9 @@ type TPM2 struct {
 	// defined size to TPM2_TestParms.
 	rsaKeyBits atomic.Pointer[cachedRSAKeyBits]
 	// fillMu lets one caller at a time read the TPM into the caches above; a
-	// caller that waited for it looks at the cache again. It is taken after
-	// the transport is pinned, and nothing that holds it replaces or closes
+	// caller that waited for it looks at the cache again. The order is the
+	// operation lock, for a reader that takes it, then the pin of the
+	// transport, then fillMu; nothing that holds fillMu replaces or closes
 	// the transport.
 	fillMu sync.Mutex
 	// transportGen counts the transports Open installed and Close ended; the
@@ -621,7 +622,7 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	// answers from two TPMs.
 	live, ok := tpm.transport.(*liveTransport)
 	if !ok {
-		// No transport yet (Close released it), or a test installed its
+		// No transport yet, or a test installed its
 		// own: the new one is wrapped and installed in its place.
 		live = &liveTransport{}
 		tpm.transport = live
@@ -699,6 +700,29 @@ func (tpm *TPM2) pinTransport() (transport.TPM, func()) {
 	}
 	live.mu.RLock()
 	return live.inner, live.mu.RUnlock
+}
+
+// detachTransport takes the transport away from this TPM2 and drops what was
+// read through it. It waits for the commands in flight and for every pin
+// (pinTransport). An empty liveTransport stays behind, never nil, so a later
+// command is answered with ErrTransportNotInitialized.
+func (tpm *TPM2) detachTransport() {
+	live, ok := tpm.transport.(*liveTransport)
+	if !ok {
+		if tpm.transport == nil {
+			return
+		}
+		live = &liveTransport{}
+		tpm.transport = live
+	}
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	live.inner = nil
+	// The generation moves too, so that an answer read before this and stored
+	// after it is never served.
+	tpm.transportGen.Add(1)
+	tpm.deviceCaps.Store(nil)
+	tpm.rsaKeyBits.Store(nil)
 }
 
 // replacedResources are the simulator, connection and device of a
@@ -1321,8 +1345,21 @@ func (tpm *TPM2) flushSilent(handle tpm2.TPMHandle) {
 			slog.String("error", err.Error()))
 	}
 }
+
+// Close flushes the transient objects left in the TPM and closes what this
+// TPM2 opened: the device, the connection or the simulator, then
+// Params.StorageCloser. A Params.Transport belongs to the caller and stays
+// open. Either way the TPM2 lets go of its transport: until Open gives it a new
+// one, what needs the TPM fails with ErrTransportNotInitialized and sends
+// nothing. Closing twice is allowed.
+//
+// It waits for a running operation first: the flush takes
+// every transient object, those of that operation included, and the operation
+// needs the transport to flush its own.
 func (tpm *TPM2) Close() error {
 	tpm.logger.Info(infoClosingConnection)
+	unlock := tpm.lockSessions()
+	defer unlock()
 
 	if tpm.transport != nil {
 		activeHandles := tpm.getActiveTransientHandles()
@@ -1330,13 +1367,13 @@ func (tpm *TPM2) Close() error {
 			tpm.flushSilent(handle)
 		}
 	}
+	tpm.detachTransport()
 
 	if tpm.device != nil {
 		if err := tpm.device.Close(); err != nil {
 			tpm.logger.Error("failed to close device", slog.String("error", err.Error()))
 		}
 		tpm.device = nil
-		tpm.transport = nil
 	}
 	// A TCP TPM (swtpm) serves one connection at a time: a connection left
 	// open blocks every other client of it until this process exits.
@@ -1345,7 +1382,6 @@ func (tpm *TPM2) Close() error {
 			tpm.logger.Error("failed to close TPM connection", slog.String("error", err.Error()))
 		}
 		tpm.conn = nil
-		tpm.transport = nil
 	}
 	if tpm.simulator != nil {
 		if err := tpm.simulator.Close(); err != nil {
@@ -1353,15 +1389,11 @@ func (tpm *TPM2) Close() error {
 		}
 		tpm.simulator = nil
 	}
-	// What was read from the TPM ends with its connection. The generation
-	// moves too, so that a query still running on the closed transport
-	// cannot publish an answer that is served later.
-	tpm.transportGen.Add(1)
-	tpm.deviceCaps.Store(nil)
-	tpm.rsaKeyBits.Store(nil)
 	if tpm.storageCloser != nil {
 		closer := tpm.storageCloser
 		tpm.storageCloser = nil
+		// The TPM is done with; the store needs none of its slots.
+		unlock()
 		return closer.Close()
 	}
 	return nil

@@ -115,27 +115,40 @@ before this layout must be regenerated.
   one round of `TPM2_TestParms`. The answers are cached until the transport is
   replaced or closed; a closed TPM gives none. Callers that find no answer wait
   for the one that reads it (`TPM2.fillMu`, taken after the transport is
-  pinned). A read the device failed is returned as an error by the functions
-  that have one and is not cached: it is not a "no".
+  pinned). `SignatureProfile` loads a key, so it holds the operation lock
+  (`session_slots.go`) for the read; a cached profile is returned without it.
+  A read the device failed is returned as an error by the functions that have
+  one and is not cached: it is not a "no".
+- **`Close` waits for the running operation.** It flushes every transient
+  object, those of an operation included, so it takes the operation lock before
+  the flush and keeps it until the transport is gone. Code that holds the lock
+  must not call `Close`. A closed TPM2 has no transport, also when the caller
+  supplied it and it stays open: every command fails with
+  `ErrTransportNotInitialized` and nothing is sent.
 - **RSA-PSS is measured, not read from the algorithm list.** TLS 1.3 needs a
   PSS salt as long as the digest (RFC 9846 §4.3.3), and a TPM that lists
   RSA-PSS may make the longest salt that fits instead. `SignatureProfile`
   (`signature_profile.go`) states the hashes, curves, RSA sizes and TLS 1.3
   signature schemes of the TPM. On a TPM that accepts RSA-PSS with a TLS 1.3
-  hash and an RSA key of 2048 bits or more it signs once with a throwaway key
-  and verifies the salt length. The key is a transient primary of the NULL
+  hash and an RSA key of 2048 bits or more it signs with a throwaway key and
+  verifies the salt length. The first signature the TPM completes settles it. The key is a transient primary of the NULL
   hierarchy with no auth value, flushed on every path; no persistent handle is
   touched.
   - The hashes are the algorithms the TPM gives the hash attribute and no
     other, including those Go cannot compute (SM3-256).
   - Each TLS 1.3 scheme is offered to `TPM2_TestParms`: an ECDSA curve with its
-    hash, an RSA-PSS hash with each key size until one is accepted. A TPM can
-    have two algorithms and refuse them together.
-  - The key is flushed once. The transport resends a command the TPM declined
+    hash, an RSA-PSS hash with each RSA size of 2048 bits or more. A TPM can
+    have two algorithms and refuse them together. `RSAPSSKeyBits` keeps the
+    accepted sizes of each RSA-PSS scheme: a scheme in `TLS13` serves only a
+    key of one of them. The test signature uses the smallest.
+  - Each key is flushed once. The transport resends a command the TPM declined
     without running it; after any other error the handle may already belong to
     another object.
-  - Another salt, or `TPM_RC_SCHEME` from `TPM2_Sign`, is recorded as "no
-    RSA-PSS". Any other error, a signature that verifies under no salt length
+  - `TPM_RC_SCHEME` from `TPM2_Sign` refuses one hash: that scheme is left out
+    and the next accepted one is tried with a new key. Another salt is
+    recorded as "no RSA-PSS" for the device, and so is a refusal of every
+    hash. The schemes after the first completed signature are listed as
+    `TPM2_TestParms` accepted them. Any other error, a signature that verifies under no salt length
     and a key that could not be flushed are returned and not cached.
   - All TPM commands of the test signature are sent by `testRSAPSS`.
   - The profile does not replace the check of each signature: a PSS signature

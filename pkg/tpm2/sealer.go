@@ -21,9 +21,11 @@ type KeyBackend = store.KeyBackend
 var _ types.Sealer = (*TPM2)(nil)
 
 // CanSeal returns true if this TPM backend supports sealing operations.
-// TPM2 always supports sealing when properly initialized.
+// TPM2 always supports sealing when properly initialized, and not once closed.
 func (tpm *TPM2) CanSeal() bool {
-	return tpm.transport != nil
+	t, release := tpm.pinTransport()
+	defer release()
+	return t != nil
 }
 
 // defaultSealKeyAttributes returns sensible default KeyAttributes for sealing

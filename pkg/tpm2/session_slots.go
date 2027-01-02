@@ -34,6 +34,8 @@ import (
 //     has an exported counterpart that takes the lock is named ...Locked.
 //   - Anything that itself needs this TPM -- a PlatformPassword unseals its
 //     bytes through it -- is resolved before the lock is taken.
+//   - Close takes it like an operation, because it flushes every transient
+//     object. Nothing that holds the lock may call Close.
 //   - An object an operation loads is flushed before the lock is freed. A
 //     storage parent that is not persistent travels as its blobs, and each
 //     operation loads it for itself (see unloadedParent).
