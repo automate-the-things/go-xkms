@@ -503,6 +503,22 @@ func TestAlgorithms_GCPKMSOffersItsTemplatesOnly(t *testing.T) {
 		"the service goes by the backend's provider, not its name")
 }
 
+// TestAlgorithms_PhoneOffersTheSchemeOfEachHash: a phone key signs with one
+// scheme, and an RSA key gets it from the hash its creation names, so a phone
+// offers RS256, RS384 and RS512, the hash of each curve, and no RSA-PSS.
+func TestAlgorithms_PhoneOffersTheSchemeOfEachHash(t *testing.T) {
+	declared := types.Capabilities{Keys: true, KeyAlgorithms: types.KeyAlgorithms{
+		RSAKeySizes: []int{types.RSAKeySize2048, types.RSAKeySize3072, types.RSAKeySize4096},
+		ECDSACurves: []string{string(types.CurveP256), string(types.CurveP384)},
+	}}
+	resp := buildAlgorithms([]BackendType{"handset"}, stubCapabilities(map[string]types.Capabilities{"handset": declared}),
+		func(string) types.BackendType { return types.BackendTypePhone })
+	assert.ElementsMatch(t, []string{
+		string(types.SigECDSAWithSHA256), string(types.SigECDSAWithSHA384),
+		string(types.SigSHA256WithRSA), string(types.SigSHA384WithRSA), string(types.SigSHA512WithRSA),
+	}, resp.Signatures)
+}
+
 // TestAlgorithms_KeyServiceDefaultIsWhatAnOmittedHashSigns: the default
 // discovery names for key-service-signature is the signature the service
 // makes with the declared key when a request names no hash.
