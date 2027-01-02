@@ -15,10 +15,6 @@ package jwt
 
 import (
 	"crypto"
-	"crypto/ecdsa"
-	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rsa"
 	"fmt"
 	"strings"
 
@@ -43,71 +39,13 @@ const (
 	PS512 Algorithm = "PS512" // RSASSA-PSS using SHA-512
 )
 
-// Signer signs JWT tokens using cryptographic keys
+// Signer signs JWT tokens through a crypto.Signer, so a key held by any backend
+// can sign and no private key is handed to this package.
 type Signer struct{}
 
 // NewSigner creates a new JWT signer
 func NewSigner() *Signer {
 	return &Signer{}
-}
-
-// Sign creates and signs a JWT with the given private key and claims.
-// The signing algorithm is automatically determined from the key type.
-//
-// Example:
-//
-//	privateKey, _ := rsa.GenerateKey(rand.Reader, 2048)
-//	signer := jwt.NewSigner()
-//	claims := jwt.MapClaims{
-//	    "sub": "user123",
-//	    "exp": time.Now().Add(time.Hour).Unix(),
-//	}
-//	token, err := signer.Sign(privateKey, claims)
-func (s *Signer) Sign(key crypto.PrivateKey, claims jwt.Claims) (string, error) {
-	alg, err := signingMethodFromKey(key)
-	if err != nil {
-		return "", err
-	}
-	return s.SignWithAlgorithm(key, claims, alg)
-}
-
-// SignWithAlgorithm creates and signs a JWT with a specific algorithm.
-// This allows you to override the default algorithm selection.
-//
-// Example:
-//
-//	token, err := signer.SignWithAlgorithm(privateKey, claims, jwt.RS512)
-func (s *Signer) SignWithAlgorithm(key crypto.PrivateKey, claims jwt.Claims, alg Algorithm) (string, error) {
-	method := jwt.GetSigningMethod(string(alg))
-	if method == nil {
-		return "", &errs.Message{Msg: fmt.Sprintf("unsupported algorithm: %s", alg)}
-	}
-
-	token := jwt.NewWithClaims(method, claims)
-	return token.SignedString(key)
-}
-
-// SignWithKID creates and signs a JWT with a Key ID in the header.
-// The kid field is used to identify which key was used to sign the token.
-//
-// Example:
-//
-//	token, err := signer.SignWithKID(privateKey, claims, "pkcs11:signing-key")
-func (s *Signer) SignWithKID(key crypto.PrivateKey, claims jwt.Claims, kid string) (string, error) {
-	alg, err := signingMethodFromKey(key)
-	if err != nil {
-		return "", err
-	}
-
-	method := jwt.GetSigningMethod(string(alg))
-	if method == nil {
-		return "", &errs.Message{Msg: fmt.Sprintf("unsupported algorithm: %s", alg)}
-	}
-
-	token := jwt.NewWithClaims(method, claims)
-	token.Header["kid"] = kid
-
-	return token.SignedString(key)
 }
 
 // Verifier verifies JWT tokens
@@ -236,35 +174,6 @@ func ExtractKID(tokenString string) (string, error) {
 	}
 
 	return kid, nil
-}
-
-// signingMethodFromKey determines the appropriate JWT signing algorithm
-// based on the type of private key
-func signingMethodFromKey(key crypto.PrivateKey) (Algorithm, error) {
-	switch k := key.(type) {
-	case *rsa.PrivateKey:
-		return RS256, nil
-	case *ecdsa.PrivateKey:
-		return signingMethodFromECDSA(k)
-	case ed25519.PrivateKey:
-		return EdDSA, nil
-	default:
-		return "", &errs.Message{Msg: fmt.Sprintf("unsupported key type: %T", key)}
-	}
-}
-
-// signingMethodFromECDSA determines the ECDSA algorithm based on curve
-func signingMethodFromECDSA(key *ecdsa.PrivateKey) (Algorithm, error) {
-	switch key.Curve {
-	case elliptic.P256():
-		return ES256, nil
-	case elliptic.P384():
-		return ES384, nil
-	case elliptic.P521():
-		return ES512, nil
-	default:
-		return "", &errs.Message{Msg: fmt.Sprintf("unsupported ECDSA curve: %s", key.Curve.Params().Name)}
-	}
 }
 
 // ParseAlgorithm converts an algorithm string to an Algorithm type
