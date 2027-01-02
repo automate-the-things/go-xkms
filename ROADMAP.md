@@ -286,6 +286,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **manifest-disclosure** — selective disclosure by claim, exact versions to customers by default — [#3503](../../issues/3503) — open
 - **manifest-session-binding** — fresh evidence bound to the serving key and the TLS session — [#3504](../../issues/3504) — open
 - **device-evidence** — one format and one check for the signed firmware statement of a device — [#4507](../../issues/4507), [docs/plans/4507.md](docs/plans/4507.md) — open
+- **platform-certificate-issuance** — the CA issues base, delta and rebase platform certificates for a proven root of trust, DICE included — [#4797](../../issues/4797), [docs/plans/4797.md](docs/plans/4797.md) — open; waits on `tcg-rim-import`
 - **manifest-policy** — one filter for release conditions, placement and call policy — [#3505](../../issues/3505) — open
 - **manifest-bundle-verifier** — the bundle and its offline verifier — [#3506](../../issues/3506) — open
 - **provider-identity** — one credential source by workload identity federation for every cloud backend — [#3495](../../issues/3495) — open
