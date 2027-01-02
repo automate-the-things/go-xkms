@@ -638,3 +638,75 @@ func TestVerifyReadsTheSecondTrustedFirmwareRevision(t *testing.T) {
 		assert.ErrorIs(t, err, dice.ErrClaimsSetV2Unanchored)
 	})
 }
+
+// Chain anchoring, as CSR issuance runs it, verifies DICE evidence with
+// dice.Verify: the claims set answers the caller's challenge, a version-2 set
+// passes its rules and the alias key is a P-256 key. Operational state is not
+// judged there.
+func TestVerifyChainAnchoredVerifiesDICEEvidence(t *testing.T) {
+	nonce := bytes.Repeat([]byte{0x5C}, 32)
+	good := func(t *testing.T) map[int64][]byte {
+		t.Helper()
+		other, _ := claimsV2Other(t, dice.ProfileAliasClaimsSetV2)
+		return other
+	}
+	anchored := func(stmt *AttestationStatement, opts *VerifyOptions) error {
+		return NewVerifier(stmt.CertificateChain).VerifyChainAnchored(stmt, opts)
+	}
+
+	for name, other := range map[string]map[int64][]byte{
+		"version-1": claimsV1Other(t),
+		"version-2": good(t),
+	} {
+		t.Run("a good "+name+" set", func(t *testing.T) {
+			stmt := diceLeafStatement(t, elliptic.P256(), &dice.ClaimsSet{Nonce: nonce, Other: other})
+			assert.NoError(t, anchored(stmt, &VerifyOptions{ExpectedNonce: nonce}))
+			assert.ErrorIs(t, anchored(stmt, nil), dice.ErrNonceRequired)
+			assert.ErrorIs(t, anchored(stmt, &VerifyOptions{}), dice.ErrNonceRequired)
+			assert.ErrorIs(t, anchored(stmt, &VerifyOptions{ExpectedNonce: []byte("another challenge")}), dice.ErrNonceMismatch)
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, other map[int64][]byte)
+		want   error
+	}{
+		"no ueid":         {func(_ *testing.T, other map[int64][]byte) { delete(other, dice.ClaimUeid) }, dice.ErrMalformedClaimsSet},
+		"no measurements": {func(_ *testing.T, other map[int64][]byte) { delete(other, dice.ClaimMeasurements) }, dice.ErrMalformedClaimsSet},
+		"no submods":      {func(_ *testing.T, other map[int64][]byte) { delete(other, dice.ClaimSubmods) }, dice.ErrMalformedSubmods},
+		"an unknown submodule": {func(t *testing.T, other map[int64][]byte) {
+			other[dice.ClaimSubmods] = mustCBOR(t, map[string]any{"another": []byte{0x01}})
+		}, dice.ErrUnknownSubmodule},
+	} {
+		t.Run("a version-2 set with "+name, func(t *testing.T) {
+			other := good(t)
+			tc.change(t, other)
+			stmt := diceLeafStatement(t, elliptic.P256(), &dice.ClaimsSet{Nonce: nonce, Other: other})
+			assert.ErrorIs(t, anchored(stmt, &VerifyOptions{ExpectedNonce: nonce}), tc.want)
+		})
+	}
+
+	t.Run("a P-384 alias key", func(t *testing.T) {
+		stmt := diceLeafStatement(t, elliptic.P384(), &dice.ClaimsSet{Nonce: nonce, Other: claimsV1Other(t)})
+		assert.ErrorIs(t, anchored(stmt, &VerifyOptions{ExpectedNonce: nonce}), dice.ErrUnsupportedKeyType)
+	})
+
+	t.Run("a leaf that declares notSecure", func(t *testing.T) {
+		extension, err := dice.CreateTcbInfoExtension(rootTypeInfo(t, dice.RootTypeSoftware, true))
+		require.NoError(t, err)
+		info, err := dice.ParseTcbInfo(extension.Value)
+		require.NoError(t, err)
+		require.NotNil(t, info.Flags)
+		require.True(t, info.Flags.NotSecure)
+		stmt := diceLeafStatement(t, elliptic.P256(), &dice.ClaimsSet{Nonce: nonce, Other: claimsV1Other(t)}, extension)
+		assert.NoError(t, anchored(stmt, &VerifyOptions{ExpectedNonce: nonce}))
+	})
+
+	t.Run("another format needs no challenge", func(t *testing.T) {
+		for _, format := range []string{FormatYubiKeyPIV, FormatTPM2} {
+			stmt := diceLeafStatement(t, elliptic.P384(), nil)
+			stmt.Format = format
+			assert.NoError(t, anchored(stmt, nil), format)
+		}
+	})
+}

@@ -62,3 +62,12 @@ func stopsLookup(err error) bool {
 
 // errLookupDone marks a query that failed because the lookup's context ended.
 var errLookupDone = errors.New("dnssec: lookup ended")
+
+// errBogus marks data that does not validate: a signature or a proof that is
+// missing or false where the chain of trust says there must be one.
+var errBogus = errors.New("dnssec: bogus")
+
+// bogusf returns an error that errBogus matches.
+func bogusf(format string, a ...any) error {
+	return fmt.Errorf("%w: "+format, append([]any{errBogus}, a...)...)
+}

@@ -5,7 +5,7 @@ Examples demonstrating post-quantum cryptographic operations using the quantum b
 ## Prerequisites
 
 Quantum support requires:
-- Go 1.24+ (for `crypto/mlkem` standard library support)
+- Go 1.27.5 or later, the version in `go.mod` (`crypto/mldsa` and `crypto/mlkem` are in the standard library)
 
 No external C libraries, CGO, or special build tags are required. Quantum cryptography is always compiled in.
 
@@ -38,7 +38,7 @@ Comprehensive demonstration of:
 - ML-KEM key encapsulation (NIST FIPS 203)
 - crypto.Signer interface usage
 - Key persistence
-- Seamless xkms integration
+- Use through the xkms keystore API
 
 **Run:**
 ```bash
@@ -76,6 +76,18 @@ go run main.go
 ...
 ```
 
+### encryption/
+
+Encrypts data with ML-KEM-768 and AES-256-GCM:
+- Encryption and decryption, with and without additional authenticated data (AAD)
+- Several messages, a sender/receiver exchange and a 1 MB payload
+
+**Run:**
+```bash
+cd encryption
+go run main.go
+```
+
 ## Supported Algorithms
 
 ### ML-DSA (Digital Signatures)
@@ -106,68 +118,58 @@ ML-KEM is implemented via Go's standard library `crypto/mlkem` package. ML-KEM-5
 ```go
 // Traditional ECDSA
 ecdsaAttrs := &types.KeyAttributes{
-    KeyAlgorithm: x509.ECDSA,
+    CN:            "ecdsa-key",
+    KeyType:       types.KeyTypeSigning,
+    StoreType:     types.StoreSoftware,
+    KeyAlgorithm:  x509.ECDSA,
     ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+    Password:      password, // required unless the backend's config sets AllowPlaintextKeys
 }
 
 // Quantum ML-DSA (same pattern!)
 quantumAttrs := &types.KeyAttributes{
+    CN:        "quantum-key",
+    KeyType:   types.KeyTypeSigning,
+    StoreType: types.StoreQuantum,
     QuantumAttributes: &types.QuantumAttributes{
         Algorithm: types.QuantumAlgorithmMLDSA65,
     },
 }
 
-// Both use identical API
-key1, _ := backend.GenerateKey(ecdsaAttrs)
-key2, _ := backend.GenerateKey(quantumAttrs)
+// Both backends have the same API
+key1, _ := pkcs8Backend.GenerateKey(ctx, ecdsaAttrs)
+key2, _ := quantumBackend.GenerateKey(ctx, quantumAttrs)
 ```
 
 ### Standard crypto.Signer Interface
 
 ```go
-// Works with any signing algorithm
-signer, _ := backend.Signer(attrs)
-signature, _ := signer.Sign(rand.Reader, hash[:], crypto.SHA256)
+signer, _ := quantumBackend.Signer(ctx, quantumAttrs)
 
-// ML-DSA implements crypto.Signer just like RSA/ECDSA
+// ML-DSA signs the whole message, not a digest: pass crypto.Hash(0).
+// Options that name a hash, such as crypto.SHA256, are refused.
+signature, _ := signer.Sign(rand.Reader, message, crypto.Hash(0))
 ```
 
 ### Multi-Backend Architecture
 
 ```go
 // Initialize multiple backends
-pkcs8Backend, _ := pkcs8.NewBackend(...)
-tpm2Backend, _ := tpm2.NewBackend(...)
-quantumBackend, _ := quantum.New(...)
+pkcs8Backend, _ := pkcs8.NewBackend(&pkcs8.Config{KeyStorage: keyStorage})
+quantumBackend, _ := quantum.New(quantumStorage)
 
-// Use same registry
-registry.Register("pkcs8", pkcs8Backend)
-registry.Register("tpm2", tpm2Backend)
-registry.Register("quantum", quantumBackend)
+// Give each one certificate storage
+pkcs8Keys, _ := xkms.New(&xkms.BackendConfig{Backend: pkcs8Backend, CertStorage: certStorage})
+quantumKeys, _ := xkms.New(&xkms.BackendConfig{Backend: quantumBackend, CertStorage: certStorage})
 
-// Switch backends via configuration
-backend := registry.GetBackend("quantum")
-```
+// Use the same service
+err := xkms.Initialize(&xkms.ServiceConfig{
+    Backends:       map[string]xkms.Backend{"pkcs8": pkcs8Keys, "quantum": quantumKeys},
+    DefaultBackend: "pkcs8",
+})
 
-## Performance
-
-Typical performance on modern hardware:
-
-```
-ML-DSA-44:
-  Key generation: ~60μs
-  Signing: ~120μs
-  Verification: ~27μs
-
-ML-DSA-65:
-  Key generation: ~90μs
-  Signing: ~180μs
-  Verification: ~45μs
-
-ML-KEM-768:
-  Key generation: ~33μs
-  Encapsulation: ~18μs
-  Decapsulation: ~16μs
+// Select a backend by name
+backend, _ := xkms.GetBackend("quantum")
 ```
 
 ## Security Considerations
@@ -176,7 +178,6 @@ ML-KEM-768:
 2. **NIST Standards**: Both are NIST-standardized (FIPS 203, FIPS 204)
 3. **Hybrid Security**: Can be combined with classical algorithms for defense-in-depth
 4. **Size Trade-offs**: Larger keys/signatures than classical algorithms (20-40x)
-5. **Computational Efficiency**: Fast despite larger sizes (~100-200μs operations)
 
 ## Use Cases
 
@@ -191,6 +192,6 @@ ML-KEM-768:
 - [NIST Post-Quantum Cryptography](https://csrc.nist.gov/projects/post-quantum-cryptography)
 - [FIPS 203 (ML-KEM)](https://csrc.nist.gov/pubs/fips/203/final)
 - [FIPS 204 (ML-DSA)](https://csrc.nist.gov/pubs/fips/204/final)
-- [Cloudflare circl (ML-DSA)](https://github.com/cloudflare/circl)
+- [Go crypto/mldsa (ML-DSA)](https://pkg.go.dev/crypto/mldsa)
 - [Go crypto/mlkem (ML-KEM)](https://pkg.go.dev/crypto/mlkem)
 - [Quantum Backend Documentation](../../docs/post-quantum/user.md)

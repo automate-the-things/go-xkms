@@ -30,10 +30,10 @@ import (
 
 // newTPMPolicyMCP returns a Server whose XKMSService has a TPM policy service
 // without a TPM, and that policy service.
-func newTPMPolicyMCP(t *testing.T) (*Server, *tpmpolicy.Service) {
+func newTPMPolicyMCP(t *testing.T, opts ...tpmpolicytest.Option) (*Server, *tpmpolicy.Service) {
 	t.Helper()
 	server := createTestServer(t)
-	policies, _ := tpmpolicytest.NewOffline(t)
+	policies, _ := tpmpolicytest.NewOffline(t, opts...)
 	server.xkmsService.SetTPMPolicyService(policies)
 	return server, policies
 }
@@ -134,6 +134,29 @@ func TestTPMPolicyTools_CarryBranchAndReferenceValues(t *testing.T) {
 			if tt.cause != "" {
 				assert.ErrorContains(t, err, tt.cause)
 			}
+		})
+	}
+}
+
+// TestTPMPolicyTools_ModeNoneRefusesASignedUpdate proves tpm.policy.update
+// acts in the caller's own scope: with a reference signer configured, a
+// signed named-branch update and a re-approval of a tenant whose TPM mode is
+// none are both refused for that mode.
+func TestTPMPolicyTools_ModeNoneRefusesASignedUpdate(t *testing.T) {
+	s, _ := newTPMPolicyMCP(t, tpmpolicytest.WithReferenceSigner(t))
+	var mode map[string]any
+	require.NoError(t, invokeTPM(t, s, qrdbsdk.SystemTenantID, "xkms.setTenantTPMMode", `{"tenant_id":"initech","mode":"none"}`, &mode))
+
+	for name, params := range map[string]string{
+		"signed branch update": `{"name":"boot","branch":"next","reference_values":"0oRDoQEm"}`,
+		"re-approval":          `{"name":"boot"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var out map[string]any
+			err := invokeTPM(t, s, "initech", "tpm.policy.update", params, &out)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tpmpolicy.ErrTPMModeNone.Error())
+			assert.NotContains(t, err.Error(), tpmpolicy.ErrNoReferenceSigner.Error())
 		})
 	}
 }

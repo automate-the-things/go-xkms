@@ -1,6 +1,6 @@
 # PIV Smartcard — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `piv-smartcard` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `piv-smartcard` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/pivcert`
 
@@ -22,6 +22,8 @@ func AllSlots() []PIVSlot
 func PrimarySlots() []PIVSlot
 func RetiredSlots() []PIVSlot
 func GetNVIndex(slot PIVSlot, baseIndex uint32) (uint32, error)
+
+func ParseSlot(s string) (PIVSlot, error)
 
 type CertFormat int          // PEM / DER
 type PIVSlotInfo struct{ … }
@@ -47,12 +49,18 @@ type PIVCertificateStorage interface {
 	Type() PIVStorageType
 }
 // pkg/pivcert/pivcert.go:512-577 — after Close, every method returns ErrStorageClosed.
-type PIVSlotRegistry interface { /* enumerate and describe slots */ }
+type PIVSlotRegistry interface { /* enumerate and describe slots; no type in this repo implements it */ }
 
 type SlotModel interface {
-	// … prefers retired slots (82-95) over primary slots (9a-9e)
-	// to preserve standard PIV slot semantics
+	AllSlots() []PIVSlot
+	AvailableSlots() ([]PIVSlot, error)
+	OccupiedSlots() ([]PIVSlot, error)
+	IsOccupied(slot PIVSlot) (bool, error)
+	// NextAvailable prefers retired slots (82-95) over primary slots (9a-9e)
+	// and returns ErrNoAvailableSlot when all slots are full.
+	NextAvailable() (PIVSlot, error)
 	SlotOccupancy(slot PIVSlot) (*SlotOccupancyInfo, error)
+	Refresh() error // re-read occupancy after an external change
 }
 ```
 
@@ -109,7 +117,7 @@ type PIVAttestLevelReporter interface {
 `types.ErrUnknownAttestLevel` on an unrecognized value, JSON/YAML tags
 `attest_level`). `types.KeyAttributes.AttestLevel` sits next to `KeyOrigin`
 on the same struct — see [`architecture.md`](architecture.md) for why they
-are siblings, not one field, and #220 for the ownership ruling that put xkms
+are siblings, not one field, and #220 for the ownership decision that put xkms
 in charge of this vocabulary for go-quicbaas#379 as well.
 
 `rest.PIVLoginOptions.RecordedLevel` (`pkg/api/rest`) is the resolver the PIV
@@ -149,30 +157,30 @@ no PIV backends configured has no PIV manager to wire.
 
 ### Key generation
 
-`GeneratePIVKey` (`pkg/xkms/piv_manager.go:729`) resolves a `PIVKeyGenerator`
-for the request's backend. `resolveGenerator` (`piv_manager.go:377-391`) uses
+`GeneratePIVKey` (`pkg/xkms/piv_manager.go:736`) resolves a `PIVKeyGenerator`
+for the request's backend. `resolveGenerator` (`piv_manager.go:379-395`) uses
 the `PIVBackendResolver` set with `SetPIVBackendResolver` when there is one —
 the server installs it through `InitPIVBackendResolver`
-(`pkg/xkms/servicer_piv.go:102`) — and otherwise a lazily created, shared
+(`pkg/xkms/servicer_piv.go:106`) — and otherwise a lazily created, shared
 `softwarePIVKeyGenerator`. A backend that implements `PIVParentProvider`
-(`piv_manager.go:109`) supplies the parent-key attributes for every slot key
+(`piv_manager.go:112`) supplies the parent-key attributes for every slot key
 it generates; TPM2 uses it to put PIV keys under the PlatformSRK
 (`piv_keygen_backend.go:123-126`). An empty algorithm means `ecdsap256`
-(`piv_keygen_backend.go:100-104`, `piv_keygen_software.go:78-81`).
+(`piv_keygen_backend.go:110-112`, `piv_keygen_software.go:81-83`).
 
-`OutputFormat` selects what comes back (`piv_manager.go:85-88`, dispatch
-`:736-744`; empty means `self-signed`, anything else is
+`OutputFormat` selects what comes back (`piv_manager.go:87-90`, dispatch
+`:742-751`; empty means `self-signed`, anything else is
 `ErrPIVInvalidOutputFormat`):
 
 | Format | Produces | Stored in the slot |
 |---|---|---|
-| `self-signed` | public key + self-signed certificate, default validity 10 × 365 days (`piv_manager.go:914-917`) | yes |
+| `self-signed` | public key + self-signed certificate, default validity 10 × 365 days (`piv_manager.go:952-955`) | yes |
 | `public-key` | public key only | no |
 | `csr` | public key + PKCS#10 CSR | no |
-| `ca-signed` | public key + CA-issued certificate + chain, default validity 1095 days (`piv_manager.go:998-1000`) | yes |
+| `ca-signed` | public key + CA-issued certificate + chain, default validity 1095 days (`piv_manager.go:1037-1040`) | yes |
 
 `ca-signed` needs a `PIVCASignFunc` installed with `SetPIVCASignFunc`
-(`piv_manager.go:93`); without one it fails with `ErrPIVCASignFuncNotSet`. The
+(`piv_manager.go:95`); without one it fails with `ErrPIVCASignFuncNotSet`. The
 CA profile follows the slot (`pivSlotToCAProfile`, `piv_manager.go:356-361`):
 
 | Slot | CA profile |
@@ -182,10 +190,10 @@ CA profile follows the slot (`pivSlotToCAProfile`, `piv_manager.go:356-361`):
 | `9d` | `piv-key-management` |
 | `9e` | `piv-card-auth` |
 
-Any other slot gets `piv-authentication` (`piv_manager.go:995`).
+Any other slot gets `piv-authentication` (`piv_manager.go:1032-1035`).
 `ValidityDays` overrides either default. The subject's CN defaults to the
 slot name; `Organization` and `Country` are applied when set
-(`piv_manager.go:833-843`).
+(`piv_manager.go:845-858`).
 
 ### TPM2 NV storage — `pkg/pivcert/tpm2`
 
@@ -243,7 +251,7 @@ would issue over a live certificate.
 
 `tpm2.NewPIVSlotModel` implements `SlotModel` over the same records. A slot is
 occupied when NV holds its certificate, since the TPM keeps no PIV key in this
-store (`slotmodel.go:125-128`). `NextAvailable` hands out retired slots first,
+store (`slotmodel.go:125-133`). `NextAvailable` hands out retired slots first,
 then primary, and never auto-allocates `9a` or `9e` (`slotmodel.go:120-123,
 200-220`).
 
@@ -350,13 +358,6 @@ account whose policy names only `mtls` is refused PIV login (401, deny audit
 `auth.login.piv`), and an empty policy states no restriction (go-xkms#1095;
 `pkg/api/rest/handlers_auth_piv_method_test.go`).
 
-The exchange then enforces the account's permitted-method policy with
-`qrdbsdk.CheckAuthMethod(user, qrdbsdk.MethodPIV)` and records the same
-constant as the session's `auth_method`. `piv` is distinct from `mtls`: an
-account whose policy names only `mtls` is refused PIV login (401, deny audit
-`auth.login.piv`), and an empty policy states no restriction (go-xkms#1095;
-`pkg/api/rest/handlers_auth_piv_method_test.go`).
-
 ### A verified chain is not a satisfied policy
 
 `VerifyAttestation` returning a nil error means the **chain** verified. The
@@ -375,7 +376,7 @@ whether there is any evidence to check.
 - **`IsValid()` closes the storage-type set.** Three types, no others.
 - **Export returns certificates, never private keys.**
 - **The network slot operations are platform-scoped and reach the card only
-  through the service** (go-xkms#1227). Each `XKMSService` PIV method calls
+  through the service** (go-xkms#1227). Each `XKMSService` PIV method
   checks `qrdbsdk.IdentityIsSystemTenant` before delegating to the package-level operation
   (`pkg/xkms/servicer_piv.go:33,42,51,60,69,78,87,96`); REST
   (`pkg/api/rest/handlers_piv.go`), gRPC/Unix (`pkg/api/grpc/service_piv.go`)
@@ -423,8 +424,8 @@ whether there is any evidence to check.
   provenance to judge.
 - **Provenance must survive persistence, and the import verifies that it did.**
   `keyMetadata` schema 2 carries it (`pkg/keyprovider/pkcs8`), and the import
-  path writes that record too — it previously wrote none, so tenant,
-  exportability, digest and origin were all lost for imported keys (#162).
+  path writes that record too with
+  tenant, exportability, digest and origin.
   `ImportPIVKey` then **reads the origin back** and rolls the import back with
   `ErrPIVImportProvenanceNotRecorded` if the backend did not record it. A
   backend that does not persist the origin therefore cannot hold an imported
@@ -516,9 +517,9 @@ whether there is any evidence to check.
 
 ## Error semantics
 
-`PIVStorageError` (op + slot + cause) and `PIVStorageTypeError` for the
-type-level failures. Chain verification failures are `VerifyError` /
-`VerifyChainError`. Typed throughout; no `fmt.Errorf`.
+`PIVStorageError` (op + slot + cause); `NewStorageTypeError` builds the same
+type with the storage type instead of a slot, for failures that belong to no slot. Chain verification failures are `VerifyError` /
+`VerifyChainError`. `pkg/pivcert` uses no `fmt.Errorf`.
 
 **Fail closed:** an invalid slot, an unreadable device, a full NV space, a
 certificate whose chain does not verify, or a format mismatch all return an
@@ -536,7 +537,9 @@ falls back to file storage when the configured hardware is unavailable.
   validated (`pkg/pivcert/pivcert.go:425-459`). The TPM2 backend itself is
   built from `tpm2.Config` (§"TPM2 NV storage"), whose base index must lie in
   `0x01000000`–`0x01BFFFFF`.
-- **`PKCS11StorageConfig`** — module path, slot, PIN handling. `PIN` and
+- **`PKCS11StorageConfig`** — library path, token label or slot ID, PIN
+  handling, read-only mode, and `RequireSO` for tokens whose destructive
+  operations need the SO login. `PIN` and
   `SOPIN` are `*secure.Secret`; a nil value means no PIN was configured, and
   each is opened only around the PKCS#11 login call that needs the
   plaintext.
@@ -601,7 +604,7 @@ already stored under it — a migration, not a change.
 
 ## Observability
 
-Storage operations log the slot and storage type with the correlation ID;
-`PIVStorageError` carries both, so a log line identifies the exact slot that
-failed. Certificate thumbprints (`ThumbprintSHA256`) are the stable identifier
+The PIV operations in `pkg/xkms` log the slot and the backend name; the storage
+packages log only failed PKCS#11 cleanup. `PIVStorageError` carries the operation and the slot,
+so a logged error identifies the exact slot that failed. Certificate thumbprints (`ThumbprintSHA256`) are the stable identifier
 to log — never the certificate body.

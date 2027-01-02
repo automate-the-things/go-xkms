@@ -19,8 +19,8 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -261,6 +261,87 @@ func TestReleaseCondition_UnchangedConditionSwaps(t *testing.T) {
 	swapped, err = s.CompareAndPut(ctx, "acme", next, changed)
 	requireInvalidWrite(t, err)
 	assert.False(t, swapped)
+}
+
+// Joining two encoded objects gives valid JSON whichever of them is empty.
+func TestJoinObjects(t *testing.T) {
+	for _, tc := range []struct{ a, b, want string }{
+		{`{"a":1}`, `{"b":2,"c":3}`, `{"a":1,"b":2,"c":3}`},
+		{`{}`, `{"b":2}`, `{"b":2}`},
+		{`{"a":1}`, `{}`, `{"a":1}`},
+		{`{}`, `{}`, `{}`},
+	} {
+		got := joinObjects([]byte(tc.a), []byte(tc.b))
+		assert.Equal(t, tc.want, string(got))
+		assert.True(t, json.Valid(got), "%s", got)
+	}
+}
+
+// CompareAndPut is the atomic compare-and-swap of the whole record a
+// key's usage limit rests on: of writers that read one record together
+// exactly one stores its change, and a record that differs from the stored
+// one in any field swaps nothing.
+func TestStoreCompareAndPutSwapsTheWholeRecordOnce(t *testing.T) {
+	ctx := context.Background()
+	s, err := NewStore(dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore()))
+	require.NoError(t, err)
+	load := func() *Record {
+		rec, found, err := s.Load(ctx, "acme", "software", "k")
+		require.NoError(t, err)
+		require.True(t, found)
+		return rec
+	}
+	rec := Implicit("k", "software")
+	rec.Policy = &Policy{Version: 1, MaxUsageCount: 1, Release: validCondition()}
+	require.NoError(t, s.Put(ctx, "acme", rec))
+
+	const writers = 8
+	read := load()
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	swaps, errs := make([]bool, writers), make([]error, writers)
+	for i := range writers {
+		wg.Go(func() {
+			next := read.Clone()
+			next.Usage.Uses++
+			next.LastUsedAt = int64(i + 1)
+			<-start
+			swaps[i], errs[i] = s.CompareAndPut(ctx, "acme", read, next)
+		})
+	}
+	close(start)
+	wg.Wait()
+	winner := int64(0)
+	for i := range writers {
+		require.NoError(t, errs[i])
+		if swaps[i] {
+			require.Zero(t, winner, "two writers swapped one record")
+			winner = int64(i + 1)
+		}
+	}
+	require.NotZero(t, winner, "no writer swapped the record")
+	stored := load()
+	assert.Equal(t, uint64(1), stored.Usage.Uses)
+	assert.Equal(t, winner, stored.LastUsedAt, "the stored record is the winner's")
+
+	for name, change := range map[string]func(*Record){
+		"uses":             func(r *Record) { r.Usage.Uses-- },
+		"operation counts": func(r *Record) { r.OperationCounts = map[Operation]uint64{OpReleaseKey: 7} },
+		"last used":        func(r *Record) { r.LastUsedAt++ },
+		"status":           func(r *Record) { r.Status = StatusDisabled },
+		"tags":             func(r *Record) { r.Tags = map[string]string{"team": "a"} },
+		"usage limit":      func(r *Record) { r.Policy.MaxUsageCount++ },
+		"condition":        func(r *Record) { r.Policy.Release.MaxEvidenceAgeSeconds++ },
+	} {
+		stale := stored.Clone()
+		change(stale)
+		next := stored.Clone()
+		next.Usage.Uses++
+		swapped, err := s.CompareAndPut(ctx, "acme", stale, next)
+		require.NoError(t, err, name)
+		assert.False(t, swapped, "%s differs from the stored record", name)
+	}
+	assert.Equal(t, stored, load(), "a refused swap stores nothing")
 }
 
 func requireInvalidWrite(t *testing.T, err error) {
@@ -620,10 +701,11 @@ func storedRelease(t *testing.T, kv qrdbsdk.KVStore) []byte {
 	return out
 }
 
-// A release condition decodes as any struct does: the condition has no
-// decode of its own, so a stored record whose condition carries a member a
-// later version adds still loads, and an omitted, null or repeated member
-// is decoded as the decoder decodes it for a struct without methods.
+// A release condition decodes as any struct does: a stored record whose
+// condition carries a member a later version adds still loads, and an
+// omitted, null or repeated member is decoded as the decoder decodes it for
+// a struct without methods. The later member is kept, and the condition
+// releases nothing.
 func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	type plain ReleaseCondition
 	populated := func() *ReleaseCondition {
@@ -653,6 +735,10 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 			want := plain(*fromBody())
 			require.NoError(t, json.Unmarshal([]byte(body), &want))
 			require.NoError(t, json.Unmarshal([]byte(body), got))
+			if strings.Contains(body, "a_later_field") {
+				want.unknown = map[string]json.RawMessage{"a_later_field": json.RawMessage("true")}
+				requireInvalidCondition(t, got)
+			}
 			assert.Equal(t, ReleaseCondition(want), *got)
 		})
 	}
@@ -681,7 +767,10 @@ func TestReleaseCondition_DecodesAsAnyStruct(t *testing.T) {
 	got, found, err := s.Load(context.Background(), "acme", "software", "k")
 	require.NoError(t, err, "a record a later version wrote still loads")
 	require.True(t, found)
-	assert.Equal(t, validCondition(), got.Policy.Release)
+	want := validCondition()
+	want.unknown = map[string]json.RawMessage{"a_later_field": json.RawMessage("true")}
+	assert.True(t, want.equal(got.Policy.Release), "the condition loaded is the one stored: %+v", got.Policy.Release)
+	requireInvalidCondition(t, got.Policy.Release)
 }
 
 // legacyEntity writes a key-policy record as the store wrote it before
@@ -865,36 +954,9 @@ func TestReleaseCondition_StoredZeroEvidenceAgeIsInvalid(t *testing.T) {
 	require.NoError(t, unset.Validate(), "an age never stored means the server's maximum")
 }
 
-// MarshalJSON writes a stored zero evidence age back by patching the last
-// "max_evidence_age_seconds":1 in the encoding. That holds while every
-// field encoded after it is text, which JSON escapes so it cannot hold the
-// key, and every object field that could hold it as a key comes before it.
-// A field added or moved against that order fails here.
-func TestReleaseCondition_FieldOrderKeepsTheZeroAgePatchSound(t *testing.T) {
-	typ := reflect.TypeFor[ReleaseCondition]()
-	after := false
-	for i := range typ.NumField() {
-		f := typ.Field(i)
-		if !f.IsExported() {
-			continue
-		}
-		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-		if name == "max_evidence_age_seconds" {
-			after = true
-			continue
-		}
-		if !after {
-			continue
-		}
-		kind := f.Type.Kind()
-		if kind == reflect.Slice {
-			kind = f.Type.Elem().Kind()
-		}
-		assert.Equal(t, reflect.String, kind, "field %s after max_evidence_age_seconds must encode as text", f.Name)
-	}
-	require.True(t, after, "the condition encodes max_evidence_age_seconds")
-
-	// A TCB component named as the key, encoded before the field, is left.
+// A stored zero evidence age encodes back beside a TCB component that has
+// the field's name.
+func TestReleaseCondition_ZeroAgeLeavesATCBComponentOfItsName(t *testing.T) {
 	var c ReleaseCondition
 	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],`+
 		`"min_tcb":{"tpm":{"max_evidence_age_seconds":1}},"max_evidence_age_seconds":0,"min_root_class":"virtual"}`), &c))
@@ -931,6 +993,55 @@ func TestReleaseCondition_LegacyZeroAgeEncodesAsRead(t *testing.T) {
 	out, err := json.Marshal(&c)
 	require.NoError(t, err)
 	assert.NotContains(t, string(out), "max_evidence_age_seconds")
+}
+
+// A condition stored in an old form keeps the bytes it was read from, so
+// a guarded write of its record compares equal whatever member order the
+// stored bytes have: such a key can still be disabled, and a write from a
+// stale read is still refused. A member this version does not know is
+// kept, and the condition that has it releases nothing.
+func TestStoreUpdatesAnOldFormRecordInAnyMemberOrder(t *testing.T) {
+	ctx := context.Background()
+	for _, stored := range []string{
+		`{"reference_values":["golden"],"platform_classes":["tpm"],"launch_measurements":[{"name":"kernel","digest":"AQID"}]}`,
+		`{"max_evidence_age_seconds":0,"platform_classes":["tpm"],"reference_values":["golden"]}`,
+	} {
+		t.Run(stored, func(t *testing.T) {
+			s, _ := storeWithStoredRelease(t, json.RawMessage(stored))
+			got, found, err := s.Load(ctx, "acme", "software", "k")
+			require.NoError(t, err)
+			require.True(t, found)
+			requireInvalidCondition(t, got.Policy.Release)
+			out, err := json.Marshal(got.Policy.Release)
+			require.NoError(t, err)
+			assert.Equal(t, stored, string(out), "an unchanged condition encodes as it was stored")
+
+			disabled := got.Clone()
+			disabled.Status = StatusDisabled
+			swapped, err := s.CompareAndPut(ctx, "acme", got, disabled)
+			require.NoError(t, err)
+			require.True(t, swapped, "a key stored in an old form can be disabled")
+
+			after, _, err := s.Load(ctx, "acme", "software", "k")
+			require.NoError(t, err)
+			assert.Equal(t, StatusDisabled, after.Status)
+			out, err = json.Marshal(after.Policy.Release)
+			require.NoError(t, err)
+			assert.Equal(t, stored, string(out), "the stored condition is left as it was")
+
+			swapped, err = s.CompareAndPut(ctx, "acme", got, disabled)
+			require.NoError(t, err)
+			assert.False(t, swapped, "a write from a stale read is refused")
+		})
+	}
+
+	var c ReleaseCondition
+	require.NoError(t, json.Unmarshal([]byte(`{"allow_exceptions":true,"platform_classes":["tpm"],`+
+		`"reference_values":["golden"],"launch_measurements":[{"name":"kernel","digest":"AQID"}]}`), &c))
+	out, err := json.Marshal(&c)
+	require.NoError(t, err)
+	assert.Contains(t, string(out), `"allow_exceptions":true`, "an old form keeps a member this build does not know")
+	require.Error(t, c.Validate(), "and releases nothing for it")
 }
 
 // A condition stored in the old form could name one digest twice, under

@@ -12,6 +12,13 @@
 # Base image: the Go toolchain, pinned by digest.
 GO_IMAGE=golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
 
+# The emulated Armv8-A machine with OP-TEE that make
+# integration-test-pkcs11-optee boots: the public image go-enclave publishes,
+# tag v0.4.2-alpha-optee-4.11.0, by its manifest digest. It holds
+# trusted-firmware's checkout with the machine already built; nothing here
+# builds one.
+OPTEE_FIXTURE_IMAGE=ghcr.io/jeremyhahn/go-enclave-optee-fixture@sha256:107175c7463eddbe14bd9feca741e9ba6b29a18d5412cd04e92bdbf7a7d6a012
+
 # Go-installed gate tools (module proxy checksums cover them).
 GOLANGCI_VERSION=v2.14.0
 ACTIONLINT_VERSION=v1.7.12
@@ -66,6 +73,13 @@ NODE_SHA256_LINUX_ARM64=99064162db575e6a4cf77a6c34ea278b41d535808078766ec6ebd833
 # npm-${NPM_VERSION}.tgz (its sha512 matches the registry dist.integrity).
 NPM_VERSION=11.21.3
 NPM_SHA256=ee5fc68e724c4bdba38db9d96d9c661d4e736e4be7001ae44d2fbbaa52159514
+
+# apksigner, from the Android SDK build-tools, which the Android signing suite
+# runs (test/integration/pkcs11/androidsigning). The SHA-256 is that of
+# build-tools_${ANDROID_BUILD_TOOLS_VERSION}_linux.zip; only the zip's
+# architecture-independent lib/apksigner.jar goes into the image.
+ANDROID_BUILD_TOOLS_VERSION=r36
+ANDROID_BUILD_TOOLS_SHA256=5d9ac77fb6ff43d9da518a337b4fcf8f9097113df531d99ccefe80ef7ce8250b
 
 # Native libraries built from source (release tarballs).
 LIBFIDO2_VERSION=1.16.0

@@ -278,6 +278,53 @@ func TestService_InstanceStateKeyIsUnsealedAtEveryStart(t *testing.T) {
 	assert.False(t, manager.InstanceStatus("vm1").Running)
 }
 
+// TestService_SealStateKeyClearsItsCopies proves a seal leaves no copy of
+// the state key in the attributes it was sealed from, and that a refused seal
+// clears the key too.
+func TestService_SealStateKeyClearsItsCopies(t *testing.T) {
+	f := newSWTPMFixture(t)
+	// The vtpm-state policy exists once an instance has a key.
+	require.NoError(t, f.svc.EnsureInstanceStateKey(f.ctx, "vm1", nil))
+	id := vtpm.InstanceID("vm2")
+	key := bytes.Repeat([]byte{0x42}, vtpm.StateKeySize)
+	sealed := bytes.Clone(key)
+
+	attrs := f.svc.stateKeyAttrs(id, key)
+	authPolicy, err := f.svc.sealStateKey(id, attrs, key)
+	require.NoError(t, err)
+	assert.NotEmpty(t, authPolicy)
+	assert.NotContains(t, string(attrs.SealData.Bytes()), string(sealed[:4]), "the attributes' copy is cleared")
+	assert.Equal(t, sealed, key, "a sealed key stays the caller's")
+	unsealed, err := f.svc.StateKey(id)
+	require.NoError(t, err)
+	assert.Equal(t, sealed, unsealed, "the object holds the key itself")
+
+	attrs = f.svc.stateKeyAttrs(id, key)
+	_, err = f.svc.sealStateKey(id, attrs, key)
+	var secretsErr *SecretsError
+	require.ErrorAs(t, err, &secretsErr, "an existing key is not written over")
+	assert.NotContains(t, string(attrs.SealData.Bytes()), string(sealed[:4]), "the attributes' copy is cleared")
+	assert.Equal(t, make([]byte, vtpm.StateKeySize), key, "the refused key is cleared")
+}
+
+// TestService_CachedStateKeyIsNeverHandedOut proves a caller that clears the
+// tenant state key it was given does not change the one the next start gets,
+// whether that call unsealed the key or found it cached.
+func TestService_CachedStateKeyIsNeverHandedOut(t *testing.T) {
+	f := newSWTPMFixture(t)
+	require.NoError(t, f.svc.SetMode(f.ctx, "acme", ModeVTPM, nil))
+	first, err := f.svc.StateKey("acme")
+	require.NoError(t, err)
+	want := bytes.Clone(first)
+	f.restart()
+	for range 3 {
+		key, err := f.svc.StateKey("acme")
+		require.NoError(t, err)
+		assert.Equal(t, want, key)
+		clear(key)
+	}
+}
+
 // TestService_InstanceStateKeyUnderAnotherPolicyIsNotAdopted proves an
 // object a system-scope caller sealed at an instance's state-key name, under
 // a policy other than vtpm-state, is neither adopted as the instance's key

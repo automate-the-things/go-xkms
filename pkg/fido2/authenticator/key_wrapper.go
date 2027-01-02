@@ -118,6 +118,10 @@ func aesGCMUnwrappedLen(wrapped []byte) (int, error) {
 // This implementation is thread-safe as it holds no mutable state after construction.
 type AESGCMKeyWrapper struct {
 	aead cipher.AEAD
+
+	// additionalData is authenticated with the wrapped key. It is nil unless
+	// the wrapping key was derived from a PIN; see newPINKeyWrapper.
+	additionalData []byte
 }
 
 // NewAESGCMKeyWrapper creates a new AESGCMKeyWrapper with the given wrapping key.
@@ -172,7 +176,7 @@ func (w *AESGCMKeyWrapper) WrapFrom(src *secure.Buffer) ([]byte, error) {
 		// w.aead's NonceSize is zero (cipher.NewGCMWithRandomNonce): Seal
 		// generates the nonce itself and prepends it to the returned
 		// ciphertext.
-		wrapped = w.aead.Seal(nil, nil, plaintext, nil)
+		wrapped = w.aead.Seal(nil, nil, plaintext, w.additionalData)
 		return nil
 	}); err != nil {
 		return nil, &SentinelCauseError{Sentinel: ErrInvalidWrapSource, Cause: err}
@@ -211,7 +215,7 @@ func (w *AESGCMKeyWrapper) UnwrapInto(wrapped, dst []byte) error {
 	// Decrypt and verify. Open appends to dst[:0]; cap(dst) >= plainLen, so
 	// crypto/cipher's sliceForAppend reuses dst rather than allocating —
 	// the plaintext is written directly into the caller's memory.
-	out, err := w.aead.Open(dst[:0], nil, wrapped, nil)
+	out, err := w.aead.Open(dst[:0], nil, wrapped, w.additionalData)
 	if err != nil {
 		// crypto/cipher clears the output buffer on authentication failure,
 		// so dst carries no partial plaintext here.

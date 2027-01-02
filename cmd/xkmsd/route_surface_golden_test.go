@@ -17,7 +17,9 @@ import (
 	"bufio"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"sort"
@@ -26,6 +28,8 @@ import (
 
 	"github.com/gorilla/mux"
 	"github.com/stretchr/testify/require"
+
+	clustercasdk "github.com/jeremyhahn/go-xkms/sdk/go/clusterca"
 )
 
 // The xkmsd route golden is the public-surface-stability guard for the routes
@@ -105,9 +109,11 @@ func adminRouteLines(t *testing.T) []string {
 // routes xkmsd mounts beside the REST API.
 func xkmsdRouteSurface(t *testing.T) []string {
 	t.Helper()
-	router := buildACMERouter(&stubRestService{}, "/acme", nil, nil)
-	require.True(t, mountClusterSecretDelivery(router, func(http.ResponseWriter, *http.Request) {}),
-		"the cluster CA secret-delivery endpoint must mount on the ACME router")
+	// The composition startACMEServer serves, with a secret-delivery service
+	// configured (the tpm-kek strategy), so the golden holds every route the
+	// ACME listener can carry.
+	router := composeACMEHTTPRouter(&stubRestService{}, "/acme", nil, nil,
+		func(http.ResponseWriter, *http.Request) {}, slog.New(slog.DiscardHandler))
 	return sortedUnique(append(acmeRouteLines(t, router), adminRouteLines(t)...))
 }
 
@@ -247,5 +253,32 @@ func TestXkmsdRoutes_GoldenGuardRefuses(t *testing.T) {
 
 	t.Run("router that is not mux", func(t *testing.T) {
 		require.False(t, mountClusterSecretDelivery(http.NewServeMux(), func(http.ResponseWriter, *http.Request) {}))
+	})
+}
+
+// TestComposeACMEHTTPRouter_SecretDelivery holds the ACME listener's router
+// to the secret-delivery mount: with a delivery handler configured POST
+// SecretDeliveryPath reaches it; without one (barrier/hsm) the path is not
+// routed.
+func TestComposeACMEHTTPRouter_SecretDelivery(t *testing.T) {
+	logger := slog.New(slog.DiscardHandler)
+	post := func(h http.Handler) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, clustercasdk.SecretDeliveryPath, strings.NewReader("{}")))
+		return rec.Code
+	}
+
+	t.Run("delivery configured", func(t *testing.T) {
+		called := false
+		router := composeACMEHTTPRouter(&stubRestService{}, "/acme", nil, nil,
+			func(w http.ResponseWriter, _ *http.Request) { called = true; w.WriteHeader(http.StatusTeapot) }, logger)
+		require.Equal(t, http.StatusTeapot, post(router))
+		require.True(t, called, "the secret-delivery handler must serve %s", clustercasdk.SecretDeliveryPath)
+	})
+
+	t.Run("no delivery", func(t *testing.T) {
+		router := composeACMEHTTPRouter(&stubRestService{}, "/acme", nil, nil, nil, logger)
+		require.Equal(t, http.StatusNotFound, post(router))
+		require.NotContains(t, acmeRouteLines(t, router), "acme POST "+clustercasdk.SecretDeliveryPath)
 	})
 }

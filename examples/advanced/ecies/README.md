@@ -46,23 +46,22 @@ go run examples/advanced/ecies/basic/main.go
 **Output:**
 ```
 === ECIES Basic Example ===
-
 Example 1: Basic Encryption and Decryption
 ==========================================
 Original message:     Hello, ECIES! This is a secret message.
-Message size:         40 bytes
-Ciphertext size:      125 bytes
-Overhead:             85 bytes (ephemeral key + nonce + tag)
+Message size:         39 bytes
+Ciphertext size:      132 bytes
+Overhead:             93 bytes (ephemeral key + nonce + tag)
 Decrypted message:    Hello, ECIES! This is a secret message.
 Decryption successful: true
 ```
 
-### 2. Backend-Managed Keys (`with-backend/main.go`)
+### 2. Direct Keys and Two-Party Exchange (`with-backend/main.go`)
 
-Demonstrates ECIES with go-xkms's backend system:
-- Storing keys securely in PKCS#8 backend
-- Key management with xkms
-- Multi-party encrypted communication
+Generates its keys with `ecdsa.GenerateKey`; it does not open a go-xkms backend. For keys held by a
+backend, see [Pattern 4](#pattern-4-backend-managed-encryption). It demonstrates:
+- Encryption and decryption with an ECDSA key pair
+- Two-party encrypted communication
 - Additional Authenticated Data (AAD) usage
 
 **Run:**
@@ -73,22 +72,18 @@ go run examples/advanced/ecies/with-backend/main.go
 **Output:**
 ```
 === ECIES with Backend-Managed Keys ===
-
-Example 1: PKCS#8 Backend with ECIES
-====================================
+Example 1: Direct ECDSA Key Generation for ECIES
+===============================================
 
 1. Generating ECDSA key pair (P-256)...
-   Generated key ID: ...
+   Generated ECDSA key (P-256)
 
-2. Retrieving public key for encryption...
-   Public key type: *ecdsa.PublicKey
+2. Encrypting message with ECIES...
+   Original: Sensitive data for ECIES encryption (35 bytes)
+   Ciphertext size: 128 bytes
 
-3. Encrypting message with ECIES...
-   Original: Sensitive data stored in backend (31 bytes)
-   Ciphertext size: 116 bytes
-
-4. Decrypting with private key...
-   Decrypted: Sensitive data stored in backend
+3. Decrypting with private key...
+   Decrypted: Sensitive data for ECIES encryption
    Success: true
 ```
 
@@ -98,8 +93,7 @@ Example 1: PKCS#8 Backend with ECIES
 
 ECIES uses a different ephemeral key pair for each encryption. This provides:
 - **Non-deterministic encryption** - Same plaintext produces different ciphertexts
-- **Perfect Forward Secrecy** - Compromising one ciphertext doesn't compromise others
-- **Protection against replay attacks** - Each message is uniquely encrypted
+- **A separate AES key for each message** - The key is derived from that message's ephemeral key
 
 ### Elliptic Curves
 
@@ -139,7 +133,7 @@ plaintext, _ := ecies.Decrypt(privKey, ciphertext, []byte("context-info"))
 
 // Decrypt with different AAD fails
 _, err := ecies.Decrypt(privKey, ciphertext, []byte("wrong-context"))
-// Error: authentication
+// Error: decryption failed (authentication error)
 ```
 
 ## Use Cases
@@ -173,7 +167,7 @@ Enable secure communication in group settings:
 ### Strengths
 
 1. **Authenticated Encryption** - AES-256-GCM provides both confidentiality and authenticity
-2. **Forward Secrecy** - Ephemeral keys ensure old ciphertexts aren't compromised by key exposure
+2. **Per-Message Keys** - Each message is encrypted under its own derived AES key
 3. **IND-CPA Secure** - Non-deterministic encryption
 4. **Standard Curves** - NIST P-256/384/521 are standardized and well-analyzed
 5. **Key Derivation** - HKDF is a modern, tested KDF
@@ -187,23 +181,13 @@ Enable secure communication in group settings:
 
 ## Performance Characteristics
 
-### Benchmark Results
+Run the package benchmarks to measure your hardware:
 
-On modern hardware (rough estimates):
+```bash
+go test ./pkg/crypto/ecies -run '^$' -bench . -benchmem
+```
 
-| Operation | P-256 | P-384 | P-521 |
-|-----------|-------|-------|-------|
-| Encrypt 1KB | ~0.5ms | ~1.5ms | ~3.0ms |
-| Decrypt 1KB | ~0.5ms | ~1.5ms | ~3.0ms |
-| Full Cycle 1KB | ~1.0ms | ~3.0ms | ~6.0ms |
-
-### Throughput Estimates
-
-| Curve | Throughput |
-|-------|-----------|
-| P-256 | ~2 MB/s |
-| P-384 | ~0.7 MB/s |
-| P-521 | ~0.3 MB/s |
+P-256 is the fastest of the three curves and P-521 is the slowest.
 
 ## API Reference
 
@@ -217,9 +201,9 @@ func Encrypt(random io.Reader, publicKey *ecdsa.PublicKey,
 Encrypts plaintext using ECIES with the recipient's public key.
 
 **Parameters:**
-- `random`: Cryptographically secure random source
+- `random`: Must not be nil; pass `rand.Reader`
 - `publicKey`: Recipient's ECDSA public key
-- `plaintext`: Data to encrypt (cannot be nil)
+- `plaintext`: Data to encrypt (cannot be nil, may be empty)
 - `aad`: Additional authenticated data (optional, can be nil)
 
 **Returns:** Encrypted data or error
@@ -276,16 +260,29 @@ unwrappedKey, err := ecies.Decrypt(recipientPriv, ciphertext, nil)
 ### Pattern 4: Backend-Managed Encryption
 
 ```go
-// Generate and store keys
-keyID, err := backend.GenerateKey(rand.Reader, keyReq)
+ctx := context.Background()
 
-// Encrypt using stored public key
-pubKey, err := backend.GetPublicKey(keyID)
+// Create a software backend; storage.New() keeps the keys in memory
+backend, err := software.NewBackend(&software.Config{KeyStorage: storage.New()})
+
+attrs := &types.KeyAttributes{
+	CN:            "recipient",
+	KeyType:       types.KeyTypeEncryption,
+	StoreType:     types.StoreSoftware,
+	KeyAlgorithm:  x509.ECDSA,
+	ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+}
+
+// Generate and store the key
+key, err := backend.GenerateKey(ctx, attrs)
+
+// Encrypt using the public key
+pubKey := &key.(*ecdsa.PrivateKey).PublicKey
 ciphertext, err := ecies.Encrypt(rand.Reader, pubKey, message, nil)
 
-// Decrypt using stored private key
-privKey, err := backend.GetPrivateKey(keyID, "")
-plaintext, err := ecies.Decrypt(privKey, ciphertext, nil)
+// Decrypt using the stored private key
+stored, err := backend.GetKey(ctx, attrs)
+plaintext, err := ecies.Decrypt(stored.(*ecdsa.PrivateKey), ciphertext, nil)
 ```
 
 ## Comparison: ECIES vs RSA-OAEP
@@ -294,8 +291,8 @@ plaintext, err := ecies.Decrypt(privKey, ciphertext, nil)
 |--------|-------|----------|
 | Key Size | 256-521 bits | 2048-4096 bits |
 | Public Key Size | 65-133 bytes | 256-512 bytes |
-| Ciphertext Overhead | 93-161 bytes | 128-256 bytes |
-| Encryption Speed | Fast | Slower |
+| Ciphertext Size | Plaintext + 93-161 bytes | 256-512 bytes (the modulus size) |
+| Encryption Speed | Fast | Fast |
 | Decryption Speed | Fast | Slower |
 | Computational Cost | Moderate | High |
 | Post-Quantum Safe | No | No |
@@ -303,20 +300,15 @@ plaintext, err := ecies.Decrypt(privKey, ciphertext, nil)
 
 **ECIES is preferred for:**
 - IoT and embedded systems (smaller keys)
-- High-frequency encryption (faster performance)
+- High-frequency decryption (faster private key operation)
 - Mobile applications (lower computational cost)
 
 **RSA-OAEP is preferred for:**
 - Compatibility with existing systems
-- Deterministic encryption (not applicable here)
 
 ## Testing and Validation
 
-All examples include:
-- Input validation
-- Error handling
-- Comprehensive testing
-- Benchmarks for performance analysis
+The tests and benchmarks are in the package, not in the examples. Run the tests with `make test-ecies`.
 
 See `pkg/crypto/ecies/ecies_test.go` for extensive test coverage including:
 - All supported curves
@@ -328,9 +320,9 @@ See `pkg/crypto/ecies/ecies_test.go` for extensive test coverage including:
 
 ## Troubleshooting
 
-### "failed to unmarshal ephemeral public key"
+### "failed to parse ephemeral public key"
 - Ciphertext is corrupted
-- Using wrong private key for decryption
+- The private key is on a different curve than the one used for encryption
 - Ciphertext size mismatch
 
 ### "decryption failed (authentication error)"

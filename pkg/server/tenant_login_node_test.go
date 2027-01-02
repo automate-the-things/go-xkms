@@ -137,6 +137,67 @@ func TestTenantLogin_EmbeddedNodeCeremonyLookups(t *testing.T) {
 	require.Error(t, err, "an admin verb on an unauthenticated context must stay refused")
 }
 
+// TestTenantLogin_EmbeddedNodeOtherTenantRefused is the cross-tenant negative
+// of the ceremony lookups (go-xkms#2335) on a real embedded RBAC node: the
+// tenant-b invitation is unusable when the invite verbs name another tenant
+// or the system tenant, a finish naming another tenant spends nothing, and
+// another tenant's administrator cannot read the tenant-b user.
+func TestTenantLogin_EmbeddedNodeOtherTenantRefused(t *testing.T) {
+	node := newTenantLoginNode(t)
+	svc, inviteToken := node.svc, node.inviteToken
+	ctx := context.Background()
+
+	for _, tenantID := range []string{"tenant-c", "", qrdbsdk.SystemTenantID} {
+		_, err := svc.GetInvite(ctx, &transport.GetInviteRequest{TenantID: tenantID, Token: inviteToken})
+		require.ErrorIs(t, err, xkms.ErrInviteUnusable, "GetInvite naming %q", tenantID)
+
+		_, err = svc.BeginInviteRegistration(ctx, &transport.BeginInviteRegistrationRequest{TenantID: tenantID, Token: inviteToken})
+		require.ErrorIs(t, err, xkms.ErrInviteUnusable, "BeginInviteRegistration naming %q", tenantID)
+	}
+
+	// A ceremony begun through tenant-b and finished naming tenant-c is
+	// refused and leaves the invitation unspent: tenant-b still enrols with it.
+	rp := virtualwebauthn.RelyingParty{Name: "Test", ID: "localhost", Origin: "https://localhost"}
+	authn := virtualwebauthn.NewAuthenticator()
+	cred := virtualwebauthn.NewCredential(virtualwebauthn.KeyTypeEC2)
+	begin, err := svc.BeginInviteRegistration(ctx, &transport.BeginInviteRegistrationRequest{TenantID: "tenant-b", Token: inviteToken})
+	require.NoError(t, err)
+	attOpts, err := virtualwebauthn.ParseAttestationOptions(publicKeyOptions(t, begin.OptionsJSON))
+	require.NoError(t, err)
+	attestation := virtualwebauthn.CreateAttestationResponse(rp, authn, cred, *attOpts)
+
+	_, err = svc.FinishInviteRegistration(ctx, &transport.FinishInviteRegistrationRequest{
+		TenantID:        "tenant-c",
+		Token:           inviteToken,
+		SessionID:       begin.SessionID,
+		AttestationJSON: attestation,
+	})
+	require.ErrorIs(t, err, xkms.ErrInviteUnusable, "a tenant-b invitation must not finish naming tenant-c")
+
+	finished, err := svc.FinishInviteRegistration(ctx, &transport.FinishInviteRegistrationRequest{
+		TenantID:        "tenant-b",
+		Token:           inviteToken,
+		SessionID:       begin.SessionID,
+		AttestationJSON: attestation,
+	})
+	require.NoError(t, err, "the refused finish must not spend the invitation")
+	require.NotZero(t, finished.UserID)
+
+	// Node users are tenant-scoped: tenant-c's administrator cannot read
+	// tenant-b's user, while tenant-b's administrator can.
+	adminOf := func(tenantID string) context.Context {
+		return qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(ctx, &qrdbsdk.Identity{
+			Subject:  tenantID + "-operator",
+			TenantID: tenantID,
+			Roles:    []string{qrdbsdk.SystemRoleID(tenantID, qrdbsdk.RoleNameAdmin)},
+		}), tenantID)
+	}
+	_, err = svc.GetUser(adminOf("tenant-b"), "bea")
+	require.NoError(t, err, "tenant-b's administrator reads its own user")
+	_, err = svc.GetUser(adminOf("tenant-c"), "bea")
+	require.Error(t, err, "tenant-c's administrator must not read a tenant-b user")
+}
+
 // TestTenantLogin_EmbeddedNodeInvitation is the go-xkms#2319 acceptance test
 // over a real embedded qrdb node with RBAC on: a tenant-b invitation enrols
 // through tenant-b's relying party, an email login naming tenant-b (as

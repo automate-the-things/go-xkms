@@ -1,6 +1,6 @@
 # Docker Quick Start Guide
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: building and running the go-xkms server and CLI images with the Makefile's `docker-build-*` targets.
 
 Get go-xkms running in Docker in 5 minutes.
@@ -20,11 +20,16 @@ make docker-build-server
 ```
 
 This tags `go-xkms-server:<VERSION>` and `go-xkms-server:latest`
-(`Makefile:3499`). Build through Make rather than with a bare `docker build`:
+(`Makefile:4421`). Build through Make rather than with a bare `docker build`:
 the target stages the private-module credential and hands it to BuildKit as
 the `gomodauth` secret (see [docker.md](docker.md#building-images)).
 
-### 2. Create a Minimal Config
+### 2. Create a Config
+
+`xkmsd` refuses to start without encryption at rest (`barrier`), TLS,
+authentication and a CA; there is no override (see
+[Settings xkmsd insists on](../xkmsd-configuration/user.md#settings-xkmsd-insists-on)).
+This is a small configuration that meets them:
 
 ```bash
 mkdir -p configs
@@ -34,25 +39,26 @@ server:
   rest_port: 8443
 
 protocols:
+  unix: false   # the default socket directory is not writable in the image
   rest: true
-  grpc: false
-  quic: false
-  mcp: false
 
-logging:
+logging:        # both keys are required
   level: info
   format: json
 
-# Network protocols always require datastore.mode "standalone" and
-# tls.enabled: the embedded qrdb node is the unified API server, and its
-# transports are TLS-only. Omitting cert_file/key_file below is fine for quick
-# testing -- a persisted bootstrap self-signed certificate serves until a CA
-# composes.
 tls:
   enabled: true
+  server_cn: localhost   # the host name clients dial
+  client_auth: verify    # the administrator logs in with a client certificate
 
 auth:
-  enabled: false  # Disable auth for quick testing
+  enabled: true
+  type: composite
+
+barrier:
+  enabled: true
+  strategy: passphrase
+  sealed_window_allow_remote: true   # the sealed node listens on 0.0.0.0
 
 health:
   enabled: true
@@ -61,7 +67,7 @@ health:
 datastore:
   engine: pebble
   mode: standalone
-  path: /var/lib/xkms/metadata
+  path: /var/lib/xkms
 
 default_backend: software
 
@@ -69,27 +75,83 @@ backends:
   software:
     enabled: true
     path: /var/lib/xkms/keys
+
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "Example"
+      valid: 10
+      keys:
+        - algorithm: ECDSA
+          ecc:
+            curve: P-256
+          hash: SHA-256
+          key-type: CA
+      keystore-type: software
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365
 EOF
 ```
 
-The `datastore` keys are `DatastoreConfig` (`pkg/config/config.go:687`);
-`datastore.path` is required in standalone mode for every engine.
+The `datastore` keys are `DatastoreConfig` (`pkg/config/config.go:737`);
+`datastore.path` is required in standalone mode for every engine. No
+certificate file is needed: a self-signed bootstrap certificate serves until
+the CA issues the server certificate.
 
-### 3. Run the Server
+### 3. Initialize the Node
+
+Run `xkmsd init` once on the data volume. It initializes the barrier and
+creates the administrator:
+
+```bash
+export XKMS_SO_PIN='<a long passphrase>'
+
+docker run --rm \
+  -e XKMS_SO_PIN \
+  -v "$PWD/configs:/etc/xkms:ro" \
+  -v xkms-data:/var/lib/xkms \
+  go-xkms-server:latest \
+  init --config /etc/xkms/config.yaml --admin-factor mtls
+```
+
+Keep the PIN: it is the passphrase that unseals the node after every start.
+The administrator's certificate and key are `admin-cert.pem` and
+`admin-key.pem` in the volume. See
+[Init Ceremony](../init-ceremony/user.md).
+
+### 4. Run and Unseal the Server
 
 ```bash
 docker run -d --name xkms \
-  -p 8443:8443 \
-  -v $(PWD)/configs:/etc/xkms:ro \
+  -p 127.0.0.1:8443:8443 \
+  -v "$PWD/configs:/etc/xkms:ro" \
   -v xkms-data:/var/lib/xkms \
   go-xkms-server:latest
 ```
 
-### 4. Test the Server
+The node starts sealed and answers `/health` with 503. While it is sealed,
+its unseal routes take no login, so the port is published on loopback only.
+Unseal it, trusting the certificate the node wrote to its volume:
 
 ```bash
-# Check health (TLS is mandatory; -k accepts the bootstrap self-signed cert)
-curl -k https://localhost:8443/health
+docker cp xkms:/var/lib/xkms/unified-tls/cert.pem bootstrap.pem
+
+printf '{"secret":"%s"}' "$(printf '%s' "$XKMS_SO_PIN" | base64 -w0)" |
+  curl --cacert bootstrap.pem -H 'Content-Type: application/json' \
+    --data-binary @- https://localhost:8443/v1/barrier/unseal
+```
+
+Success is HTTP 204 with no body. Repeat this after each restart. The hardware
+strategies (`barrier.strategy: tpm2` or `pkcs11`) unseal unattended.
+
+### 5. Test the Server
+
+```bash
+# The CA bundle is written moments after the unseal
+docker cp xkms:/var/lib/xkms/unified-tls/ca-bundle.pem server-ca.pem
+curl --cacert server-ca.pem https://localhost:8443/health
 
 # View logs
 docker logs xkms
@@ -98,50 +160,44 @@ docker logs xkms
 docker logs -f xkms
 ```
 
-### 5. Stop and Clean Up
+### 6. Stop and Clean Up
 
 ```bash
 docker stop xkms
 docker rm xkms
 ```
 
+The `xkms-data` volume stays, and with it the initialized node.
+
 ## Production Deployment
 
-### 1. Generate TLS Certificates
+### 1. Create the Production Config
 
-```bash
-# Create certificates directory
-mkdir -p configs/certs
+Start from the configuration above or from `configs/xkmsd.yaml`. Set
+`tls.server_cn` to the host name clients dial. The files in `examples/config/`
+have no `barrier` and no `ca` section, so `xkmsd` refuses them until you add
+both.
 
-# Generate self-signed certificate (for testing)
-openssl req -x509 -newkey rsa:4096 \
-  -keyout configs/certs/server.key \
-  -out configs/certs/server.crt \
-  -days 365 -nodes \
-  -subj "/CN=localhost"
-```
+With a CA configured the daemon serves the certificate its CA issued.
+`tls.cert_file` and `tls.key_file` are only the fallback when that certificate
+cannot be loaded.
 
-### 2. Create Production Config
-
-```bash
-cp examples/config/config-server.yaml configs/config.yaml
-# Edit configs/config.yaml and set:
-# - tls.enabled: true
-# - tls.cert_file: /etc/xkms/certs/server.crt
-# - tls.key_file: /etc/xkms/certs/server.key
-# - auth.enabled: true
-```
-
-### 3. Run with Docker Compose
+### 2. Run with Docker Compose
 
 `docker-compose.production.yml` runs images the Make targets built; it has no
-`compose-*` Make targets of its own.
+`compose-*` Make targets of its own. It mounts `./configs` at `/etc/xkms` and
+gives each service its own data volume, so initialize each service you use
+once:
 
 ```bash
 # Build the images the compose file references
 make docker-build-all
 
-# Start
+# Initialize the node (once)
+docker compose -f docker-compose.production.yml run --rm -e XKMS_SO_PIN \
+  xkms-server init --config /etc/xkms/config.yaml --admin-factor mtls
+
+# Start, then unseal as in the quick start
 docker compose -f docker-compose.production.yml up -d
 
 # View logs
@@ -151,6 +207,10 @@ docker compose -f docker-compose.production.yml logs -f
 docker compose -f docker-compose.production.yml down
 ```
 
+The compose file publishes its ports on every interface. With a `passphrase`
+barrier, keep the host on a trusted management network while the node is
+sealed (see [Init Ceremony](../init-ceremony/user.md)).
+
 ## Common Use Cases
 
 ### REST API Only
@@ -159,7 +219,7 @@ docker compose -f docker-compose.production.yml down
 make docker-build-rest
 docker compose -f docker-compose.production.yml up -d xkms-rest
 
-# Published at https://localhost:8445
+# Published at https://localhost:8445; answers 503 until the node is unsealed
 curl -k https://localhost:8445/health
 ```
 
@@ -170,17 +230,17 @@ starts it. Its `KEYSTORE_CONFIG=/etc/xkms/config-rest.yaml` is not read (see
 
 ### gRPC Only
 
-The gRPC image's default command passes `--port` and `--data-dir`, which
-`xkmsd` does not accept (its flags are `cmd/xkmsd/main.go:105-110`). Pass the
-config flag yourself:
+Set `protocols.grpc: true` and `protocols.rest: false` in the config, and
+initialize the volume as above. With REST off there is no REST port, so the
+`curl` unseal does not work: use a hardware barrier strategy, or keep REST on.
 
 ```bash
 make docker-build-grpc
 docker run -d --name xkms-grpc \
   -p 9445:9443 \
-  -v $(PWD)/configs:/etc/xkms:ro \
-  go-xkms-grpc:latest \
-  --config /etc/xkms/config.yaml
+  -v "$PWD/configs:/etc/xkms:ro" \
+  -v xkms-grpc-data:/var/lib/xkms \
+  go-xkms-grpc:latest
 
 # Published at localhost:9445
 ```
@@ -192,10 +252,13 @@ make docker-build-server
 docker compose -f docker-compose.production.yml up -d xkms-server
 
 # REST:  https://localhost:8443
-# gRPC:  localhost:9443
-# QUIC:  HTTP/3 on https://localhost:8443 (via Alt-Svc, same port as REST)
-# MCP:   localhost:9444
+# gRPC:  localhost:9443 (protocols.grpc: true)
+# MCP:   localhost:9444 (protocols.mcp: true)
 ```
+
+HTTP/3 runs on the REST port over UDP. The compose file publishes 8443 for TCP
+only, so clients outside the container do not reach it. Add `"8443:8443/udp"`
+to the service's `ports` to use it. The published `8444/udp` has no listener.
 
 ### CLI Tool
 
@@ -204,7 +267,7 @@ make docker-build-cli
 
 # The image's entrypoint is xkmsctl; arguments go straight to it
 docker run --rm \
-  -v $(PWD)/configs:/etc/xkms:ro \
+  -v $PWD/configs:/etc/xkms:ro \
   go-xkms-cli:latest \
   --help
 ```
@@ -218,12 +281,15 @@ docker run --rm \
 sudo lsof -i :8443
 
 # Use different port
-docker run -d -p 9443:8443 go-xkms-server:latest
+docker run -d -p 127.0.0.1:9443:8443 \
+  -v "$PWD/configs:/etc/xkms:ro" \
+  -v xkms-data:/var/lib/xkms \
+  go-xkms-server:latest
 ```
 
 ### Permission Denied
 
-The images run as `appuser` (UID 1000).
+The server images run as `appuser`, the CLI image as `xkms`; both are UID 1000.
 
 ```bash
 # Fix config ownership
@@ -235,13 +301,16 @@ docker run --user root ...
 
 ### Container Won't Start
 
+`xkmsd refuses to start with an insecure configuration` names each missing
+setting in its `gaps` field: compare your file with the sample above.
+
 ```bash
 # Check logs
 docker logs xkms
 
 # Open a shell instead of starting xkmsd (the entrypoint is /app/xkmsd)
 docker run -it --rm \
-  -v $(PWD)/configs:/etc/xkms:ro \
+  -v $PWD/configs:/etc/xkms:ro \
   --entrypoint sh \
   go-xkms-server:latest
 ```
@@ -249,7 +318,8 @@ docker run -it --rm \
 ### Health Check Fails
 
 The image's own `HEALTHCHECK` probes `curl -fsSk https://localhost:8443/health`
-(`Dockerfile.server:134`).
+(`Dockerfile.server:137`). A sealed node answers 503, so Docker reports the
+container `unhealthy` until the node is unsealed.
 
 ```bash
 # Health status as Docker sees it
@@ -267,7 +337,7 @@ command:
 
 ```bash
 docker run -d \
-  -v $(PWD)/configs:/custom/path:ro \
+  -v $PWD/configs:/custom/path:ro \
   go-xkms-server:latest \
   --config /custom/path/config.yaml
 ```
@@ -280,7 +350,7 @@ not move the config file.
 ### Configuration (Read-Only)
 
 ```bash
--v $(PWD)/configs:/etc/xkms:ro
+-v $PWD/configs:/etc/xkms:ro
 ```
 
 ### Persistent Data
@@ -292,7 +362,7 @@ not move the config file.
 ### Certificates
 
 ```bash
--v $(PWD)/configs/certs:/etc/xkms/certs:ro
+-v $PWD/configs/certs:/etc/xkms/certs:ro
 ```
 
 ## Make Targets

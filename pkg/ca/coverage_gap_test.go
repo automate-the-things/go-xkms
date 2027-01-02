@@ -29,8 +29,6 @@ import (
 	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/pem"
-	"errors"
-	"io"
 	"math/big"
 	"testing"
 	"time"
@@ -320,23 +318,6 @@ func TestLoadPersistedRevocations_CorruptBlob(t *testing.T) {
 	assert.Contains(t, err.Error(), key)
 }
 
-// stubReader is a minimal io.ReadCloser for injecting bytes into tests.
-type stubReader struct {
-	data []byte
-	pos  int
-}
-
-func (s *stubReader) Read(p []byte) (n int, err error) {
-	if s.pos >= len(s.data) {
-		return 0, io.EOF
-	}
-	n = copy(p, s.data[s.pos:])
-	s.pos += n
-	return n, nil
-}
-
-func (s *stubReader) Close() error { return nil }
-
 // =============================================================================
 // ca_extensions.go — listRevocationBlobs (76%) — revocationStore path
 // =============================================================================
@@ -576,7 +557,7 @@ func TestParseAIACertificate_BadPEMDER(t *testing.T) {
 }
 
 // =============================================================================
-// trust_chain_extensions.go — appendPEM / bufferBytes (0%)
+// trust_chain_extensions.go — appendPEM (0%)
 // =============================================================================
 
 func TestAppendPEM_AddsCertToPool(t *testing.T) {
@@ -585,27 +566,6 @@ func TestAppendPEM_AddsCertToPool(t *testing.T) {
 	appendPEM(pool, cert)
 	// No assertion on pool internals is available from outside; just verify no panic.
 }
-
-func TestBufferBytes_ReadsToSlice(t *testing.T) {
-	data := []byte("hello buffer")
-	result, err := bufferBytes(&stubReader{data: data})
-	require.NoError(t, err)
-	assert.Equal(t, data, result)
-}
-
-func TestBufferBytes_ReadErrorSurfaces(t *testing.T) {
-	readErr := errors.New("coverage_gap_test: simulated read failure")
-	_, err := bufferBytes(&failingReader{err: readErr})
-	require.ErrorIs(t, err, readErr)
-}
-
-// failingReader is an io.Reader whose Read always fails, used to exercise
-// bufferBytes' error path.
-type failingReader struct {
-	err error
-}
-
-func (r *failingReader) Read([]byte) (int, error) { return 0, r.err }
 
 // =============================================================================
 // tls_extensions.go — TLSBundle (13%)
@@ -1374,29 +1334,8 @@ func TestVerifyOCSPResponse_InvalidBytes(t *testing.T) {
 }
 
 // =============================================================================
-// service_adapter.go — IssueEKCertificateRaw / IssueAKCertificateRaw (0%)
+// service_adapter.go — IssueAKCertificateRaw
 // =============================================================================
-
-func TestIssueEKCertificateRaw_InvalidDER(t *testing.T) {
-	ca := setupTestCA(t)
-	_, err := ca.IssueEKCertificateRaw(context.Background(), "ek-raw", "Test Org", []byte("garbage"), testTenant)
-	assert.Error(t, err)
-}
-
-// TestIssueEKCertificateRaw_RSARefusedWithoutTPMIdentity: the raw API names
-// no TPM, so even a valid RSA EK is refused (TCG EK Credential Profile v2.6
-// §3.2.9).
-func TestIssueEKCertificateRaw_RSARefusedWithoutTPMIdentity(t *testing.T) {
-	ca := setupTestCAWithEndorsement(t)
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	pubDER, err := x509.MarshalPKIXPublicKey(&key.PublicKey)
-	require.NoError(t, err)
-
-	certDER, err := ca.IssueEKCertificateRaw(context.Background(), "ek-raw-ok", "Test Org", pubDER, testTenant)
-	require.ErrorIs(t, err, ErrTCGEKActivationRequired)
-	assert.Empty(t, certDER)
-}
 
 // IssueAKCertificateRaw is refused (go-xkms#2859, owner ruling 2026 #3013):
 // it answers ErrTCGAKResidencyRequired whatever the key.

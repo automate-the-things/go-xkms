@@ -13,6 +13,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/metrics"
 )
 
 func testCertPEM(t *testing.T) (string, *ecdsa.PrivateKey) {
@@ -76,6 +78,30 @@ func TestServicerSaveCertificate_Success(t *testing.T) {
 		CertificatePEM: pemStr,
 	})
 	require.NoError(t, err)
+}
+
+// TestSaveCertificate_GaugeOnReplace saves two certificates under one id: the
+// second replaces the first, so the backend holds one more than before.
+func TestSaveCertificate_GaugeOnReplace(t *testing.T) {
+	setupService(t)
+	svc, err := Get()
+	require.NoError(t, err)
+	metrics.Enable()
+
+	before := gaugeValue(t, metrics.CertsTotal, "software")
+	for range 2 {
+		certPEM, _ := testCertPEM(t)
+		require.NoError(t, svc.SaveCertificate(context.Background(), &transport.SaveCertificateRequest{
+			Backend:        "software",
+			KeyID:          "replaced-cert",
+			CertificatePEM: certPEM,
+		}))
+		assert.Equal(t, before+1, gaugeValue(t, metrics.CertsTotal, "software"))
+	}
+
+	listed, err := svc.ListCertificates(context.Background(), "software")
+	require.NoError(t, err)
+	assert.Len(t, listed.Certificates, 1)
 }
 
 func TestSaveCertificate_NilRequest(t *testing.T) {

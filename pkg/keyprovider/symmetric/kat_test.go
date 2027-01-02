@@ -24,22 +24,21 @@ import (
 // Golden blob produced by the PRE-CHANGE encryptWithPassword in the
 // [salt:32][nonce:12][ciphertext+tag] layout, with the salt as AAD and the key
 // derived by argon2.IDKey(password, salt, 1, 64*1024, 4, 32). Fixed bytes
-// captured from that implementation, which the current code cannot regenerate.
+// captured from that implementation, which the current code neither writes nor
+// reads.
 const (
 	legacyPwBlobHex  = "505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6fa0a1a2a3a4a5a6a7a8a9aaab8f77348b02bb5e0040fad601b8d03449f42d424aa1f8ddabeed57e408228eef09c36d25afc85ca03792f3c49c49dc79e"
 	legacyPwPassword = "legacy-export-password"
-	legacyPwKeyData  = "legacy exported key material 32b"
 )
 
-// TestDecryptWithPassword_ReadsKnownAnswerExport is a known-answer test: a
-// fixed password-encrypted key export captured from the format produced
-// before AES-GCM nonce generation moved inside the module boundary still
-// imports.
-func TestDecryptWithPassword_ReadsKnownAnswerExport(t *testing.T) {
+// TestDecryptWithPassword_RefusesLayoutWithoutDerivation is a known-answer
+// test: the fixed blob above, whose layout names no key derivation, is refused
+// with an error that says so, under its own password.
+func TestDecryptWithPassword_RefusesLayoutWithoutDerivation(t *testing.T) {
 	blob, err := hex.DecodeString(legacyPwBlobHex)
 	require.NoError(t, err)
 
 	got, err := decryptWithPassword(blob, []byte(legacyPwPassword))
-	require.NoError(t, err)
-	assert.Equal(t, legacyPwKeyData, string(got))
+	assert.ErrorContains(t, err, "names no key derivation")
+	assert.Nil(t, got)
 }
