@@ -12,8 +12,9 @@ xkey's local OIDC.
 
 ## The tenant's or personal
 
-- **The tenant's** (`--scope tenant`): every user of the same tenant can use it,
-  and no other tenant sees it. Use it
+- **The tenant's** (`--scope tenant`): every user of the same tenant who holds the
+  permission `oidc_credentials:token` can fetch its token (the built-in role User
+  has it), and no other tenant sees it. Use it
   for a team's or an automation's login.
 - **Personal** (`--scope user`, the default): only you can see or use it —
   not other users, and not system administrators.
