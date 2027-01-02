@@ -361,6 +361,30 @@ func TestChallengeHandler_Endorse01_WaivedEABValidates(t *testing.T) {
 	assert.Equal(t, common.StatusValid, challenge.Status)
 }
 
+// Waiving EAB waives the binding alone: the device still has to return the
+// secret only the TPM holding the EK can recover (go-xkms#2875).
+func TestChallengeHandler_Endorse01_WaivedEABStillNeedsActivation(t *testing.T) {
+	tests := map[string]map[string]interface{}{
+		"empty answer": {},
+		"wrong secret": completePayload("another-secret"),
+	}
+	for name, payload := range tests {
+		t.Run(name, func(t *testing.T) {
+			setup := newEndorseChallengeSetup(t, nil)
+			setup.service.endorseEABRequired = false
+			resp, _ := setup.post(t, beginPayload())
+			require.Equal(t, http.StatusOK, resp.Code, resp.Body.String())
+
+			_, challenge := setup.post(t, payload)
+
+			assert.NotEqual(t, common.StatusValid, challenge.Status)
+			if challenge.DeviceAttestation != nil {
+				assert.Empty(t, challenge.DeviceAttestation.EKActivation)
+			}
+		})
+	}
+}
+
 // go-xkms#1392: an endorse-01 authorization may finalize only the
 // EK-certificate path, and the EK-certificate path belongs to endorse-01 alone.
 // The challenge that validated the order decides, not what the identifier's

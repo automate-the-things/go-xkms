@@ -126,8 +126,23 @@ backends:
   stops the start with an error that names the key.
 - With no key named, the backend offers no post-quantum parameter set.
 - An ML-DSA key already in Cloud KMS signs only when a key of its parameter set
-  is named here. Otherwise signing with it is refused as not supported; its
-  public key can still be read and its signatures verified.
+  is named here. Otherwise signing with it is refused as not supported, and no
+  signing request is sent to Cloud KMS, though the key's metadata may be read to
+  find the version that signs. Its public key can still be read and its
+  signatures verified.
+- A key listing shows the parameter set of the version that signs, not that of
+  the key's version template. It shows none when that version's public key cannot
+  be read; the key itself stays in the listing.
+- Rotation gives the new version the algorithm of the key's version template. A
+  template of an ML-DSA parameter set with no key named here is refused as not
+  supported, and no version is created; a template that cannot be read stops the
+  rotation too. Every rotation of an asymmetric key therefore needs
+  `cloudkms.cryptoKeys.get`.
+- When the template changes during a rotation, Cloud KMS can still create a
+  version of such a set. The rotation then fails with an error that names the
+  version. Disable or destroy that version, or name a key of its set here:
+  `xkmsd` selects the newest enabled version when it next looks the key up, at the
+  latest after a restart, and signing with this one is refused.
 - Cloud KMS signs an ML-DSA message of at most 64 KiB; the backend refuses a
   longer one.
 

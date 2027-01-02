@@ -5,6 +5,7 @@ package pkcs11
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -202,12 +203,17 @@ func (s *softToken) config(t *testing.T) Config {
 	return Config{Module: s.path, TokenLabel: fakeLabel, KeyID: fakeKeyID, PIN: newPIN(t, fakePIN)}
 }
 
-// refuse asserts that Open refuses the token, wipes the PIN, names it in no
-// error and leaves no login.
+// refuse asserts that Open refuses the token, wipes the PIN and names it in no
+// error. A refusal of the key comes after the login, which then stays with the
+// test's own session, and refuse ends it. No other refusal leaves a login.
 func (s *softToken) refuse(t *testing.T, config Config) error {
 	t.Helper()
 	err := s.refuseAnyLogin(t, config)
-	require.Equal(t, softRWPublic, s.state(t), "a refused Open left its login")
+	if errors.Is(err, ErrKeyNotFound) || errors.Is(err, ErrKeyAmbiguous) || errors.Is(err, ErrKeyRefused) {
+		require.Equal(t, softRWUser, s.state(t), "a refused Open logged out")
+		s.must(t, fnLogout, uintptr(s.session))
+	}
+	require.Equal(t, softRWPublic, s.state(t), "a refused Open left a login it did not make")
 	return err
 }
 
@@ -319,7 +325,6 @@ func TestOpen_OtherKeysRefused_OnSoftHSM(t *testing.T) {
 		"another size":  {softAESKeyGen, fakeObject{ckaValueLen: number(16)}, "CKA_VALUE_LEN"},
 		"encrypts only": {softAESKeyGen, fakeObject{ckaDecrypt: {0}}, "CKA_DECRYPT"},
 		"decrypts only": {softAESKeyGen, fakeObject{ckaEncrypt: {0}}, "CKA_ENCRYPT"},
-		"not private":   {softAESKeyGen, fakeObject{ckaPrivate: {0}}, "CKA_PRIVATE"},
 	} {
 		t.Run(name, func(t *testing.T) { refuseSoftKey(t, tc.kind, tc.change, tc.attribute) })
 	}
@@ -337,6 +342,17 @@ func TestOpen_OtherKeysRefused_OnSoftHSM(t *testing.T) {
 		s.generate(t, softAESKeyGen, nil)
 		require.ErrorIs(t, s.refuse(t, s.config(t)), ErrKeyAmbiguous)
 	})
+}
+
+// TestOpen_KeyNotPrivate_OnSoftHSM: a key without CKA_PRIVATE is accepted.
+func TestOpen_KeyNotPrivate_OnSoftHSM(t *testing.T) {
+	s := newSoft(t)
+	s.generate(t, softAESKeyGen, fakeObject{ckaPrivate: {0}})
+	token, err := Open(context.Background(), s.config(t))
+	require.NoError(t, err)
+	require.Equal(t, fakeKeyID, token.key.id)
+	require.NoError(t, token.Close())
+	s.must(t, fnLogout, uintptr(s.session))
 }
 
 func refuseSoftKey(t *testing.T, kind ulong, change fakeObject, attribute string) {

@@ -14,9 +14,12 @@
 package tpm2
 
 import (
+	"bytes"
+	"errors"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/ecpoint"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -33,6 +36,52 @@ func TestECDHZGen_NilKeyAttributes(t *testing.T) {
 	_, err := tpm.ECDHZGen(nil, peerPoint, nil)
 	if err != store.ErrInvalidKeyAttributes {
 		t.Errorf("expected ErrInvalidKeyAttributes, got %v", err)
+	}
+}
+
+// TestECDH_PadsX: a TPM may drop the leading zero bytes of the shared X, and
+// the secret still comes back at the curve's field size.
+func TestECDH_PadsX(t *testing.T) {
+	key := func(curve tpm2.TPMECCCurve) *tpm2.TPMTPublic {
+		return &tpm2.TPMTPublic{
+			Type:       tpm2.TPMAlgECC,
+			Parameters: tpm2.NewTPMUPublicParms(tpm2.TPMAlgECC, &tpm2.TPMSECCParms{CurveID: curve}),
+		}
+	}
+	point := func(size int) *tpm2.TPMSECCPoint {
+		return &tpm2.TPMSECCPoint{X: tpm2.TPM2BECCParameter{Buffer: bytes.Repeat([]byte{0xa5}, size)}}
+	}
+
+	tests := map[string]struct {
+		curve      tpm2.TPMECCCurve
+		size, zero int
+	}{
+		"P-256 short by one":   {tpm2.TPMECCNistP256, 31, 1},
+		"P-256 full width":     {tpm2.TPMECCNistP256, 32, 0},
+		"P-384 short by two":   {tpm2.TPMECCNistP384, 46, 2},
+		"P-521 short by three": {tpm2.TPMECCNistP521, 63, 3},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := sharedSecretX(key(tt.curve), point(tt.size))
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := append(make([]byte, tt.zero), point(tt.size).X.Buffer...)
+			if !bytes.Equal(got, want) {
+				t.Errorf("shared secret = %x, want %x", got, want)
+			}
+		})
+	}
+
+	if _, err := sharedSecretX(key(tpm2.TPMECCNistP256), point(33)); !errors.Is(err, ecpoint.ErrCoordinateTooLong) {
+		t.Errorf("33-byte X on P-256: got %v, want ErrCoordinateTooLong", err)
+	}
+	if _, err := sharedSecretX(key(tpm2.TPMECCNone), point(32)); !errors.Is(err, ErrECCPublicArea) {
+		t.Errorf("unknown curve: got %v, want ErrECCPublicArea", err)
+	}
+	if _, err := sharedSecretX(&tpm2.TPMTPublic{Type: tpm2.TPMAlgRSA}, point(32)); !errors.Is(err, ErrECCPublicArea) {
+		t.Errorf("key without ECC parameters: got %v, want ErrECCPublicArea", err)
 	}
 }
 
