@@ -21,16 +21,18 @@ import (
 
 // CryptoPolicyGet returns one crypto policy and its revision.
 func (t *Transport) CryptoPolicyGet(ctx context.Context, req *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.CryptoPolicyClient{Client: t.client}.CryptoPolicyGet(ctx, req)
+	return pbconv.CryptoPolicyClient{Client: client}.CryptoPolicyGet(ctx, req)
 }
 
 // CryptoPolicySet replaces one crypto policy at the stored revision.
 func (t *Transport) CryptoPolicySet(ctx context.Context, req *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.CryptoPolicyClient{Client: t.client}.CryptoPolicySet(ctx, req)
+	return pbconv.CryptoPolicyClient{Client: client}.CryptoPolicySet(ctx, req)
 }

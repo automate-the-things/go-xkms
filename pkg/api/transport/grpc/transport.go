@@ -24,6 +24,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -54,16 +55,21 @@ var (
 
 // Transport implements the transport.Client interface using gRPC.
 type Transport struct {
-	config    *transport.Config
+	config *transport.Config
+
+	// mu guards conn, client and connected, which Connect and Close replace
+	// while calls run. It is not held during a call.
+	mu        sync.RWMutex
 	conn      *grpc.ClientConn
 	client    pb.KeystoreServiceClient
 	connected bool
 
-	// credsOpt is the transport credentials DialOption this transport was
-	// built with (TLS, possibly mTLS, or insecure). It is cached at Connect
-	// time so notLeaderInterceptor can redial the leader with the SAME
-	// credentials the caller's original connection presents: the caller's own
-	// identity must reach the leader, never a delegated one.
+	// credsOpt is the transport credentials DialOption (TLS, possibly mTLS, or
+	// insecure) of the connection notLeaderInterceptor is installed on. The
+	// interceptor redials the leader with the SAME credentials the caller's
+	// original connection presents: the caller's own identity must reach the
+	// leader, never a delegated one. Connect sets it for each connection on a
+	// Transport that serves only that connection's interceptor.
 	credsOpt grpc.DialOption
 }
 
@@ -171,17 +177,23 @@ func (t *Transport) authDialOptions() []grpc.DialOption {
 	return grpcauth.DialOptions(t.config.JWTToken)
 }
 
-// Connect establishes a connection to the xkms server via gRPC.
+// Connect establishes a connection to the xkms server via gRPC. It replaces the
+// connection of an earlier call, which it closes first, so a Connect that fails
+// always leaves the transport disconnected.
 func (t *Transport) Connect(ctx context.Context) error {
+	t.disconnect()
+
 	credsOpt, err := t.transportCredentialsOption()
 	if err != nil {
 		return err
 	}
-	t.credsOpt = credsOpt
 
+	// The interceptor gets the credentials of its own connection, so a later
+	// Connect does not change them under a call that is still running.
+	dialed := &Transport{config: t.config, credsOpt: credsOpt}
 	opts := []grpc.DialOption{
 		credsOpt,
-		grpc.WithChainUnaryInterceptor(t.notLeaderInterceptor),
+		grpc.WithChainUnaryInterceptor(dialed.notLeaderInterceptor),
 	}
 	opts = append(opts, t.authDialOptions()...)
 
@@ -191,41 +203,88 @@ func (t *Transport) Connect(ctx context.Context) error {
 		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
-	t.conn = conn
-	t.client = pb.NewKeystoreServiceClient(conn)
-
 	// Test connection with health check
-	if _, err = t.Health(ctx); err != nil {
-		if closeErr := t.conn.Close(); closeErr != nil {
-			log.Printf("failed to close gRPC connection after health check failure: %v", closeErr)
-		}
-		t.conn, t.client = nil, nil
+	client := pb.NewKeystoreServiceClient(conn)
+	if _, err = client.Health(ctx, &pb.HealthRequest{}); err != nil {
+		closeConn(conn)
 		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
-	t.connected = true
+	t.replaceConn(conn, client)
 	return nil
+}
+
+// disconnect closes the connection, if there is one, and forgets it.
+func (t *Transport) disconnect() {
+	t.replaceConn(nil, nil)
+}
+
+// replaceConn makes conn and client the connection of the transport and closes
+// the one they replace. Both are nil to leave the transport disconnected.
+func (t *Transport) replaceConn(conn *grpc.ClientConn, client pb.KeystoreServiceClient) {
+	t.mu.Lock()
+	old := t.conn
+	t.conn, t.client, t.connected = conn, client, client != nil
+	t.mu.Unlock()
+	closeConn(old)
+}
+
+// closeConn closes conn, if there is one, and logs a failure.
+func closeConn(conn *grpc.ClientConn) {
+	if conn == nil {
+		return
+	}
+	// Close has already closed the connection it leaves behind.
+	if err := conn.Close(); err != nil && status.Code(err) != codes.Canceled {
+		log.Printf("failed to close gRPC connection: %v", err)
+	}
+}
+
+// currentClient returns the client of the current connection, or nil without
+// one. A method takes it once, for its check and its call, because Connect may
+// replace it at any time.
+func (t *Transport) currentClient() pb.KeystoreServiceClient {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return t.client
+}
+
+// connectedClient is currentClient for a method that also refuses after Close.
+func (t *Transport) connectedClient() pb.KeystoreServiceClient {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	if !t.connected {
+		return nil
+	}
+	return t.client
 }
 
 // Close closes the gRPC connection.
 func (t *Transport) Close() error {
-	if t.conn != nil {
-		if err := t.conn.Close(); err != nil {
+	conn := t.Conn()
+	if conn != nil {
+		if err := conn.Close(); err != nil {
 			return err
 		}
 	}
-	t.connected = false
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.conn == conn { // a Connect may have replaced it meanwhile
+		t.connected = false
+	}
 	return nil
 }
 
 // Conn returns the underlying gRPC connection.
 func (t *Transport) Conn() *grpc.ClientConn {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	return t.conn
 }
 
 // Client returns the gRPC client for direct access.
 func (t *Transport) Client() pb.KeystoreServiceClient {
-	return t.client
+	return t.currentClient()
 }
 
 // Config returns the transport configuration.
@@ -235,11 +294,12 @@ func (t *Transport) Config() *transport.Config {
 
 // Health checks the health of the server.
 func (t *Transport) Health(ctx context.Context) (*transport.HealthResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.Health(ctx, &pb.HealthRequest{})
+	resp, err := client.Health(ctx, &pb.HealthRequest{})
 	if err != nil {
 		return nil, err
 	}
@@ -252,11 +312,12 @@ func (t *Transport) Health(ctx context.Context) (*transport.HealthResponse, erro
 
 // ListBackends returns a list of available backends.
 func (t *Transport) ListBackends(ctx context.Context, opts ...transport.ListOption) (*transport.ListBackendsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.ListBackends(ctx, &pb.ListBackendsRequest{})
+	resp, err := client.ListBackends(ctx, &pb.ListBackendsRequest{})
 	if err != nil {
 		return nil, err
 	}
@@ -285,11 +346,12 @@ func (t *Transport) ListBackends(ctx context.Context, opts ...transport.ListOpti
 
 // GetBackend returns information about a specific backend.
 func (t *Transport) GetBackend(ctx context.Context, backendID string) (*transport.BackendInfo, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GetBackendInfo(ctx, &pb.GetBackendInfoRequest{Name: backendID})
+	resp, err := client.GetBackendInfo(ctx, &pb.GetBackendInfoRequest{Name: backendID})
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +373,8 @@ func (t *Transport) GetBackend(ctx context.Context, backendID string) (*transpor
 
 // GenerateKey generates a new key.
 func (t *Transport) GenerateKey(ctx context.Context, req *transport.GenerateKeyRequest) (*transport.GenerateKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -328,7 +391,7 @@ func (t *Transport) GenerateKey(ctx context.Context, req *transport.GenerateKeyR
 		TpmPolicy:  req.TPMPolicy,
 	}
 
-	resp, err := t.client.GenerateKey(ctx, pbReq)
+	resp, err := client.GenerateKey(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -342,11 +405,12 @@ func (t *Transport) GenerateKey(ctx context.Context, req *transport.GenerateKeyR
 
 // ListKeys returns a list of keys in the specified backend.
 func (t *Transport) ListKeys(ctx context.Context, backend string, opts ...transport.ListOption) (*transport.ListKeysResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.ListKeys(ctx, &pb.ListKeysRequest{Backend: backend})
+	resp, err := client.ListKeys(ctx, &pb.ListKeysRequest{Backend: backend})
 	if err != nil {
 		return nil, err
 	}
@@ -369,11 +433,12 @@ func (t *Transport) ListKeys(ctx context.Context, backend string, opts ...transp
 
 // GetKey returns information about a specific key.
 func (t *Transport) GetKey(ctx context.Context, backend, keyID string) (*transport.GetKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GetKey(ctx, &pb.GetKeyRequest{
+	resp, err := client.GetKey(ctx, &pb.GetKeyRequest{
 		KeyId:   keyID,
 		Backend: backend,
 	})
@@ -395,11 +460,12 @@ func (t *Transport) GetKey(ctx context.Context, backend, keyID string) (*transpo
 
 // DeleteKey deletes a key.
 func (t *Transport) DeleteKey(ctx context.Context, backend, keyID string) (*transport.DeleteKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.DeleteKey(ctx, &pb.DeleteKeyRequest{
+	resp, err := client.DeleteKey(ctx, &pb.DeleteKeyRequest{
 		KeyId:   keyID,
 		Backend: backend,
 	})
@@ -415,7 +481,8 @@ func (t *Transport) DeleteKey(ctx context.Context, backend, keyID string) (*tran
 
 // Sign signs data with the specified key.
 func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -432,7 +499,7 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 		SignatureAlgorithm: req.SignatureAlgorithm,
 	}
 
-	resp, err := t.client.Sign(ctx, pbReq)
+	resp, err := client.Sign(ctx, pbReq)
 	if err != nil {
 		// A version conflict keeps its sentinel across the wire: the
 		// caller retries a rotation and refuses anything else.
@@ -448,7 +515,8 @@ func (t *Transport) Sign(ctx context.Context, req *transport.SignRequest) (*tran
 
 // Verify verifies a signature.
 func (t *Transport) Verify(ctx context.Context, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -464,7 +532,7 @@ func (t *Transport) Verify(ctx context.Context, req *transport.VerifyRequest) (*
 		KeyVersion:   req.KeyVersion,
 	}
 
-	resp, err := t.client.Verify(ctx, pbReq)
+	resp, err := client.Verify(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -478,7 +546,8 @@ func (t *Transport) Verify(ctx context.Context, req *transport.VerifyRequest) (*
 
 // Encrypt encrypts data with the specified key.
 func (t *Transport) Encrypt(ctx context.Context, req *transport.EncryptRequest) (*transport.EncryptResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -493,7 +562,7 @@ func (t *Transport) Encrypt(ctx context.Context, req *transport.EncryptRequest) 
 		TagSize:        int32(req.TagSize),
 	}
 
-	resp, err := t.client.Encrypt(ctx, pbReq)
+	resp, err := client.Encrypt(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -510,7 +579,8 @@ func (t *Transport) Encrypt(ctx context.Context, req *transport.EncryptRequest) 
 
 // Decrypt decrypts data with the specified key.
 func (t *Transport) Decrypt(ctx context.Context, req *transport.DecryptRequest) (*transport.DecryptResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -531,7 +601,7 @@ func (t *Transport) Decrypt(ctx context.Context, req *transport.DecryptRequest) 
 		KeyVersion:     req.KeyVersion,
 	}
 
-	resp, err := t.client.Decrypt(ctx, pbReq)
+	resp, err := client.Decrypt(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -544,11 +614,12 @@ func (t *Transport) Decrypt(ctx context.Context, req *transport.DecryptRequest) 
 
 // EncryptAsym encrypts data with RSA public key (asymmetric encryption).
 func (t *Transport) EncryptAsym(ctx context.Context, req *transport.EncryptAsymRequest) (*transport.EncryptAsymResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.EncryptAsym(ctx, &pb.EncryptAsymRequest{
+	resp, err := client.EncryptAsym(ctx, &pb.EncryptAsymRequest{
 		KeyId:     req.KeyID,
 		Backend:   req.Backend,
 		Plaintext: req.Plaintext,
@@ -567,11 +638,12 @@ func (t *Transport) EncryptAsym(ctx context.Context, req *transport.EncryptAsymR
 
 // GetCertificate returns the certificate for a key.
 func (t *Transport) GetCertificate(ctx context.Context, backend, keyID string) (*transport.GetCertificateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GetCert(ctx, &pb.GetCertRequest{KeyId: keyID})
+	resp, err := client.GetCert(ctx, &pb.GetCertRequest{KeyId: keyID})
 	if err != nil {
 		return nil, err
 	}
@@ -584,11 +656,12 @@ func (t *Transport) GetCertificate(ctx context.Context, backend, keyID string) (
 
 // SaveCertificate saves a certificate for a key.
 func (t *Transport) SaveCertificate(ctx context.Context, req *transport.SaveCertificateRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.SaveCert(ctx, &pb.SaveCertRequest{
+	_, err := client.SaveCert(ctx, &pb.SaveCertRequest{
 		KeyId:   req.KeyID,
 		CertPem: req.CertificatePEM,
 	})
@@ -597,23 +670,25 @@ func (t *Transport) SaveCertificate(ctx context.Context, req *transport.SaveCert
 
 // DeleteCertificate deletes a certificate.
 func (t *Transport) DeleteCertificate(ctx context.Context, backend, keyID string) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.DeleteCert(ctx, &pb.DeleteCertRequest{KeyId: keyID})
+	_, err := client.DeleteCert(ctx, &pb.DeleteCertRequest{KeyId: keyID})
 	return err
 }
 
 // CertificateExists checks if a certificate exists for a key.
 func (t *Transport) CertificateExists(ctx context.Context, backend, keyID string) (bool, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return false, ErrNotConnected
 	}
 
 	// Ask the server: an error (a refusal, an unreachable server) is
 	// reported, never read as "no certificate".
-	resp, err := t.client.CertExists(ctx, &pb.CertExistsRequest{KeyId: keyID})
+	resp, err := client.CertExists(ctx, &pb.CertExistsRequest{KeyId: keyID})
 	if err != nil {
 		return false, &errs.Wrapped{Msg: "certificate exists failed", Err: err}
 	}
@@ -622,7 +697,8 @@ func (t *Transport) CertificateExists(ctx context.Context, backend, keyID string
 
 // ImportKey imports a key.
 func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyRequest) (*transport.ImportKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -642,7 +718,7 @@ func (t *Transport) ImportKey(ctx context.Context, req *transport.ImportKeyReque
 		Sensitive:   req.Sensitive,
 	}
 
-	resp, err := t.client.ImportKey(ctx, pbReq)
+	resp, err := client.ImportKey(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -671,7 +747,8 @@ func importKeySize(req *transport.ImportKeyRequest) int32 {
 
 // ExportKey exports a key.
 func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyRequest) (*transport.ExportKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -681,7 +758,7 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 		WrappingAlgorithm: req.Algorithm,
 	}
 
-	resp, err := t.client.ExportKey(ctx, pbReq)
+	resp, err := client.ExportKey(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -697,7 +774,8 @@ func (t *Transport) ExportKey(ctx context.Context, req *transport.ExportKeyReque
 
 // RotateKey rotates a key.
 func (t *Transport) RotateKey(ctx context.Context, req *transport.RotateKeyRequest) (*transport.RotateKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -706,7 +784,7 @@ func (t *Transport) RotateKey(ctx context.Context, req *transport.RotateKeyReque
 		Backend: req.Backend,
 	}
 
-	resp, err := t.client.RotateKey(ctx, pbReq)
+	resp, err := client.RotateKey(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -725,11 +803,12 @@ func (t *Transport) RotateKey(ctx context.Context, req *transport.RotateKeyReque
 // CreateOTAImageKey creates the ES256 OTA image-signing key of one
 // trusted-firmware board.
 func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.GenerateKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.CreateOTAImageKey(ctx, &pb.OTAImageKeyRequest{
+	resp, err := client.CreateOTAImageKey(ctx, &pb.OTAImageKeyRequest{
 		BoardId:   req.BoardID,
 		Backend:   req.Backend,
 		Algorithm: req.Algorithm,
@@ -748,11 +827,12 @@ func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAIma
 // RotateOTAImageKey creates the next version of a board's OTA image-signing
 // key and makes it current.
 func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.RotateKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.RotateOTAImageKey(ctx, &pb.OTAImageKeyRequest{
+	resp, err := client.RotateOTAImageKey(ctx, &pb.OTAImageKeyRequest{
 		BoardId:   req.BoardID,
 		Backend:   req.Backend,
 		Algorithm: req.Algorithm,
@@ -775,11 +855,12 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 // ExportOTAImagePublicKey returns the public half of a board's current OTA
 // image-signing key.
 func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.ExportOTAImagePublicKey(ctx, &pb.OTAImageKeyRequest{
+	resp, err := client.ExportOTAImagePublicKey(ctx, &pb.OTAImageKeyRequest{
 		BoardId:   req.BoardID,
 		Backend:   req.Backend,
 		Algorithm: req.Algorithm,
@@ -800,11 +881,12 @@ func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.
 // SignOTAImage signs an OTA image with the current version of its board's
 // key, which the response's KeyVersion names.
 func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.SignOTAImage(ctx, &pb.SignOTAImageRequest{
+	resp, err := client.SignOTAImage(ctx, &pb.SignOTAImageRequest{
 		BoardId:      req.BoardID,
 		Backend:      req.Backend,
 		Data:         req.Data,
@@ -823,7 +905,8 @@ func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSig
 
 // GetImportParameters gets the parameters needed to import a key.
 func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetImportParametersRequest) (*transport.GetImportParametersResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -836,7 +919,7 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 		Curve:             req.Curve,
 	}
 
-	resp, err := t.client.GetImportParameters(ctx, pbReq)
+	resp, err := client.GetImportParameters(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -858,7 +941,8 @@ func (t *Transport) GetImportParameters(ctx context.Context, req *transport.GetI
 
 // WrapKey wraps key material for secure transport.
 func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) (*transport.WrapKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -871,7 +955,7 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 		KeySpec:           req.KeySpec,
 	}
 
-	resp, err := t.client.WrapKey(ctx, pbReq)
+	resp, err := client.WrapKey(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -886,7 +970,8 @@ func (t *Transport) WrapKey(ctx context.Context, req *transport.WrapKeyRequest) 
 
 // UnwrapKey unwraps key material.
 func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyRequest) (*transport.UnwrapKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -900,7 +985,7 @@ func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReque
 		Metadata:          req.Metadata,
 	}
 
-	resp, err := t.client.UnwrapKey(ctx, pbReq)
+	resp, err := client.UnwrapKey(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -912,7 +997,8 @@ func (t *Transport) UnwrapKey(ctx context.Context, req *transport.UnwrapKeyReque
 
 // CopyKey copies a key from one backend to another.
 func (t *Transport) CopyKey(ctx context.Context, req *transport.CopyKeyRequest) (*transport.CopyKeyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -924,7 +1010,7 @@ func (t *Transport) CopyKey(ctx context.Context, req *transport.CopyKeyRequest) 
 		WrappingAlgorithm: req.Algorithm,
 	}
 
-	resp, err := t.client.CopyKey(ctx, pbReq)
+	resp, err := client.CopyKey(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -938,7 +1024,8 @@ func (t *Transport) CopyKey(ctx context.Context, req *transport.CopyKeyRequest) 
 
 // DeriveKey derives a key using the specified algorithm and parameters.
 func (t *Transport) DeriveKey(ctx context.Context, req *transport.DeriveKeyRequest) (*transport.DeriveKeyResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -964,7 +1051,7 @@ func (t *Transport) DeriveKey(ctx context.Context, req *transport.DeriveKeyReque
 		KeyVersion:       req.KeyVersion,
 	}
 
-	resp, err := t.client.DeriveKey(ctx, pbReq)
+	resp, err := client.DeriveKey(ctx, pbReq)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "derive key failed", Err: err}
 	}
@@ -980,7 +1067,8 @@ func (t *Transport) DeriveKey(ctx context.Context, req *transport.DeriveKeyReque
 
 // DeriveKeyECDH performs ECDH key agreement and derives a symmetric key.
 func (t *Transport) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKeyECDHRequest) (*transport.DeriveKeyECDHResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -997,7 +1085,7 @@ func (t *Transport) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKeyE
 		KeyVersion:    req.KeyVersion,
 	}
 
-	resp, err := t.client.DeriveKeyECDH(ctx, pbReq)
+	resp, err := client.DeriveKeyECDH(ctx, pbReq)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "derive key ECDH failed", Err: err}
 	}
@@ -1010,7 +1098,8 @@ func (t *Transport) DeriveKeyECDH(ctx context.Context, req *transport.DeriveKeyE
 
 // WrapKeyByID wraps a target key using a wrapping key, both identified by key IDs.
 func (t *Transport) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDRequest) (*transport.WrapKeyByIDResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -1028,7 +1117,7 @@ func (t *Transport) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDR
 		OaepLabel: req.OAEPLabel,
 	}
 
-	resp, err := t.client.WrapKeyByID(ctx, pbReq)
+	resp, err := client.WrapKeyByID(ctx, pbReq)
 	if err != nil {
 		// A wrapping key refused for its size keeps its type.
 		return nil, &errs.Wrapped{Msg: "wrap key by ID failed", Err: pbconv.RSAKeySizeFromStatus(err)}
@@ -1043,7 +1132,8 @@ func (t *Transport) WrapKeyByID(ctx context.Context, req *transport.WrapKeyByIDR
 
 // UnwrapKeyByID unwraps key material and imports it as a new key.
 func (t *Transport) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKeyByIDRequest) (*transport.UnwrapKeyByIDResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -1067,7 +1157,7 @@ func (t *Transport) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKeyB
 		UnwrappingKeyVersion: req.UnwrappingKeyVersion,
 	}
 
-	resp, err := t.client.UnwrapKeyByID(ctx, pbReq)
+	resp, err := client.UnwrapKeyByID(ctx, pbReq)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "unwrap key by ID failed", Err: err}
 	}
@@ -1082,7 +1172,8 @@ func (t *Transport) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKeyB
 
 // ExportKeyMaterial exports raw symmetric key bytes for extractable keys.
 func (t *Transport) ExportKeyMaterial(ctx context.Context, req *transport.ExportKeyMaterialRequest) (*transport.ExportKeyMaterialResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -1091,7 +1182,7 @@ func (t *Transport) ExportKeyMaterial(ctx context.Context, req *transport.Export
 		Backend: req.Backend,
 	}
 
-	resp, err := t.client.ExportKeyMaterial(ctx, pbReq)
+	resp, err := client.ExportKeyMaterial(ctx, pbReq)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "export key material failed", Err: err}
 	}
@@ -1105,13 +1196,14 @@ func (t *Transport) ExportKeyMaterial(ctx context.Context, req *transport.Export
 
 // ListCertificates lists all certificates in the specified backend.
 func (t *Transport) ListCertificates(ctx context.Context, backend string, opts ...transport.ListOption) (*transport.ListCertificatesResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
 	pbReq := &pb.ListCertsRequest{}
 
-	resp, err := t.client.ListCerts(ctx, pbReq)
+	resp, err := client.ListCerts(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -1130,7 +1222,8 @@ func (t *Transport) ListCertificates(ctx context.Context, backend string, opts .
 
 // SaveCertificateChain saves a certificate chain for a key.
 func (t *Transport) SaveCertificateChain(ctx context.Context, req *transport.SaveCertificateChainRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
@@ -1139,13 +1232,14 @@ func (t *Transport) SaveCertificateChain(ctx context.Context, req *transport.Sav
 		CertChainPem: req.ChainPEM,
 	}
 
-	_, err := t.client.SaveCertChain(ctx, pbReq)
+	_, err := client.SaveCertChain(ctx, pbReq)
 	return err
 }
 
 // GetCertificateChain returns the certificate chain for a key.
 func (t *Transport) GetCertificateChain(ctx context.Context, backend, keyID string) (*transport.GetCertificateChainResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -1153,7 +1247,7 @@ func (t *Transport) GetCertificateChain(ctx context.Context, backend, keyID stri
 		KeyId: keyID,
 	}
 
-	resp, err := t.client.GetCertChain(ctx, pbReq)
+	resp, err := client.GetCertChain(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -1166,7 +1260,8 @@ func (t *Transport) GetCertificateChain(ctx context.Context, backend, keyID stri
 
 // GetTLSCertificate returns the TLS certificate bundle for a key.
 func (t *Transport) GetTLSCertificate(ctx context.Context, backend, keyID string) (*transport.GetTLSCertificateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -1175,7 +1270,7 @@ func (t *Transport) GetTLSCertificate(ctx context.Context, backend, keyID string
 		KeyId:   keyID,
 	}
 
-	resp, err := t.client.GetTLSCertificate(ctx, pbReq)
+	resp, err := client.GetTLSCertificate(ctx, pbReq)
 	if err != nil {
 		return nil, err
 	}
@@ -1189,11 +1284,12 @@ func (t *Transport) GetTLSCertificate(ctx context.Context, backend, keyID string
 
 // Seal seals data using the backend's sealing mechanism.
 func (t *Transport) Seal(ctx context.Context, req *transport.SealRequest) (*transport.SealResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.Seal(ctx, pbconv.SealRequestToProto(req))
+	resp, err := client.Seal(ctx, pbconv.SealRequestToProto(req))
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "seal failed", Err: err}
 	}
@@ -1202,11 +1298,12 @@ func (t *Transport) Seal(ctx context.Context, req *transport.SealRequest) (*tran
 
 // Unseal unseals previously sealed data.
 func (t *Transport) Unseal(ctx context.Context, req *transport.UnsealRequest) (*transport.UnsealResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.Unseal(ctx, pbconv.UnsealRequestToProto(req))
+	resp, err := client.Unseal(ctx, pbconv.UnsealRequestToProto(req))
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "unseal failed", Err: err}
 	}
@@ -1218,11 +1315,12 @@ func (t *Transport) Unseal(ctx context.Context, req *transport.UnsealRequest) (*
 
 // CanSeal checks if the backend supports sealing operations.
 func (t *Transport) CanSeal(ctx context.Context, backend string) (*transport.CanSealResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.CanSeal(ctx, &pb.CanSealRequest{
+	resp, err := client.CanSeal(ctx, &pb.CanSealRequest{
 		Backend: backend,
 	})
 	if err != nil {
@@ -1237,11 +1335,12 @@ func (t *Transport) CanSeal(ctx context.Context, backend string) (*transport.Can
 
 // AttestKey requests key attestation from a backend.
 func (t *Transport) AttestKey(ctx context.Context, req *transport.AttestKeyRequest) (*transport.AttestKeyResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.AttestKey(ctx, &pb.AttestKeyRequest{
+	resp, err := client.AttestKey(ctx, &pb.AttestKeyRequest{
 		Backend: req.Backend,
 		KeyId:   req.KeyID,
 		Nonce:   req.Nonce,
@@ -1264,11 +1363,12 @@ func (t *Transport) AttestKey(ctx context.Context, req *transport.AttestKeyReque
 // BootstrapListenerKeys returns the running trust-bootstrap listener's
 // public static keys.
 func (t *Transport) BootstrapListenerKeys(ctx context.Context) (*transport.BootstrapListenerKeysResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.BootstrapListenerKeys(ctx, &emptypb.Empty{})
+	resp, err := client.BootstrapListenerKeys(ctx, &emptypb.Empty{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "bootstrap listener keys failed", Err: err}
 	}
@@ -1283,11 +1383,12 @@ func (t *Transport) BootstrapListenerKeys(ctx context.Context) (*transport.Boots
 
 // SetSOPIN sets the Security Officer PIN.
 func (t *Transport) SetSOPIN(ctx context.Context, req *transport.SetSOPINRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.SetSOPIN(ctx, &pb.SetSOPINRequest{
+	_, err := client.SetSOPIN(ctx, &pb.SetSOPINRequest{
 		CurrentSoPin: req.CurrentSOPIN,
 		NewSoPin:     req.NewSOPIN,
 	})
@@ -1300,11 +1401,12 @@ func (t *Transport) SetSOPIN(ctx context.Context, req *transport.SetSOPINRequest
 
 // SetUserPIN sets the user PIN. Requires SO PIN authorization.
 func (t *Transport) SetUserPIN(ctx context.Context, req *transport.SetUserPINRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.SetUserPIN(ctx, &pb.SetUserPINRequest{
+	_, err := client.SetUserPIN(ctx, &pb.SetUserPINRequest{
 		SoPin:      req.SOPIN,
 		NewUserPin: req.NewUserPIN,
 	})
@@ -1317,11 +1419,12 @@ func (t *Transport) SetUserPIN(ctx context.Context, req *transport.SetUserPINReq
 
 // ChangeSOPIN changes the Security Officer PIN.
 func (t *Transport) ChangeSOPIN(ctx context.Context, req *transport.ChangeSOPINRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.ChangeSOPIN(ctx, &pb.ChangeSOPINRequest{
+	_, err := client.ChangeSOPIN(ctx, &pb.ChangeSOPINRequest{
 		CurrentSoPin: req.CurrentSOPIN,
 		NewSoPin:     req.NewSOPIN,
 	})
@@ -1334,11 +1437,12 @@ func (t *Transport) ChangeSOPIN(ctx context.Context, req *transport.ChangeSOPINR
 
 // ChangeUserPIN changes the user PIN.
 func (t *Transport) ChangeUserPIN(ctx context.Context, req *transport.ChangeUserPINRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.ChangeUserPIN(ctx, &pb.ChangeUserPINRequest{
+	_, err := client.ChangeUserPIN(ctx, &pb.ChangeUserPINRequest{
 		CurrentUserPin: req.CurrentUserPIN,
 		NewUserPin:     req.NewUserPIN,
 	})
@@ -1351,11 +1455,12 @@ func (t *Transport) ChangeUserPIN(ctx context.Context, req *transport.ChangeUser
 
 // VerifySOPIN verifies the Security Officer PIN.
 func (t *Transport) VerifySOPIN(ctx context.Context, req *transport.VerifySOPINRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.VerifySOPIN(ctx, &pb.VerifySOPINRequest{
+	_, err := client.VerifySOPIN(ctx, &pb.VerifySOPINRequest{
 		SoPin: req.SOPIN,
 	})
 	if err != nil {
@@ -1367,11 +1472,12 @@ func (t *Transport) VerifySOPIN(ctx context.Context, req *transport.VerifySOPINR
 
 // VerifyUserPIN verifies the user PIN.
 func (t *Transport) VerifyUserPIN(ctx context.Context, req *transport.VerifyUserPINRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.VerifyUserPIN(ctx, &pb.VerifyUserPINRequest{
+	_, err := client.VerifyUserPIN(ctx, &pb.VerifyUserPINRequest{
 		UserPin: req.UserPIN,
 	})
 	if err != nil {
@@ -1383,11 +1489,12 @@ func (t *Transport) VerifyUserPIN(ctx context.Context, req *transport.VerifyUser
 
 // GetLockoutStatus returns the current PIN lockout status.
 func (t *Transport) GetLockoutStatus(ctx context.Context) (*transport.LockoutStatusResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GetLockoutStatus(ctx, &emptypb.Empty{})
+	resp, err := client.GetLockoutStatus(ctx, &emptypb.Empty{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "get lockout status failed", Err: err}
 	}
@@ -1403,11 +1510,12 @@ func (t *Transport) GetLockoutStatus(ctx context.Context) (*transport.LockoutSta
 
 // ResetLockout resets the PIN lockout counter using SO PIN authorization.
 func (t *Transport) ResetLockout(ctx context.Context, req *transport.ResetLockoutRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.ResetLockout(ctx, &pb.ResetLockoutRequest{
+	_, err := client.ResetLockout(ctx, &pb.ResetLockoutRequest{
 		SoPin: req.SOPIN,
 	})
 	if err != nil {
@@ -1421,11 +1529,12 @@ func (t *Transport) ResetLockout(ctx context.Context, req *transport.ResetLockou
 
 // GetCABundle retrieves the CA certificate bundle.
 func (t *Transport) GetCABundle(ctx context.Context, req *transport.GetCABundleRequest) (*transport.GetCABundleResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GetCABundle(ctx, &pb.GetCABundleRequest{
+	resp, err := client.GetCABundle(ctx, &pb.GetCABundleRequest{
 		StoreType: req.StoreType,
 		Algorithm: req.Algorithm,
 	})
@@ -1442,11 +1551,12 @@ func (t *Transport) GetCABundle(ctx context.Context, req *transport.GetCABundleR
 
 // GetCACertificate retrieves the CA certificate.
 func (t *Transport) GetCACertificate(ctx context.Context, req *transport.GetCACertificateRequest) (*transport.GetCACertificateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GetCACertificate(ctx, &pb.GetCACertificateRequest{
+	resp, err := client.GetCACertificate(ctx, &pb.GetCACertificateRequest{
 		Identity: req.Identity,
 	})
 	if err != nil {
@@ -1466,11 +1576,12 @@ func (t *Transport) GetCACertificate(ctx context.Context, req *transport.GetCACe
 
 // SignCSR signs a certificate signing request using the CA.
 func (t *Transport) SignCSR(ctx context.Context, req *transport.SignCSRRequest) (*transport.SignCSRResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.SignCSR(ctx, &pb.SignCSRRequest{
+	resp, err := client.SignCSR(ctx, &pb.SignCSRRequest{
 		CsrPem:       req.CSRPEM,
 		Profile:      req.Profile,
 		ValidityDays: int32(req.ValidityDays),
@@ -1490,11 +1601,12 @@ func (t *Transport) SignCSR(ctx context.Context, req *transport.SignCSRRequest) 
 
 // IssueCertificate issues a new certificate from the CA.
 func (t *Transport) IssueCertificate(ctx context.Context, req *transport.IssueCertificateRequest) (*transport.IssueCertificateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.IssueCertificate(ctx, &pb.IssueCertificateRequest{
+	resp, err := client.IssueCertificate(ctx, &pb.IssueCertificateRequest{
 		Profile:      req.Profile,
 		CommonName:   req.CommonName,
 		Organization: req.Organization,
@@ -1516,7 +1628,8 @@ func (t *Transport) IssueCertificate(ctx context.Context, req *transport.IssueCe
 
 // RevokeCertificate revokes a certificate by serial number.
 func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.RevokeCertificateRequest) (*transport.RevokeCertificateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 	// The wire carries the reason as int32: a reason it cannot hold is
@@ -1525,7 +1638,7 @@ func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.Revoke
 		return nil, status.Errorf(codes.InvalidArgument, "unassigned revocation reason %d", req.Reason)
 	}
 
-	resp, err := t.client.RevokeCertificate(ctx, &pb.RevokeCertificateRequest{
+	resp, err := client.RevokeCertificate(ctx, &pb.RevokeCertificateRequest{
 		SerialNumber: req.SerialNumber,
 		Reason:       int32(req.Reason),
 	})
@@ -1541,11 +1654,12 @@ func (t *Transport) RevokeCertificate(ctx context.Context, req *transport.Revoke
 
 // GenerateCRL generates a certificate revocation list.
 func (t *Transport) GenerateCRL(ctx context.Context, _ *transport.GenerateCRLRequest) (*transport.GenerateCRLResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GenerateCRL(ctx, &pb.GenerateCRLRequest{})
+	resp, err := client.GenerateCRL(ctx, &pb.GenerateCRLRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "generate CRL failed", Err: err}
 	}
@@ -1558,10 +1672,11 @@ func (t *Transport) GenerateCRL(ctx context.Context, _ *transport.GenerateCRLReq
 // OfflineSigningRequests lists the signing requests of the children of an
 // offline root still waiting for their certificate, gated on certs:read.
 func (t *Transport) OfflineSigningRequests(ctx context.Context, _ *transport.OfflineSigningRequestsRequest) (*transport.OfflineSigningRequestsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.OfflineSigningRequests(ctx, &pb.OfflineSigningRequestsRequest{})
+	resp, err := client.OfflineSigningRequests(ctx, &pb.OfflineSigningRequestsRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "offline signing requests failed", Err: err}
 	}
@@ -1581,13 +1696,14 @@ func (t *Transport) OfflineSigningRequests(ctx context.Context, _ *transport.Off
 // ImportIssuedCA imports one CA certificate the offline root signed, gated
 // on certs:issue.
 func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIssuedCARequest) (*transport.ImportIssuedCAResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 	if req == nil {
 		return nil, fmt.Errorf("%w: request is required", transport.ErrInvalidRequest)
 	}
-	resp, err := t.client.ImportIssuedCA(ctx, &pb.ImportIssuedCARequest{CertificatePem: req.CertificatePEM})
+	resp, err := client.ImportIssuedCA(ctx, &pb.ImportIssuedCARequest{CertificatePem: req.CertificatePEM})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "import issued CA failed", Err: err}
 	}
@@ -1600,11 +1716,12 @@ func (t *Transport) ImportIssuedCA(ctx context.Context, req *transport.ImportIss
 
 // IsRevoked checks if a certificate is revoked by serial number.
 func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (*transport.IsRevokedResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.IsRevoked(ctx, &pb.IsRevokedRequest{
+	resp, err := client.IsRevoked(ctx, &pb.IsRevokedRequest{
 		SerialNumber: req.SerialNumber,
 	})
 	if err != nil {
@@ -1627,11 +1744,12 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 
 // IssueAKCertificate issues an Attestation Key certificate.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.IssueAKCertificate(ctx, &pb.IssueAKCertificateRequest{
+	resp, err := client.IssueAKCertificate(ctx, &pb.IssueAKCertificateRequest{
 		CommonName:   req.CommonName,
 		Organization: req.Organization,
 		PublicKey:    req.PublicKey,
@@ -1649,11 +1767,12 @@ func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.Issue
 
 // SignTCGCSR signs a TCG-CSR-IDEVID for device identity enrollment.
 func (t *Transport) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRRequest) (*transport.SignTCGCSRResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.SignTCGCSR(ctx, &pb.SignTCGCSRRequest{
+	resp, err := client.SignTCGCSR(ctx, &pb.SignTCGCSRRequest{
 		CommonName:   req.CommonName,
 		Organization: req.Organization,
 		TcgCsr:       req.TCGCSR,
@@ -1670,11 +1789,12 @@ func (t *Transport) SignTCGCSR(ctx context.Context, req *transport.SignTCGCSRReq
 
 // EnrollDevice performs complete TCG device enrollment.
 func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDeviceRequest) (*transport.EnrollDeviceResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.EnrollDevice(ctx, &pb.EnrollDeviceRequest{
+	resp, err := client.EnrollDevice(ctx, &pb.EnrollDeviceRequest{
 		CommonName:   req.CommonName,
 		Organization: req.Organization,
 		PackedCsr:    req.PackedCSR,
@@ -1693,11 +1813,12 @@ func (t *Transport) EnrollDevice(ctx context.Context, req *transport.EnrollDevic
 // CompleteDeviceEnrollment presents the activated secret for a pending
 // enrollment and returns the IAK and IDevID certificates.
 func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport.CompleteDeviceEnrollmentRequest) (*transport.CompleteDeviceEnrollmentResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.CompleteDeviceEnrollment(ctx, &pb.CompleteDeviceEnrollmentRequest{
+	resp, err := client.CompleteDeviceEnrollment(ctx, &pb.CompleteDeviceEnrollmentRequest{
 		EnrollmentId:    req.EnrollmentID,
 		ActivatedSecret: req.ActivatedSecret,
 	})
@@ -1714,11 +1835,12 @@ func (t *Transport) CompleteDeviceEnrollment(ctx context.Context, req *transport
 // IssueLAKCertificate issues a Local Attestation Key certificate in the
 // WebAuthn Level 2 section 8.3.1 profile (go-xkms#715).
 func (t *Transport) IssueLAKCertificate(ctx context.Context, req *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.IssueLAKCertificate(ctx, &pb.IssueLAKCertificateRequest{
+	resp, err := client.IssueLAKCertificate(ctx, &pb.IssueLAKCertificateRequest{
 		TpmManufacturer:    req.TPMManufacturer,
 		TpmModel:           req.TPMModel,
 		TpmFirmwareVersion: req.TPMFirmwareVersion,
@@ -1744,11 +1866,12 @@ func (t *Transport) IssueLAKCertificate(ctx context.Context, req *transport.Issu
 
 // ListPIVSlots returns the status of all PIV slots for the specified backend.
 func (t *Transport) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlotsRequest) (*transport.ListPIVSlotsResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.ListPIVSlots(ctx, &pb.ListPIVSlotsRequest{
+	resp, err := client.ListPIVSlots(ctx, &pb.ListPIVSlotsRequest{
 		Backend: req.Backend,
 	})
 	if err != nil {
@@ -1778,11 +1901,12 @@ func (t *Transport) ListPIVSlots(ctx context.Context, req *transport.ListPIVSlot
 
 // GetPIVCertificate retrieves the certificate stored in the specified PIV slot.
 func (t *Transport) GetPIVCertificate(ctx context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GetPIVCertificate(ctx, &pb.GetPIVCertificateRequest{
+	resp, err := client.GetPIVCertificate(ctx, &pb.GetPIVCertificateRequest{
 		Backend: req.Backend,
 		Slot:    req.Slot,
 		Format:  req.Format,
@@ -1800,11 +1924,12 @@ func (t *Transport) GetPIVCertificate(ctx context.Context, req *transport.GetPIV
 
 // StorePIVCertificate stores a certificate into the specified PIV slot.
 func (t *Transport) StorePIVCertificate(ctx context.Context, req *transport.StorePIVCertificateRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.StorePIVCertificate(ctx, &pb.StorePIVCertificateRequest{
+	_, err := client.StorePIVCertificate(ctx, &pb.StorePIVCertificateRequest{
 		Backend:     req.Backend,
 		Slot:        req.Slot,
 		Certificate: req.Certificate,
@@ -1819,11 +1944,12 @@ func (t *Transport) StorePIVCertificate(ctx context.Context, req *transport.Stor
 
 // DeletePIVCertificate removes the certificate from the specified PIV slot.
 func (t *Transport) DeletePIVCertificate(ctx context.Context, req *transport.DeletePIVCertificateRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.DeletePIVCertificate(ctx, &pb.DeletePIVCertificateRequest{
+	_, err := client.DeletePIVCertificate(ctx, &pb.DeletePIVCertificateRequest{
 		Backend: req.Backend,
 		Slot:    req.Slot,
 	})
@@ -1836,11 +1962,12 @@ func (t *Transport) DeletePIVCertificate(ctx context.Context, req *transport.Del
 
 // GeneratePIVKey generates a new asymmetric key pair in the specified PIV slot.
 func (t *Transport) GeneratePIVKey(ctx context.Context, req *transport.GeneratePIVKeyRequest) (*transport.GeneratePIVKeyResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GeneratePIVKey(ctx, &pb.GeneratePIVKeyRequest{
+	resp, err := client.GeneratePIVKey(ctx, &pb.GeneratePIVKeyRequest{
 		Backend:   req.Backend,
 		Slot:      req.Slot,
 		Algorithm: req.Algorithm,
@@ -1859,11 +1986,12 @@ func (t *Transport) GeneratePIVKey(ctx context.Context, req *transport.GenerateP
 
 // ImportPIVCertificate imports an external certificate into the specified PIV slot.
 func (t *Transport) ImportPIVCertificate(ctx context.Context, req *transport.StorePIVCertificateRequest) error {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.ImportPIVCertificate(ctx, &pb.StorePIVCertificateRequest{
+	_, err := client.ImportPIVCertificate(ctx, &pb.StorePIVCertificateRequest{
 		Backend:     req.Backend,
 		Slot:        req.Slot,
 		Certificate: req.Certificate,
@@ -1878,11 +2006,12 @@ func (t *Transport) ImportPIVCertificate(ctx context.Context, req *transport.Sto
 
 // ExportPIVCertificate exports the certificate from the specified PIV slot.
 func (t *Transport) ExportPIVCertificate(ctx context.Context, req *transport.GetPIVCertificateRequest) (*transport.GetPIVCertificateResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.ExportPIVCertificate(ctx, &pb.GetPIVCertificateRequest{
+	resp, err := client.ExportPIVCertificate(ctx, &pb.GetPIVCertificateRequest{
 		Backend: req.Backend,
 		Slot:    req.Slot,
 		Format:  req.Format,
@@ -1900,11 +2029,12 @@ func (t *Transport) ExportPIVCertificate(ctx context.Context, req *transport.Get
 
 // GeneratePIVCSR generates a Certificate Signing Request for the key in the specified PIV slot.
 func (t *Transport) GeneratePIVCSR(ctx context.Context, req *transport.GeneratePIVCSRRequest) (*transport.GeneratePIVCSRResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GeneratePIVCSR(ctx, &pb.GeneratePIVCSRRequest{
+	resp, err := client.GeneratePIVCSR(ctx, &pb.GeneratePIVCSRRequest{
 		Backend: req.Backend,
 		Slot:    req.Slot,
 		Subject: req.Subject,
@@ -1941,7 +2071,8 @@ func parseTimestamp(field, value string) time.Time {
 
 // CreateTenant creates a new tenant.
 func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenantRequest) (*transport.CreateTenantResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -1954,7 +2085,7 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 		AdminCertPem:      req.AdminCertPEM,
 	}
 
-	resp, err := t.client.CreateTenant(ctx, pbReq)
+	resp, err := client.CreateTenant(ctx, pbReq)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "create tenant failed", Err: err}
 	}
@@ -1966,11 +2097,12 @@ func (t *Transport) CreateTenant(ctx context.Context, req *transport.CreateTenan
 
 // GetTenant retrieves a tenant by ID.
 func (t *Transport) GetTenant(ctx context.Context, tenantID string) (*transport.GetTenantResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.GetTenant(ctx, &pb.GetTenantRequest{
+	resp, err := client.GetTenant(ctx, &pb.GetTenantRequest{
 		TenantId: tenantID,
 	})
 	if err != nil {
@@ -1984,11 +2116,12 @@ func (t *Transport) GetTenant(ctx context.Context, tenantID string) (*transport.
 
 // ListTenants lists all tenants.
 func (t *Transport) ListTenants(ctx context.Context) (*transport.ListTenantsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.ListTenants(ctx, &pb.ListTenantsRequest{})
+	resp, err := client.ListTenants(ctx, &pb.ListTenantsRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "list tenants failed", Err: err}
 	}
@@ -2005,11 +2138,12 @@ func (t *Transport) ListTenants(ctx context.Context) (*transport.ListTenantsResp
 
 // DeleteTenant deletes a tenant.
 func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.DeleteTenant(ctx, &pb.DeleteTenantRequest{
+	_, err := client.DeleteTenant(ctx, &pb.DeleteTenantRequest{
 		TenantId: tenantID,
 	})
 	if err != nil {
@@ -2021,7 +2155,8 @@ func (t *Transport) DeleteTenant(ctx context.Context, tenantID string) error {
 // PairDevice pairs req's device into the caller's tenant device registry
 // (KeystoreService.PairDevice), gated on device:pair.
 func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceRequest) (*transport.PairDeviceResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 	if req == nil {
@@ -2031,7 +2166,7 @@ func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceReq
 	if err != nil {
 		return nil, err
 	}
-	resp, err := t.client.PairDevice(ctx, &pb.PairDeviceRequest{
+	resp, err := client.PairDevice(ctx, &pb.PairDeviceRequest{
 		Id:                         req.ID,
 		Name:                       req.Name,
 		IdentityKey:                req.IdentityKey,
@@ -2046,10 +2181,11 @@ func (t *Transport) PairDevice(ctx context.Context, req *transport.PairDeviceReq
 // RevokeDevice revokes the caller's tenant's device deviceID
 // (KeystoreService.RevokeDevice), gated on device:revoke.
 func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	if _, err := t.client.RevokeDevice(ctx, &pb.RevokeDeviceRequest{Id: deviceID}); err != nil {
+	if _, err := client.RevokeDevice(ctx, &pb.RevokeDeviceRequest{Id: deviceID}); err != nil {
 		return &errs.Wrapped{Msg: "revoke device failed", Err: err}
 	}
 	return nil
@@ -2058,10 +2194,11 @@ func (t *Transport) RevokeDevice(ctx context.Context, deviceID string) error {
 // ShareDevice grants subject use of the caller's tenant's device deviceID
 // (KeystoreService.ShareDevice), gated on device:share.
 func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	if _, err := t.client.ShareDevice(ctx, &pb.ShareDeviceRequest{Id: deviceID, Subject: subject}); err != nil {
+	if _, err := client.ShareDevice(ctx, &pb.ShareDeviceRequest{Id: deviceID, Subject: subject}); err != nil {
 		return &errs.Wrapped{Msg: "share device failed", Err: err}
 	}
 	return nil
@@ -2070,10 +2207,11 @@ func (t *Transport) ShareDevice(ctx context.Context, deviceID, subject string) e
 // UnshareDevice withdraws subject's use of the caller's tenant's device
 // deviceID (KeystoreService.UnshareDevice), gated on device:share.
 func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	if _, err := t.client.UnshareDevice(ctx, &pb.UnshareDeviceRequest{Id: deviceID, Subject: subject}); err != nil {
+	if _, err := client.UnshareDevice(ctx, &pb.UnshareDeviceRequest{Id: deviceID, Subject: subject}); err != nil {
 		return &errs.Wrapped{Msg: "unshare device failed", Err: err}
 	}
 	return nil
@@ -2082,10 +2220,11 @@ func (t *Transport) UnshareDevice(ctx context.Context, deviceID, subject string)
 // SyncDevices returns the caller's tenant's device records with their shares
 // (KeystoreService.SyncDevices), gated on device:sync.
 func (t *Transport) SyncDevices(ctx context.Context) (*transport.SyncDevicesResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.SyncDevices(ctx, &pb.SyncDevicesRequest{})
+	resp, err := client.SyncDevices(ctx, &pb.SyncDevicesRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "sync devices failed", Err: err}
 	}
@@ -2131,10 +2270,11 @@ func deviceRecordFromPB(record *pb.DeviceRecord) transport.DeviceRecord {
 
 // UpdateTenantEntitlements updates a tenant's feature entitlements.
 func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport.UpdateTenantEntitlementsRequest) (*transport.UpdateTenantEntitlementsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.UpdateTenantEntitlements(ctx, &pb.UpdateTenantEntitlementsRequest{
+	resp, err := client.UpdateTenantEntitlements(ctx, &pb.UpdateTenantEntitlementsRequest{
 		TenantId:     req.TenantID,
 		Entitlements: tenantEntitlementsToPB(req.Entitlements),
 	})
@@ -2146,10 +2286,11 @@ func (t *Transport) UpdateTenantEntitlements(ctx context.Context, req *transport
 
 // UpdateTenantQuotas updates a tenant's resource quotas.
 func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.UpdateTenantQuotasRequest) (*transport.UpdateTenantQuotasResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.UpdateTenantQuotas(ctx, &pb.UpdateTenantQuotasRequest{
+	resp, err := client.UpdateTenantQuotas(ctx, &pb.UpdateTenantQuotasRequest{
 		TenantId: req.TenantID,
 		Quotas:   tenantQuotasToPB(req.Quotas),
 	})
@@ -2164,6 +2305,8 @@ func (t *Transport) UpdateTenantQuotas(ctx context.Context, req *transport.Updat
 // SubmitCredential submits a credential for manual mode.
 // Note: This endpoint is only available via REST API, not gRPC.
 func (t *Transport) SubmitCredential(ctx context.Context, req *transport.CredentialSubmitRequest) (*transport.CredentialSubmitResponse, error) {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
@@ -2173,10 +2316,11 @@ func (t *Transport) SubmitCredential(ctx context.Context, req *transport.Credent
 // GetCredentialStrategy returns the configured credential strategy and the
 // resolved PKCS#11 backend PIN strategy (#2262).
 func (t *Transport) GetCredentialStrategy(ctx context.Context) (*transport.CredentialStrategyResponse, error) {
-	if !t.connected || t.client == nil {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.GetCredentialStrategy(ctx, &pb.GetCredentialStrategyRequest{})
+	resp, err := client.GetCredentialStrategy(ctx, &pb.GetCredentialStrategyRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "get credential strategy failed", Err: err}
 	}
@@ -2229,10 +2373,11 @@ func protoToInviteInfo(i *pb.InviteInfo) *transport.InviteInfo {
 
 // CreateUser creates a new xkms user.
 func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserRequest) (*transport.GetUserResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.CreateUser(ctx, &pb.CreateUserRequest{
+	resp, err := client.CreateUser(ctx, &pb.CreateUserRequest{
 		Username:             req.Username,
 		Email:                req.Email,
 		WithoutEmailLoginKey: req.WithoutEmailLoginKey,
@@ -2249,10 +2394,11 @@ func (t *Transport) CreateUser(ctx context.Context, req *transport.CreateUserReq
 
 // ListUsers lists xkms users.
 func (t *Transport) ListUsers(ctx context.Context, _ ...transport.ListOption) (*transport.ListUsersResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.ListUsers(ctx, &pb.ListUsersRequest{})
+	resp, err := client.ListUsers(ctx, &pb.ListUsersRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "list users failed", Err: err}
 	}
@@ -2265,10 +2411,11 @@ func (t *Transport) ListUsers(ctx context.Context, _ ...transport.ListOption) (*
 
 // GetUser resolves an xkms user by username.
 func (t *Transport) GetUser(ctx context.Context, username string) (*transport.GetUserResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.GetUser(ctx, &pb.GetUserRequest{Username: username})
+	resp, err := client.GetUser(ctx, &pb.GetUserRequest{Username: username})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "get user failed", Err: err}
 	}
@@ -2277,10 +2424,11 @@ func (t *Transport) GetUser(ctx context.Context, username string) (*transport.Ge
 
 // DeleteUser removes an xkms user by username.
 func (t *Transport) DeleteUser(ctx context.Context, username string) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	if _, err := t.client.DeleteUser(ctx, &pb.DeleteUserRequest{Username: username}); err != nil {
+	if _, err := client.DeleteUser(ctx, &pb.DeleteUserRequest{Username: username}); err != nil {
 		return &errs.Wrapped{Msg: "delete user failed", Err: err}
 	}
 	return nil
@@ -2288,10 +2436,11 @@ func (t *Transport) DeleteUser(ctx context.Context, username string) error {
 
 // EnableUser enables an xkms user by username.
 func (t *Transport) EnableUser(ctx context.Context, username string) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	if _, err := t.client.EnableUser(ctx, &pb.EnableUserRequest{Username: username}); err != nil {
+	if _, err := client.EnableUser(ctx, &pb.EnableUserRequest{Username: username}); err != nil {
 		return &errs.Wrapped{Msg: "enable user failed", Err: err}
 	}
 	return nil
@@ -2299,10 +2448,11 @@ func (t *Transport) EnableUser(ctx context.Context, username string) error {
 
 // DisableUser disables an xkms user by username.
 func (t *Transport) DisableUser(ctx context.Context, username string) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	if _, err := t.client.DisableUser(ctx, &pb.DisableUserRequest{Username: username}); err != nil {
+	if _, err := client.DisableUser(ctx, &pb.DisableUserRequest{Username: username}); err != nil {
 		return &errs.Wrapped{Msg: "disable user failed", Err: err}
 	}
 	return nil
@@ -2310,10 +2460,11 @@ func (t *Transport) DisableUser(ctx context.Context, username string) error {
 
 // BindUserCert binds an mTLS certificate SPKI thumbprint to an xkms user.
 func (t *Transport) BindUserCert(ctx context.Context, username, thumbprint string, notAfterUnix int64) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	if _, err := t.client.BindUserCert(ctx, &pb.BindUserCertRequest{
+	if _, err := client.BindUserCert(ctx, &pb.BindUserCertRequest{
 		Username:     username,
 		Thumbprint:   thumbprint,
 		NotAfterUnix: notAfterUnix,
@@ -2325,10 +2476,11 @@ func (t *Transport) BindUserCert(ctx context.Context, username, thumbprint strin
 
 // ListUserCredentials lists the credentials registered to an xkms user.
 func (t *Transport) ListUserCredentials(ctx context.Context, username string) (*transport.ListUserCredentialsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.ListUserCredentials(ctx, &pb.ListUserCredentialsRequest{Username: username})
+	resp, err := client.ListUserCredentials(ctx, &pb.ListUserCredentialsRequest{Username: username})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "list user credentials failed", Err: err}
 	}
@@ -2343,7 +2495,8 @@ func (t *Transport) ListUserCredentials(ctx context.Context, username string) (*
 
 // PasswordAdd adds a new static password.
 func (t *Transport) PasswordAdd(ctx context.Context, req *transport.PasswordAddRequest) (*transport.PasswordAddResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -2358,7 +2511,7 @@ func (t *Transport) PasswordAdd(ctx context.Context, req *transport.PasswordAddR
 		Shared:     req.Shared,
 	}
 
-	resp, err := t.client.PasswordAdd(ctx, pbReq)
+	resp, err := client.PasswordAdd(ctx, pbReq)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "password add failed", Err: err}
 	}
@@ -2372,7 +2525,8 @@ func (t *Transport) PasswordAdd(ctx context.Context, req *transport.PasswordAddR
 
 // PasswordGet retrieves a password entry.
 func (t *Transport) PasswordGet(ctx context.Context, req *transport.PasswordGetRequest) (*transport.PasswordGetResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -2380,7 +2534,7 @@ func (t *Transport) PasswordGet(ctx context.Context, req *transport.PasswordGetR
 		Id: req.ID,
 	}
 
-	resp, err := t.client.PasswordGet(ctx, pbReq)
+	resp, err := client.PasswordGet(ctx, pbReq)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "password get failed", Err: err}
 	}
@@ -2394,7 +2548,8 @@ func (t *Transport) PasswordGet(ctx context.Context, req *transport.PasswordGetR
 
 // PasswordList lists password entries.
 func (t *Transport) PasswordList(ctx context.Context, req *transport.PasswordListRequest) (*transport.PasswordListResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -2404,7 +2559,7 @@ func (t *Transport) PasswordList(ctx context.Context, req *transport.PasswordLis
 		pbReq.Scope = req.Scope
 	}
 
-	resp, err := t.client.PasswordList(ctx, pbReq)
+	resp, err := client.PasswordList(ctx, pbReq)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "password list failed", Err: err}
 	}
@@ -2425,7 +2580,8 @@ func (t *Transport) PasswordList(ctx context.Context, req *transport.PasswordLis
 
 // PasswordUpdate updates a password entry.
 func (t *Transport) PasswordUpdate(ctx context.Context, req *transport.PasswordUpdateRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
@@ -2440,7 +2596,7 @@ func (t *Transport) PasswordUpdate(ctx context.Context, req *transport.PasswordU
 		ExpiresAt:  req.ExpiresAt,
 	}
 
-	_, err := t.client.PasswordUpdate(ctx, pbReq)
+	_, err := client.PasswordUpdate(ctx, pbReq)
 	if err != nil {
 		return &errs.Wrapped{Msg: "password update failed", Err: err}
 	}
@@ -2449,7 +2605,8 @@ func (t *Transport) PasswordUpdate(ctx context.Context, req *transport.PasswordU
 
 // PasswordDelete deletes a password entry.
 func (t *Transport) PasswordDelete(ctx context.Context, req *transport.PasswordDeleteRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
@@ -2457,7 +2614,7 @@ func (t *Transport) PasswordDelete(ctx context.Context, req *transport.PasswordD
 		Id: req.ID,
 	}
 
-	_, err := t.client.PasswordDelete(ctx, pbReq)
+	_, err := client.PasswordDelete(ctx, pbReq)
 	if err != nil {
 		return &errs.Wrapped{Msg: "password delete failed", Err: err}
 	}
@@ -2466,7 +2623,8 @@ func (t *Transport) PasswordDelete(ctx context.Context, req *transport.PasswordD
 
 // PasswordStoreUnlock unlocks the password store.
 func (t *Transport) PasswordStoreUnlock(ctx context.Context, req *transport.PasswordStoreUnlockRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
@@ -2474,7 +2632,7 @@ func (t *Transport) PasswordStoreUnlock(ctx context.Context, req *transport.Pass
 		Credential: pbconv.VaultCredentialToPB(req.PasswordVaultCredential),
 	}
 
-	_, err := t.client.PasswordStoreUnlock(ctx, pbReq)
+	_, err := client.PasswordStoreUnlock(ctx, pbReq)
 	if err != nil {
 		return &errs.Wrapped{Msg: "password store unlock failed", Err: err}
 	}
@@ -2483,11 +2641,12 @@ func (t *Transport) PasswordStoreUnlock(ctx context.Context, req *transport.Pass
 
 // PasswordStoreLock locks the password store.
 func (t *Transport) PasswordStoreLock(ctx context.Context) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
 
-	_, err := t.client.PasswordStoreLock(ctx, &pb.PasswordStoreLockRequest{})
+	_, err := client.PasswordStoreLock(ctx, &pb.PasswordStoreLockRequest{})
 	if err != nil {
 		return &errs.Wrapped{Msg: "password store lock failed", Err: err}
 	}
@@ -2496,11 +2655,12 @@ func (t *Transport) PasswordStoreLock(ctx context.Context) error {
 
 // PasswordStoreStatus returns the password store status.
 func (t *Transport) PasswordStoreStatus(ctx context.Context) (*transport.PasswordStoreStatusResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.PasswordStoreStatus(ctx, &pb.PasswordStoreStatusRequest{})
+	resp, err := client.PasswordStoreStatus(ctx, &pb.PasswordStoreStatusRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "password store status failed", Err: err}
 	}
@@ -2516,10 +2676,11 @@ func (t *Transport) PasswordStoreStatus(ctx context.Context) (*transport.Passwor
 
 // PasswordStoreSetAccessMode sets the password store access mode.
 func (t *Transport) PasswordStoreSetAccessMode(ctx context.Context, req *transport.PasswordStoreSetAccessModeRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	_, err := t.client.PasswordStoreSetAccessMode(ctx, &pb.PasswordStoreSetAccessModeRequest{Mode: req.Mode})
+	_, err := client.PasswordStoreSetAccessMode(ctx, &pb.PasswordStoreSetAccessModeRequest{Mode: req.Mode})
 	if err != nil {
 		return &errs.Wrapped{Msg: "password store set access mode failed", Err: err}
 	}
@@ -2528,7 +2689,8 @@ func (t *Transport) PasswordStoreSetAccessMode(ctx context.Context, req *transpo
 
 // PasswordGenerate generates a random password.
 func (t *Transport) PasswordGenerate(ctx context.Context, req *transport.PasswordGenerateRequest) (*transport.PasswordGenerateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
@@ -2541,7 +2703,7 @@ func (t *Transport) PasswordGenerate(ctx context.Context, req *transport.Passwor
 		Charset: req.Charset,
 	}
 
-	resp, err := t.client.PasswordGenerate(ctx, pbReq)
+	resp, err := client.PasswordGenerate(ctx, pbReq)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "password generate failed", Err: err}
 	}
@@ -2556,52 +2718,58 @@ func (t *Transport) PasswordGenerate(ctx context.Context, req *transport.Passwor
 
 // PasswordVaultStatus describes the caller's personal vault.
 func (t *Transport) PasswordVaultStatus(ctx context.Context) (*transport.PasswordVaultStatusResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.PasswordVaultClient{Client: t.client}.PasswordVaultStatus(ctx)
+	return pbconv.PasswordVaultClient{Client: client}.PasswordVaultStatus(ctx)
 }
 
 // PasswordVaultEnroll enrolls a passphrase or passkey on the caller's vault.
 func (t *Transport) PasswordVaultEnroll(ctx context.Context, req *transport.PasswordVaultEnrollRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.PasswordVaultClient{Client: t.client}.PasswordVaultEnroll(ctx, req)
+	return pbconv.PasswordVaultClient{Client: client}.PasswordVaultEnroll(ctx, req)
 }
 
 // PasswordVaultRotate replaces the secret of one of the caller's factors.
 func (t *Transport) PasswordVaultRotate(ctx context.Context, req *transport.PasswordVaultRotateRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.PasswordVaultClient{Client: t.client}.PasswordVaultRotate(ctx, req)
+	return pbconv.PasswordVaultClient{Client: client}.PasswordVaultRotate(ctx, req)
 }
 
 // PasswordVaultRemoveFactor removes one of the caller's factors.
 func (t *Transport) PasswordVaultRemoveFactor(ctx context.Context, req *transport.PasswordVaultRemoveFactorRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	return pbconv.PasswordVaultClient{Client: t.client}.PasswordVaultRemoveFactor(ctx, req)
+	return pbconv.PasswordVaultClient{Client: client}.PasswordVaultRemoveFactor(ctx, req)
 }
 
 // PasswordVaultRecover uses the caller's recovery code to enroll a new factor.
 func (t *Transport) PasswordVaultRecover(ctx context.Context, req *transport.PasswordVaultRecoverRequest) (*transport.PasswordVaultEnrollResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.PasswordVaultClient{Client: t.client}.PasswordVaultRecover(ctx, req)
+	return pbconv.PasswordVaultClient{Client: client}.PasswordVaultRecover(ctx, req)
 }
 
 // ==================== Platform Store Operations ====================
 
 // SealStorePut stores a secret in the platform-sealed store.
 func (t *Transport) SealStorePut(ctx context.Context, req *transport.SealStorePutRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	_, err := t.client.SealStorePut(ctx, &pb.SealStorePutRequest{Name: req.Name, Secret: req.Secret})
+	_, err := client.SealStorePut(ctx, &pb.SealStorePutRequest{Name: req.Name, Secret: req.Secret})
 	if err != nil {
 		return &errs.Wrapped{Msg: "seal store put failed", Err: err}
 	}
@@ -2610,10 +2778,11 @@ func (t *Transport) SealStorePut(ctx context.Context, req *transport.SealStorePu
 
 // SealStoreGet retrieves a secret from the platform-sealed store.
 func (t *Transport) SealStoreGet(ctx context.Context, req *transport.SealStoreGetRequest) (*transport.SealStoreGetResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.SealStoreGet(ctx, &pb.SealStoreGetRequest{Name: req.Name})
+	resp, err := client.SealStoreGet(ctx, &pb.SealStoreGetRequest{Name: req.Name})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "seal store get failed", Err: err}
 	}
@@ -2622,10 +2791,11 @@ func (t *Transport) SealStoreGet(ctx context.Context, req *transport.SealStoreGe
 
 // SealStoreDelete deletes a secret from the platform-sealed store.
 func (t *Transport) SealStoreDelete(ctx context.Context, req *transport.SealStoreDeleteRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	_, err := t.client.SealStoreDelete(ctx, &pb.SealStoreDeleteRequest{Name: req.Name})
+	_, err := client.SealStoreDelete(ctx, &pb.SealStoreDeleteRequest{Name: req.Name})
 	if err != nil {
 		return &errs.Wrapped{Msg: "seal store delete failed", Err: err}
 	}
@@ -2634,10 +2804,11 @@ func (t *Transport) SealStoreDelete(ctx context.Context, req *transport.SealStor
 
 // SealStoreList lists all stored secret names in the platform-sealed store.
 func (t *Transport) SealStoreList(ctx context.Context) (*transport.SealStoreListResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.SealStoreList(ctx, &pb.SealStoreListRequest{})
+	resp, err := client.SealStoreList(ctx, &pb.SealStoreListRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "seal store list failed", Err: err}
 	}
@@ -2646,10 +2817,11 @@ func (t *Transport) SealStoreList(ctx context.Context) (*transport.SealStoreList
 
 // SealStoreReseal reseals a secret with the current platform sealing key.
 func (t *Transport) SealStoreReseal(ctx context.Context, req *transport.SealStoreResealRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	_, err := t.client.SealStoreReseal(ctx, &pb.SealStoreResealRequest{Name: req.Name})
+	_, err := client.SealStoreReseal(ctx, &pb.SealStoreResealRequest{Name: req.Name})
 	if err != nil {
 		return &errs.Wrapped{Msg: "seal store reseal failed", Err: err}
 	}
@@ -2658,10 +2830,11 @@ func (t *Transport) SealStoreReseal(ctx context.Context, req *transport.SealStor
 
 // SealStoreStatus returns the platform-sealed store status.
 func (t *Transport) SealStoreStatus(ctx context.Context) (*transport.SealStoreStatusResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.SealStoreStatus(ctx, &pb.SealStoreStatusRequest{})
+	resp, err := client.SealStoreStatus(ctx, &pb.SealStoreStatusRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "seal store status failed", Err: err}
 	}
@@ -2685,58 +2858,65 @@ func (t *Transport) SealStoreStatus(ctx context.Context) (*transport.SealStoreSt
 
 // ListKeyVersions lists a key's versions.
 func (t *Transport) ListKeyVersions(ctx context.Context, req *transport.ListKeyVersionsRequest) (*transport.ListKeyVersionsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.KeyVersionClient{Client: t.client}.ListKeyVersions(ctx, req)
+	return pbconv.KeyVersionClient{Client: client}.ListKeyVersions(ctx, req)
 }
 
 // EnableKeyVersion enables a version of a key.
 func (t *Transport) EnableKeyVersion(ctx context.Context, req *transport.KeyVersionRequest) (*transport.KeyVersionStateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.KeyVersionClient{Client: t.client}.EnableKeyVersion(ctx, req)
+	return pbconv.KeyVersionClient{Client: client}.EnableKeyVersion(ctx, req)
 }
 
 // DisableKeyVersion disables a version of a key.
 func (t *Transport) DisableKeyVersion(ctx context.Context, req *transport.KeyVersionRequest) (*transport.KeyVersionStateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.KeyVersionClient{Client: t.client}.DisableKeyVersion(ctx, req)
+	return pbconv.KeyVersionClient{Client: client}.DisableKeyVersion(ctx, req)
 }
 
 // RetireKeyVersion retires a version of a key.
 func (t *Transport) RetireKeyVersion(ctx context.Context, req *transport.KeyVersionRequest) (*transport.KeyVersionStateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.KeyVersionClient{Client: t.client}.RetireKeyVersion(ctx, req)
+	return pbconv.KeyVersionClient{Client: client}.RetireKeyVersion(ctx, req)
 }
 
 // EnableAllKeyVersions enables every disabled version of a key.
 func (t *Transport) EnableAllKeyVersions(ctx context.Context, req *transport.AllKeyVersionsRequest) (*transport.AllKeyVersionsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.KeyVersionClient{Client: t.client}.EnableAllKeyVersions(ctx, req)
+	return pbconv.KeyVersionClient{Client: client}.EnableAllKeyVersions(ctx, req)
 }
 
 // DisableAllKeyVersions disables every non-current version of a key.
 func (t *Transport) DisableAllKeyVersions(ctx context.Context, req *transport.AllKeyVersionsRequest) (*transport.AllKeyVersionsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.KeyVersionClient{Client: t.client}.DisableAllKeyVersions(ctx, req)
+	return pbconv.KeyVersionClient{Client: client}.DisableAllKeyVersions(ctx, req)
 }
 
 // RotateScopeKeys rotates every key of a tenant.
 func (t *Transport) RotateScopeKeys(ctx context.Context, req *transport.RotateScopeKeysRequest) (*transport.RotateScopeKeysResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.KeyVersionClient{Client: t.client}.RotateScopeKeys(ctx, req)
+	return pbconv.KeyVersionClient{Client: client}.RotateScopeKeys(ctx, req)
 }
 
 // ==================== TPM Policy Operations ====================
@@ -2746,179 +2926,201 @@ func (t *Transport) RotateScopeKeys(ctx context.Context, req *transport.RotateSc
 
 // TPMPolicyCreate creates a named TPM policy.
 func (t *Transport) TPMPolicyCreate(ctx context.Context, req *transport.TPMPolicyCreateRequest) (*transport.TPMPolicy, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicyCreate(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicyCreate(ctx, req)
 }
 
 // TPMPolicyGet returns a named TPM policy.
 func (t *Transport) TPMPolicyGet(ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicy, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicyGet(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicyGet(ctx, req)
 }
 
 // TPMPolicyList returns a tenant's TPM policies.
 func (t *Transport) TPMPolicyList(ctx context.Context, req *transport.TPMPolicyListRequest) (*transport.TPMPolicyListResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicyList(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicyList(ctx, req)
 }
 
 // TPMPolicyUpdate re-captures a TPM policy, or updates one branch from
 // signed reference values, and re-approves it.
 func (t *Transport) TPMPolicyUpdate(ctx context.Context, req *transport.TPMPolicyUpdateRequest) (*transport.TPMPolicy, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicyUpdate(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicyUpdate(ctx, req)
 }
 
 // TPMPolicyRevoke withdraws a TPM policy's approval.
 func (t *Transport) TPMPolicyRevoke(ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicy, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicyRevoke(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicyRevoke(ctx, req)
 }
 
 // TPMPolicyVerify compares a TPM policy's PCR values with the live ones.
 func (t *Transport) TPMPolicyVerify(ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicyVerifyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicyVerify(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicyVerify(ctx, req)
 }
 
 // TPMPolicyDelete deletes a TPM policy no object is assigned to.
 func (t *Transport) TPMPolicyDelete(ctx context.Context, req *transport.TPMPolicyDeleteRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicyDelete(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicyDelete(ctx, req)
 }
 
 // TPMPolicyObjects lists the objects assigned to a TPM policy.
 func (t *Transport) TPMPolicyObjects(ctx context.Context, req *transport.TPMPolicyRequest) (*transport.TPMPolicyObjectsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicyObjects(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicyObjects(ctx, req)
 }
 
 // TPMPolicySetAutoUnseal sets or clears a TPM policy's auto-unseal mark.
 func (t *Transport) TPMPolicySetAutoUnseal(ctx context.Context, req *transport.TPMPolicyAutoUnsealRequest) (*transport.TPMPolicy, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicySetAutoUnseal(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicySetAutoUnseal(ctx, req)
 }
 
 // TPMPolicySetDescription replaces a TPM policy's description.
 func (t *Transport) TPMPolicySetDescription(ctx context.Context, req *transport.TPMPolicyDescriptionRequest) (*transport.TPMPolicy, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicySetDescription(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicySetDescription(ctx, req)
 }
 
 // TPMObjectPolicy returns the TPM policy a key or sealed object was created under.
 func (t *Transport) TPMObjectPolicy(ctx context.Context, req *transport.TPMObjectPolicyRequest) (*transport.TPMObjectPolicyResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMObjectPolicy(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMObjectPolicy(ctx, req)
 }
 
 // TPMPolicyRotateAuthority rotates a tenant's TPM policy authority.
 func (t *Transport) TPMPolicyRotateAuthority(ctx context.Context, req *transport.TPMAuthorityRotateRequest) (*transport.TPMAuthorityRotateResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TPMPolicyRotateAuthority(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.TPMPolicyRotateAuthority(ctx, req)
 }
 
 // GetTenantTPMMode returns a tenant's TPM mode.
 func (t *Transport) GetTenantTPMMode(ctx context.Context, tenantID string) (*transport.TenantTPMModeResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.GetTenantTPMMode(ctx, tenantID)
+	return pbconv.TPMPolicyClient{Client: client}.GetTenantTPMMode(ctx, tenantID)
 }
 
 // SetTenantTPMMode changes a tenant's TPM mode.
 func (t *Transport) SetTenantTPMMode(ctx context.Context, req *transport.SetTenantTPMModeRequest) (*transport.TenantTPMModeResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.SetTenantTPMMode(ctx, req)
+	return pbconv.TPMPolicyClient{Client: client}.SetTenantTPMMode(ctx, req)
 }
 
 // TenantVTPMStatus reports a tenant's virtual TPM.
 func (t *Transport) TenantVTPMStatus(ctx context.Context, tenantID string) (*transport.TenantVTPMStatusResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TenantVTPMStatus(ctx, tenantID)
+	return pbconv.TPMPolicyClient{Client: client}.TenantVTPMStatus(ctx, tenantID)
 }
 
 // TenantVTPMStart starts a tenant's virtual TPM.
 func (t *Transport) TenantVTPMStart(ctx context.Context, tenantID string) (*transport.TenantVTPMStatusResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TenantVTPMStart(ctx, tenantID)
+	return pbconv.TPMPolicyClient{Client: client}.TenantVTPMStart(ctx, tenantID)
 }
 
 // TenantVTPMStop stops a tenant's virtual TPM.
 func (t *Transport) TenantVTPMStop(ctx context.Context, tenantID string) (*transport.TenantVTPMStatusResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TPMPolicyClient{Client: t.client}.TenantVTPMStop(ctx, tenantID)
+	return pbconv.TPMPolicyClient{Client: client}.TenantVTPMStop(ctx, tenantID)
 }
 
 // TrustRootList lists the platform trust roots, optionally of one purpose.
 func (t *Transport) TrustRootList(ctx context.Context, req *transport.TrustRootListRequest) (*transport.TrustRootListResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TrustRootClient{Client: t.client}.TrustRootList(ctx, req)
+	return pbconv.TrustRootClient{Client: client}.TrustRootList(ctx, req)
 }
 
 // TrustRootGet returns one platform trust root, its PEM included.
 func (t *Transport) TrustRootGet(ctx context.Context, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TrustRootClient{Client: t.client}.TrustRootGet(ctx, req)
+	return pbconv.TrustRootClient{Client: client}.TrustRootGet(ctx, req)
 }
 
 // TrustRootImport adds the certificates of a PEM bundle to the trust roots.
 func (t *Transport) TrustRootImport(ctx context.Context, req *transport.TrustRootImportRequest) (*transport.TrustRootImportResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TrustRootClient{Client: t.client}.TrustRootImport(ctx, req)
+	return pbconv.TrustRootClient{Client: client}.TrustRootImport(ctx, req)
 }
 
 // TrustRootQuarantine reclassifies a platform trust root as synced.
 func (t *Transport) TrustRootQuarantine(ctx context.Context, req *transport.TrustRootRequest) (*transport.TrustRoot, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	return pbconv.TrustRootClient{Client: t.client}.TrustRootQuarantine(ctx, req)
+	return pbconv.TrustRootClient{Client: client}.TrustRootQuarantine(ctx, req)
 }
 
 // TrustRootRemove deletes a platform trust root.
 func (t *Transport) TrustRootRemove(ctx context.Context, req *transport.TrustRootRequest) error {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return ErrNotConnected
 	}
-	return pbconv.TrustRootClient{Client: t.client}.TrustRootRemove(ctx, req)
+	return pbconv.TrustRootClient{Client: client}.TrustRootRemove(ctx, req)
 }
 
 // ==================== WebAuthn Operations ====================
@@ -2927,10 +3129,11 @@ func (t *Transport) TrustRootRemove(ctx context.Context, req *transport.TrustRoo
 // JSON-marshaled WebAuthn options plus an opaque session ID, mirroring the
 // lossless SDK ceremony served over REST.
 func (t *Transport) BeginRegistration(ctx context.Context, req *transport.BeginRegistrationRequest) (*transport.BeginRegistrationResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.BeginRegistration(ctx, &pb.BeginRegistrationRequest{
+	resp, err := client.BeginRegistration(ctx, &pb.BeginRegistrationRequest{
 		Email:       req.Email,
 		DisplayName: req.DisplayName,
 	})
@@ -2947,10 +3150,11 @@ func (t *Transport) BeginRegistration(ctx context.Context, req *transport.BeginR
 // carries the session ID from BeginRegistration and the authenticator
 // attestation as WebAuthn PublicKeyCredential JSON.
 func (t *Transport) FinishRegistration(ctx context.Context, req *transport.FinishRegistrationRequest) (*transport.FinishRegistrationResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.FinishRegistration(ctx, &pb.FinishRegistrationRequest{
+	resp, err := client.FinishRegistration(ctx, &pb.FinishRegistrationRequest{
 		SessionId:       req.SessionID,
 		AttestationJson: req.AttestationJSON,
 	})
@@ -2969,10 +3173,11 @@ func (t *Transport) FinishRegistration(ctx context.Context, req *transport.Finis
 // the JSON-marshaled WebAuthn assertion options plus an opaque session ID,
 // mirroring the lossless SDK ceremony served over REST.
 func (t *Transport) BeginAuthentication(ctx context.Context, req *transport.BeginAuthenticationRequest) (*transport.BeginAuthenticationResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.BeginAuthentication(ctx, &pb.BeginAuthenticationRequest{
+	resp, err := client.BeginAuthentication(ctx, &pb.BeginAuthenticationRequest{
 		Email:    req.Email,
 		TenantId: req.TenantID,
 	})
@@ -2989,10 +3194,11 @@ func (t *Transport) BeginAuthentication(ctx context.Context, req *transport.Begi
 // request carries the session ID from BeginAuthentication and the authenticator
 // assertion as WebAuthn PublicKeyCredential JSON.
 func (t *Transport) FinishAuthentication(ctx context.Context, req *transport.FinishAuthenticationRequest) (*transport.FinishAuthenticationResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.FinishAuthentication(ctx, &pb.FinishAuthenticationRequest{
+	resp, err := client.FinishAuthentication(ctx, &pb.FinishAuthenticationRequest{
 		SessionId:     req.SessionID,
 		Email:         req.Email,
 		AssertionJson: req.AssertionJSON,
@@ -3014,10 +3220,11 @@ func (t *Transport) FinishAuthentication(ctx context.Context, req *transport.Fin
 
 // GetInvite resolves a still-usable invitation's metadata without consuming it.
 func (t *Transport) GetInvite(ctx context.Context, req *transport.GetInviteRequest) (*transport.GetInviteResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.GetInvite(ctx, &pb.GetInviteRequest{TenantId: req.TenantID, Token: req.Token})
+	resp, err := client.GetInvite(ctx, &pb.GetInviteRequest{TenantId: req.TenantID, Token: req.Token})
 	if err != nil {
 		return nil, err
 	}
@@ -3031,10 +3238,11 @@ func (t *Transport) GetInvite(ctx context.Context, req *transport.GetInviteReque
 
 // BeginInviteRegistration opens the invite-authorized WebAuthn registration ceremony.
 func (t *Transport) BeginInviteRegistration(ctx context.Context, req *transport.BeginInviteRegistrationRequest) (*transport.BeginInviteRegistrationResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.BeginInviteRegistration(ctx, &pb.BeginInviteRegistrationRequest{TenantId: req.TenantID, Token: req.Token})
+	resp, err := client.BeginInviteRegistration(ctx, &pb.BeginInviteRegistrationRequest{TenantId: req.TenantID, Token: req.Token})
 	if err != nil {
 		return nil, err
 	}
@@ -3043,10 +3251,11 @@ func (t *Transport) BeginInviteRegistration(ctx context.Context, req *transport.
 
 // FinishInviteRegistration completes the invite-authorized WebAuthn registration ceremony.
 func (t *Transport) FinishInviteRegistration(ctx context.Context, req *transport.FinishInviteRegistrationRequest) (*transport.FinishInviteRegistrationResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.FinishInviteRegistration(ctx, &pb.FinishInviteRegistrationRequest{
+	resp, err := client.FinishInviteRegistration(ctx, &pb.FinishInviteRegistrationRequest{
 		TenantId:        req.TenantID,
 		Token:           req.Token,
 		SessionId:       req.SessionID,
@@ -3060,10 +3269,11 @@ func (t *Transport) FinishInviteRegistration(ctx context.Context, req *transport
 
 // ActivateInvitePIV activates the account by verifying a presented PIV certificate.
 func (t *Transport) ActivateInvitePIV(ctx context.Context, req *transport.ActivateInvitePIVRequest) (*transport.ActivateInvitePIVResponse, error) {
-	if !t.connected {
+	client := t.connectedClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.ActivateInvitePIV(ctx, &pb.ActivateInvitePIVRequest{
+	resp, err := client.ActivateInvitePIV(ctx, &pb.ActivateInvitePIVRequest{
 		TenantId: req.TenantID,
 		Token:    req.Token,
 		CertPem:  req.CertPEM,
@@ -3153,11 +3363,12 @@ var _ transport.Client = (*Transport)(nil)
 
 // Algorithms reports the algorithms the server supports.
 func (t *Transport) Algorithms(ctx context.Context) (*transport.AlgorithmsResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
 
-	resp, err := t.client.Algorithms(ctx, &pb.AlgorithmsRequest{})
+	resp, err := client.Algorithms(ctx, &pb.AlgorithmsRequest{})
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "algorithms failed", Err: err}
 	}

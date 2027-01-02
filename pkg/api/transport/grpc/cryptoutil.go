@@ -22,10 +22,11 @@ import (
 
 // cryptoUtility returns the crypto utility client for the connection.
 func (t *Transport) cryptoUtility() (pbconv.CryptoUtilityClient, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return pbconv.CryptoUtilityClient{}, ErrNotConnected
 	}
-	return pbconv.CryptoUtilityClient{Client: t.client}, nil
+	return pbconv.CryptoUtilityClient{Client: client}, nil
 }
 
 // Rewrap decrypts a ciphertext under its key and encrypts it under a target

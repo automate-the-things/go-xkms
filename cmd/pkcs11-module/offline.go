@@ -135,21 +135,32 @@ const keyUseAuditRingCapacity = 1024
 // A global module the library did not build is initialized as it is, whatever
 // its state, exactly as before. A module that cannot be built is reported as
 // CKR_DEVICE_ERROR. A CK_RV cannot carry the cause, so it is logged here, as
-// Module.Initialize logs the cause of its own refusal.
+// Module.Initialize logs the cause of its own refusal. The log handler belongs to
+// the application and may call C_Initialize again, so either cause is logged
+// after offlineMu is released.
 func initializeOffline() module.CK_RV {
+	rv, logRefusal := initializeOfflineUnlogged()
+	logRefusal()
+	return rv
+}
+
+// initializeOfflineUnlogged is initializeOffline without the log. It holds
+// offlineMu and returns the function that logs the refusal, if there is one.
+func initializeOfflineUnlogged() (rv module.CK_RV, logRefusal func()) {
 	offlineMu.Lock()
 	defer offlineMu.Unlock()
 
 	if needsOfflineModule() {
 		m, err := buildOfflineModule()
 		if err != nil {
-			slog.Error("pkcs11: cannot initialize the module", "operation", "build the offline module", "error", err)
-			return module.CKR_DEVICE_ERROR
+			return module.CKR_DEVICE_ERROR, func() {
+				slog.Error("pkcs11: cannot initialize the module", "operation", "build the offline module", "error", err)
+			}
 		}
 		module.SetGlobalModule(m)
 		ownedOffline = m
 	}
-	return module.GetGlobalModule().Initialize(nil)
+	return module.GetGlobalModule().InitializeUnlogged(nil)
 }
 
 // needsOfflineModule reports whether initializeOffline must build a module:

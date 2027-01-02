@@ -1099,6 +1099,158 @@ func TestHideTarget_TransportSpelling(t *testing.T) {
 	}
 }
 
+// redirectFailure returns the error net/http gives when the health check of
+// address is redirected to location, where the request fails with cause.
+func redirectFailure(t *testing.T, address, location string, cause error) error {
+	t.Helper()
+	redirected := false
+	client := &http.Client{Transport: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if redirected {
+			return nil, cause
+		}
+		redirected = true
+		return &http.Response{
+			StatusCode: http.StatusFound,
+			Header:     http.Header{"Location": {location}},
+			Body:       http.NoBody,
+			Request:    req,
+		}, nil
+	})}
+	resp, err := client.Get(address)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("Get(%q) succeeded, want an error", address)
+	}
+	return err
+}
+
+// TestHideTarget_Redirect: the host that answers chooses the path of a redirect
+// and may copy a hidden part of the target into it.
+func TestHideTarget_Redirect(t *testing.T) {
+	const target = "quic://host:9444?key=opened&pin=7"
+	const shown = `Get "https://host:9444/(hidden)": refused`
+	for _, tt := range []struct{ name, location, want string }{
+		{"query value in the path", "https://host:9444/moved/opened", shown},
+		{"escaped query value in the path", "https://host:9444/moved/%6Fpened", shown},
+		{"value of one character in the path", "https://host:9444/7", shown},
+		{"relative location", "/moved/opened", shown},
+		{"another query", "https://host:9444/health?token=opened", `Get "https://host:9444/health": refused`},
+		{"another host", "https://other/opened", `Get "https://(hidden)": refused`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			failure := redirectFailure(t, "https://host:9444?key=opened&pin=7/health", tt.location, errors.New("refused"))
+			if got := hideTarget(target, failure); got.Error() != tt.want {
+				t.Errorf("hideTarget() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// escapedTimes returns an "A" that is percent encoded layers times.
+// TestHideTarget_RedirectFromPlainTarget: a target without credentials is held
+// to the same rules, because a redirect brings a path or a query of its own.
+func TestHideTarget_RedirectFromPlainTarget(t *testing.T) {
+	refused := errors.New("refused")
+	const health = "https://host:9444/health"
+	redirect := func(location string) error { return redirectFailure(t, health, location, refused) }
+	tooLong := strings.Repeat("x", maxRedactedLength+1)
+	for _, tt := range []struct {
+		name, target string
+		err          error
+		want         string
+	}{
+		{"another path", "quic://host:9444", redirect("/moved/opened"), `Get "https://host:9444/(hidden)": refused`},
+		{"a query", "quic://host:9444", redirect("/health?token=opened"), `Get "https://host:9444/health": refused`},
+		{"a user", "quic://host:9444", redirect("https://alice@host:9444/health"), `Get "https://host:9444/health": refused`},
+		{"another host", "quic://host:9444", redirect("https://other/opened"), `Get "https://(hidden)": refused`},
+		{"no scheme", "host:9444", redirect("/moved/opened"), `Get "https://host:9444/(hidden)": refused`},
+		{"no redirect", "quic://host:9444", getFailure(t, health, refused), `Get "https://host:9444/health": refused`},
+		{"the target itself", "host:9444", &url.Error{Op: "parse", URL: "host:9444", Err: refused}, `parse "host:9444": refused`},
+		{"a path too long", "quic://host:9444", redirect("/" + tooLong), hiddenErrorText},
+		{"a path escaped too often", "quic://host:9444", redirect("/" + escapedTimes(maxSpellingLayers+1)), hiddenErrorText},
+		{"text too long", "quic://host:9444", errors.New(tooLong), hiddenErrorText},
+		{"text escaped too often", "quic://host:9444", errors.New("at " + escapedTimes(maxSpellingLayers+1)), hiddenErrorText},
+		{"target too long", "quic://host:9444/" + tooLong, refused, hiddenErrorText},
+		{"file path", "/run/a@b?c.sock", errors.New("dial unix /run/a@b?c.sock: refused"), "dial unix /run/a@b?c.sock: refused"},
+		{"short file path", "/a", errors.New("dial unix /a: refused"), "dial unix /a: refused"},
+		{"no address", "quic://", errors.New("no address"), "no address"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := hideTarget(tt.target, tt.err)
+			if got.Error() != tt.want {
+				t.Errorf("hideTarget() = %q, want %q", got, tt.want)
+			}
+			if !errors.Is(got, tt.err) {
+				t.Error("hideTarget() lost the cause")
+			}
+		})
+	}
+}
+
+func escapedTimes(layers int) string {
+	return "%" + strings.Repeat("25", layers-1) + "41"
+}
+
+// TestHideTarget_Bounds: a text that is too long to search, or escaped too often
+// to be decoded, is not shown, whether or not a hidden part is in it.
+func TestHideTarget_Bounds(t *testing.T) {
+	const target = "quic://host:9444?key=opened"
+	longTarget := func(length int) string {
+		const prefix = "quic://host:9444?key="
+		return prefix + strings.Repeat("k", length-len(prefix))
+	}
+	for _, tt := range []struct{ name, target, text, want string }{
+		{"longest text", target, strings.Repeat("x", maxRedactedLength), strings.Repeat("x", maxRedactedLength)},
+		{"text too long", target, strings.Repeat("x", maxRedactedLength+1), hiddenErrorText},
+		{"longest target", longTarget(maxRedactedLength), "no route", "no route"},
+		{"target too long", longTarget(maxRedactedLength + 1), "no route", hiddenErrorText},
+		{"most layers in the text", target, "at " + escapedTimes(maxSpellingLayers), "at " + escapedTimes(maxSpellingLayers)},
+		{"too many layers in the text", target, "at " + escapedTimes(maxSpellingLayers+1), hiddenErrorText},
+		{"too many layers in the target", target + escapedTimes(maxSpellingLayers+1), "no route", hiddenErrorText},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := hideTarget(tt.target, errors.New(tt.text)); got.Error() != tt.want {
+				t.Errorf("hideTarget() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("the fixed cause is still named", func(t *testing.T) {
+		long := &errs.Wrapped{Msg: strings.Repeat("x", maxRedactedLength), Err: context.DeadlineExceeded}
+		if got, want := hideTarget(target, long).Error(), hiddenErrorText+": context deadline exceeded"; got != want {
+			t.Errorf("hideTarget() = %q, want %q", got, want)
+		}
+	})
+}
+
+func TestPlainSpelling_Layers(t *testing.T) {
+	if plain, complete := plainSpelling(escapedTimes(maxSpellingLayers)); plain != "A" || !complete {
+		t.Errorf("plainSpelling() = %q, %v, want \"A\", true", plain, complete)
+	}
+	if plain, complete := plainSpelling(escapedTimes(maxSpellingLayers + 1)); plain != "" || complete {
+		t.Errorf("plainSpelling() = %q, %v, want \"\", false", plain, complete)
+	}
+}
+
+// TestLoadWithPath_FailedLookup: only a file that does not exist means the
+// defaults. A path below a regular file cannot be looked up by any user.
+func TestLoadWithPath_FailedLookup(t *testing.T) {
+	notDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, path := range map[string]string{
+		"below a regular file": filepath.Join(notDir, "module.conf"),
+		"name too long":        filepath.Join(filepath.Dir(notDir), strings.Repeat("n", 4096)),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if cfg, err := LoadWithPath(path); !errors.Is(err, ErrConfigFileOpen) || cfg != nil {
+				t.Errorf("LoadWithPath() = %v, %v, want no configuration and ErrConfigFileOpen", cfg, err)
+			}
+		})
+	}
+}
+
 func TestParseBool(t *testing.T) {
 	tests := []struct {
 		input string
