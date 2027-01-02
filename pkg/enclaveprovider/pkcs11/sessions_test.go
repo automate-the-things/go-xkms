@@ -230,3 +230,43 @@ func TestSessions_UnclosedByReplaceIsTriedAgainByClose(t *testing.T) {
 	require.NoError(t, s.close())
 	require.Empty(t, m.sessions)
 }
+
+// TestSessions_UnclosedAtTheLimitIsTriedAgain: where the session that did not
+// close takes the last one the token allows, the next call tries that close
+// again and works. A close that keeps failing is reported by each call.
+func TestSessions_UnclosedAtTheLimitIsTriedAgain(t *testing.T) {
+	m := newFake()
+	m.tokens[0].info.maxSessionCount = 1
+	s := fakeSessions(t, m, 1)
+	failure := errors.New("the call failed")
+	var used []ulong
+	call := func(err error) error {
+		return s.use(context.Background(), func(session ulong) error {
+			used = append(used, session)
+			return err
+		})
+	}
+	m.once[fnCloseSession] = 0x30 // CKR_DEVICE_ERROR
+	err := call(failure)
+	require.ErrorIs(t, err, failure)
+	require.True(t, failedWith(err, 0x30), "%v", err)
+	require.NoError(t, call(nil))
+	require.Len(t, used, 2)
+	require.NotContains(t, m.sessions, used[0])
+	require.Contains(t, m.sessions, used[1])
+
+	m.answers[fnCloseSession] = 0x30
+	require.ErrorIs(t, call(failure), failure)
+	for range 2 {
+		err = call(nil)
+		require.True(t, failedWith(err, ckrSessionCount), "%v", err)
+		require.ErrorContains(t, err, (&TokenError{Function: "C_CloseSession", Value: 0x30}).Error())
+	}
+	require.Len(t, used, 3, "a call ran without a session")
+
+	delete(m.answers, fnCloseSession)
+	require.NoError(t, call(nil))
+	require.NotContains(t, m.sessions, used[2])
+	require.NoError(t, s.close())
+	require.Empty(t, m.sessions)
+}

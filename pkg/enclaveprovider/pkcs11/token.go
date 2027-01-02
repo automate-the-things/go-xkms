@@ -7,6 +7,8 @@ import (
 	"unsafe"
 
 	enclave "github.com/jeremyhahn/go-enclave"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 const (
@@ -101,8 +103,8 @@ type Token struct {
 // disclose counts as not met.
 //
 // It reads the token's label, serial number and login flags again once its
-// sessions are open, and refuses a token that changed since it was found
-// ([ErrTokenNotFound]) before the PIN is sent.
+// sessions are open, and refuses a token that changed or was removed since it
+// was found ([ErrTokenNotFound]) before the PIN is sent.
 //
 // It calls C_Login once at most, and never again after a wrong PIN, which
 // counts against the token's limit. A process that is logged in already stays
@@ -245,21 +247,25 @@ func (t *Token) info(slot ulong) (info tokenInfo, err error) {
 }
 
 // unchanged refuses the token in the slot when it is not the one found was
-// read from, or asks for another login. Sessions end with the token they were
-// opened with, so what holds while they are open holds for the login too.
+// read from, or asks for another login, and a slot that holds none any more.
+// Sessions end with the token they were opened with, so what holds while they
+// are open holds for the login too.
 func (t *Token) unchanged(found tokenInfo) error {
-	now, err := t.info(t.slot)
-	if err != nil {
-		return err
-	}
 	const login = ckfLoginRequired | ckfProtectedAuthenticationPath
-	if now.label == found.label && now.serialNumber == found.serialNumber && now.flags&login == found.flags&login {
+	now, err := t.info(t.slot)
+	reason := errTokenChanged
+	switch {
+	case failedWith(err, ckrTokenNotPresent) || failedWith(err, ckrTokenNotRecognized):
+		reason = &errs.Joined{Lead: errTokenGone, Cause: err}
+	case err != nil:
+		return err
+	case now.label == found.label && now.serialNumber == found.serialNumber && now.flags&login == found.flags&login:
 		return nil
 	}
 	return &TokenSelectionError{
 		Label:  string(bytes.TrimRight(found.label[:], " ")),
 		Serial: string(bytes.TrimRight(found.serialNumber[:], " ")),
-		Reason: errTokenChanged,
+		Reason: reason,
 	}
 }
 
@@ -332,16 +338,19 @@ func (t *Token) abandon() error {
 //
 // When a session does not close, Close answers why and keeps its use of the
 // module, without which the session could not be closed. Call it again to try
-// once more. After a Close that succeeded another does nothing. No call gets a
+// once more. Where the module answers that it was finalized, its sessions ended
+// with that and none is left to close: Close answers so and ends its use of the
+// module. Once a Close has ended it, another does nothing. No call gets a
 // session once Close was called, whatever it answered.
 func (t *Token) Close() error {
+	var err error
 	if t.sessions != nil {
-		if err := t.sessions.close(); err != nil {
+		if err = t.sessions.close(); !t.sessions.ended() {
 			return err
 		}
 	}
 	if t.module != nil {
-		return t.module.close()
+		err = errors.Join(err, t.module.close())
 	}
-	return nil
+	return err
 }
