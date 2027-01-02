@@ -109,7 +109,8 @@ type CredentialStorage interface {
 // as level 3 (userVerificationRequired): an index that has forgotten a
 // protection level must fail closed, never open.
 type CredentialIndexer interface {
-	// IndexReady returns true when the background index build has completed.
+	// IndexReady returns true when a background index build has read all stored
+	// credentials. It stays false after a build that met a storage error.
 	// Callers should fall back to full storage scans when this returns false.
 	IndexReady() bool
 
