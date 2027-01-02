@@ -120,13 +120,23 @@ Served on every transport like the other `XKMSService` verbs, and re-exported by
 
 The caller's tenant is its identity's tenant; no request field names a tenant.
 
+**A node that asks for another tenant's unit.** A node can run units of several tenants (company ruling 2397), and some keys are needed before a unit starts and has an identity: the layer keys of an image and the key of a volume. The node asks for them under a delegation of the unit's tenant (go-qrdb `tenant-delegation`):
+
+- The tenant's administrator writes a delegation policy that names the node's service principal, the permission of `ReleaseChallenge` and `ReleaseKey`, and the longest life. The node's go-qrdb issues a certificate inside that policy, and the node makes both calls with it. The identity's tenant is then the unit's tenant, so the key, its policy, the endorsements and the reference values are looked up there and nowhere else.
+- The tenant's key policy names the node's principal in `AllowedPrincipals`, and the tenant's release condition judges the node's evidence. Both have to pass; the delegation alone releases nothing.
+- Without a delegation the key is not found, as any key of another tenant. The answer says nothing of that tenant.
+- Deleting the policy, revoking the certificate or disabling the principal ends it at the next call. The nonce of a challenge is bound to the delegated identity and to the key.
+- The release record is written in the unit's tenant and names that tenant, the node's principal and the delegation.
+- **A principal of another customer's tenant gets no key.** The way from one customer's tenant into another is go-qrdb's `cross-tenant-grants`, whose fixed set of actions that no grant can carry holds the export of key material. A node enrolled in one customer's tenant is therefore released no key of another customer's, whatever that tenant's key policy names.
+- `CheckKeyRelease` follows the same rule.
+
 The request and response messages carry no version of their own: they are versioned with the service's protobuf package. The release condition is versioned by the policy record's existing `Version` field, and the attestation result gains a format version field (**new**) so a stored result is read by later code.
 
 ## 7. The decision
 
 In this order; the first failure ends the call with the error named in section 10, and writes a refusal record.
 
-1. The caller is authenticated and its identity passes the key policy's principal lists and the `release_key` operation.
+1. The caller is authenticated and its identity passes the key policy's principal lists and the `release_key` operation. The key is looked up in the identity's tenant, which for a delegated call is the tenant that delegated (section 6). The session of a cross-tenant grant is refused before the key is looked up.
 2. The key has a release condition.
 3. The nonce was issued to this caller for this key, is unused and unexpired. It is consumed now. The evidence is older than the condition's `MaxEvidenceAge` when the time since the nonce's issue exceeds it.
 4. The envelope's format is a release-target class. Until the release-target flag lands (plan slice 4), every format registered in the `Registry` passes this step; a format registered there is trusted to be a release target.
@@ -145,7 +155,7 @@ The key is sealed to the recipient key with the chosen key-encapsulation suite (
 
 ## 9. The audit record
 
-One record per call, release or refusal (**new**, appended to the audit log): a record format version (1), tenant, key identifier and version, the caller's SPIFFE ID, the result identifier, the platform class, the verdict (`released`, the refusal error name, or `error` when the nonce store fails or a passed decision cannot be wrapped, in which case nothing is released), the reference-values name, and the time. No key material, nonce or evidence body is in it; the evidence is retrievable by the result identifier.
+One record per call, release or refusal (**new**, appended to the audit log): a record format version (1), tenant, key identifier and version, the caller's SPIFFE ID, the delegation it acted under where there was one, the result identifier, the platform class, the verdict (`released`, the refusal error name, or `error` when the nonce store fails or a passed decision cannot be wrapped, in which case nothing is released), the reference-values name, and the time. No key material, nonce or evidence body is in it; the evidence is retrievable by the result identifier.
 
 ## 10. Errors
 
