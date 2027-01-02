@@ -14,18 +14,13 @@ package server
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"os"
 	"testing"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	mcpclient "github.com/mark3labs/mcp-go/client"
-	mcptransport "github.com/mark3labs/mcp-go/client/transport"
 	"github.com/mark3labs/mcp-go/mcp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,38 +50,20 @@ func TestUnifiedAPIServer_E2E_IssueEKToolRemoved(t *testing.T) {
 	createGateTenant(ctx, t, server, tenant, true)
 	createGateTenantUser(ctx, t, server, tenant, operator, qrdbsdk.RoleNameAdmin)
 
-	address := fmt.Sprintf("localhost:%d", cfg.Server.MCPPort)
-	token := mintTestSessionJWTForTenant(t, operator, tenant)
 	client := mcptool.NewClient(&apitransport.Config{
-		Address:    address,
+		Address:    fmt.Sprintf("localhost:%d", cfg.Server.MCPPort),
 		TLSEnabled: true,
 		TLSCAFile:  caFile,
-		JWTToken:   token,
+		JWTToken:   mintTestSessionJWTForTenant(t, operator, tenant),
 	})
 	require.Eventually(t, func() bool { return client.Connect(ctx) == nil },
 		10*time.Second, 100*time.Millisecond, "MCP session")
 	t.Cleanup(func() { _ = client.Close() })
 
-	// mcptool only calls tools, so mcp-go's own client reads the tool list.
-	caPEM, err := os.ReadFile(caFile)
-	require.NoError(t, err)
-	roots := x509.NewCertPool()
-	require.True(t, roots.AppendCertsFromPEM(caPEM))
-	httpTransport := &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: roots}}
-	t.Cleanup(httpTransport.CloseIdleConnections)
-	lister, err := mcpclient.NewStreamableHttpClient("https://"+address+"/mcp",
-		mcptransport.WithHTTPBasicClient(&http.Client{Transport: httpTransport}),
-		mcptransport.WithHTTPHeaders(map[string]string{"Authorization": "Bearer " + token}))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = lister.Close() })
-	require.NoError(t, lister.Start(ctx))
-	_, err = lister.Initialize(ctx, mcp.InitializeRequest{Params: mcp.InitializeParams{
-		ProtocolVersion: mcp.LATEST_PROTOCOL_VERSION,
-		ClientInfo:      mcp.Implementation{Name: "ek-removed-test", Version: "1.0.0"},
-	}})
-	require.NoError(t, err)
+	session, ok := client.Conn().(*mcpclient.Client)
+	require.True(t, ok, "the MCP client session")
 	// ListTools follows every page.
-	listed, err := lister.ListTools(ctx, mcp.ListToolsRequest{})
+	listed, err := session.ListTools(ctx, mcp.ListToolsRequest{})
 	require.NoError(t, err)
 	names := make([]string, 0, len(listed.Tools))
 	for _, tool := range listed.Tools {
