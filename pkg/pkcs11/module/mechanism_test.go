@@ -3087,6 +3087,12 @@ func TestAdvertisedMechanismsAreDeliberate(t *testing.T) {
 		CKM_ML_KEM:              true,
 		CKM_ML_DSA_KEY_PAIR_GEN: true,
 		CKM_ML_DSA:              true,
+
+		// Pure SLH-DSA, proven end to end by TestSLHDSAThroughModule. No SLH-DSA
+		// implementation reachable here is inside the FIPS module, so FIPS mode
+		// withholds both.
+		CKM_SLH_DSA_KEY_PAIR_GEN: outsideFIPS,
+		CKM_SLH_DSA:              outsideFIPS,
 	}
 
 	got := defaultMechanismInfo()
@@ -3230,8 +3236,8 @@ func TestFIPSMode(t *testing.T) {
 
 	t.Run("every advertised mechanism declares its FIPS status deliberately", func(t *testing.T) {
 		// The flag defaults to false, so a mechanism added without thinking
-		// about it silently disappears in FIPS mode. This pins the one
-		// mechanism that is meant to.
+		// about it silently disappears in FIPS mode. This pins the ones
+		// that are meant to.
 		withFIPSMode(t, false)
 
 		var withheld []MechanismType
@@ -3251,10 +3257,13 @@ func TestFIPSMode(t *testing.T) {
 		// CKM_ECDSA_SHA1 joins CKM_SHA1_RSA_PKCS for the same reason the latter
 		// is here: SP 800-131A Rev. 2 disallows SHA-1 for signature generation,
 		// whichever signature algorithm consumes the digest.
+		//
+		// FIPS 205 approves SLH-DSA itself, but CIRCL implements it here and
+		// CIRCL is outside the Go Cryptographic Module.
 		assert.ElementsMatch(t,
-			[]MechanismType{nonApproved, CKM_ECDSA_SHA1},
+			[]MechanismType{nonApproved, CKM_ECDSA_SHA1, CKM_SLH_DSA_KEY_PAIR_GEN, CKM_SLH_DSA},
 			withheld,
-			"only SHA-1 signature generation is expected to be non-approved; "+
+			"only SHA-1 signature generation and SLH-DSA are expected to be non-approved; "+
 				"a new entry here means a mechanism will vanish in FIPS mode")
 	})
 }

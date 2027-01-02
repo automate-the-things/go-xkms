@@ -44,7 +44,7 @@ stated once here:
 | ML-KEM (FIPS 203) | ML-KEM-768, ML-KEM-1024 | Go stdlib `crypto/mlkem` (Go 1.24+) | `pkg/quantum/mlkem1024`, `pkg/quantum/kyber768` (=ML-KEM-768), `pkg/keyprovider/quantum` |
 | ML-KEM (FIPS 203) | ML-KEM-512 | `github.com/cloudflare/circl/kem/mlkem/mlkem512` — **not** in the Go Cryptographic Module | `pkg/quantum/mlkem512` |
 | ML-DSA (FIPS 204) | ML-DSA-44, ML-DSA-65, ML-DSA-87 | Go stdlib `crypto/mldsa` (available with Go Cryptographic Module v1.26.0+; **unavailable** under module v1.0.0) | `pkg/quantum/dilithium2` (=ML-DSA-44), `pkg/quantum/mldsa65`, `pkg/quantum/mldsa87`, `pkg/keyprovider/quantum` |
-| SLH-DSA (FIPS 205) | all twelve, in pure form | `github.com/cloudflare/circl/sign/slhdsa` — **not** in the Go Cryptographic Module | `pkg/quantum/slhdsa` (a Go package only: no key-provider backend and no PKCS#11 mechanism uses it yet) |
+| SLH-DSA (FIPS 205) | all twelve, in pure form | `github.com/cloudflare/circl/sign/slhdsa` — **not** in the Go Cryptographic Module | `pkg/quantum/slhdsa`, `pkg/pkcs11/module` (no key-provider backend uses it yet) |
 | HSS/LMS (RFC 8554, RFC 9858, SP 800-208) | **verification only**: LMS and LM-OTS with SHA-256 or SHAKE256 at 32 or 24 bytes, one to eight levels | this repository, over stdlib `crypto/sha256` and `crypto/sha3` — **not** in the Go Cryptographic Module | `pkg/quantum/hsslms`; public key type `HSSPublicKey` in `pkg/keyprovider/quantum` |
 | XMSS (RFC 8391) | none | not implemented anywhere in this repository | — |
 
@@ -100,13 +100,20 @@ and the same reasoning documented in full in
 §"GCM nonce modes and FIPS"; the quantum backend does not re-derive it, it
 reuses the stdlib primitive directly rather than importing `pkg/crypto/aead`.
 
-## The PKCS#11 module: ML-DSA and ML-KEM implemented, the rest declared and refused
+## The PKCS#11 module: ML-DSA, ML-KEM and pure SLH-DSA implemented, the rest declared and refused
 
 `pkg/pkcs11/module` implements the OASIS PKCS#11 v3.2 standard
 mechanism range for PQC (`pkg/pkcs11/module/mechanism_v32.go:14-37`), backed
 by the same `pkg/quantum/*` primitives: `dilithium2`, `mldsa65`, `mldsa87`,
 `mlkem512`, `kyber768`, `mlkem1024`
-(`pkg/pkcs11/module/crypto_quantum.go:14-34`). `CKM_SLH_DSA`,
+(`pkg/pkcs11/module/crypto_quantum.go:14-34`) and `slhdsa`
+(`pkg/pkcs11/module/module_slhdsa.go`).
+
+`CKM_SLH_DSA_KEY_PAIR_GEN` and `CKM_SLH_DSA` work with all twelve FIPS 205
+parameter sets in pure form. `CKA_PARAMETER_SET` on the key is the only thing
+that names the set, since several sets share each key length. FIPS mode
+withholds both mechanisms, from the list and from use.
+
 `CKM_HASH_SLH_DSA` (and its ten per-hash variants), `CKM_HSS` and `CKM_XMSS`
 / `CKM_XMSSMT` mechanism type constants and their PKCS#11 v3.2 names are all
 declared (`mechanism_v32.go:110-184`), but every one of them carries `Flags:
@@ -117,13 +124,12 @@ gives `CKR_MECHANISM_INVALID`, as it does for `C_GenerateKeyPair`. The
 descriptors exist only so the mechanism-type constant resolves. They are not
 advertised, so `C_GetMechanismList` leaves them out and `C_GetMechanismInfo`
 answers `CKR_MECHANISM_INVALID` (`pkg/pkcs11/module/token.go:1096-1124`). There
-is no SLH-DSA, HSS or XMSS implementation behind any of them — the module calls
-neither `pkg/quantum/slhdsa` nor `pkg/quantum/hsslms`
-(`pkg/pkcs11/module/mechanism_v32.go:441-471`). The pre-hash `CKM_HASH_ML_DSA*`
-mechanisms are declared and refused in the same way
-(`mechanism_v32.go:343-439`). This is a deliberate fix, not
-an oversight left in place: an earlier version advertised `CKF_SIGN` for
-`CKM_SLH_DSA`, which made `C_SignInit` answer `CKR_OK` and the operation then
+is no implementation behind any of them — `pkg/quantum/slhdsa` has no pre-hash
+form, and the module does not call `pkg/quantum/hsslms`. The pre-hash
+`CKM_HASH_ML_DSA*` mechanisms are declared and refused in the same way
+(`mechanism_v32.go:343-439`). This is a deliberate fix, not an oversight left
+in place: an earlier version advertised `CKF_SIGN` for mechanisms without an
+implementation, which made `C_SignInit` answer `CKR_OK` and the operation then
 fail from the backend — the caller learned the token could not do it only
 after committing to it.
 

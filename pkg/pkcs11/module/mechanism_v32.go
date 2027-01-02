@@ -113,7 +113,7 @@ const (
 	// CKM_SLH_DSA_KEY_PAIR_GEN generates SLH-DSA key pairs.
 	CKM_SLH_DSA_KEY_PAIR_GEN MechanismType = 0x0000002d
 
-	// CKM_SLH_DSA is declared but not implemented: with an SLH-DSA key every *Init answers CKR_MECHANISM_INVALID.
+	// CKM_SLH_DSA performs SLH-DSA signing and verification in pure form.
 	CKM_SLH_DSA MechanismType = 0x0000002e
 
 	// HashSLH-DSA Mechanisms (pre-hashed SLH-DSA variants)
@@ -346,7 +346,7 @@ var v32MechanismRegistry = map[MechanismType]*MechanismDescriptor{
 	// digest, then sign per FIPS 204 §5.4) is not implemented. Carrying CKF_SIGN
 	// let CryptoManager.SignInit admit the mechanism, so C_SignInit answered
 	// CKR_OK and the operation then failed deep in C_Sign, after the caller had
-	// committed to it. Matches the CKM_SLH_DSA / CKM_HSS / CKM_XMSS precedent
+	// committed to it. Matches the CKM_HSS / CKM_XMSS precedent
 	// below: the descriptor stays so the constant resolves and C_GetMechanismInfo
 	// can describe the parameter set, but every *Init refuses it at the gate.
 	CKM_HASH_ML_DSA: {
@@ -443,30 +443,31 @@ var v32MechanismRegistry = map[MechanismType]*MechanismDescriptor{
 		Type:       CKM_SLH_DSA_KEY_PAIR_GEN,
 		Name:       "CKM_SLH_DSA_KEY_PAIR_GEN",
 		Categories: []MechanismCategory{CategoryKeyPairGen},
-		// No CKF_GENERATE_KEY_PAIR: see CKM_SLH_DSA above.
-		Flags: 0,
+		MinKeySize: slhdsaMinPublicKeySize,
+		MaxKeySize: slhdsaMaxPublicKeySize,
+		Flags:      CKF_GENERATE_KEY_PAIR,
+		Advertised: true,
+		// FIPS 205 is an approved standard, but the implementation is CIRCL,
+		// outside the Go Cryptographic Module, so FIPS mode withholds it.
+		FIPSApproved: false,
 	},
 	CKM_SLH_DSA: {
 		Type:       CKM_SLH_DSA,
 		Name:       "CKM_SLH_DSA",
 		Categories: []MechanismCategory{CategorySign, CategoryVerify},
-		// No operation flags: this module has no SLH-DSA / HSS / XMSS
-		// implementation. Go's standard library provides none and pkg/quantum
-		// carries only Kyber, ML-KEM and ML-DSA. Carrying CKF_SIGN made
-		// CryptoManager.SignInit admit the mechanism, so C_SignInit answered
-		// CKR_OK and the operation then failed from the backend -- the caller
-		// learned the token could not do it only after committing to it. The
-		// descriptor stays so the constant resolves and C_GetMechanismInfo can
-		// describe the parameter set, but every *Init now refuses it with
-		// CKR_MECHANISM_INVALID at the gate.
-		Flags: 0,
+		MinKeySize: slhdsaMinPublicKeySize,
+		MaxKeySize: slhdsaMaxPublicKeySize,
+		Flags:      CKF_SIGN | CKF_VERIFY,
+		Advertised: true,
+		// Withheld in FIPS mode: see CKM_SLH_DSA_KEY_PAIR_GEN above.
+		FIPSApproved: false,
 	},
 
 	// HashSLH-DSA (pre-hash SLH-DSA) and its per-hash variants.
 	//
-	// No operation flags: the module has no SLH-DSA implementation at all (see
-	// CKM_SLH_DSA above), so the pre-hash variants have nothing to route to
-	// either. Advertising CKF_SIGN made C_SignInit answer CKR_OK and then fail in
+	// No operation flags: the module implements SLH-DSA in pure form only
+	// (CKM_SLH_DSA above), so the pre-hash variants have nothing to route to.
+	// Advertising CKF_SIGN made C_SignInit answer CKR_OK and then fail in
 	// C_Sign; the descriptors stay for constant resolution and C_GetMechanismInfo
 	// only, and every *Init refuses them at the gate.
 	CKM_HASH_SLH_DSA: {
@@ -541,16 +542,15 @@ var v32MechanismRegistry = map[MechanismType]*MechanismDescriptor{
 		Type:       CKM_HSS_KEY_PAIR_GEN,
 		Name:       "CKM_HSS_KEY_PAIR_GEN",
 		Categories: []MechanismCategory{CategoryKeyPairGen},
-		// No CKF_GENERATE_KEY_PAIR: see CKM_SLH_DSA above.
+		// No CKF_GENERATE_KEY_PAIR: this module generates no such key.
 		Flags: 0,
 	},
 	CKM_HSS: {
 		Type:       CKM_HSS,
 		Name:       "CKM_HSS",
 		Categories: []MechanismCategory{CategorySign, CategoryVerify},
-		// No operation flags: this module has no SLH-DSA / HSS / XMSS
-		// implementation. Go's standard library provides none and pkg/quantum
-		// carries only Kyber, ML-KEM and ML-DSA. Carrying CKF_SIGN made
+		// No operation flags: this module routes no HSS, XMSS or XMSS^MT
+		// mechanism to an implementation. Carrying CKF_SIGN made
 		// CryptoManager.SignInit admit the mechanism, so C_SignInit answered
 		// CKR_OK and the operation then failed from the backend -- the caller
 		// learned the token could not do it only after committing to it. The
@@ -565,16 +565,15 @@ var v32MechanismRegistry = map[MechanismType]*MechanismDescriptor{
 		Type:       CKM_XMSS_KEY_PAIR_GEN,
 		Name:       "CKM_XMSS_KEY_PAIR_GEN",
 		Categories: []MechanismCategory{CategoryKeyPairGen},
-		// No CKF_GENERATE_KEY_PAIR: see CKM_SLH_DSA above.
+		// No CKF_GENERATE_KEY_PAIR: this module generates no such key.
 		Flags: 0,
 	},
 	CKM_XMSS: {
 		Type:       CKM_XMSS,
 		Name:       "CKM_XMSS",
 		Categories: []MechanismCategory{CategorySign, CategoryVerify},
-		// No operation flags: this module has no SLH-DSA / HSS / XMSS
-		// implementation. Go's standard library provides none and pkg/quantum
-		// carries only Kyber, ML-KEM and ML-DSA. Carrying CKF_SIGN made
+		// No operation flags: this module routes no HSS, XMSS or XMSS^MT
+		// mechanism to an implementation. Carrying CKF_SIGN made
 		// CryptoManager.SignInit admit the mechanism, so C_SignInit answered
 		// CKR_OK and the operation then failed from the backend -- the caller
 		// learned the token could not do it only after committing to it. The
@@ -589,16 +588,15 @@ var v32MechanismRegistry = map[MechanismType]*MechanismDescriptor{
 		Type:       CKM_XMSSMT_KEY_PAIR_GEN,
 		Name:       "CKM_XMSSMT_KEY_PAIR_GEN",
 		Categories: []MechanismCategory{CategoryKeyPairGen},
-		// No CKF_GENERATE_KEY_PAIR: see CKM_SLH_DSA above.
+		// No CKF_GENERATE_KEY_PAIR: this module generates no such key.
 		Flags: 0,
 	},
 	CKM_XMSSMT: {
 		Type:       CKM_XMSSMT,
 		Name:       "CKM_XMSSMT",
 		Categories: []MechanismCategory{CategorySign, CategoryVerify},
-		// No operation flags: this module has no SLH-DSA / HSS / XMSS
-		// implementation. Go's standard library provides none and pkg/quantum
-		// carries only Kyber, ML-KEM and ML-DSA. Carrying CKF_SIGN made
+		// No operation flags: this module routes no HSS, XMSS or XMSS^MT
+		// mechanism to an implementation. Carrying CKF_SIGN made
 		// CryptoManager.SignInit admit the mechanism, so C_SignInit answered
 		// CKR_OK and the operation then failed from the backend -- the caller
 		// learned the token could not do it only after committing to it. The

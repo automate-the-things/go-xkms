@@ -172,14 +172,15 @@ func TestV32MechanismRegistration(t *testing.T) {
 func TestV32MechanismFlags(t *testing.T) {
 
 	t.Run("key pair generation mechanisms have CKF_GENERATE_KEY_PAIR flag", func(t *testing.T) {
-		// Only the implemented families claim the capability. The SLH-DSA, HSS,
-		// XMSS and XMSS^MT keygen descriptors exist so their constants resolve,
-		// but carry no flags: there is nothing behind them to generate with, and
-		// a capability flag would make C_GenerateKeyPair accept the mechanism and
+		// Only the implemented families claim the capability. The HSS, XMSS and
+		// XMSS^MT keygen descriptors exist so their constants resolve, but carry
+		// no flags: there is nothing behind them to generate with, and a
+		// capability flag would make C_GenerateKeyPair accept the mechanism and
 		// fail from the backend afterwards.
 		keygenMechs := []MechanismType{
 			CKM_ML_DSA_KEY_PAIR_GEN,
 			CKM_ML_KEM_KEY_PAIR_GEN,
+			CKM_SLH_DSA_KEY_PAIR_GEN,
 		}
 		for _, mech := range keygenMechs {
 			desc := mechanismRegistry[mech]
@@ -189,8 +190,8 @@ func TestV32MechanismFlags(t *testing.T) {
 			assert.Contains(t, desc.Categories, CategoryKeyPairGen)
 		}
 
-		for _, mech := range []MechanismType{CKM_SLH_DSA_KEY_PAIR_GEN, CKM_HSS_KEY_PAIR_GEN,
-			CKM_XMSS_KEY_PAIR_GEN, CKM_XMSSMT_KEY_PAIR_GEN} {
+		for _, mech := range []MechanismType{CKM_HSS_KEY_PAIR_GEN, CKM_XMSS_KEY_PAIR_GEN,
+			CKM_XMSSMT_KEY_PAIR_GEN} {
 			desc := mechanismRegistry[mech]
 			require.NotNil(t, desc, "mechanism 0x%08X descriptor should exist", mech)
 			assert.Zero(t, desc.Flags,
@@ -198,26 +199,27 @@ func TestV32MechanismFlags(t *testing.T) {
 		}
 	})
 
-	t.Run("the implemented signature mechanism carries CKF_SIGN and CKF_VERIFY", func(t *testing.T) {
-		desc := mechanismRegistry[CKM_ML_DSA]
-		require.NotNil(t, desc)
-		assert.True(t, desc.Flags&CKF_SIGN != 0, "%s should have CKF_SIGN flag", desc.Name)
-		assert.True(t, desc.Flags&CKF_VERIFY != 0, "%s should have CKF_VERIFY flag", desc.Name)
-		assert.Contains(t, desc.Categories, CategorySign)
-		assert.Contains(t, desc.Categories, CategoryVerify)
+	t.Run("the implemented signature mechanisms carry CKF_SIGN and CKF_VERIFY", func(t *testing.T) {
+		for _, mech := range []MechanismType{CKM_ML_DSA, CKM_SLH_DSA} {
+			desc := mechanismRegistry[mech]
+			require.NotNil(t, desc, "mechanism 0x%08X descriptor should exist", mech)
+			assert.True(t, desc.Flags&CKF_SIGN != 0, "%s should have CKF_SIGN flag", desc.Name)
+			assert.True(t, desc.Flags&CKF_VERIFY != 0, "%s should have CKF_VERIFY flag", desc.Name)
+			assert.Contains(t, desc.Categories, CategorySign)
+			assert.Contains(t, desc.Categories, CategoryVerify)
+		}
 	})
 
 	t.Run("the unimplemented signature mechanisms claim no capability", func(t *testing.T) {
-		// SLH-DSA, HSS, XMSS and XMSS^MT have descriptors so their constants and
-		// parameter sets resolve, but no implementation: Go's standard library
-		// provides none and pkg/quantum carries only Kyber, ML-KEM and ML-DSA.
+		// HSS, XMSS and XMSS^MT have descriptors so their constants and parameter
+		// sets resolve, but this module has no implementation of them.
 		//
 		// Their flags must stay clear. CryptoManager.SignInit gates on CKF_SIGN
 		// and validateInitMechanism gates on registration rather than
 		// advertisement, so a capability flag here made C_SignInit answer CKR_OK
 		// and the operation fail from the backend afterwards -- the caller
 		// learned the token could not do it only after committing to it.
-		for _, mech := range []MechanismType{CKM_SLH_DSA, CKM_HSS, CKM_XMSS, CKM_XMSSMT} {
+		for _, mech := range []MechanismType{CKM_HSS, CKM_XMSS, CKM_XMSSMT} {
 			desc := mechanismRegistry[mech]
 			require.NotNil(t, desc, "mechanism 0x%08X descriptor should exist", mech)
 			assert.Zero(t, desc.Flags,
@@ -293,39 +295,18 @@ func TestV32SLHDSAKeygenKeySizeBounds(t *testing.T) {
 		assert.Equal(t, CKM_SLH_DSA_KEY_PAIR_GEN, desc.Type)
 		assert.Equal(t, "CKM_SLH_DSA_KEY_PAIR_GEN", desc.Name)
 		assert.Contains(t, desc.Categories, CategoryKeyPairGen)
-		// No CKF_GENERATE_KEY_PAIR: there is no SLH-DSA implementation to
-		// generate with. See the sign/verify subtest below.
-		assert.Zero(t, desc.Flags,
-			"CKM_SLH_DSA_KEY_PAIR_GEN must claim no capability it cannot perform")
+		assert.Equal(t, CKF_GENERATE_KEY_PAIR, desc.Flags)
 	})
 
-	t.Run("SLH-DSA keygen has zero key size bounds (parameter-set driven)", func(t *testing.T) {
-		// SLH-DSA key sizes depend on the parameter set (CKP_SLH_DSA_*) rather
-		// than a fixed min/max key size. The descriptor intentionally uses
-		// zero bounds because the 12 parameter sets (SHA2 and SHAKE at 128/192/256
-		// in S and F variants) have widely varying key sizes.
-		desc := mechanismRegistry[CKM_SLH_DSA_KEY_PAIR_GEN]
-		require.NotNil(t, desc)
-		assert.Equal(t, uint32(0), desc.MinKeySize,
-			"SLH-DSA keygen MinKeySize should be 0 (parameter-set driven)")
-		assert.Equal(t, uint32(0), desc.MaxKeySize,
-			"SLH-DSA keygen MaxKeySize should be 0 (parameter-set driven)")
-	})
-
-	t.Run("SLH-DSA sign/verify descriptor exists with zero key size bounds", func(t *testing.T) {
-		desc, ok := mechanismRegistry[CKM_SLH_DSA]
-		require.True(t, ok, "CKM_SLH_DSA should be in mechanismRegistry")
-		assert.Equal(t, uint32(0), desc.MinKeySize)
-		assert.Equal(t, uint32(0), desc.MaxKeySize)
-		// No operation flags. This module has no SLH-DSA implementation -- Go's
-		// standard library provides none and pkg/quantum carries only Kyber,
-		// ML-KEM and ML-DSA -- so CKF_SIGN would make CryptoManager.SignInit
-		// admit the mechanism, C_SignInit answer CKR_OK, and the operation fail
-		// from the backend afterwards. The descriptor stays so the constant
-		// resolves and the parameter sets below are reachable; the capability
-		// claim does not.
-		assert.Zero(t, desc.Flags,
-			"CKM_SLH_DSA must claim no capability it cannot perform")
+	t.Run("both SLH-DSA descriptors state the FIPS 205 public key sizes in bytes", func(t *testing.T) {
+		// FIPS 205 Table 2: a public key is 32, 48 or 64 bytes at security
+		// category 1, 3 or 5.
+		for _, mech := range []MechanismType{CKM_SLH_DSA_KEY_PAIR_GEN, CKM_SLH_DSA} {
+			desc, ok := mechanismRegistry[mech]
+			require.True(t, ok, "%s should be in mechanismRegistry", GetMechanismName(mech))
+			assert.Equal(t, uint32(32), desc.MinKeySize, desc.Name)
+			assert.Equal(t, uint32(64), desc.MaxKeySize, desc.Name)
+		}
 	})
 
 	t.Run("SLH-DSA parameter sets are defined for all 12 variants", func(t *testing.T) {
@@ -517,7 +498,7 @@ func TestV32HashMLDSAMechanisms(t *testing.T) {
 	})
 
 	t.Run("all registered in mechanismRegistry with no operation flags", func(t *testing.T) {
-		// Pre-hash ML-DSA / SLH-DSA are unimplemented, so the descriptors are
+		// Pre-hash ML-DSA and SLH-DSA are unimplemented, so the descriptors are
 		// registered (constant resolution + C_GetMechanismInfo) but advertise no
 		// operation flag they cannot honour. The Sign/Verify categories remain as
 		// descriptive metadata; the flags are what *Init gates on, and they are 0.
@@ -656,7 +637,7 @@ func TestV32HashSLHDSAMechanisms(t *testing.T) {
 	})
 
 	t.Run("all registered in mechanismRegistry with no operation flags", func(t *testing.T) {
-		// Pre-hash ML-DSA / SLH-DSA are unimplemented, so the descriptors are
+		// Pre-hash ML-DSA and SLH-DSA are unimplemented, so the descriptors are
 		// registered (constant resolution + C_GetMechanismInfo) but advertise no
 		// operation flag they cannot honour. The Sign/Verify categories remain as
 		// descriptive metadata; the flags are what *Init gates on, and they are 0.
@@ -696,9 +677,9 @@ func TestV32HashSLHDSAMechanisms(t *testing.T) {
 	})
 
 	t.Run("HashSLH-DSA mechanisms advertise no operation flags", func(t *testing.T) {
-		// The module has no SLH-DSA implementation at all, so neither the base
-		// nor any pre-hash variant may advertise an operation flag. Descriptors
-		// remain for constant resolution and C_GetMechanismInfo only.
+		// The module implements the pure form of SLH-DSA only, so no pre-hash
+		// variant may advertise an operation flag. Descriptors remain for
+		// constant resolution and C_GetMechanismInfo only.
 		mechs := []MechanismType{
 			CKM_HASH_SLH_DSA,
 			CKM_HASH_SLH_DSA_SHA224, CKM_HASH_SLH_DSA_SHA256,
@@ -711,7 +692,8 @@ func TestV32HashSLHDSAMechanisms(t *testing.T) {
 			desc := mechanismRegistry[mech]
 			require.NotNil(t, desc, "mechanism 0x%08X descriptor should exist", mech)
 			assert.Zero(t, desc.Flags,
-				"%s must advertise no operation flags: SLH-DSA is unimplemented", desc.Name)
+				"%s must advertise no operation flags: pre-hash SLH-DSA is unimplemented", desc.Name)
+			assert.False(t, desc.Advertised, "%s must stay out of C_GetMechanismList", desc.Name)
 		}
 	})
 

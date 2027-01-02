@@ -394,8 +394,8 @@ func init() {
 // PKCS#11 v3.2 standardized CKM_ML_DSA and CKM_ML_KEM as the non-vendor
 // replacements for the legacy per-level vendor mechanisms; their descriptors
 // live in the global registry (populated by mechanism_v32.go's init), not in
-// quantumMechanismRegistry. Fall back to the global registry for exactly
-// those two mechanism types so dispatch code that gates on this function
+// quantumMechanismRegistry, and so does CKM_SLH_DSA's, which has no vendor
+// form. Fall back to the global registry for exactly those mechanism types so dispatch code that gates on this function
 // accepts the standard mechanisms as well as the vendor-defined ones.
 func GetQuantumMechanismDescriptor(mechType MechanismType) *MechanismDescriptor {
 	if desc, ok := quantumMechanismRegistry[mechType]; ok {
@@ -410,7 +410,7 @@ func GetQuantumMechanismDescriptor(mechType MechanismType) *MechanismDescriptor 
 		}
 		return desc
 	}
-	if mechType == CKM_ML_DSA || mechType == CKM_ML_KEM {
+	if mechType == CKM_ML_DSA || mechType == CKM_ML_KEM || mechType == CKM_SLH_DSA {
 		return GetMechanismDescriptor(mechType)
 	}
 	return nil
@@ -431,6 +431,13 @@ func IsMLDSAMechanism(mechType MechanismType) bool {
 	}
 	return mechType >= CKM_VENDOR_ML_DSA_44_KEY_PAIR_GEN &&
 		mechType <= CKM_VENDOR_ML_DSA_87
+}
+
+// isQuantumSignatureMechanism reports whether the QuantumCryptoManager signs
+// and verifies with the mechanism: ML-DSA, or SLH-DSA in pure form. The
+// HashSLH-DSA and HashML-DSA mechanisms are not implemented.
+func isQuantumSignatureMechanism(mechType MechanismType) bool {
+	return mechType == CKM_SLH_DSA || IsMLDSAMechanism(mechType)
 }
 
 // IsMLKEMMechanism returns true if the mechanism is an ML-KEM mechanism,

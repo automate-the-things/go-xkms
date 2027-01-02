@@ -3587,8 +3587,8 @@ func (m *Module) SignInit(sessionHandle SessionHandle, mechanism *Mechanism, key
 		return FromError(err)
 	}
 
-	// An ML-DSA key that this token generated holds its own material and names
-	// no backend key, so it is signed in process rather than over the
+	// An ML-DSA or SLH-DSA key that this token generated holds its own material
+	// and names no backend key, so it is signed in process rather than over the
 	// transport. See holdsOwnQuantumSignatureMaterial for why.
 	if handled, rv := m.quantumSignInit(session, mechanism, keyHandle, obj); handled {
 		if rv != CKR_OK {
@@ -3676,7 +3676,7 @@ func (m *Module) Sign(sessionHandle SessionHandle, data []byte) ([]byte, CK_RV) 
 	ctx, cancel := context.WithTimeout(context.Background(), m.config.Timeout)
 	defer cancel()
 
-	// An in-process ML-DSA operation is claimed by the type of the operation
+	// An in-process quantum operation is claimed by the type of the operation
 	// C_SignInit stored, and produces its signature without a transport call.
 	if signature, handled, rv := m.quantumSign(session, opState, data); handled {
 		if rv != CKR_OK {
@@ -4078,8 +4078,8 @@ func (m *Module) VerifyInit(sessionHandle SessionHandle, mechanism *Mechanism, k
 		return FromError(err)
 	}
 
-	// The exact counterpart of the C_SignInit hook: an ML-DSA public key this
-	// token generated carries its own material and is verified in process.
+	// The exact counterpart of the C_SignInit hook: an ML-DSA or SLH-DSA public
+	// key held by this token carries its own material and is verified in process.
 	if handled, rv := m.quantumVerifyInit(session, mechanism, keyHandle, obj); handled {
 		if rv != CKR_OK {
 			m.finalizeOperationType(sm, sessionHandle, OperationVerify)
@@ -4172,7 +4172,7 @@ func (m *Module) Verify(sessionHandle SessionHandle, data, signature []byte) CK_
 	ctx, cancel := context.WithTimeout(context.Background(), m.config.Timeout)
 	defer cancel()
 
-	// An in-process ML-DSA operation terminates here exactly as the transport
+	// An in-process quantum operation terminates here exactly as the transport
 	// path does: C_Verify's whole answer is its return value.
 	if handled, rv := m.quantumVerify(opState, data, signature); handled {
 		m.finalizeOperationType(sm, sessionHandle, OperationVerify)

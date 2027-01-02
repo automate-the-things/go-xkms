@@ -13,7 +13,8 @@
 
 // Package module provides quantum-safe cryptographic operations for PKCS#11.
 //
-// This file implements ML-DSA (signing) and ML-KEM (encapsulation) operations
+// This file implements ML-DSA (signing) and ML-KEM (encapsulation) operations,
+// and routes SLH-DSA signatures to the calls in module_slhdsa.go,
 // using pure-Go implementations: crypto/mldsa for ML-DSA-44/65/87,
 // cloudflare/circl for ML-KEM-512 (crypto/mlkem has no 512 parameter set),
 // and crypto/mlkem for ML-KEM-768/1024.
@@ -32,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/quantum/mldsa87"
 	"github.com/jeremyhahn/go-xkms/pkg/quantum/mlkem1024"
 	"github.com/jeremyhahn/go-xkms/pkg/quantum/mlkem512"
+	"github.com/jeremyhahn/go-xkms/pkg/quantum/slhdsa"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -55,6 +57,9 @@ type QuantumSignOperation struct {
 	data        *bytes.Buffer
 	securityLvl int
 	secretKey   []byte
+
+	// slhdsa is set for an SLH-DSA operation and nil for ML-DSA.
+	slhdsa *slhdsaOperation
 }
 
 // Type returns the operation type.
@@ -83,7 +88,8 @@ func (q *QuantumSignOperation) Backend() string {
 	return q.backend
 }
 
-// SecurityLevel returns the ML-DSA security level (44, 65, or 87).
+// SecurityLevel returns the ML-DSA security level (44, 65, or 87), or 0 for an
+// SLH-DSA operation.
 func (q *QuantumSignOperation) SecurityLevel() int {
 	return q.securityLvl
 }
@@ -110,6 +116,9 @@ type QuantumVerifyOperation struct {
 	data        *bytes.Buffer
 	securityLvl int
 	publicKey   []byte
+
+	// slhdsa is set for an SLH-DSA operation and nil for ML-DSA.
+	slhdsa *slhdsaOperation
 }
 
 // Type returns the operation type.
@@ -138,7 +147,8 @@ func (q *QuantumVerifyOperation) Backend() string {
 	return q.backend
 }
 
-// SecurityLevel returns the ML-DSA security level (44, 65, or 87).
+// SecurityLevel returns the ML-DSA security level (44, 65, or 87), or 0 for an
+// SLH-DSA operation.
 func (q *QuantumVerifyOperation) SecurityLevel() int {
 	return q.securityLvl
 }
@@ -586,9 +596,9 @@ func (qcm *QuantumCryptoManager) QuantumSignInit(mech *Mechanism, keyHandle Obje
 		return nil, NewPKCS11Error(CKR_KEY_HANDLE_INVALID)
 	}
 
-	if !IsMLDSAMechanism(mech.Type) {
+	if !isQuantumSignatureMechanism(mech.Type) {
 		return nil, NewPKCS11ErrorWithMessage(CKR_MECHANISM_INVALID,
-			"not an ML-DSA mechanism")
+			"not an ML-DSA or SLH-DSA mechanism")
 	}
 
 	desc := GetQuantumMechanismDescriptor(mech.Type)
@@ -606,7 +616,14 @@ func (qcm *QuantumCryptoManager) QuantumSignInit(mech *Mechanism, keyHandle Obje
 			"secret key is required for signing")
 	}
 
-	return newQuantumSignOperation(mech, keyHandle, keyID, backend, secretKey), nil
+	slhdsaOp, err := slhdsaOperationFor(mech, len(secretKey), slhdsa.ParameterSet.SecretKeySize)
+	if err != nil {
+		return nil, err
+	}
+
+	op := newQuantumSignOperation(mech, keyHandle, keyID, backend, secretKey)
+	op.slhdsa = slhdsaOp
+	return op, nil
 }
 
 // QuantumSign performs a quantum signing operation.
@@ -621,6 +638,10 @@ func (qcm *QuantumCryptoManager) QuantumSign(op *QuantumSignOperation, data []by
 	}
 
 	op.finalized = true
+
+	if op.slhdsa != nil {
+		return qcm.signSLHDSA(op.slhdsa, op.secretKey, data)
+	}
 
 	switch op.securityLvl {
 	case 44:
@@ -737,9 +758,9 @@ func (qcm *QuantumCryptoManager) QuantumVerifyInit(mech *Mechanism, keyHandle Ob
 		return nil, NewPKCS11Error(CKR_KEY_HANDLE_INVALID)
 	}
 
-	if !IsMLDSAMechanism(mech.Type) {
+	if !isQuantumSignatureMechanism(mech.Type) {
 		return nil, NewPKCS11ErrorWithMessage(CKR_MECHANISM_INVALID,
-			"not an ML-DSA mechanism")
+			"not an ML-DSA or SLH-DSA mechanism")
 	}
 
 	desc := GetQuantumMechanismDescriptor(mech.Type)
@@ -757,7 +778,14 @@ func (qcm *QuantumCryptoManager) QuantumVerifyInit(mech *Mechanism, keyHandle Ob
 			"public key is required for verification")
 	}
 
-	return newQuantumVerifyOperation(mech, keyHandle, keyID, backend, publicKey), nil
+	slhdsaOp, err := slhdsaOperationFor(mech, len(publicKey), slhdsa.ParameterSet.PublicKeySize)
+	if err != nil {
+		return nil, err
+	}
+
+	op := newQuantumVerifyOperation(mech, keyHandle, keyID, backend, publicKey)
+	op.slhdsa = slhdsaOp
+	return op, nil
 }
 
 // QuantumVerify performs a quantum verification operation.
@@ -772,6 +800,10 @@ func (qcm *QuantumCryptoManager) QuantumVerify(op *QuantumVerifyOperation, data,
 	}
 
 	op.finalized = true
+
+	if op.slhdsa != nil {
+		return qcm.verifySLHDSA(op.slhdsa, op.publicKey, data, signature)
+	}
 
 	switch op.securityLvl {
 	case 44:

@@ -307,7 +307,7 @@ The FIPS strategy is consumed by several subsystems:
 | AEAD auto-selection | Forces AES-256-GCM over ChaCha20-Poly1305 ([AEAD Auto-Selection](../symmetric-aead/engineering.md#algorithm-auto-selection--pkgcryptoaeadautogo)) |
 | Key-ID grammar | `pkg/validation` and `pkg/xkms` (`keyid.go`) validate spelling only; algorithm approval is enforced by the stdlib crypto package a caller reaches for, not here |
 | ML-KEM-512 | `pkg/quantum/mlkem512.New`/`.Create` refuse with `ErrFIPSMode` under `crypto/fips140.Enabled()`, since CIRCL is outside the module boundary the stdlib polices (see [Crypto the standard library cannot see](#crypto-the-standard-library-cannot-see)) |
-| SLH-DSA | `pkg/quantum/slhdsa.New`/`.Create`/`.ParsePublicKey` refuse with `ErrFIPSMode` for the same reason |
+| SLH-DSA | `pkg/quantum/slhdsa.New`/`.Create`/`.ParsePublicKey` refuse with `ErrFIPSMode` for the same reason; the PKCS#11 module neither lists nor accepts its SLH-DSA mechanisms |
 | PKCS#11 authenticated wrapping | When the runtime withholds arbitrary-IV GCM, `C_WrapKeyAuthenticated` seals only under a token-generated IV and the full 128-bit tag, and `C_UnwrapKeyAuthenticated` opens only the full tag; anything else is `CKR_MECHANISM_PARAM_INVALID` (see [AEAD construction](#aead-construction)) |
 
 Under `fips140=only`, `pkg/pkcs11/module` seals `CKM_AES_GCM` only under an IV

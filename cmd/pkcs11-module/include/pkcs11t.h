@@ -1022,6 +1022,23 @@ typedef struct CK_EDDSA_PARAMS {
 
 typedef CK_EDDSA_PARAMS *CK_EDDSA_PARAMS_PTR;
 
+/* Hedge variants and the optional signature context of the ML-DSA and SLH-DSA
+ * mechanisms (v3.2, CK_SIGN_ADDITIONAL_CONTEXT). Absence of the parameter
+ * selects an empty context and CKH_HEDGE_PREFERRED. */
+typedef CK_ULONG CK_HEDGE_TYPE;
+
+#define CKH_HEDGE_PREFERRED                   0x00000000UL
+#define CKH_HEDGE_REQUIRED                    0x00000001UL
+#define CKH_DETERMINISTIC_REQUIRED            0x00000002UL
+
+typedef struct CK_SIGN_ADDITIONAL_CONTEXT {
+    CK_HEDGE_TYPE hedgeVariant;
+    CK_BYTE_PTR pContext;
+    CK_ULONG ulContextLen;
+} CK_SIGN_ADDITIONAL_CONTEXT;
+
+typedef CK_SIGN_ADDITIONAL_CONTEXT *CK_SIGN_ADDITIONAL_CONTEXT_PTR;
+
 /* PKCS#11 v3.0 interface functions */
 
 typedef struct CK_INTERFACE {

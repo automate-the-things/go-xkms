@@ -423,16 +423,26 @@ skipped when FIPS mode is on (`:1105`), and key sizes and flags come from
 | AES | `CKM_AES_KEY_GEN` 1764, `CKM_AES_ECB` 1774, `CKM_AES_CBC` 1798, `CKM_AES_CBC_PAD` 1810, `CKM_AES_GCM` 1822, `CKM_AES_KEY_WRAP` 1841, `CKM_AES_KEY_WRAP_KWP` 1861, `CKM_AES_KEY_WRAP_PAD` 1871 |
 | Digest | `CKM_SHA_1` 1889, `CKM_SHA256` 1897, `CKM_SHA384` 1905, `CKM_SHA512` 1913, `CKM_SHA224` 1921, `CKM_SHA512_224` 1940, `CKM_SHA512_256` 1948 |
 | KDF | `CKM_HKDF_DERIVE`\* 2060, `CKM_HKDF_DATA`\* 2072, `CKM_SP800_108_COUNTER_KDF` 2103, `CKM_SP800_108_FEEDBACK_KDF` 2115, `CKM_SP800_108_DOUBLE_PIPELINE_KDF` 2127 |
-| PQC (`mechanism_v32.go`) | `CKM_ML_KEM_KEY_PAIR_GEN` 277, `CKM_ML_KEM` 294, `CKM_ML_DSA_KEY_PAIR_GEN` 316, `CKM_ML_DSA` 328 (advertised at `:287`, `:305`, `:323`, `:335`) |
+| PQC (`mechanism_v32.go`) | `CKM_ML_KEM_KEY_PAIR_GEN` 277, `CKM_ML_KEM` 294, `CKM_ML_DSA_KEY_PAIR_GEN` 316, `CKM_ML_DSA` 328 (advertised at `:287`, `:305`, `:323`, `:335`), `CKM_SLH_DSA_KEY_PAIR_GEN`\* 442, `CKM_SLH_DSA`\* 454 |
 
 \* Not FIPS-approved: withheld from both list and info in FIPS mode. SHA-1 and
 ECDSA-SHA1 signing is additionally withheld unless
 `XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING` is set (`weakHashSignatureMechanisms`,
 `mechanism.go:2375-2378`). RSA keys are 2048 (`:1332`) to 4096 bits (`:1352`),
-3072 at most in FIPS mode (`:1359`).
+3072 at most in FIPS mode (`:1359`). SLH-DSA is withheld because CIRCL, which
+implements it, is outside the Go Cryptographic Module.
+
+SLH-DSA is offered in pure form with all twelve FIPS 205 parameter sets
+(`module_slhdsa.go`). `CKA_PARAMETER_SET` names the set, both for
+`C_GenerateKeyPair` and on an imported public key; there is no default, and a
+key without a known set is refused at `*Init` with
+`CKR_MECHANISM_PARAM_INVALID`. `CKM_SLH_DSA` takes an optional
+`CK_SIGN_ADDITIONAL_CONTEXT`: a context string of at most 255 bytes and a hedge
+variant. Every signature is hedged, so `C_SignInit` refuses
+`CKH_DETERMINISTIC_REQUIRED`.
 
 Registered but **not advertised** (`mechanismsAwaitingAnImplementation`,
-`mechanism_conformance_test.go:324`, reasons at `:334-351`):
+`mechanism_conformance_test.go:331`, reasons at `:341-358`):
 
 | Mechanism | Reason |
 |---|---|
@@ -440,9 +450,9 @@ Registered but **not advertised** (`mechanismsAwaitingAnImplementation`,
 | `CKM_SHA256/384/512_HMAC` (`:2002`, `:2011`, `:2020`) | no backend performs a symmetric MAC; the constants remain KDF PRF selectors |
 | `CKM_EC_MONTGOMERY_KEY_PAIR_GEN` (`:1715`) | no backend generates an X25519/X448 pair |
 | `CKM_GENERIC_SECRET_KEY_GEN` (`:2167`) | generates only AES sizes, so no truthful key-size range exists |
-| the rest of `mechanism_v32.go` (HashML-DSA `352-432`, SLH-DSA `442`/`449`, HashSLH-DSA `472-532`, HSS `540`/`547`, XMSS `564`/`571`, XMSS^MT `588`/`595`) and every vendor entry in `mechanism_quantum.go` (ML-DSA-44/65/87 `203-252`, ML-KEM-512/768/1024 `286-362`) | descriptors with no end-to-end operation |
+| the rest of `mechanism_v32.go` (HashML-DSA `352-432`, HashSLH-DSA `473-533`, HSS `541`/`548`, XMSS `564`/`571`, XMSS^MT `587`/`594`) and every vendor entry in `mechanism_quantum.go` (ML-DSA-44/65/87 `203-252`, ML-KEM-512/768/1024 `286-362`) | descriptors with no end-to-end operation |
 
-`TestNoMechanismIsUndiscoverableButUsable` (`mechanism_conformance_test.go:368`)
+`TestNoMechanismIsUndiscoverableButUsable` (`mechanism_conformance_test.go:375`)
 and `TestEveryDigestMechanismIsBothRegisteredAndImplemented` (`:74`) keep the
 list and the implementations aligned. There is no SHA-3 digest, HMAC or CMAC
 signing, AES-CTR or AES-CCM, and no DSA, DH, DES, RC2, RC4 or IDEA mechanism.

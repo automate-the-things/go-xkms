@@ -19,7 +19,7 @@ a backend already holds.
 | Generate ML-KEM-512 key | **absent** | **absent** | **absent** | **absent** | `pkg/quantum/mlkem512` only; `QuantumBackend` answers `ErrUnsupportedAlgorithm` | `C_GenerateKeyPair(CKM_ML_KEM_KEY_PAIR_GEN)` |
 | ML-DSA sign/verify | existing key only | existing key only | existing key only | existing key only | `MLDSAPrivateKey.Sign`/`Verify` | `C_SignInit(CKM_ML_DSA)` / `C_VerifyInit` |
 | ML-KEM encapsulate/decapsulate | **absent** | **absent** | **absent** | **absent** | `MLKEMPrivateKey.Encapsulate`/`Decapsulate` | `C_EncapsulateKey(CKM_ML_KEM)` / `C_DecapsulateKey` |
-| SLH-DSA generate, sign, verify | **absent** | **absent** | **absent** | **absent** | **absent** from the backend — call `pkg/quantum/slhdsa` directly (see [`engineering.md`](engineering.md)) | **absent** — mechanisms declared, refused at `*Init` (see [`architecture.md`](architecture.md)) |
+| SLH-DSA generate, sign, verify | **absent** | **absent** | **absent** | **absent** | **absent** from the backend — call `pkg/quantum/slhdsa` directly (see [`engineering.md`](engineering.md)) | `C_GenerateKeyPair(CKM_SLH_DSA_KEY_PAIR_GEN)`, `C_SignInit(CKM_SLH_DSA)` / `C_VerifyInit`; the pre-hash mechanisms are refused |
 | HSS/LMS verify | **absent** | **absent** | **absent** | **absent** | `hsslms.Verify` (`pkg/quantum/hsslms`) | **absent** — `CKM_HSS` declared, refused at `*Init` |
 | XMSS (any operation), HSS/LMS key generation and signing | **absent** | **absent** | **absent** | **absent** | **absent** — no `pkg/quantum` package | **absent** — mechanisms declared, refused at `*Init` (see [`architecture.md`](architecture.md)) |
 
@@ -92,8 +92,8 @@ importing the types under the `xkms.` prefix instead of `quantum.`.
 
 ## PKCS#11 module
 
-The mechanism tables (`CKM_ML_DSA*`, `CKM_ML_KEM*`, the refused
-`CKM_SLH_DSA*`/`CKM_HSS*`/`CKM_XMSS*` family) are in
+The mechanism tables (`CKM_ML_DSA*`, `CKM_ML_KEM*`, `CKM_SLH_DSA*`, the refused
+`CKM_HASH_SLH_DSA*`/`CKM_HSS*`/`CKM_XMSS*` family) are in
 [`../pkcs11-provider-module/engineering.md`](../pkcs11-provider-module/engineering.md)
 §Mechanisms; the module's `C_*` surface is described in
 [`../pkcs11-provider-module/api.md`](../pkcs11-provider-module/api.md).

@@ -2218,10 +2218,11 @@ func C_MessageEncryptInit(hSession C.CK_SESSION_HANDLE, pMechanism C.CK_MECHANIS
 // nothing to pass — so it yields a nil result and the module falls back to the
 // mechanism's own parameters.
 // rejectSignMessageParam refuses a per-message sign/verify parameter the module
-// cannot honour. No signature mechanism this module implements takes one:
-// RSA, ECDSA and EdDSA message signing are parameterless, and ML-DSA's optional
-// CK_SIGN_ADDITIONAL_CONTEXT (a non-empty domain-separation context) is not
-// implemented — the module only does the empty-context "pure" form. A non-NULL
+// cannot honour. No signature mechanism this module implements takes one per
+// message: RSA, ECDSA and EdDSA message signing are parameterless, ML-DSA's
+// optional CK_SIGN_ADDITIONAL_CONTEXT (a non-empty domain-separation context) is
+// not implemented, and SLH-DSA reads that structure from the mechanism given to
+// the Init call, for every message of the operation. A non-NULL
 // parameter is therefore a request for behaviour the token does not provide, so
 // it is refused with CKR_MECHANISM_PARAM_INVALID rather than silently ignored,
 // which would return a signature made under a different (empty) context than the
@@ -3304,6 +3305,11 @@ var mechanismParameterDecoders = map[module.MechanismType]*mechanismParameterDec
 		Unsupported: true,
 		Decode:      decodeEdDSAParams,
 	},
+	// Optional: an absent parameter selects the empty context.
+	module.CKM_SLH_DSA: {
+		StructSize: unsafe.Sizeof(C.CK_SIGN_ADDITIONAL_CONTEXT{}),
+		Decode:     decodeSignAdditionalContext,
+	},
 }
 
 // decodeECDH1DeriveParams reads CK_ECDH1_DERIVE_PARAMS (v3.2 section 6.3.16).
@@ -3443,6 +3449,24 @@ func decodeEdDSAParams(pParameter unsafe.Pointer) (any, bool) {
 	}
 	params.Context = context
 	return params, true
+}
+
+// decodeSignAdditionalContext reads CK_SIGN_ADDITIONAL_CONTEXT (v3.2). A hedge
+// variant that does not fit the Go type is refused rather than truncated to one
+// that is defined; the module refuses the undefined values that do fit.
+func decodeSignAdditionalContext(pParameter unsafe.Pointer) (any, bool) {
+	cParams := (*C.CK_SIGN_ADDITIONAL_CONTEXT)(pParameter)
+	if uint64(cParams.hedgeVariant) > math.MaxUint32 {
+		return nil, false
+	}
+	context, ok := cBytes(unsafe.Pointer(cParams.pContext), cParams.ulContextLen)
+	if !ok {
+		return nil, false
+	}
+	return &module.SignAdditionalContextParams{
+		HedgeVariant: module.HedgeType(cParams.hedgeVariant),
+		Context:      context,
+	}, true
 }
 
 // convertCMechanismToGo converts a C mechanism to a Go mechanism, returning the

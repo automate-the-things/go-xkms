@@ -56,8 +56,8 @@ is no `xkmsctl` flag combination that reaches
 
 A post-quantum key is reachable from a CLI today only through
 `pkcs11-module`'s PKCS#11 v3.2 mechanisms (`CKM_ML_DSA_KEY_PAIR_GEN`,
-`CKM_ML_KEM_KEY_PAIR_GEN`) via a PKCS#11-speaking tool such as `pkcs11-tool`
-or `openssl` against the module — see
+`CKM_ML_KEM_KEY_PAIR_GEN`, `CKM_SLH_DSA_KEY_PAIR_GEN`) via a PKCS#11-speaking
+tool such as `pkcs11-tool` or `openssl` against the module — see
 [`../pkcs11-provider-module/cli.md`](../pkcs11-provider-module/cli.md) — or by
 embedding go-xkms as a Go library and calling `quantum.New`/`GenerateKey`
 directly (see [`user.md`](user.md)).

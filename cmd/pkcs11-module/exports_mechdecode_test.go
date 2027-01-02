@@ -16,7 +16,8 @@ package main
 // Tests for the mechanism-parameter decoders in exports.go
 // (decodeECDH1DeriveParams, decodeRSAPSSParams, decodeRSAOAEPParams,
 // decodeGCMParams, decodeHKDFParams, decodeSP800108KDFParams,
-// decodeSP800108FeedbackKDFParams, decodeEdDSAParams) and the shared array
+// decodeSP800108FeedbackKDFParams, decodeEdDSAParams,
+// decodeSignAdditionalContext) and the shared array
 // helper they call through (convertSP800108DataParams).
 //
 // Every one of these has the signature func(pParameter unsafe.Pointer) (any,
@@ -752,4 +753,72 @@ func TestDecodeEdDSAParams_DanglingContextLenIsRefused(t *testing.T) {
 	if ok {
 		t.Error("decodeEdDSAParams(dangling ulContextDataLen, NULL pContextData) ok = true, want false")
 	}
+}
+
+// ---------------------------------------------------------------------------
+// decodeSignAdditionalContext -- CK_SIGN_ADDITIONAL_CONTEXT
+//
+//	CK_HEDGE_TYPE hedgeVariant;  offset 0,  8 bytes
+//	CK_BYTE_PTR   pContext;      offset 8,  8 bytes
+//	CK_ULONG      ulContextLen;  offset 16, 8 bytes
+//
+// total 24 bytes.
+// ---------------------------------------------------------------------------
+
+func buildSignAdditionalContext(t testing.TB, hedgeVariant uint64, context []byte) []byte {
+	buf := newAlignedBuf(24)
+	putULong(buf, 0, hedgeVariant)
+	putPtr(t, buf, 8, bytePtr(context))
+	putULong(buf, 16, uint64(len(context)))
+	return buf
+}
+
+func TestDecodeSignAdditionalContext(t *testing.T) {
+	contextString := []byte("domain-separation-context")
+
+	t.Run("well-formed", func(t *testing.T) {
+		buf := buildSignAdditionalContext(t, uint64(module.CKH_DETERMINISTIC_REQUIRED), contextString)
+
+		got, ok := decodeSignAdditionalContext(unsafe.Pointer(&buf[0]))
+		if !ok {
+			t.Fatal("ok = false, want true")
+		}
+		params := got.(*module.SignAdditionalContextParams)
+		if params.HedgeVariant != module.CKH_DETERMINISTIC_REQUIRED {
+			t.Errorf("HedgeVariant = %d, want %d", params.HedgeVariant, module.CKH_DETERMINISTIC_REQUIRED)
+		}
+		if !bytes.Equal(params.Context, contextString) {
+			t.Errorf("Context = %q, want %q", params.Context, contextString)
+		}
+	})
+
+	t.Run("no context is empty", func(t *testing.T) {
+		buf := buildSignAdditionalContext(t, uint64(module.CKH_HEDGE_PREFERRED), nil)
+
+		got, ok := decodeSignAdditionalContext(unsafe.Pointer(&buf[0]))
+		if !ok {
+			t.Fatal("ok = false, want true")
+		}
+		if params := got.(*module.SignAdditionalContextParams); len(params.Context) != 0 {
+			t.Errorf("Context = %v, want none", params.Context)
+		}
+	})
+
+	t.Run("a length with a NULL pointer is refused", func(t *testing.T) {
+		buf := buildSignAdditionalContext(t, uint64(module.CKH_HEDGE_PREFERRED), nil)
+		putULong(buf, 16, 16)
+
+		if _, ok := decodeSignAdditionalContext(unsafe.Pointer(&buf[0])); ok {
+			t.Error("ok = true, want false")
+		}
+	})
+
+	t.Run("a hedge variant above 32 bits is refused, not truncated", func(t *testing.T) {
+		// Truncated to 32 bits this would read as CKH_HEDGE_PREFERRED.
+		buf := buildSignAdditionalContext(t, math.MaxUint32+1, contextString)
+
+		if _, ok := decodeSignAdditionalContext(unsafe.Pointer(&buf[0])); ok {
+			t.Error("ok = true, want false")
+		}
+	})
 }
