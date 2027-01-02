@@ -585,7 +585,8 @@ func removeRefused(ctx context.Context, err error, ended func(context.Context) e
 }
 
 // unansweredError is the error of a key generation whose time ran out, or that
-// was cancelled, after it was asked for: the backend may still make the key.
+// was cancelled, after it was asked for, by a backend that does not say whether
+// its device was asked: it may still make the key.
 type unansweredError struct{ err error }
 
 func (e unansweredError) Error() string { return e.err.Error() }
@@ -906,7 +907,9 @@ func (s *Service) createKeyIn(ctx context.Context, b *tenantView, tenantID, caID
 		_, err = b.GenerateEd25519(ctx, attrs)
 	}
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		// A backend that knows whether its device was asked has said so.
+		var known interface{ OutcomeUnknown() bool }
+		if !errors.As(err, &known) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
 			err = unansweredError{err}
 		}
 		return nil, fmt.Errorf("backendkms: generate tenant %s CA %s key: %w", tenantID, caID, err)

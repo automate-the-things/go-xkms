@@ -170,6 +170,20 @@ var (
 	ErrMissingAttestationPlatform = errors.New("phone backend: attestation platform is required")
 )
 
+// NotSent returns err as the error of a request that was never sent, so that
+// the phone cannot act on it: the error has a method OutcomeUnknown() bool that
+// returns false. It wraps err and reads the same.
+func NotSent(err error) error { return notSentError{err} }
+
+type notSentError struct{ err error }
+
+func (e notSentError) Error() string { return e.err.Error() }
+
+func (e notSentError) Unwrap() error { return e.err }
+
+// OutcomeUnknown says that the request takes no effect.
+func (notSentError) OutcomeUnknown() bool { return false }
+
 // unansweredError is the error of a request that was handed to the sender and
 // got no reply. The phone may have received it and may still act on it.
 type unansweredError struct{ err error }

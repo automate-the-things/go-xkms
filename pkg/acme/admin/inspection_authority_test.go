@@ -1442,6 +1442,7 @@ func TestInspectionCA_BackendChangedDuringCreation(t *testing.T) {
 
 // pairedPhone answers the requests of a phone backend.
 type pairedPhone struct {
+	base xkms.Backend
 	mu   sync.Mutex
 	keys map[string]crypto.Signer
 	// refusals are the error codes it answers key generation with, by
@@ -1450,6 +1451,8 @@ type pairedPhone struct {
 	asked    []string
 	// silent phones take a request for a key and give no answer in time.
 	silent bool
+	// unsent, when set, fails a request for a key before it is sent.
+	unsent error
 }
 
 // makeKey makes an Ed25519 key, or an ECDSA P-256 one for any other algorithm.
@@ -1512,6 +1515,9 @@ func keysOnPhone(t *testing.T, device *pairedPhone) *backendkms.Service {
 			}
 			return reply(listed)
 		case *pairingproto.LocalGenerateKeyParams:
+			if device.unsent != nil {
+				return nil, phone.NotSent(device.unsent)
+			}
 			device.asked = append(device.asked, params.Algorithm)
 			if code := device.refusals[params.Algorithm]; code != 0 {
 				return refuse(code)
@@ -1564,9 +1570,9 @@ func keysOnPhone(t *testing.T, device *pairedPhone) *backendkms.Service {
 		return nil, fmt.Errorf("unexpected request %s", req.Method)
 	}))
 	require.NoError(t, err)
-	base, err := xkms.New(&xkms.BackendConfig{Backend: sealedProvider{provider}, CertStorage: storage.New()})
+	device.base, err = xkms.New(&xkms.BackendConfig{Backend: sealedProvider{provider}, CertStorage: storage.New()})
 	require.NoError(t, err)
-	return keysOver(namedBackend{base, ""})
+	return keysOver(namedBackend{device.base, ""})
 }
 
 // An algorithm the phone refuses is passed over for the next one allowed.
@@ -1587,6 +1593,52 @@ func TestInspectionCA_PhoneRefusesAlgorithm(t *testing.T) {
 	assert.Len(t, device.keyIDs(), 1)
 	require.NoError(t, svc.DestroyInspectionCA(ctx, inspectedTenant))
 	assert.Empty(t, device.keyIDs())
+}
+
+// endingBackend ends the request between the key service's last look at it and
+// the phone's.
+type endingBackend struct {
+	xkms.Backend
+	end func()
+}
+
+func (b endingBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	b.end()
+	return b.Backend.GenerateECDSA(ctx, attrs)
+}
+
+// A request for a key that was not sent leaves nothing to wait for: the
+// reservation goes, and an authority can be made again.
+func TestInspectionCA_PhoneNotAsked(t *testing.T) {
+	errRegistry := errors.New("the device registry did not answer")
+	for name, want := range map[string]error{
+		"registry": errRegistry, "registry too late": context.DeadlineExceeded, "cancelled": context.Canceled,
+	} {
+		t.Run(name, func(t *testing.T) {
+			svc := newInspectionFixture(t).replica(t)
+			device := &pairedPhone{}
+			keys := keysOnPhone(t, device)
+			svc.SetTenantCAKeys(keys)
+			ctx, cancel := context.WithCancel(callerCtx(inspectedTenant))
+			defer cancel()
+			if name == "cancelled" {
+				svc.SetTenantCAKeys(keysOver(namedBackend{endingBackend{device.base, cancel}, ""}))
+			} else {
+				device.unsent = want
+			}
+			_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.ErrorIs(t, err, want)
+			require.NotErrorIs(t, err, ErrInspectionCAStillCreating)
+			assert.Empty(t, device.asked)
+			assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
+
+			device.unsent = nil
+			svc.SetTenantCAKeys(keys)
+			_, err = svc.CreateInspectionCA(callerCtx(inspectedTenant), inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.NotErrorIs(t, err, ErrInspectionCAStillCreating)
+			assert.NotEmpty(t, device.asked, "the next creation asks the phone")
+		})
+	}
 }
 
 // A phone that gave no answer in time may still make the key: the reservation

@@ -23,6 +23,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -389,6 +390,7 @@ func TestBackend_GenerateKey_OutcomeKnown(t *testing.T) {
 		"algorithm refused":     {context.Background(), mockErrorResponse(pairingproto.ErrorCodeUnsupportedAlg, "no"), nil, backend.ErrInvalidAlgorithm},
 		"not connected":         {context.Background(), nil, ErrNotConnected, ErrNotConnected},
 		"cancelled before sent": {cancelled, nil, errors.New("sent"), context.Canceled},
+		"stopped by the sender": {context.Background(), nil, fmt.Errorf("sender: %w", NotSent(context.DeadlineExceeded)), context.DeadlineExceeded},
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newTestBackend(t, &mockSender{sendFunc: func(context.Context, *pairingproto.Request) (*pairingproto.Response, error) {
@@ -397,6 +399,10 @@ func TestBackend_GenerateKey_OutcomeKnown(t *testing.T) {
 			_, err := b.GenerateKey(tc.ctx, ecdsaP256Attrs("k"))
 			require.ErrorIs(t, err, tc.want)
 			assert.False(t, outcomeUnknown(err))
+			if tc.ctx == cancelled || name == "stopped by the sender" {
+				var known interface{ OutcomeUnknown() bool }
+				assert.ErrorAs(t, err, &known, "the error itself says that nothing was sent")
+			}
 		})
 	}
 }

@@ -30,8 +30,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/secrettest"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	phonebackend "github.com/jeremyhahn/go-xkms/pkg/backend/phone"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
 	"github.com/jeremyhahn/go-xkms/pkg/pairingproto"
@@ -327,6 +330,60 @@ func TestRegisterPhoneBackend_RevokeAfterRegister(t *testing.T) {
 	err := kp.DeleteKey(context.Background(), &types.KeyAttributes{CN: "k1"})
 	require.ErrorIs(t, err, ErrPhoneDeviceRefused)
 	assert.Zero(t, sent, "no request may reach a revoked phone")
+}
+
+// brokenStore is a store whose reads fail while broken is set.
+type brokenStore struct {
+	qrdbsdk.KVStore
+	broken error
+}
+
+func (s *brokenStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if s.broken != nil {
+		return nil, s.broken
+	}
+	return s.KVStore.Get(ctx, key)
+}
+
+// TestRegisterPhoneBackend_RegistryFailsAtGeneration: when the registry fails
+// between the listing of the keys and the generation of one, the error says
+// that the phone was not asked.
+func TestRegisterPhoneBackend_RegistryFailsAtGeneration(t *testing.T) {
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
+	phoneCfg := newTestPhoneConfig(t)
+	store := &brokenStore{KVStore: qrdbsdk.NewMemoryKVStore()}
+	paired, err := devicereg.NewRegistry(dao.NewStoreFactory(store.KVStore))
+	require.NoError(t, err)
+	pairTestPhone(t, paired, phoneCfg.Tenant, phoneCfg.DeviceID, phoneCfg.PhoneStaticKey)
+	reg, err := devicereg.NewRegistry(dao.NewStoreFactory(store))
+	require.NoError(t, err)
+	srv := newTestServerForPhone(t, nil)
+	srv.config.Backends.Phone = phoneCfg
+	srv.deviceRegistry = reg
+	var sent []string
+	sender := &mockPhoneSender{sendFunc: func(_ context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
+		sent = append(sent, req.Method)
+		return &pairingproto.Response{JSONRPC: "2.0", ID: req.ID, Result: []byte(`{"keys":[]}`)}, nil
+	}}
+	require.NoError(t, srv.RegisterPhoneBackend(sender))
+	srv.mu.RLock()
+	kp := srv.keyProviders["phone"]
+	srv.mu.RUnlock()
+	t.Cleanup(func() { _ = kp.Close() })
+
+	_, err = kp.ListKeys(context.Background())
+	require.NoError(t, err)
+	for _, broken := range []error{errors.New("the store did not answer"), context.DeadlineExceeded} {
+		store.broken = broken
+		_, err = kp.GenerateKey(context.Background(), &types.KeyAttributes{CN: "k1", KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}})
+		require.ErrorIs(t, err, ErrPhoneDeviceRefused)
+		var known interface{ OutcomeUnknown() bool }
+		require.ErrorAs(t, err, &known)
+		assert.False(t, known.OutcomeUnknown())
+	}
+	assert.Equal(t, []string{pairingproto.MethodLocalListKeys}, sent)
 }
 
 // TestRegisterPhoneBackend_DatastoreRegistry drives the production path:

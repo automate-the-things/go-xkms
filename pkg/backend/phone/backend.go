@@ -37,6 +37,10 @@ import (
 // This abstraction decouples the backend from the concrete PhoneKeyBackend
 // transport, allowing the caller to provide any implementation that can
 // deliver encrypted JSON-RPC messages to the phone.
+//
+// An error of SendRequest leaves open whether the phone received the request
+// and acts on it. An implementation that fails before any of it was sent says
+// so with NotSent, or with ErrNotConnected.
 type Sender interface {
 	SendRequest(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error)
 }
@@ -279,10 +283,11 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 	// one the phone answers with an error. Without an answer the phone may
 	// still make it.
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return nil, NotSent(err)
 	}
 	resp, err := b.exchangeLocalRequest(ctx, pairingproto.MethodLocalGenerateKey, params)
-	if errors.Is(err, ErrBackendClosed) || errors.Is(err, ErrNotConnected) {
+	var notSent notSentError
+	if errors.Is(err, ErrBackendClosed) || errors.Is(err, ErrNotConnected) || errors.As(err, &notSent) {
 		return nil, err
 	}
 	if err != nil {

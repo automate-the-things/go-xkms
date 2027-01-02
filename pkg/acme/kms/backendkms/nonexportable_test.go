@@ -774,6 +774,21 @@ func TestCreateNonExportableCAKey_NotMadeByDevice(t *testing.T) {
 	}
 }
 
+// A request for a key whose time ran out is uncertain, unless the backend says
+// that its device was not asked.
+func TestCreateNonExportableCAKey_TimeRanOut(t *testing.T) {
+	for _, ended := range []error{context.Canceled, context.DeadlineExceeded} {
+		for err, want := range map[error]bool{ended: true, phone.NotSent(ended): false} {
+			svc, _ := serviceOver(t, failingProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, err: err})
+			_, err := svc.CreateNonExportableCAKey(context.Background(), "acme", inspectionID, softwareIdentity, "ECDSA-P384", nil)
+			require.ErrorIs(t, err, ended)
+			var known interface{ OutcomeUnknown() bool }
+			require.ErrorAs(t, err, &known)
+			assert.Equal(t, want, known.OutcomeUnknown())
+		}
+	}
+}
+
 // A certificate stored under the key's name goes with the key.
 func TestDeleteNonExportableCAKey_StoredCertificate(t *testing.T) {
 	ctx := context.Background()

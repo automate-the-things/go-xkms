@@ -176,7 +176,7 @@ func (s *Server) RegisterPhoneBackend(sender AuthenticatedPhoneSender) error {
 // registryGuardedSender is the Sender the phone backend sends through: it
 // re-checks the device-registry record before every request, so a revoked
 // or re-keyed device is refused with ErrPhoneDeviceRefused and no request
-// reaches the phone.
+// reaches the phone. The error says that none did (phonebackend.NotSent).
 type registryGuardedSender struct {
 	inner      AuthenticatedPhoneSender
 	reg        *devicereg.Registry
@@ -192,7 +192,7 @@ func (g *registryGuardedSender) check(ctx context.Context) error {
 // SendRequest implements phonebackend.Sender.
 func (g *registryGuardedSender) SendRequest(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
 	if err := g.check(ctx); err != nil {
-		return nil, err
+		return nil, phonebackend.NotSent(err)
 	}
 	return g.inner.SendRequest(ctx, req)
 }
