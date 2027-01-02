@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
+	endorse01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/endorse-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -370,6 +371,16 @@ func (s *RestService) createChallenges(accountID, authzID uint64, id entities.AC
 			Token:           string(token),
 			AccountID:       accountID,
 			AuthorizationID: authzID,
+		}
+
+		// endorse-01 carries a one-time nonce that hardware evidence must
+		// bind (go-xkms#2819).
+		if IsEndorseChallengeType(challengeType) {
+			nonce, err := endorse01.NewNonce()
+			if err != nil {
+				return []entities.ACMEChallenge{}, err
+			}
+			challenges[i].Nonce = nonce
 		}
 	}
 
