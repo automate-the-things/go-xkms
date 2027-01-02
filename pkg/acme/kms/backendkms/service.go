@@ -665,17 +665,21 @@ func checkHeldHere(ctx context.Context, b *tenantView, tenantID, caID, recorded 
 // providerDestroyed reports whether the provider says that its key
 // providerKeyID, recorded for a tenant CA, is destroyed. It returns an error,
 // and the key must not be deleted, when no ID is recorded, the provider's
-// answer cannot be read, or the name of the CA's key now leads to another key.
+// answer cannot be read, or the provider deletes by name alone and the name of
+// the CA's key now leads to another key.
 func providerDestroyed(ctx context.Context, b *tenantView, reporter types.KeyDestructionReporter, tenantID, caID string, spec keySpec, providerKeyID string) (bool, error) {
 	if providerKeyID == "" {
 		return false, fmt.Errorf("%w: the provider shows no such key and its ID was not recorded, so it cannot say that the key is destroyed", kms.ErrKeyDeletionDeferred)
 	}
-	shown, err := providerKeyIDOf(ctx, b, reporter, tenantID, caID, spec)
-	if err != nil {
-		return false, err
-	}
-	if shown != "" && shown != providerKeyID {
-		return false, fmt.Errorf("%w: the provider shows %s, recorded is %s", ErrOtherProviderKey, shown, providerKeyID)
+	// A provider that deletes by ID leaves alone what the name leads to now.
+	if _, ok := b.base.KeyProvider().(keyByIDDeleter); !ok {
+		shown, err := providerKeyIDOf(ctx, b, reporter, tenantID, caID, spec)
+		if err != nil {
+			return false, err
+		}
+		if shown != "" && shown != providerKeyID {
+			return false, fmt.Errorf("%w: the provider shows %s, recorded is %s", ErrOtherProviderKey, shown, providerKeyID)
+		}
 	}
 	destroyed, err := reporter.KeyDestroyed(ctx, providerKeyID)
 	if err != nil {
@@ -781,6 +785,12 @@ func deleteStoredCert(ctx context.Context, b *tenantView, tenantID, caID string)
 	return nil
 }
 
+// keyByIDDeleter is a provider that deletes the key with its own identifier id,
+// whatever key the name in attrs leads to.
+type keyByIDDeleter interface {
+	DeleteKeyByID(ctx context.Context, attrs *types.KeyAttributes, id string) error
+}
+
 // deleteConfirmed asks the backend to delete the key by its attributes and
 // takes only its own word that the key is gone. The listing is not asked: a
 // backend may leave out of it a key whose data it could not read. A provider
@@ -791,9 +801,7 @@ func deleteConfirmed(ctx context.Context, b *tenantView, tenantID, caID string, 
 	if err != nil {
 		return err
 	}
-	byID, ok := b.base.KeyProvider().(interface {
-		DeleteKeyByID(ctx context.Context, attrs *types.KeyAttributes, id string) error
-	})
+	byID, ok := b.base.KeyProvider().(keyByIDDeleter)
 	if ok && providerKeyID != "" {
 		// The provider is asked directly, past the tenant's view of the backend.
 		attrs.TenantID = b.tenantID

@@ -457,7 +457,8 @@ func (p *movingProvider) DeleteKeyByID(_ context.Context, attrs *types.KeyAttrib
 }
 
 // The provider is told to delete the key that was checked, not the one the
-// name leads to by then.
+// name leads to by then. That key is not in the way of the later calls, up to
+// the one that finds the recorded key destroyed.
 func TestDeleteNonExportableCAKey_DeletesTheKeyChecked(t *testing.T) {
 	p := &movingProvider{cloudProvider: &cloudProvider{deferredProvider: deferredProvider{declaredProvider: declaredProvider{KeyProvider: softwareProvider(t)}, at: types.BackendTypeAWSKMS}, id: "provider-key-1"}}
 	svc, _ := serviceOver(t, p)
@@ -465,6 +466,23 @@ func TestDeleteNonExportableCAKey_DeletesTheKeyChecked(t *testing.T) {
 	require.ErrorIs(t, err, kms.ErrKeyDeletionDeferred)
 	assert.Equal(t, []string{"provider-key-1"}, p.deleted)
 	assert.Equal(t, []string{"acme"}, p.tenants)
+	require.Equal(t, "provider-key-2", p.id, "the name leads to another key")
+
+	remove := func(id string) error {
+		return svc.DeleteNonExportableCAKey(context.Background(), "acme", inspectionID, "awskms", "ECDSA-P-256", id)
+	}
+	require.ErrorIs(t, remove("provider-key-1"), kms.ErrKeyDeletionDeferred, "still pending")
+	p.answerErr = errors.New("provider down")
+	require.ErrorIs(t, remove("provider-key-1"), p.answerErr)
+	require.ErrorIs(t, remove(""), kms.ErrKeyDeletionDeferred, "no ID was recorded")
+	assert.Len(t, p.deleted, 2, "nothing is deleted without an answer")
+	p.answerErr, p.destroyed = nil, true
+	require.NoError(t, remove("provider-key-1"))
+	for _, ids := range [][]string{p.asked, p.deleted} {
+		for _, id := range ids {
+			assert.Equal(t, "provider-key-1", id)
+		}
+	}
 	assert.Zero(t, p.deletes, "nothing is deleted by name")
 }
 
