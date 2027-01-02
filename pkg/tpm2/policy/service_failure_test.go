@@ -85,6 +85,7 @@ func TestService_ReportsAScopeReadFailureInsteadOfAssumingTheDefaultMode(t *test
 		"policy":        func() error { _, err := svc.Policy(ctx, "acme", "boot"); return err },
 		"assign":        func() error { return svc.Assign(ctx, "acme", ObjectKey, "signer", "boot", nil) },
 		"unassign":      func() error { return svc.Unassign(ctx, "acme", ObjectKey, "signer") },
+		"unassignment":  func() error { _, err := svc.Unassignment(ctx, "acme", ObjectKey, "signer"); return err },
 		"policy of":     func() error { _, err := svc.PolicyOf(ctx, "acme", ObjectKey, "signer"); return err },
 		"objects of":    func() error { _, err := svc.ObjectsOf(ctx, "acme", "boot"); return err },
 	}

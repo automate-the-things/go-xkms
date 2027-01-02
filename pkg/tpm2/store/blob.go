@@ -59,6 +59,16 @@ var blobExtensions = []string{
 	FSEXT_PERSISTENT_HANDLE,
 }
 
+// leftoverExtensions are the extensions of what Leftovers removes, in the
+// order of the removal.
+var leftoverExtensions = []string{
+	FSEXT_TPM_CONTEXT,
+	FSEXT_PLATFORM_POLICY,
+	FSEXT_TPM_POLICY,
+	FSEXT_LEGACY_PRIVATE_BLOB,
+	FSEXT_PUBLIC_BLOB,
+}
+
 var (
 	_ KeyBackend = (*BlobStore)(nil)
 	_ KeyLister  = (*BlobStore)(nil)
@@ -191,30 +201,22 @@ func (s *BlobStore) Delete(attrs *types.KeyAttributes) error {
 
 // Leftovers reads the blobs that are stored of the key attrs names and returns
 // the removal of exactly those: a blob that was replaced since, or is gone, is
-// left alone. The removal is nil when the key has no public blob.
+// left alone. The removal is nil when there is nothing to remove.
 //
-// The public blob is removed last. While it is stored no key of that name can
-// be created without overwriting, and a removal that stops part way can be
-// repeated. The record of a persistent handle is not touched: only evicting
-// the object at that handle makes it obsolete.
+// A key with its private blob is no leftover, so that blob is not touched. The
+// public blob is removed last: while it is stored no key of that name can be
+// created without overwriting. A removal that stops part way can be repeated,
+// also one that left only records beside the blobs. The record of a persistent
+// handle is not touched: only evicting the object at that handle makes it
+// obsolete.
 func (s *BlobStore) Leftovers(attrs *types.KeyAttributes) (remove func() error, err error) {
 	name, err := attrsName(attrs)
 	if err != nil {
 		return nil, err
 	}
 	ctx := context.Background()
-	public, err := s.load(ctx, name, FSEXT_PUBLIC_BLOB)
-	if errors.Is(err, ErrBlobNotFound) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	var observed []*TPMBlob
-	for _, ext := range blobExtensions {
-		if ext == FSEXT_PUBLIC_BLOB || ext == FSEXT_PERSISTENT_HANDLE {
-			continue
-		}
+	for _, ext := range leftoverExtensions {
 		blob, err := s.load(ctx, name, ext)
 		if errors.Is(err, ErrBlobNotFound) {
 			continue
@@ -224,7 +226,9 @@ func (s *BlobStore) Leftovers(attrs *types.KeyAttributes) (remove func() error, 
 		}
 		observed = append(observed, blob)
 	}
-	observed = append(observed, public)
+	if len(observed) == 0 {
+		return nil, nil
+	}
 	return func() error {
 		for _, blob := range observed {
 			if _, err := s.blobs.DeleteIfMatch(ctx, blob); err != nil {

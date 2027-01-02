@@ -505,14 +505,14 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) (er
 		if err := b.deletePersistentKey(scope, attrs, handle); err != nil {
 			return err
 		}
-		return b.unassign(ctx, scope, scope.bind(attrs))
+		return b.unassignDeleted(ctx, scope, scope.bind(attrs))
 	}
 
 	// Delete the key using TPM2 library
 	bound := scope.bind(attrs)
 	if err := scope.tpm.DeleteKey(bound, scope.keys); err != nil {
-		finished, finishErr := finishDeletion(scope.keys, bound, err, func() error {
-			return b.unassign(ctx, scope, bound)
+		finished, finishErr := finishDeletion(scope.keys, bound, err, func() (func() error, error) {
+			return b.unassignment(ctx, scope, bound)
 		})
 		if finishErr != nil {
 			return &errs.Wrapped{Msg: "failed to finish the deletion of a key", Err: finishErr}
@@ -522,7 +522,7 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) (er
 		}
 		return nil
 	}
-	return b.unassign(ctx, scope, bound)
+	return b.unassignDeleted(ctx, scope, bound)
 }
 
 // leftoverStore is a key store that can remove the blobs it has shown and no
@@ -535,24 +535,27 @@ var _ leftoverStore = (*store.BlobStore)(nil)
 
 // finishDeletion removes what an interrupted deletion left of the key attrs
 // names, with its policy assignment, and reports whether it did. A deletion
-// takes the private blob first, so a key that has only its public blob is one
-// that is half removed: the TPM can load it no more, and deleteErr says that
-// its private blob is missing.
+// takes the private blob first, so a key without it is half removed or gone:
+// the TPM can load it no more, and deleteErr says that its private blob is
+// missing. What is left may be the public blob, a record beside it, or only
+// the assignment, which unassignment reads; with nothing left there is nothing
+// to finish.
 //
 // Other processes may work on the same store, so the steps are ordered:
-// observe the blobs, find the private blob missing, unassign, remove the
-// observed blobs with the public one last, look at what is stored.
-//   - A creation writes the private blob first. A public blob observed before
-//     the private one is found missing is therefore never that of a live key.
-//   - A creation that completes needs the old public blob gone, and records
-//     its assignment after its own blobs. While the observed public blob is
-//     stored, unassign meets only the assignment of the old key.
-//   - A creation between its two writes, or one that completed after the
-//     private blob was looked for, has blobs that were not observed. They
-//     stay, and the last step finds them: the key is not reported as deleted.
-//   - Another cleanup may remove the observed blobs first. Then nothing is
-//     left to remove, and the deletion is finished.
-func finishDeletion(keys store.KeyBackend, attrs *types.KeyAttributes, deleteErr error, unassign func() error) (bool, error) {
+// observe the assignment and the blobs, find the private blob missing, remove
+// the observed assignment, remove the observed blobs with the public one last,
+// look at what is stored.
+//   - A creation writes the private blob first, and its assignment last. What
+//     was observed before the private blob is found missing is therefore never
+//     that of a live key.
+//   - A creation between its writes, or one that completed after the private
+//     blob was looked for, has blobs and an assignment that were not observed.
+//     They stay, and the last step finds the blobs: the key is not reported as
+//     deleted.
+//   - Another cleanup may remove what was observed first. Then nothing is left
+//     to remove, and the deletion is finished.
+//   - A cleanup that stops part way leaves what the next one observes.
+func finishDeletion(keys store.KeyBackend, attrs *types.KeyAttributes, deleteErr error, unassignment func() (remove func() error, err error)) (bool, error) {
 	var missed, private *store.BlobReadError
 	if !errors.Is(deleteErr, store.ErrBlobNotFound) || !errors.As(deleteErr, &missed) {
 		return false, nil
@@ -560,6 +563,10 @@ func finishDeletion(keys store.KeyBackend, attrs *types.KeyAttributes, deleteErr
 	leftovers, ok := keys.(leftoverStore)
 	if !ok {
 		return false, nil
+	}
+	unassign, err := unassignment()
+	if err != nil {
+		return false, err
 	}
 	remove, err := leftovers.Leftovers(attrs)
 	if err != nil {
@@ -574,25 +581,36 @@ func finishDeletion(keys store.KeyBackend, attrs *types.KeyAttributes, deleteErr
 	if !errors.Is(err, store.ErrBlobNotFound) || !errors.As(err, &private) || private.Name != missed.Name {
 		return false, nil
 	}
-	if remove == nil {
+	if unassign == nil && remove == nil {
 		return false, nil
 	}
-	if err := unassign(); err != nil {
-		return false, err
-	}
-	if err := remove(); err != nil {
-		return false, err
-	}
-	for _, ext := range []types.FSExtension{store.FSEXT_PRIVATE_BLOB, store.FSEXT_PUBLIC_BLOB, store.FSEXT_PERSISTENT_HANDLE} {
-		_, err := keys.Get(attrs, ext)
-		if err == nil {
-			return false, &store.BlobDeleteError{Name: attrs.CN + string(ext), Cause: errBlobStillStored}
+	for _, step := range []func() error{unassign, remove} {
+		if step == nil {
+			continue
 		}
-		if !errors.Is(err, store.ErrBlobNotFound) {
+		if err := step(); err != nil {
 			return false, err
 		}
 	}
+	if err := requireDeleted(keys, attrs); err != nil {
+		return false, err
+	}
 	return true, nil
+}
+
+// requireDeleted returns an error matching errBlobStillStored when a blob that
+// makes a key usable is stored under the name of attrs.
+func requireDeleted(keys store.KeyBackend, attrs *types.KeyAttributes) error {
+	for _, ext := range []types.FSExtension{store.FSEXT_PRIVATE_BLOB, store.FSEXT_PUBLIC_BLOB, store.FSEXT_PERSISTENT_HANDLE} {
+		_, err := keys.Get(attrs, ext)
+		if err == nil {
+			return &store.BlobDeleteError{Name: attrs.CN + string(ext), Cause: errBlobStillStored}
+		}
+		if !errors.Is(err, store.ErrBlobNotFound) {
+			return err
+		}
+	}
+	return nil
 }
 
 // errBlobStillStored reports a key that has a blob after its deletion: one

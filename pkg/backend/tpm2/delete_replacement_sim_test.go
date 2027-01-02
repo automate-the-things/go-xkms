@@ -26,7 +26,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tpmblobtest"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
@@ -74,11 +73,12 @@ func (kv *steppedKV) PutIfAbsent(ctx context.Context, key string, value []byte) 
 }
 
 // instance is one Backend with its own view of the shared blob store and its
-// own policy service over the shared registry.
+// own policy service over its own view of the shared registry.
 type instance struct {
 	*scopedFixture
-	kv   *steppedKV
-	keys *store.BlobStore
+	kv       *steppedKV
+	registry *steppedKV
+	keys     *store.BlobStore
 }
 
 // newInstances returns two instances on one blob store, one policy registry
@@ -86,7 +86,7 @@ type instance struct {
 func newInstances(t *testing.T) (first, second *instance) {
 	t.Helper()
 	shared := qrdbsdk.NewMemoryKVStore()
-	policies := testutil.NewMemoryDAOFactory()
+	policies := qrdbsdk.NewMemoryKVStore()
 	tenantKeys := tpmblobtest.New(t)
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -106,7 +106,8 @@ func newInstances(t *testing.T) (first, second *instance) {
 			b, err = NewBackendWithTPM(&ExternalTPMConfig{TPM: tpm, KeyBackend: keys})
 			require.NoError(t, err)
 		}
-		registry, err := tpmpolicy.NewRegistry(policies, 0)
+		registryKV := &steppedKV{AtomicKVStore: policies}
+		registry, err := tpmpolicy.NewRegistry(dao.NewStoreFactory(registryKV), 0)
 		require.NoError(t, err)
 		svc, err := tpmpolicy.NewService(tpmpolicy.Config{
 			Registry:    registry,
@@ -123,6 +124,7 @@ func newInstances(t *testing.T) (first, second *instance) {
 		return &instance{
 			scopedFixture: &scopedFixture{t: t, ctx: context.Background(), backend: b, svc: svc},
 			kv:            kv,
+			registry:      registryKV,
 			keys:          keys,
 		}
 	}
@@ -304,23 +306,25 @@ func TestFinishDeletion_KeepsWhatItCannotFinish(t *testing.T) {
 		return &store.BlobReadError{Name: name, Cause: store.ErrBlobNotFound}
 	}
 	own := missing("system/" + replacedCN + "/" + store.FSEXT_PRIVATE_BLOB)
-	unassign := func() error {
-		t.Error("the assignment was removed")
-		return nil
+	unassignment := func() (func() error, error) {
+		return func() error {
+			t.Error("the assignment was removed")
+			return nil
+		}, nil
 	}
 	keys := tpmblobtest.New(t)
 	require.NoError(t, keys.Save(attrs, []byte("new public"), store.FSEXT_PUBLIC_BLOB, false))
 
-	finished, err := finishDeletion(struct{ store.KeyBackend }{keys}, attrs, own, unassign)
+	finished, err := finishDeletion(struct{ store.KeyBackend }{keys}, attrs, own, unassignment)
 	require.NoError(t, err)
 	assert.False(t, finished, "no conditional removal")
 
 	require.NoError(t, keys.Save(attrs, []byte("new private"), store.FSEXT_PRIVATE_BLOB, false))
-	finished, err = finishDeletion(keys, attrs, own, unassign)
+	finished, err = finishDeletion(keys, attrs, own, unassignment)
 	require.ErrorIs(t, err, errBlobStillStored)
 	assert.False(t, finished)
 
-	finished, err = finishDeletion(keys, attrs, missing("system/parent/"+store.FSEXT_PRIVATE_BLOB), unassign)
+	finished, err = finishDeletion(keys, attrs, missing("system/parent/"+store.FSEXT_PRIVATE_BLOB), unassignment)
 	require.NoError(t, err)
 	assert.False(t, finished, "the parent is missing")
 
@@ -328,4 +332,119 @@ func TestFinishDeletion_KeepsWhatItCannotFinish(t *testing.T) {
 		_, err := keys.Get(attrs, ext)
 		assert.NoError(t, err)
 	}
+}
+
+// interruptAt creates the key under policy "boot" and deletes it with a store
+// that fails at the given removal, counted from one over the blobs and then
+// the assignment. The failure lasts until the returned repair is called.
+func (i *instance) interruptAt(removal int) (repair func()) {
+	i.t.Helper()
+	_, err := i.backend.GenerateKey(i.ctx, ecKey("", replacedCN, "boot"))
+	require.NoError(i.t, err)
+	removals := 0
+	fail := func() error {
+		if removals++; removals >= removal {
+			return errRemovalFailed
+		}
+		return nil
+	}
+	i.kv.beforeRemoval, i.registry.beforeRemoval = fail, fail
+	require.ErrorIs(i.t, i.delete(), errRemovalFailed)
+	return func() { i.kv.beforeRemoval, i.registry.beforeRemoval = nil, nil }
+}
+
+// A deletion that fails after the public blob is removed can be repeated until
+// the records beside the blobs and the assignment are gone as well.
+func TestBackend_DeleteKey_FinishesAfterThePublicBlob(t *testing.T) {
+	for name, test := range map[string]struct {
+		removal int
+		left    []types.FSExtension
+	}{
+		"the policy record is left":   {removal: 3, left: []types.FSExtension{store.FSEXT_TPM_POLICY}},
+		"only the assignment is left": {removal: 4},
+	} {
+		t.Run(name, func(t *testing.T) {
+			first, _ := newInstances(t)
+			repair := first.interruptAt(test.removal)
+			stored := first.blobs()
+			require.Len(t, stored, len(test.left))
+			for _, ext := range test.left {
+				require.Contains(t, stored, ext)
+			}
+			require.Equal(t, "boot", first.assigned())
+
+			err := first.delete()
+			require.ErrorIs(t, err, errRemovalFailed, "the store still fails")
+			assert.NotErrorIs(t, err, store.ErrBlobNotFound, "the key is not reported as absent")
+
+			repair()
+			require.NoError(t, first.delete())
+			assert.Empty(t, first.blobs())
+			assert.Empty(t, first.assigned())
+			assert.ErrorIs(t, first.delete(), store.ErrBlobNotFound, "nothing is left to finish")
+		})
+	}
+}
+
+// A deletion that is held up just before it removes the assignment leaves the
+// assignment alone that another instance recorded for a new key of the same
+// name in the meantime.
+func TestBackend_DeleteKey_KeepsAssignmentOfReplacement(t *testing.T) {
+	states := map[string]struct {
+		removal  int
+		deletes  bool
+		finished bool
+	}{
+		"the public blob is left":     {removal: 2, deletes: true},
+		"only the assignment is left": {removal: 4},
+		"the key is whole":            {finished: true},
+	}
+	for state, test := range states {
+		for _, policy := range []string{"other", "boot"} {
+			t.Run(state+", new policy "+policy, func(t *testing.T) {
+				first, second := newInstances(t)
+				if test.finished {
+					_, err := first.backend.GenerateKey(first.ctx, ecKey("", replacedCN, "boot"))
+					require.NoError(t, err)
+				} else {
+					first.interruptAt(test.removal)()
+				}
+
+				var created map[types.FSExtension][]byte
+				first.registry.beforeRemoval = func() error {
+					first.registry.beforeRemoval = nil
+					if test.deletes {
+						require.NoError(t, second.delete())
+					}
+					_, err := second.backend.GenerateKey(second.ctx, ecKey("", replacedCN, policy))
+					require.NoError(t, err)
+					created = second.blobs()
+					return nil
+				}
+				err := first.delete()
+				require.NotNil(t, created, "the deletion was held up")
+				if test.finished {
+					assert.NoError(t, err, "the old key was deleted before the new one was made")
+				} else {
+					assert.ErrorIs(t, err, errBlobStillStored, "a live key is not reported as deleted")
+				}
+				assert.Equal(t, created, second.blobs())
+				second.requireLive(policy)
+			})
+		}
+	}
+}
+
+// The assignment of a key whose blobs are stored is not removed.
+func TestUnassignDeleted_KeepsTheAssignmentOfAStoredKey(t *testing.T) {
+	first, _ := newInstances(t)
+	attrs := ecKey("", replacedCN, "boot")
+	_, err := first.backend.GenerateKey(first.ctx, attrs)
+	require.NoError(t, err)
+	scope, err := first.backend.scope(first.ctx, "")
+	require.NoError(t, err)
+	err = first.backend.unassignDeleted(first.ctx, scope, scope.bind(attrs))
+	require.NoError(t, scope.close())
+	assert.ErrorIs(t, err, errBlobStillStored)
+	first.requireLive("boot")
 }

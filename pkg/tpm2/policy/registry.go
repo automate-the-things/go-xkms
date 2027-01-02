@@ -15,6 +15,7 @@ package policy
 
 import (
 	"context"
+	"crypto/rand"
 	"slices"
 	"sort"
 	"strconv"
@@ -452,7 +453,7 @@ func (r *Registry) Assign(ctx context.Context, tenant string, a *Assignment) err
 			return err
 		}
 	}
-	return save(ctx, r.assignments, k, &assignmentEntity{Key: k, Node: r.node, Tenant: name, Assignment: *a})
+	return save(ctx, r.assignments, k, &assignmentEntity{Key: k, Node: r.node, Tenant: name, Assignment: *a, Stamp: rand.Text()})
 }
 
 // Unassign removes object objectID's assignment. An object with none is not
@@ -466,6 +467,29 @@ func (r *Registry) Unassign(ctx context.Context, tenant, objectID string) error 
 	mu.Lock()
 	defer mu.Unlock()
 	return remove(ctx, r.assignments, k)
+}
+
+// Unassignment reads object objectID's assignment and returns the removal of
+// exactly that one: an assignment recorded since, or one that is gone, is left
+// alone. The removal is nil when the object has no assignment.
+func (r *Registry) Unassignment(ctx context.Context, tenant, objectID string) (remove func() error, err error) {
+	k, name, err := r.assignmentKey(tenant, objectID)
+	if err != nil {
+		return nil, err
+	}
+	observed, found, err := load(ctx, r.assignments, k)
+	if err != nil || !found {
+		return nil, err
+	}
+	return func() error {
+		mu := r.lock(name)
+		mu.Lock()
+		defer mu.Unlock()
+		if _, err := r.assignments.DeleteIfMatch(ctx, observed); err != nil {
+			return &StoreError{Op: "delete", Key: k, Err: err}
+		}
+		return nil
+	}, nil
 }
 
 // PolicyOf returns object objectID's assignment, or ErrNotAssigned.

@@ -236,13 +236,17 @@ func incomplete(a *Approval) bool {
 }
 
 // assignmentEntity records the policy an object of a tenant uses. Key is
-// "<tenant>/<object ID>".
+// "<tenant>/<object ID>". Stamp is new with every write, so a stored
+// assignment differs from every other one that was ever stored under its key,
+// also from one with the same policy; one written before the stamp existed has
+// none.
 type assignmentEntity struct {
 	ID         uint64     `json:"id"`
 	Key        string     `json:"key"`
 	Node       uint64     `json:"node"`
 	Tenant     string     `json:"tenant"`
 	Assignment Assignment `json:"assignment"`
+	Stamp      string     `json:"stamp,omitempty"`
 }
 
 // EntityID returns the entity's ID.

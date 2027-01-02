@@ -352,6 +352,22 @@ func TestBlobStore_Leftovers(t *testing.T) {
 		assert.ErrorIs(t, err, ErrBlobNotFound)
 	})
 
+	t.Run("removes the records left after the public blob", func(t *testing.T) {
+		blobs := newTestBlobStore(t)
+		save(t, blobs, FSEXT_TPM_POLICY, FSEXT_PLATFORM_POLICY)
+		remove, err := blobs.Leftovers(attrs)
+		require.NoError(t, err)
+		require.NotNil(t, remove)
+		require.NoError(t, remove())
+		for _, ext := range []types.FSExtension{FSEXT_TPM_POLICY, FSEXT_PLATFORM_POLICY} {
+			_, err := blobs.Get(attrs, ext)
+			assert.ErrorIs(t, err, ErrBlobNotFound, ext)
+		}
+		remove, err = blobs.Leftovers(attrs)
+		require.NoError(t, err)
+		assert.Nil(t, remove, "nothing is left")
+	})
+
 	t.Run("a key without a public blob has none", func(t *testing.T) {
 		blobs := newTestBlobStore(t)
 		save(t, blobs, FSEXT_PRIVATE_BLOB)

@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
@@ -90,6 +91,41 @@ func TestRegistry_RefusesDeletingAnAssignedPolicy(t *testing.T) {
 	require.NoError(t, r.DeletePolicy(ctx, "acme", "boot"))
 	_, err = r.Policy(ctx, "acme", "boot")
 	assert.ErrorIs(t, err, ErrPolicyNotFound)
+}
+
+// TestRegistry_UnassignmentRemovesOnlyWhatItRead proves the removal keeps an
+// assignment that was recorded after the read, also an equal one.
+func TestRegistry_UnassignmentRemovesOnlyWhatItRead(t *testing.T) {
+	r := newTestRegistry(t)
+	ctx := context.Background()
+	remove, err := r.Unassignment(ctx, "acme", "key/a")
+	require.NoError(t, err)
+	assert.Nil(t, remove, "an object without an assignment")
+
+	a := &Assignment{ObjectID: "key/a", Kind: ObjectKey, Policy: PlatformPolicy, AuthPolicy: []byte{1}, CreatedAt: time.Now()}
+	require.NoError(t, r.Assign(ctx, "acme", a))
+	stale, err := r.Unassignment(ctx, "acme", "key/a")
+	require.NoError(t, err)
+	require.NoError(t, r.Assign(ctx, "acme", a))
+	require.NoError(t, stale())
+	_, err = r.PolicyOf(ctx, "acme", "key/a")
+	require.NoError(t, err, "the later assignment is kept")
+
+	remove, err = r.Unassignment(ctx, "acme", "key/a")
+	require.NoError(t, err)
+	require.NoError(t, remove())
+	_, err = r.PolicyOf(ctx, "acme", "key/a")
+	require.ErrorIs(t, err, ErrNotAssigned)
+	assert.NoError(t, remove(), "an assignment that is gone is no error")
+
+	k, name, err := r.assignmentKey("acme", "key/a")
+	require.NoError(t, err)
+	require.NoError(t, save(ctx, r.assignments, k, &assignmentEntity{Key: k, Node: r.node, Tenant: name, Assignment: *a}))
+	remove, err = r.Unassignment(ctx, "acme", "key/a")
+	require.NoError(t, err)
+	require.NoError(t, remove())
+	_, err = r.PolicyOf(ctx, "acme", "key/a")
+	assert.ErrorIs(t, err, ErrNotAssigned, "one written before the stamp existed")
 }
 
 // TestRegistry_TenantsAreIsolated proves one tenant's policies and
@@ -286,6 +322,7 @@ func TestRegistry_ReportsStoreFailures(t *testing.T) {
 		"policy":        {"get", func() error { _, err := r.Policy(ctx, "acme", "boot"); return err }},
 		"policy of":     {"get", func() error { _, err := r.PolicyOf(ctx, "acme", "key/a"); return err }},
 		"unassign":      {"get", func() error { return r.Unassign(ctx, "acme", "key/a") }},
+		"unassignment":  {"get", func() error { _, err := r.Unassignment(ctx, "acme", "key/a"); return err }},
 		"list policies": {"list", func() error { _, err := r.ListPolicies(ctx, "acme"); return err }},
 		"scopes":        {"list", func() error { _, err := r.Scopes(ctx); return err }},
 		"create policy": {"put", func() error { return r.CreatePolicy(ctx, "acme", testPolicy("boot")) }},

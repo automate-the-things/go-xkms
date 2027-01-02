@@ -129,6 +129,7 @@ func TestRegistry_RefusesAnInvalidTenantOnEveryOperation(t *testing.T) {
 		"delete policy": func() error { return r.DeletePolicy(ctx, bad, "boot") },
 		"assign":        func() error { return r.Assign(ctx, bad, &Assignment{ObjectID: "key/a", Policy: PlatformPolicy}) },
 		"unassign":      func() error { return r.Unassign(ctx, bad, "key/a") },
+		"unassignment":  func() error { _, err := r.Unassignment(ctx, bad, "key/a"); return err },
 		"policy of":     func() error { _, err := r.PolicyOf(ctx, bad, "key/a"); return err },
 		"objects of":    func() error { _, err := r.ObjectsOf(ctx, bad, "boot"); return err },
 		"assignments":   func() error { _, err := r.Assignments(ctx, bad); return err },
@@ -192,10 +193,17 @@ func TestRegistry_ReportsWriteAndDeleteFailures(t *testing.T) {
 	store.arm("put")
 	requireStoreOp(t, r.Assign(ctx, "acme", &Assignment{ObjectID: "key/a", Policy: PlatformPolicy}), "put")
 
+	store.disarm("put")
+	require.NoError(t, r.Assign(ctx, "acme", &Assignment{ObjectID: "key/a", Policy: PlatformPolicy}))
+	remove, err := r.Unassignment(ctx, "acme", "key/a")
+	require.NoError(t, err)
+	store.arm("delete")
+	requireStoreOp(t, remove(), "delete")
+
 	r, store = newEntityFailingRegistry(t, policyEntityType)
 	require.NoError(t, r.CreatePolicy(ctx, "acme", testPolicy("boot")))
 	store.arm("delete")
 	requireStoreOp(t, r.DeletePolicy(ctx, "acme", "boot"), "delete")
-	_, err := r.Policy(ctx, "acme", "boot")
+	_, err = r.Policy(ctx, "acme", "boot")
 	assert.False(t, errors.Is(err, ErrPolicyNotFound), "a failed delete leaves the policy in place")
 }

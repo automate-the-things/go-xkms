@@ -1111,6 +1111,17 @@ func (s *Service) Unassign(ctx context.Context, tenant string, kind ObjectKind, 
 	return s.registry.Unassign(ctx, scope, ObjectID(kind, name))
 }
 
+// Unassignment reads the object's assignment and returns the removal of
+// exactly that one: an assignment recorded since is left alone. The removal is
+// nil when the object has no assignment.
+func (s *Service) Unassignment(ctx context.Context, tenant string, kind ObjectKind, name string) (remove func() error, err error) {
+	scope, err := s.requireTPM(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	return s.registry.Unassignment(ctx, scope, ObjectID(kind, name))
+}
+
 // PolicyOf returns the object's assignment, or ErrNotAssigned.
 func (s *Service) PolicyOf(ctx context.Context, tenant string, kind ObjectKind, name string) (*Assignment, error) {
 	scope, err := s.requireTPM(ctx, tenant)

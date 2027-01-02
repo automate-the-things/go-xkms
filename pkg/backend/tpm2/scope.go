@@ -42,10 +42,12 @@ type ScopeProvider interface {
 	// Scopes lists every scope with a record.
 	Scopes(ctx context.Context) ([]string, error)
 
-	// Assign, Unassign and Assignments maintain and read the registry of
-	// which policy each object of a scope was created under.
+	// Assign, Unassignment and Assignments maintain and read the registry of
+	// which policy each object of a scope was created under. Unassignment
+	// returns the removal of the assignment it has read, and of no later one;
+	// it is nil when the object has none.
 	Assign(ctx context.Context, tenant string, kind tpmpolicy.ObjectKind, name, policy string, authPolicy []byte) error
-	Unassign(ctx context.Context, tenant string, kind tpmpolicy.ObjectKind, name string) error
+	Unassignment(ctx context.Context, tenant string, kind tpmpolicy.ObjectKind, name string) (remove func() error, err error)
 	Assignments(ctx context.Context, tenant string) ([]*tpmpolicy.Assignment, error)
 }
 
@@ -265,18 +267,56 @@ func (b *Backend) assign(ctx context.Context, s *keyScope, kind tpmpolicy.Object
 	return nil
 }
 
-// unassign removes every assignment recorded for the object attrs names. A
-// key and a sealed object share their scope's key-store namespace, so
-// deleting a name's blobs removes whichever object it held.
-func (b *Backend) unassign(ctx context.Context, s *keyScope, attrs *types.KeyAttributes) error {
+// unassignment reads the assignments recorded for the object attrs names and
+// returns the removal of exactly those, or nil when there are none. A key and
+// a sealed object share their scope's key-store namespace, so deleting a
+// name's blobs removes whichever object it held.
+func (b *Backend) unassignment(ctx context.Context, s *keyScope, attrs *types.KeyAttributes) (remove func() error, err error) {
 	if !s.scoped {
-		return nil
+		return nil, nil
 	}
-	var errs []error
+	var removals []func() error
 	for _, kind := range []tpmpolicy.ObjectKind{tpmpolicy.ObjectKey, tpmpolicy.ObjectSealed} {
-		if err := b.scopes.Unassign(ctx, s.tenant, kind, attrs.CN); err != nil {
-			errs = append(errs, &AssignmentError{Tenant: s.tenant, Object: tpmpolicy.ObjectID(kind, attrs.CN), Err: err})
+		failed := func(err error) error {
+			return &AssignmentError{Tenant: s.tenant, Object: tpmpolicy.ObjectID(kind, attrs.CN), Err: err}
 		}
+		removeKind, err := b.scopes.Unassignment(ctx, s.tenant, kind, attrs.CN)
+		if err != nil {
+			return nil, failed(err)
+		}
+		if removeKind == nil {
+			continue
+		}
+		removals = append(removals, func() error {
+			if err := removeKind(); err != nil {
+				return failed(err)
+			}
+			return nil
+		})
 	}
-	return errors.Join(errs...)
+	if len(removals) == 0 {
+		return nil, nil
+	}
+	return func() error {
+		var errs []error
+		for _, removeKind := range removals {
+			errs = append(errs, removeKind())
+		}
+		return errors.Join(errs...)
+	}, nil
+}
+
+// unassignDeleted removes the assignments of the object attrs names, whose
+// blobs were just deleted. An object writes its blobs before it is assigned a
+// policy, so an assignment read before none of the blobs is found is not that
+// of a live object. A new object of the same name keeps its own.
+func (b *Backend) unassignDeleted(ctx context.Context, s *keyScope, attrs *types.KeyAttributes) error {
+	remove, err := b.unassignment(ctx, s, attrs)
+	if err != nil || remove == nil {
+		return err
+	}
+	if err := requireDeleted(s.keys, attrs); err != nil {
+		return err
+	}
+	return remove()
 }
