@@ -2261,6 +2261,10 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 // the root it was bootstrapped with. A parent that was not read cannot be told
 // from a needed intermediate, and the root of a node's anchor comes from
 // CABundle, which the CA answers without its certificate store.
+//
+// The path ends at a certificate its own key signed. Equal names alone do not
+// make a root: a CA that changed its key can have an intermediate its older
+// key signed under the same name.
 func (s *RestService) clusterIssuerPath(ctx context.Context, issuer *x509.Certificate) ([]byte, error) {
 	var bundled []*x509.Certificate
 	bundle, err := s.ca.CABundle()
@@ -2273,7 +2277,7 @@ func (s *RestService) clusterIssuerPath(ctx context.Context, issuer *x509.Certif
 
 	path := []*x509.Certificate{issuer}
 	pemBytes := encodeCertificatePEM(issuer.Raw)
-	for cur := issuer; !bytes.Equal(cur.RawSubject, cur.RawIssuer); {
+	for cur := issuer; !bytes.Equal(cur.RawSubject, cur.RawIssuer) || cur.CheckSignatureFrom(cur) != nil; {
 		parent := s.parentCertificate(ctx, cur, bundled)
 		if parent == nil || slices.ContainsFunc(path, parent.Equal) {
 			s.logger.Error("ACME: the cluster CA issuer has no readable path to its root; nothing is signed",
