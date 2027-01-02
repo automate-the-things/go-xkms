@@ -29,6 +29,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -64,6 +65,7 @@ func TestNewVaultKeyProvider_InvalidConfigReturnsNil(t *testing.T) {
 
 // newTransitP256 serves the part of Vault's Transit API that creating, listing,
 // reading and signing with the P-256 key name uses, and returns its base URL.
+// The key exists once it was created; until then the list is empty.
 func newTransitP256(t *testing.T, name string) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -72,9 +74,27 @@ func newTransitP256(t *testing.T, name string) string {
 	require.NoError(t, err)
 	public := string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}))
 
+	// Vault answers a list or read that finds nothing with an empty error list.
+	refuse := func(w http.ResponseWriter, code int, messages ...string) {
+		w.WriteHeader(code)
+		if err := json.NewEncoder(w).Encode(map[string]interface{}{"errors": append([]string{}, messages...)}); err != nil {
+			t.Errorf("write Transit response: %v", err)
+		}
+	}
+
+	var created atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		data := map[string]interface{}{}
+		if r.URL.Path == "/v1/transit/keys/"+name && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
+			created.Store(true)
+		}
 		switch {
+		case !created.Load() && strings.HasPrefix(r.URL.Path, "/v1/transit/sign/"):
+			refuse(w, http.StatusBadRequest, "signing key not found")
+			return
+		case !created.Load():
+			refuse(w, http.StatusNotFound)
+			return
 		case r.URL.Path == "/v1/transit/keys":
 			data["keys"] = []string{name}
 		case strings.HasPrefix(r.URL.Path, "/v1/transit/keys/"):
