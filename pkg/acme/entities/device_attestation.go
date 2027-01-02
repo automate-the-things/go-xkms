@@ -80,6 +80,18 @@ type DeviceAttestation struct {
 	// key is then not known to be rooted in hardware (go-xkms#2819).
 	EvidenceFormat string `yaml:"evidence-format,omitempty" json:"evidence_format,omitempty"`
 
+	// EvidencePolicy is, for an "endorse-01" answer with verified evidence,
+	// whether the tenant demanded that evidence when the challenge was
+	// validated: "required", or "optional" under WaiveEndorseEvidence.
+	EvidencePolicy string `yaml:"evidence-policy,omitempty" json:"evidence_policy,omitempty"`
+
+	// FactoryRecord is, for "endorse-01", the identifier of the external
+	// account binding the answer was validated under. Verified evidence also
+	// matched its hardware identity; without EvidenceFormat it says nothing
+	// about hardware. Empty when the operator waived the binding and no
+	// evidence came.
+	FactoryRecord string `yaml:"factory-record,omitempty" json:"factory_record,omitempty"`
+
 	// EKActivation is, for "endorse-01", the single-use token the CA minted
 	// when the device completed EK credential activation on the challenge
 	// (#2875): finalization passes it to the CA, which issues the EK

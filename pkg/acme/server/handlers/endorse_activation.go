@@ -129,7 +129,7 @@ func (s *RestService) beginEndorseActivation(
 	challenge *entities.ACMEChallenge,
 	payload []byte,
 	authorizedIdentity, tenantID string,
-	save func(*entities.ACMEAuthorization) error,
+	dao authorizationDAO,
 ) bool {
 	p, err := parseEndorseActivation(payload)
 	if err != nil {
@@ -183,14 +183,15 @@ func (s *RestService) beginEndorseActivation(
 
 	// Bind the CA challenge to this ACME challenge in storage, so only a
 	// completion naming it validates the challenge (from any replica).
-	challenge.EKActivationID = began.ChallengeID
-	challenge.EKActivationExpires = began.ExpiresAt.UTC().Format(time.RFC3339)
-	for i := range authz.Challenges {
-		if authz.Challenges[i].ID == challenge.ID {
-			authz.Challenges[i] = *challenge
+	err = updateChallenge(r.Context(), dao, authz.ID, challenge.ID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if !stillPending(stored, challenge) {
+			return errAuthorizationContended
 		}
-	}
-	if err := save(authz); err != nil {
+		stored.EKActivationID = began.ChallengeID
+		stored.EKActivationExpires = began.ExpiresAt.UTC().Format(time.RFC3339)
+		return nil
+	})
+	if err != nil {
 		writeError(w, common.ServerInternal("Failed to record the EK credential activation"))
 		return true
 	}
@@ -256,12 +257,13 @@ func completeEndorseActivation(caHandle common.CertificateAuthority, challenge c
 	return token, nil
 }
 
-// endorseActivationLost reports whether a completion failed because the CA
-// no longer holds its activation: another request consumed it first, or it
-// lapsed. Such a request changes nothing; the challenge keeps the state the
-// request that consumed it wrote.
+// endorseActivationLost reports whether a completion failed because its
+// activation lapsed. The CA says so in two ways: the activation expired, or it
+// is no longer held. Only the answer that claimed the challenge reaches the CA,
+// so both are the same late answer: it decides nothing and the challenge is
+// pending again.
 func endorseActivationLost(err error) bool {
-	return errors.Is(err, ca.ErrTCGEnrollmentNotFound)
+	return errors.Is(err, ca.ErrTCGEnrollmentNotFound) || errors.Is(err, ca.ErrTCGEnrollmentExpired)
 }
 
 // endorse01Activation returns the activation token recorded on the order's

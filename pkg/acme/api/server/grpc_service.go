@@ -701,6 +701,9 @@ func convertAdminErrorToGRPC(err error) error {
 	// in the chain, as admin.FirstAdminRequiredError wraps one) is the
 	// caller's fault, as REST answers 400 for it.
 	var malformed *caerrors.TrustedCAError
+	// The permission gate's denial of a part of a request, such as a change of
+	// a tenant's evidence waiver, reaches the service's caller unchanged.
+	var denied *qrdbsdk.PermissionDeniedError
 	switch {
 	case admin.IsNotFoundError(err):
 		return status.Error(codes.NotFound, err.Error())
@@ -712,7 +715,7 @@ func convertAdminErrorToGRPC(err error) error {
 		return status.Error(codes.AlreadyExists, err.Error())
 	case errors.Is(err, admin.ErrTenantStatusTransition):
 		return status.Error(codes.Aborted, err.Error())
-	case admin.IsUnauthorizedError(err):
+	case admin.IsUnauthorizedError(err), errors.As(err, &denied):
 		return status.Error(codes.PermissionDenied, err.Error())
 	default:
 		return status.Error(codes.Internal, err.Error())
@@ -818,6 +821,7 @@ func convertAdminTenantToProto(t *admin.TenantInfo) *adminv1.TenantInfo {
 			RequireEab:              t.Settings.RequireEAB,
 			AllowEndorse_01:         t.Settings.AllowEndorse01,
 			AllowEnroll_01:          t.Settings.AllowEnroll01,
+			WaiveEndorseEvidence:    t.Settings.WaiveEndorseEvidence,
 		}
 	}
 
@@ -844,6 +848,7 @@ func convertProtoSettingsToAdmin(s *adminv1.TenantSettings) *admin.TenantSetting
 		RequireEAB:              s.RequireEab,
 		AllowEndorse01:          s.AllowEndorse_01,
 		AllowEnroll01:           s.AllowEnroll_01,
+		WaiveEndorseEvidence:    s.WaiveEndorseEvidence,
 	}
 }
 
@@ -860,6 +865,7 @@ func convertProtoSettingsToAdminInfo(s *adminv1.TenantSettings) *admin.TenantSet
 		RequireEAB:              s.RequireEab,
 		AllowEndorse01:          s.AllowEndorse_01,
 		AllowEnroll01:           s.AllowEnroll_01,
+		WaiveEndorseEvidence:    s.WaiveEndorseEvidence,
 	}
 }
 
@@ -874,6 +880,7 @@ func convertProtoDeviceInfoToAdmin(d *adminv1.EABDeviceInfo) *admin.EABDeviceInf
 		EKPublicKeyHash:    d.EkPublicKeyHash,
 		TPMManufacturer:    d.TpmManufacturer,
 		TPMFirmwareVersion: d.TpmFirmwareVersion,
+		HardwareID:         d.HardwareId,
 		Metadata:           d.Metadata,
 	}
 }
@@ -902,6 +909,7 @@ func convertAdminEABToProto(e *admin.EABInfo) *adminv1.EABInfo {
 			EkPublicKeyHash:    e.DeviceInfo.EKPublicKeyHash,
 			TpmManufacturer:    e.DeviceInfo.TPMManufacturer,
 			TpmFirmwareVersion: e.DeviceInfo.TPMFirmwareVersion,
+			HardwareId:         e.DeviceInfo.HardwareID,
 			Metadata:           e.DeviceInfo.Metadata,
 		}
 	}

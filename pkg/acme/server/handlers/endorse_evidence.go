@@ -9,7 +9,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"slices"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -23,7 +25,9 @@ import (
 
 // EndorseEvidence verifies the hardware evidence an endorse-01 answer carries
 // (go-xkms#2819). Formats holds the evidence formats a device may answer in;
-// only a format whose roots are of purpose hardware-root is accepted. Roots
+// only a format whose roots are of purpose hardware-root is accepted. It is
+// the server's registry: finalization of a device-attest-01 order is judged by
+// it too when that challenge is not offered. Roots
 // is the trust store the hardware-root anchors are read from.
 type EndorseEvidence struct {
 	Formats *format.Registry
@@ -64,20 +68,34 @@ type endorseEvidenceRecord struct {
 	format     string
 	hardwareID string
 	bindingID  string
+	required   bool
+}
+
+// policy names whether the tenant demanded the evidence.
+func (r *endorseEvidenceRecord) policy() string {
+	if r.required {
+		return evidenceRequired
+	}
+	return evidenceOptional
 }
 
 // endorseAuditDetails is the detail map of a successful attestation
 // challenge's audit event; an endorse-01 answer with evidence adds the
-// format, the device and the factory record it matched, and one accepted
-// without says that no evidence was required.
-func endorseAuditDetails(challengeType string, ev *endorseEvidenceRecord) map[string]interface{} {
+// format, the device, the factory record it matched and whether the tenant
+// demanded evidence, and one accepted without says that none was required and
+// names the factory record the account's binding is, when it has one.
+func endorseAuditDetails(challengeType string, ev *endorseEvidenceRecord, binding *entities.ExternalAccountBinding) map[string]interface{} {
 	details := map[string]interface{}{"challenge_type": challengeType}
 	if ev != nil {
 		details["evidence_format"] = ev.format
 		details["hardware_id"] = ev.hardwareID
-		details["factory_record"] = ev.bindingID
+		details[auditFactoryRecord] = ev.bindingID
+		details[auditEvidencePolicy] = ev.policy()
 	} else if IsEndorseChallengeType(challengeType) {
 		details[auditHardwareEvidence] = evidenceNotRequired
+		if binding != nil {
+			details[auditFactoryRecord] = binding.ID
+		}
 	}
 	return details
 }
@@ -90,37 +108,274 @@ const (
 	evidenceNotRequired   = "not required"
 )
 
-// recordEndorseEvidence keeps on a validated endorse-01 challenge which
-// evidence was verified with it, for the certificate's audit record.
-func recordEndorseEvidence(challenge *entities.ACMEChallenge, ev *endorseEvidenceRecord) {
-	if ev != nil && challenge.DeviceAttestation != nil {
-		challenge.DeviceAttestation.EvidenceFormat = ev.format
+// The audit details of the factory record the answer was validated under, and,
+// for verified evidence, of the tenant's policy at the time with its two
+// values. The policy is told
+// apart from the outcome, since a tenant that waives the evidence can still be
+// sent some.
+const (
+	auditFactoryRecord  = "factory_record"
+	auditEvidencePolicy = "evidence_policy"
+	evidenceRequired    = "required"
+	evidenceOptional    = "optional"
+)
+
+// recordEndorseEvidence keeps on a validated endorse-01 challenge, for the
+// certificate's audit record, the factory record it was validated under, and
+// which evidence was verified with it under which policy. An answer without
+// evidence (a nil ev) keeps the record of binding alone, nil when the operator
+// waived the binding too.
+func recordEndorseEvidence(challenge *entities.ACMEChallenge, ev *endorseEvidenceRecord, binding *entities.ExternalAccountBinding) {
+	attestation := challenge.DeviceAttestation
+	if attestation == nil {
+		return
+	}
+	if ev != nil {
+		attestation.EvidenceFormat = ev.format
+		attestation.EvidencePolicy = ev.policy()
+		attestation.FactoryRecord = ev.bindingID
+	} else if binding != nil {
+		attestation.FactoryRecord = binding.ID
 	}
 }
 
 // endorseCertificateDetails is what the audit record of an endorse-01
-// certificate says about hardware evidence: the verified format, or that none
-// was required. A challenge that recorded no verified evidence reads as the
-// latter, so a certificate is never recorded as rooted in hardware without it.
+// certificate says about hardware evidence: the verified format with the
+// policy it was judged under, or that none was required, and in both cases the
+// factory record of the challenge. A challenge that recorded no verified
+// evidence reads as "not required", whatever factory record it names, so a
+// certificate is never recorded as rooted in hardware without it.
 func endorseCertificateDetails(validated *validatedAttestations) map[string]interface{} {
-	none := map[string]interface{}{auditHardwareEvidence: evidenceNotRequired}
+	details := map[string]interface{}{auditHardwareEvidence: evidenceNotRequired}
 	if validated == nil {
-		return none
+		return details
 	}
-	verified := ""
+	var verified *entities.DeviceAttestation
 	for _, challenge := range validated.challenges[common.ChallengeTypeEndorse01] {
-		if challenge.DeviceAttestation == nil || challenge.DeviceAttestation.EvidenceFormat == "" {
-			return none
+		attestation := challenge.DeviceAttestation
+		if attestation == nil {
+			return details
 		}
-		verified = challenge.DeviceAttestation.EvidenceFormat
+		if attestation.EvidenceFormat == "" {
+			if attestation.FactoryRecord != "" {
+				details[auditFactoryRecord] = attestation.FactoryRecord
+			}
+			return details
+		}
+		verified = attestation
 	}
-	if verified == "" {
-		return none
+	if verified == nil {
+		return details
 	}
 	return map[string]interface{}{
 		auditHardwareEvidence: evidenceVerified,
-		"evidence_format":     verified,
+		"evidence_format":     verified.EvidenceFormat,
+		auditEvidencePolicy:   verified.EvidencePolicy,
+		auditFactoryRecord:    verified.FactoryRecord,
 	}
+}
+
+// errAuthorizationContended reports that a challenge was changed in storage
+// since it was read, so nothing was written over it.
+var errAuthorizationContended = errors.New("the authorization was changed by another request")
+
+// errChallengeGone reports an authorization that no longer holds the challenge.
+var errChallengeGone = errors.New("the authorization does not hold the challenge")
+
+type authorizationDAO = qrdbsdk.GenericDAO[*entities.ACMEAuthorization]
+
+// authorizationSnapshot copies authz as it was read, for the comparison a
+// write of its challenges is guarded by.
+func authorizationSnapshot(authz *entities.ACMEAuthorization) *entities.ACMEAuthorization {
+	snapshot := *authz
+	snapshot.Challenges = slices.Clone(authz.Challenges)
+	return &snapshot
+}
+
+// maxAuthorizationSwaps bounds how often a change of one challenge is applied
+// again because another request changed the authorization in between.
+const maxAuthorizationSwaps = 32
+
+// updateChallenge applies change to one challenge of a stored authorization.
+// An authorization is one record its challenges share, so change is applied to
+// what storage holds now and written only while storage still holds that; when
+// it moved on, change runs again on the newer record. An error from change
+// ends the update with nothing written.
+func updateChallenge(ctx context.Context, dao authorizationDAO, authzID, challengeID uint64, change func(*entities.ACMEAuthorization, *entities.ACMEChallenge) error) error {
+	for range maxAuthorizationSwaps {
+		stored, err := dao.Get(ctx, authzID)
+		if err != nil {
+			return err
+		}
+		next := authorizationSnapshot(stored)
+		i := slices.IndexFunc(next.Challenges, func(c entities.ACMEChallenge) bool { return c.ID == challengeID })
+		if i < 0 {
+			return errChallengeGone
+		}
+		if err := change(next, &next.Challenges[i]); err != nil {
+			return err
+		}
+		swapped, err := dao.CompareAndSwap(ctx, stored, next)
+		if err != nil {
+			return err
+		}
+		if swapped {
+			return nil
+		}
+	}
+	return errAuthorizationContended
+}
+
+// stillPending reports whether stored is the pending challenge a request read:
+// no other answer claimed it and no other activation started on it since.
+func stillPending(stored, read *entities.ACMEChallenge) bool {
+	return stored.Status == common.StatusPending &&
+		stored.Nonce == read.Nonce &&
+		stored.EKActivationID == read.EKActivationID
+}
+
+// The lifetime of a claim on an endorse-01 challenge, and the part of it an
+// answer may spend on verifying its evidence. The second is well below the
+// first, so a claim does not lapse while its answer is still worked on.
+const (
+	endorseClaimLifetime = 5 * time.Minute
+	endorseEvidenceTime  = 2 * time.Minute
+)
+
+func newClaimExpiry() string {
+	return time.Now().Add(endorseClaimLifetime).UTC().Format(time.RFC3339Nano)
+}
+
+// claimChallenge moves the pending challenge a request read to processing and
+// takes its nonce out of storage in one step. It returns the nonce, which no
+// other answer can be given. An answer that comes second gets
+// errAuthorizationContended.
+func claimChallenge(ctx context.Context, dao authorizationDAO, authzID uint64, challenge *entities.ACMEChallenge) (string, error) {
+	read := *challenge
+	err := updateChallenge(ctx, dao, authzID, read.ID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if !stillPending(stored, &read) {
+			return errAuthorizationContended
+		}
+		stored.Status = common.StatusProcessing
+		stored.Nonce = ""
+		if IsEndorseChallengeType(stored.Type) {
+			stored.ClaimExpires = newClaimExpiry()
+		}
+		*challenge = *stored
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return read.Nonce, nil
+}
+
+// completeChallenge stores the outcome of the challenge this request claimed,
+// and the authorization status that follows from it. The first outcome decides
+// the authorization (RFC 8555 section 7.1.6): a sibling that ends later keeps
+// its own result and leaves the authorization as it is. An outcome that comes
+// after the claim lapsed and the challenge was reopened is not stored.
+func completeChallenge(ctx context.Context, dao authorizationDAO, authzID uint64, challenge *entities.ACMEChallenge) error {
+	claim := challenge.ClaimExpires
+	challenge.ClaimExpires = ""
+	return updateChallenge(ctx, dao, authzID, challenge.ID, func(authz *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if !holdsClaim(stored, claim) {
+			return errAuthorizationContended
+		}
+		*stored = *challenge
+		if authz.Status != common.StatusPending && authz.Status != common.StatusProcessing {
+			return nil
+		}
+		authz.Status = challenge.Status
+		authz.Expires = ""
+		if challenge.Status == common.StatusValid {
+			authz.Expires = time.Now().Add(90 * 24 * time.Hour).Format(time.RFC3339)
+		}
+		return nil
+	})
+}
+
+// holdsClaim reports whether stored is still under the claim that was given
+// the expiry claim.
+func holdsClaim(stored *entities.ACMEChallenge, claim string) bool {
+	return stored.Status == common.StatusProcessing && stored.ClaimExpires == claim
+}
+
+// reopen puts a claimed endorse-01 challenge back to pending under nonce. The
+// activation of the answer that claimed it is over, so the challenge names none
+// and the device can start another at once.
+func reopen(stored *entities.ACMEChallenge, nonce string) {
+	stored.Status = common.StatusPending
+	stored.Nonce = nonce
+	stored.ClaimExpires = ""
+	stored.EKActivationID = ""
+	stored.EKActivationExpires = ""
+}
+
+// reopenEndorseChallenge puts the challenge this request claimed back to
+// pending. The claim spent its nonce, so a challenge that had one gets a new
+// one.
+func reopenEndorseChallenge(ctx context.Context, dao authorizationDAO, authzID uint64, claimed *entities.ACMEChallenge, withNonce bool) error {
+	nonce := ""
+	if withNonce {
+		var err error
+		if nonce, err = endorse01.NewNonce(); err != nil {
+			return err
+		}
+	}
+	return updateChallenge(ctx, dao, authzID, claimed.ID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if !holdsClaim(stored, claimed.ClaimExpires) {
+			return errAuthorizationContended
+		}
+		reopen(stored, nonce)
+		return nil
+	})
+}
+
+// releaseLapsedClaim puts an endorse-01 challenge whose claim lapsed back to
+// pending with a new nonce: the answer that claimed it ended with no outcome
+// stored. A claim that has not lapsed is left alone. One stored without an
+// expiry gets one now, so it lapses too.
+func releaseLapsedClaim(ctx context.Context, dao authorizationDAO, authzID, challengeID uint64) error {
+	nonce, err := endorse01.NewNonce()
+	if err != nil {
+		return err
+	}
+	err = updateChallenge(ctx, dao, authzID, challengeID, func(_ *entities.ACMEAuthorization, stored *entities.ACMEChallenge) error {
+		if stored.Status != common.StatusProcessing {
+			return errAuthorizationContended
+		}
+		expires, err := time.Parse(time.RFC3339Nano, stored.ClaimExpires)
+		if err != nil {
+			stored.ClaimExpires = newClaimExpiry()
+			return nil
+		}
+		if time.Now().Before(expires) {
+			return errAuthorizationContended
+		}
+		reopen(stored, nonce)
+		return nil
+	})
+	if errors.Is(err, errAuthorizationContended) {
+		return nil
+	}
+	return err
+}
+
+// writeStoredChallenge answers with the challenge as storage holds it now.
+func (s *RestService) writeStoredChallenge(ctx context.Context, w http.ResponseWriter, dao authorizationDAO, authzID, challengeID uint64) {
+	current, err := dao.Get(ctx, authzID)
+	if err != nil {
+		writeError(w, common.ServerInternal("Failed to retrieve authorization"))
+		return
+	}
+	for i := range current.Challenges {
+		if current.Challenges[i].ID == challengeID {
+			s.writeChallengeResponse(w, &current.Challenges[i])
+			return
+		}
+	}
+	writeError(w, common.MalformedError("Challenge not found", nil))
 }
 
 // errTenantUnresolved is the cause of a refusal when an account names a
@@ -177,14 +432,14 @@ func (s *RestService) endorseEvidenceBinding(ctx context.Context, account *entit
 // checkEndorseEvidence applies go-xkms#2819 to an endorse-01 answer. With no
 // evidence it refuses, unless the account's tenant waives the evidence: the
 // binding and the EK activation then decide alone. Evidence, when present,
-// is checked whether or not it is required: it spends the challenge nonce
-// whatever the outcome, must vouch for identifier, must verify under a
-// hardware-root anchor over that nonce, and must name the device the factory
-// record (binding) holds.
+// is checked whether or not it is required: it must vouch for identifier,
+// must verify under a hardware-root anchor over nonce, and must name the
+// device the factory record (binding) holds. nonce is what
+// claimEndorseChallenge took out of storage: it is spent whatever the outcome.
 func (s *RestService) checkEndorseEvidence(
 	ctx context.Context,
 	account *entities.ACMEAccount,
-	challenge *entities.ACMEChallenge,
+	nonce string,
 	identifier string,
 	binding *entities.ExternalAccountBinding,
 	payload []byte,
@@ -204,10 +459,6 @@ func (s *RestService) checkEndorseEvidence(
 		return nil, nil
 	}
 
-	// The nonce is spent by any answer that carries evidence, so a
-	// recorded answer is never accepted twice.
-	nonce := challenge.Nonce
-	challenge.Nonce = ""
 	if parseErr != nil {
 		return nil, evidenceRefused("malformed evidence", parseErr)
 	}
@@ -269,5 +520,5 @@ func (s *RestService) checkEndorseEvidence(
 	if subtle.ConstantTimeCompare([]byte(proved.Device), []byte(binding.DeviceInfo.HardwareID)) != 1 {
 		return nil, evidenceRefused("the evidence names another device than the factory record", nil)
 	}
-	return &endorseEvidenceRecord{format: answer.Format, hardwareID: proved.Device, bindingID: binding.ID}, nil
+	return &endorseEvidenceRecord{format: answer.Format, hardwareID: proved.Device, bindingID: binding.ID, required: required}, nil
 }

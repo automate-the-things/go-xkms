@@ -80,7 +80,7 @@ func TestCoverageBoost_WriteEvent_WriteError(t *testing.T) {
 	assert.Contains(t, err.Error(), "write event data")
 }
 
-// countingWriter counts Write calls and fails on the second Write (the newline).
+// countingWriter counts Write calls and fails after failAfter of them.
 type countingWriter struct {
 	callCount int
 	failAfter int
@@ -96,6 +96,25 @@ func (w *countingWriter) Write(p []byte) (int, error) {
 
 func (w *countingWriter) Close() error {
 	return nil
+}
+
+// TestCoverageBoost_WriteEvent_RefusedWrite tests that a record and its
+// newline are one write, and that a refused one is reported.
+func TestCoverageBoost_WriteEvent_RefusedWrite(t *testing.T) {
+	cw := &countingWriter{failAfter: 1}
+	logger := &FileAuditLogger{
+		writer:  cw,
+		codec:   DefaultCodec(),
+		buffer:  make(chan *AuditEvent, 10),
+		enabled: true,
+	}
+
+	require.NoError(t, logger.writeEvent(newTestAuditEvent()))
+	assert.Equal(t, 1, cw.callCount, "the record and its newline are one write")
+
+	err := logger.writeEvent(newTestAuditEvent())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "write event data")
 }
 
 // newlineCutter takes everything but the last byte of a write and fails.

@@ -92,6 +92,9 @@ type syncer interface {
 // compile-time check to silence unused warning (interface reserved for future use)
 var _ syncer = (*os.File)(nil)
 
+// defaultRotationMB is the size lumberjack rotates at when none is configured.
+const defaultRotationMB = 100
+
 // FileAuditLogger implements AuditLogger with file-based storage and rotation
 type FileAuditLogger struct {
 	config      *Config
@@ -111,6 +114,12 @@ type FileAuditLogger struct {
 	closed   atomic.Bool
 	wg       sync.WaitGroup
 	mu       sync.Mutex
+	// lostErrMu guards lostErr and lostCount: the first error the background
+	// writer met since the last Flush, and how many events it could not
+	// write. Log had already returned for them, so Flush reports them.
+	lostErrMu sync.Mutex
+	lostErr   error
+	lostCount int
 	// closeMu guards the closed-check-then-send critical section in Log
 	// against a concurrent Close. Log holds the read lock across the
 	// closed check and the send to buffer (including the synchronous
@@ -120,6 +129,8 @@ type FileAuditLogger struct {
 	closeMu sync.RWMutex
 	enabled bool
 	logPath string // Store path for potential direct file operations
+	// syncFile puts an open log file on disk; nil for (*os.File).Sync.
+	syncFile func(*os.File) error
 	// torn is set while the file ends in the middle of a record. The next
 	// write then ends that line first. Guarded by mu.
 	torn bool
@@ -262,7 +273,11 @@ func (l *FileAuditLogger) LogWithContext(
 	return l.Log(ctx, event)
 }
 
-// Flush ensures all buffered events are written to disk
+// Flush writes all buffered events and syncs the log file to disk. A nil error
+// means that every event logged since the last Flush is in the file: an event
+// the background writer took from the buffer and could not write is reported
+// here, once, by the next Flush. Callers that each need the answer for their
+// own event must not flush at the same time.
 func (l *FileAuditLogger) Flush() error {
 	if l.closed.Load() {
 		return ErrLoggerClosed
@@ -275,16 +290,14 @@ func (l *FileAuditLogger) Flush() error {
 	// has already exited there is no concurrent reader, so a direct drain
 	// is both safe and necessary to avoid blocking forever.
 	doneChan := make(chan error, 1)
+	var drainErr error
 	select {
 	case l.flushChan <- doneChan:
-		if err := <-doneChan; err != nil {
-			return err
-		}
+		drainErr = <-doneChan
 	case <-l.procDone:
-		if err := l.drainBufferSync(); err != nil {
-			return err
-		}
+		drainErr = l.drainBufferSync()
 	}
+	writeErr := errors.Join(l.takeLostErr(), drainErr)
 
 	// Acquire write mutex to ensure any in-progress write has completed
 	// This is critical for the race where processEvents picked up an event
@@ -293,7 +306,30 @@ func (l *FileAuditLogger) Flush() error {
 	defer l.mu.Unlock()
 
 	// Now sync the writer to disk
-	return l.syncWriterLocked()
+	return errors.Join(writeErr, l.syncWriterLocked())
+}
+
+// lost keeps the error of an event the background writer could not write, for
+// the next Flush.
+func (l *FileAuditLogger) lost(err error) {
+	l.lostErrMu.Lock()
+	defer l.lostErrMu.Unlock()
+	if l.lostErr == nil {
+		l.lostErr = err
+	}
+	l.lostCount++
+}
+
+// takeLostErr returns what lost has kept since the last call, and forgets it.
+func (l *FileAuditLogger) takeLostErr() error {
+	l.lostErrMu.Lock()
+	defer l.lostErrMu.Unlock()
+	err, count := l.lostErr, l.lostCount
+	l.lostErr, l.lostCount = nil, 0
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("audit: %d events were not written or synced since the last flush, the first: %w", count, err)
 }
 
 // syncWriterLocked syncs the writer to disk (caller must hold mutex)
@@ -318,7 +354,11 @@ func (l *FileAuditLogger) syncWriterLocked() (err error) {
 		}
 	}()
 
-	if syncErr := f.Sync(); syncErr != nil {
+	syncFile := l.syncFile
+	if syncFile == nil {
+		syncFile = (*os.File).Sync
+	}
+	if syncErr := syncFile(f); syncErr != nil {
 		err = caerrors.StorageFailureError("failed to sync audit log file: %v", syncErr)
 	}
 
@@ -329,7 +369,11 @@ func (l *FileAuditLogger) syncWriterLocked() (err error) {
 func (l *FileAuditLogger) drainBufferSync() error {
 	for {
 		select {
-		case event := <-l.buffer:
+		case event, ok := <-l.buffer:
+			if !ok {
+				// Close closed the buffer: nothing is left to write.
+				return nil
+			}
 			if err := l.writeEvent(event); err != nil {
 				return err
 			}
@@ -393,6 +437,7 @@ func (l *FileAuditLogger) processEvents() {
 			if err := l.writeEvent(event); err != nil {
 				// Log error but continue processing
 				fmt.Fprintf(os.Stderr, "audit: failed to write event: %v\n", err)
+				l.lost(err)
 			}
 
 		case doneChan := <-l.flushChan:
@@ -420,6 +465,7 @@ func (l *FileAuditLogger) drainBuffer() {
 			}
 			if err := l.writeEvent(event); err != nil {
 				fmt.Fprintf(os.Stderr, "audit: failed to write event during drain: %v\n", err)
+				l.lost(err)
 			}
 		default:
 			return
@@ -468,6 +514,10 @@ func (l *FileAuditLogger) writeEventLocked(event *AuditEvent) error {
 	}
 	line = append(line, data...)
 	line = append(line, '\n')
+	if err := l.syncBeforeRotationLocked(len(line)); err != nil {
+		// The next Flush reports it: it would sync only the new file.
+		l.lost(err)
+	}
 
 	n, err := l.writer.Write(line)
 	if n > 0 {
@@ -480,6 +530,30 @@ func (l *FileAuditLogger) writeEventLocked(event *AuditEvent) error {
 		return caerrors.StorageFailureError("audit: failed to write event data: %v", err)
 	}
 	return nil
+}
+
+// syncBeforeRotationLocked syncs the log file when writing size more bytes
+// makes the writer rotate it: a record whose Flush is still to come would
+// otherwise be in a file that Flush no longer opens. The caller holds mu.
+func (l *FileAuditLogger) syncBeforeRotationLocked(size int) error {
+	if l.logPath == "" || l.config == nil {
+		return nil
+	}
+	info, err := os.Stat(l.logPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil // the writer creates it
+	}
+	if err != nil {
+		return caerrors.StorageFailureError("failed to read the audit log file's size: %v", err)
+	}
+	limitMB := l.config.MaxSizeMB
+	if limitMB <= 0 {
+		limitMB = defaultRotationMB
+	}
+	if info.Size()+int64(size) < int64(limitMB)*1024*1024 {
+		return nil
+	}
+	return l.syncWriterLocked()
 }
 
 // endsMidRecord reports whether the last record of f has no end, as a process

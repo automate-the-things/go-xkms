@@ -64,6 +64,32 @@ func CSRBindingFormatVerifier(verify evidenceVerifier, bind func(*VerifiedAttest
 	return bindingVerifier{Verifier: FormatVerifier(verify), bind: bind}
 }
 
+// identitySource is implemented by the format.Verifier of a format that knows
+// where its evidence names the device. VerifiedAttestation.DeviceIdentity asks
+// the verifier the evidence was judged by, so a registered format, of any
+// package, brings its own identity rule by having this method.
+type identitySource interface {
+	// DeviceIdentity returns the identity of the device v's verified evidence
+	// names, or an error when it names none. It is never empty without one.
+	DeviceIdentity(v *VerifiedAttestation) (string, error)
+}
+
+// leafIdentityVerifier is the verifier of a format whose attestation leaf
+// certificate names the device.
+type leafIdentityVerifier struct {
+	bindingVerifier
+	read func(leaf *x509.Certificate) (string, error)
+}
+
+// DeviceIdentity implements identitySource.
+func (l leafIdentityVerifier) DeviceIdentity(v *VerifiedAttestation) (string, error) {
+	leaf, err := v.verifiedLeaf()
+	if err != nil {
+		return "", err
+	}
+	return l.read(leaf)
+}
+
 // FormatVerifier adapts a device-attest-01 evidence check to a
 // format.Verifier. Its result's Detail is the *VerifiedAttestation the check
 // returned.
@@ -166,7 +192,10 @@ func FormatEntries() []format.Entry {
 				"ak_certificate_pem": claims.ClassEndorsed,
 				"key_origin":         claims.ClassVerified,
 			},
-			Verifier: CSRBindingFormatVerifier(verifyTPMAttestation, tpmCSREvidence),
+			Verifier: leafIdentityVerifier{
+				bindingVerifier: bindingVerifier{Verifier: FormatVerifier(verifyTPMAttestation), bind: tpmCSREvidence},
+				read:            permanentIdentifierFromCertificate,
+			},
 		},
 		{
 			Name:  format.Name(FormatDICE),
@@ -176,7 +205,10 @@ func FormatEntries() []format.Entry {
 				"root_class":      claims.ClassVerified,
 				"firmware_stages": claims.ClassMeasured,
 			},
-			Verifier: CSRBindingFormatVerifier(verifyDICEAttestation, diceCSREvidence),
+			Verifier: leafIdentityVerifier{
+				bindingVerifier: bindingVerifier{Verifier: FormatVerifier(verifyDICEAttestation), bind: diceCSREvidence},
+				read:            diceDeviceIdentity,
+			},
 		},
 	}
 }

@@ -52,6 +52,10 @@ func (heldPermissions) ListOwnPermissions(context.Context) ([]qrdbtransport.Perm
 // Its other methods are the nil interface's, and panic.
 type knownTenants struct{ qrdbsdk.ServiceTenantServicer }
 
+func (knownTenants) GetTenant(_ context.Context, id string) (*qrdbsdk.ServiceTenantInfo, error) {
+	return &qrdbsdk.ServiceTenantInfo{ID: id, Name: "Evidence", Status: qrdbsdk.TenantStatusActive}, nil
+}
+
 func (knownTenants) UpdateTenant(_ context.Context, id string, patch qrdbsdk.TenantPatch) (*qrdbsdk.ServiceTenantInfo, error) {
 	return &qrdbsdk.ServiceTenantInfo{ID: id, Name: patch.Name, Status: qrdbsdk.TenantStatusActive}, nil
 }
@@ -145,11 +149,22 @@ func TestEndorse_OptOutIsNeverRecordedAsHardwareRooted(t *testing.T) {
 		assert.Equal(t, "not required", challenge["hardware_evidence"])
 		assert.Equal(t, "not required", certificate["hardware_evidence"])
 		assert.NotContains(t, certificate, "evidence_format")
+		assert.NotContains(t, certificate, "evidence_policy")
+		assert.Equal(t, "endorse-kid", challenge["factory_record"])
+		assert.Equal(t, "endorse-kid", certificate["factory_record"])
 	})
 
-	t.Run("verified evidence", func(t *testing.T) {
-		_, certificate := issue(t, true, true)
-		assert.Equal(t, "verified", certificate["hardware_evidence"])
-		assert.Equal(t, string(testHardwareFormat), certificate["evidence_format"])
-	})
+	// The policy and the outcome are told apart: a tenant that waives the
+	// evidence can still be sent some, and it is verified all the same.
+	for policy, required := range map[string]bool{"required": true, "optional": false} {
+		t.Run("verified evidence that was "+policy, func(t *testing.T) {
+			challenge, certificate := issue(t, required, true)
+			assert.Equal(t, "verified", certificate["hardware_evidence"])
+			assert.Equal(t, string(testHardwareFormat), certificate["evidence_format"])
+			for _, details := range []map[string]interface{}{challenge, certificate} {
+				assert.Equal(t, policy, details["evidence_policy"])
+				assert.Equal(t, "endorse-kid", details["factory_record"])
+			}
+		})
+	}
 }

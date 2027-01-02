@@ -119,6 +119,11 @@ type VerifiedAttestation struct {
 	// security-event record's Detached Submodule Digest
 	// (dice.VerifyClaimsSetV2). Nil for a version-1 set and for FormatTPM.
 	ClaimsV2 *dice.ClaimsSetV2
+
+	// identity reads the device identity from this evidence, by the rule of
+	// the format it was verified under. Nil in a record read back from
+	// storage, which carries the identity the challenge was judged by.
+	identity identitySource
 }
 
 // BindCSRKey checks that the CSR asks the CA to certify the attested key.

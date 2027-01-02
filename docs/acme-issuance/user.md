@@ -140,23 +140,46 @@ evidence format of this kind yet, so if you use endorse-01 today, opt out for
 each tenant whose devices use it:
 
 1. Make sure the ACME accounts belong to a tenant. An account belongs to a
-   tenant when it registered with an EAB of that tenant. An account without a
-   tenant cannot opt out: create a tenant, issue an EAB in it, and register the
-   account again with that EAB.
+   tenant when it registered with an EAB of that tenant, and it cannot be moved
+   later: registering its key again returns the same account. An account
+   without a tenant cannot opt out. Replace it:
+
+   1. Create a tenant, and in it an EAB of purpose `endorse-01` for the device:
+      `POST /api/v1/tenants/{id}/eab` with `purpose` and
+      `device_info.ek_public_key_hash`, the hexadecimal SHA-256 of the EK public
+      key in PKIX DER form. The answer holds the key ID in `id` and, this once
+      only, the MAC key in `mac_key` (base64url).
+   2. Create a new account key. An EAB binds one account, so each account needs
+      its own.
+   3. Switch the client to the new key and the EAB. With the Go client
+      (`pkg/acme/client`), pass the key as `Params.AccountSigner`, the key ID as
+      `Params.EABKeyID` and the decoded MAC key as `Params.EABHMACKey`. The
+      client sends the EAB when it registers the account.
+   4. Check that the EAB was used: `xkmsctl acme eab get --tenant <id> <kid>`
+      shows the status `used`. Opt the tenant out once it does.
 2. As an administrator who holds `acme_endorsements:waive_evidence` (Admin and
    Owner do) and `tenants:update`, set `waive_endorse_evidence` on the
-   tenant. An update replaces the tenant's other settings, so read them first
-   and send them back with the change:
+   tenant. The server must keep its ACME audit trail, which is on unless
+   `acme.audit.enabled` is `false`: it refuses the change without one. An update
+   replaces the tenant's other settings, so read them first and send them back
+   with the change:
 
    ```bash
-   curl -s "$XKMSD_URL/api/v1/tenants/acme-corp" \
-     -H "Authorization: Bearer $TOKEN" |
-     jq '{settings: ((.settings // {}) + {waive_endorse_evidence: true})}' |
-     curl -X PUT "$XKMSD_URL/api/v1/tenants/acme-corp" \
+   tenant=$(curl -fsS "$XKMSD_URL/api/v1/tenants/acme-corp" \
+     -H "Authorization: Bearer $TOKEN") &&
+   update=$(printf '%s' "$tenant" | jq -ce '
+     if (.tenant | type) == "object"
+     then {settings: ((.tenant.settings // {}) + {waive_endorse_evidence: true})}
+     else error("the answer holds no tenant") end') &&
+   printf '%s' "$update" |
+     curl -fsS -X PUT "$XKMSD_URL/api/v1/tenants/acme-corp" \
        -H "Authorization: Bearer $TOKEN" \
        -H "Content-Type: application/json" \
        --data-binary @-
    ```
+
+   Nothing is sent when the tenant cannot be read or the answer holds no
+   tenant.
 
 After an upgrade to a version with this check, do it at once. Until it is set,
 endorse-01 challenges of that tenant are refused. Certificates that were
@@ -165,7 +188,8 @@ already issued are not affected.
 With the opt-out, the server does not know that the key lives in genuine
 hardware: the EAB and the approval are all that vouch for it. The audit record
 of each such certificate says `hardware_evidence: not required`. Evidence that a
-device sends is still verified, and refused when it fails. Set the value to
+device sends is still verified, and refused when it fails; a certificate issued
+with it is recorded as `verified` with `evidence_policy: optional`. Set the value to
 `false` to require evidence again.
 
 ## Enrolling hardware

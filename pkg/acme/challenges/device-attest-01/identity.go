@@ -19,6 +19,7 @@ import (
 	"errors"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -76,17 +77,31 @@ var (
 )
 
 // DeviceIdentity reads the device identity the verified evidence carries. See
-// the package-level discussion above for what is read and why.
+// the package-level discussion above for what the shipped formats read and
+// why. The verifier the evidence was judged by reads it, so a format another
+// package registers names its devices itself (identitySource).
 //
 // It does not compare the identity against anything: the order it must
 // authorize is an ACME concept this package does not know about, so that
 // comparison is the caller's (pkg/acme/server/handlers).
 func (v *VerifiedAttestation) DeviceIdentity() (string, error) {
-	leaf, err := v.verifiedLeaf()
+	if v.identity == nil {
+		// A record read back from storage, or a format that names no
+		// source: the shipped rule of the format, if it has one.
+		leaf, err := v.verifiedLeaf()
+		if err != nil {
+			return "", err
+		}
+		return DeviceIdentityFromCertificate(v.Format, leaf)
+	}
+	identity, err := v.identity.DeviceIdentity(v)
 	if err != nil {
 		return "", err
 	}
-	return DeviceIdentityFromCertificate(v.Format, leaf)
+	if identity == "" {
+		return "", &errs.Detail{Err: ErrDeviceIdentityUnavailable, Detail: string(v.Format) + " evidence names an empty identity"}
+	}
+	return identity, nil
 }
 
 // DeviceIdentityFromCertificate reads the device identity a leaf certificate
@@ -96,18 +111,21 @@ func (v *VerifiedAttestation) DeviceIdentity() (string, error) {
 // the evidence (DeviceIdentity) and a client reads it from its own
 // certificate to name the order's identifier -- so the two cannot disagree
 // about what the device's identity is.
-func DeviceIdentityFromCertificate(format AttestationFormat, leaf *x509.Certificate) (string, error) {
+func DeviceIdentityFromCertificate(name AttestationFormat, leaf *x509.Certificate) (string, error) {
 	if leaf == nil {
 		return "", &errs.Detail{Err: ErrDeviceIdentityUnavailable, Detail: "there is no attestation certificate to read the identity from"}
 	}
-	switch format {
-	case FormatTPM:
-		return permanentIdentifierFromCertificate(leaf)
-	case FormatDICE:
-		return diceDeviceIdentity(leaf)
-	default:
-		return "", &errs.Detail{Err: ErrDeviceIdentityUnavailable, Detail: string(format) + " has no defined device identity source"}
+	formats, err := defaultFormats()
+	if err != nil {
+		return "", err
 	}
+	entry, err := formats.Lookup(format.Name(name))
+	if err == nil {
+		if source, ok := entry.Verifier.(leafIdentityVerifier); ok {
+			return source.read(leaf)
+		}
+	}
+	return "", &errs.Detail{Err: ErrDeviceIdentityUnavailable, Detail: string(name) + " has no defined device identity source"}
 }
 
 // permanentIdentifierFromCertificate reads the RFC 4043 permanentIdentifier
