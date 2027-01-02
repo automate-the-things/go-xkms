@@ -331,7 +331,10 @@ var v32MechanismRegistry = map[MechanismType]*MechanismDescriptor{
 		Categories: []MechanismCategory{CategorySign, CategoryVerify},
 		MinKeySize: MLDSA44PublicKeySize,
 		MaxKeySize: MLDSA87PublicKeySize,
-		Flags:      CKF_SIGN | CKF_VERIFY,
+		// C_SignMessage and C_VerifyMessage take many messages under one
+		// init call, each with its own context.
+		Flags: CKF_SIGN | CKF_VERIFY |
+			CKF_MESSAGE_SIGN | CKF_MESSAGE_VERIFY | CKF_MULTI_MESSAGE,
 		Advertised: true,
 		// FIPS 203 (ML-KEM) and FIPS 204 (ML-DSA) are approved NIST
 		// standards, so these remain available under FIPS mode.

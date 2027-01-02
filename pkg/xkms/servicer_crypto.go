@@ -736,15 +736,9 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 		}, nil
 	}
 
-	// Only Ed25519 signs an empty message (RFC 8032); everything else needs
-	// data to hash, so an empty payload is a client error rather than a
-	// signature over nothing.
-	if len(req.Data) == 0 {
-		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
-	}
-
-	// ML-DSA signs the message itself under the empty context (FIPS 204); a
-	// hash the request names does not apply, as for Ed25519.
+	// ML-DSA signs the message itself under the empty context (FIPS 204),
+	// an empty message included. A hash the request names does not apply and
+	// is not read.
 	if isMLDSAKey(attrs, signer.Public()) {
 		if req.DataIsDigest {
 			return nil, errMLDSADigestInput()
@@ -757,6 +751,13 @@ func signWithSigner(signer crypto.Signer, attrs *types.KeyAttributes, req *trans
 			Signature: sig,
 			Algorithm: algorithmString(attrs),
 		}, nil
+	}
+
+	// Only Ed25519 (RFC 8032) and ML-DSA sign an empty message; everything
+	// else needs data to hash, so an empty payload is a client error rather
+	// than a signature over nothing.
+	if len(req.Data) == 0 {
+		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
 	}
 
 	// For RSA and ECDSA, hash the data first. Hash(0) ("NONE" on the wire)
@@ -1189,19 +1190,19 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 		return &transport.VerifyResponse{Valid: valid}, nil
 	}
 
-	// Only Ed25519 verifies over an empty message (RFC 8032); everything else
-	// needs data to hash.
-	if len(req.Data) == 0 {
-		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
-	}
-
-	// An ML-DSA signature covers the message itself. See the matching comment
-	// in Sign.
+	// An ML-DSA signature covers the message itself, an empty one included.
+	// See the matching comment in Sign.
 	if isMLDSAKey(attrs, pubKey) {
 		if req.DataIsDigest {
 			return nil, errMLDSADigestInput()
 		}
-		return verifyMLDSA(b, attrs, pubKey, req)
+		return verifyMLDSA(b, attrs, pubKey, req.Data, req.Signature)
+	}
+
+	// Only Ed25519 and ML-DSA verify over an empty message; everything else
+	// needs data to hash.
+	if len(req.Data) == 0 {
+		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "data is required"}
 	}
 
 	// Hash the data for RSA/ECDSA verification. Hash(0) ("NONE" on the wire)
@@ -1263,21 +1264,30 @@ func verifyWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, 
 	}
 }
 
-// verifyMLDSA verifies req's signature over req's data, the message, under
-// the empty context.
-func verifyMLDSA(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, req *transport.VerifyRequest) (*transport.VerifyResponse, error) {
-	mpk, ok := pubKey.(*mldsa.PublicKey)
-	if !ok {
-		pub, exported := pubKey.(mldsaPublicKey)
-		if !exported {
-			return verifyInBackend(b, attrs, pubKey, req.Data, req.Signature)
-		}
+// verifyMLDSA verifies signature over message under the empty context, for
+// XKMSService.Verify and the package-level Verify alike.
+//
+// A backend that verifies decides, also for a key whose public half it
+// exports: a token may refuse verification with the key, and that refusal has
+// to be reported. Only with a backend that has no Verify is the signature
+// checked here, against the public key its signer returned.
+func verifyMLDSA(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, message, signature []byte) (*transport.VerifyResponse, error) {
+	if _, ok := b.KeyProvider().(backendVerifier); ok {
+		return verifyInBackend(b, attrs, pubKey, message, signature)
+	}
+	var mpk *mldsa.PublicKey
+	switch pub := pubKey.(type) {
+	case *mldsa.PublicKey:
+		mpk = pub
+	case mldsaPublicKey:
 		var err error
 		if mpk, err = pub.MLDSA(); err != nil {
 			return nil, &ErrOperationWrap{Sentinel: ErrVerificationFailed, Detail: "invalid ML-DSA public key", Err: err}
 		}
+	default:
+		return verifyInBackend(b, attrs, pubKey, message, signature)
 	}
-	valid := mldsa.Verify(mpk, req.Data, req.Signature, nil) == nil
+	valid := mldsa.Verify(mpk, message, signature, nil) == nil
 	return &transport.VerifyResponse{Valid: valid}, nil
 }
 

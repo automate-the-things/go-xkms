@@ -84,6 +84,9 @@ static inline CK_RV xk_GetSlotList(CK_FUNCTION_LIST_3_2_PTR fl, CK_BBOOL present
 static inline CK_RV xk_GetMechanismList(CK_FUNCTION_LIST_3_2_PTR fl, CK_SLOT_ID slot, CK_MECHANISM_TYPE_PTR list, CK_ULONG_PTR count) {
 	return fl->C_GetMechanismList(slot, list, count);
 }
+static inline CK_RV xk_GetMechanismInfo(CK_FUNCTION_LIST_3_2_PTR fl, CK_SLOT_ID slot, CK_MECHANISM_TYPE type, CK_MECHANISM_INFO_PTR info) {
+	return fl->C_GetMechanismInfo(slot, type, info);
+}
 static inline CK_RV xk_OpenSession(CK_FUNCTION_LIST_3_2_PTR fl, CK_SLOT_ID slot, CK_FLAGS flags, CK_SESSION_HANDLE_PTR session) {
 	return fl->C_OpenSession(slot, flags, NULL, NULL, session);
 }

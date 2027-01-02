@@ -434,6 +434,7 @@ var parameterisedMechanisms = map[module.MechanismType]mechanismParameterExpecta
 	module.CKM_SP800_108_COUNTER_KDF:         {},
 	module.CKM_SP800_108_DOUBLE_PIPELINE_KDF: {},
 	module.CKM_SP800_108_FEEDBACK_KDF:        {},
+	module.CKM_ML_DSA:                        {},
 
 	// CKM_EDDSA is the one entry that refuses a well-formed parameter. Every
 	// CK_EDDSA_PARAMS selects Ed25519ctx, Ed25519ph, Ed448 or Ed448ph (v3.2

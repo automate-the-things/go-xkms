@@ -3342,7 +3342,7 @@ func TestV30_SignMessageBeginNext(t *testing.T) {
 	}
 
 	// Begin message signing
-	rv = m.SignMessageBegin(session)
+	rv = m.SignMessageBegin(session, nil)
 	if rv != module.CKR_OK {
 		t.Fatalf("SignMessageBegin failed: %v", rv)
 	}
@@ -3424,7 +3424,7 @@ func TestV30_VerifyMessageBeginNext(t *testing.T) {
 	}
 
 	// Begin message verification
-	rv = m.VerifyMessageBegin(session)
+	rv = m.VerifyMessageBegin(session, nil)
 	if rv != module.CKR_OK {
 		t.Fatalf("VerifyMessageBegin failed: %v", rv)
 	}

@@ -31,6 +31,7 @@
 package module
 
 import (
+	"crypto/sha256"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -218,6 +219,11 @@ type OperationState struct {
 	// terminal operation, distinguishing a cached empty result from no result.
 	ResultReady bool
 
+	// resultMessage is the SHA-256 digest of the message C_Sign made Result
+	// from. A repeated call collects Result only for the same message. The
+	// digest stands in for the message so that no copy of it is kept.
+	resultMessage [sha256.Size]byte
+
 	// MultiPart reports whether the operation has consumed at least one part
 	// through its *Update function. PKCS#11 v3.2 requires that the single-part
 	// function (C_Sign, C_Verify, C_Encrypt, C_Decrypt, C_Digest,
@@ -230,6 +236,19 @@ type OperationState struct {
 	// Data cannot serve this purpose: it holds AEAD associated data, which the
 	// message-based functions set without starting a multiple-part operation.
 	MultiPart bool
+
+	// messageActive reports that C_SignMessageBegin or C_VerifyMessageBegin
+	// started a message that has not ended. MultiPart cannot say so, because the
+	// message has no part before the first *Next call.
+	messageActive bool
+
+	// contextNamed reports that a call named the context of the active message.
+	// Until then the first part may name it.
+	contextNamed bool
+
+	// lastPartLen is the length of the last part a multi-part signature took.
+	// The part itself is the end of the message the crypto operation buffers.
+	lastPartLen int
 
 	// AuthRevoked reports that C_Logout has revoked the authentication this
 	// operation was initialized under. PKCS#11 v3.2 §5.6.10 says logging out
@@ -605,6 +624,7 @@ func zeroizeOperation(op *OperationState) {
 	enclave.Wipe(op.Result)
 	op.Result = nil
 	op.ResultReady = false
+	op.resultMessage = [sha256.Size]byte{}
 }
 
 // WithOperation provides thread-safe in-place mutation of a live operation.
