@@ -58,6 +58,11 @@ type Tenant struct {
 	// authorities whose certificates have not expired yet.
 	RevokedInspectionCAs []*TenantInspectionCA `json:"revokedInspectionCAs,omitempty" yaml:"revokedInspectionCAs,omitempty"`
 
+	// InspectionHolds names the deletions of the tenant that have begun and
+	// are not known to have failed, one entry each. No inspection authority
+	// is reserved while there is one.
+	InspectionHolds []string `json:"inspectionHolds,omitempty" yaml:"inspectionHolds,omitempty"`
+
 	// Settings contains tenant-specific configuration.
 	Settings *TenantSettings `json:"settings,omitempty" yaml:"settings,omitempty"`
 
@@ -118,6 +123,21 @@ type TenantInspectionCA struct {
 
 	// KeyAlgorithm is the key algorithm with its curve or size.
 	KeyAlgorithm string `json:"keyAlgorithm,omitempty" yaml:"keyAlgorithm,omitempty"`
+
+	// KeyBackend identifies the key backend that holds the key. It is empty
+	// in a record written before backends were named.
+	KeyBackend string `json:"keyBackend,omitempty" yaml:"keyBackend,omitempty"`
+
+	// ProviderKeyID is the identifier a cloud provider gave the key. It is
+	// recorded before the key's deletion is scheduled, so that the provider
+	// can be asked afterwards whether that key is destroyed. It is empty for
+	// a key whose backend deletes it at once.
+	ProviderKeyID string `json:"providerKeyID,omitempty" yaml:"providerKeyID,omitempty"`
+
+	// CreatingUntil is the time the authority's creator is expected to be
+	// done by; nil once the creator is known to make no key any more. That
+	// the time has passed does not say so.
+	CreatingUntil *time.Time `json:"creatingUntil,omitempty" yaml:"creatingUntil,omitempty"`
 
 	// NotBefore is the start of the certificate validity period.
 	NotBefore time.Time `json:"notBefore" yaml:"notBefore"`
@@ -218,6 +238,12 @@ type TenantSettings struct {
 
 	// AllowEnroll01 indicates whether enroll-01 challenges are allowed for this tenant.
 	AllowEnroll01 bool `json:"allowEnroll01,omitempty" yaml:"allowEnroll01,omitempty"`
+
+	// WaiveEndorseEvidence lets endorse-01 accept an answer that carries no
+	// hardware evidence over the challenge nonce, on the External Account
+	// Binding and the EK credential activation alone. Off by default: the
+	// evidence is required. Evidence that is sent is verified either way.
+	WaiveEndorseEvidence bool `json:"waiveEndorseEvidence,omitempty" yaml:"waiveEndorseEvidence,omitempty"`
 
 	// ComplianceConfig contains pre-issuance compliance validation settings.
 	// If nil, the global compliance configuration is used (if set).
