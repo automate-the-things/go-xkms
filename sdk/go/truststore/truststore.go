@@ -21,15 +21,16 @@ import (
 )
 
 const (
-	PurposeGeneral         = truststore.PurposeGeneral
-	PurposeTPMManufacturer = truststore.PurposeTPMManufacturer
-	PurposeAndroidHardware = truststore.PurposeAndroidHardware
-	PurposeUserCA          = truststore.PurposeUserCA
-	PurposeBootstrapCA     = truststore.PurposeBootstrapCA
-	PurposeIDevIDIssuer    = truststore.PurposeIDevIDIssuer
-	PurposeImageSigner     = truststore.PurposeImageSigner
-	PurposeVMVendor        = truststore.PurposeVMVendor
-	PurposeSynced          = truststore.PurposeSynced
+	PurposeGeneral            = truststore.PurposeGeneral
+	PurposeTPMManufacturer    = truststore.PurposeTPMManufacturer
+	PurposeAndroidHardware    = truststore.PurposeAndroidHardware
+	PurposeUserCA             = truststore.PurposeUserCA
+	PurposeBootstrapCA        = truststore.PurposeBootstrapCA
+	PurposeIDevIDIssuer       = truststore.PurposeIDevIDIssuer
+	PurposeImageSigner        = truststore.PurposeImageSigner
+	PurposeVMVendor           = truststore.PurposeVMVendor
+	PurposeAuthenticatorMaker = truststore.PurposeAuthenticatorMaker
+	PurposeSynced             = truststore.PurposeSynced
 )
 
 type (

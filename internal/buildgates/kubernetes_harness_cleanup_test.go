@@ -137,7 +137,7 @@ func TestKubernetesIntegrationTargetRunsGoTestWithSocketGroup(t *testing.T) {
 			goTest = c
 		}
 	}
-	if !strings.Contains(goTest, " exec -T --user 1000:998 devcontainer bash -c ") {
+	if !strings.Contains(goTest, " exec -T --user 1000:998 -e XKMS_CALLER_GOFLAGS=") || !strings.Contains(goTest, " devcontainer bash -c ") {
 		t.Fatalf("the go test exec %q does not run as uid 1000 with the socket's group 998; docker calls:\n%s", goTest, calls)
 	}
 

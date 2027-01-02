@@ -114,6 +114,8 @@ var caErrorStatusMap = map[error]int{
 	// Generic issuance refuses the AK profiles: AK certificates are issued
 	// only through device enrollment (owner ruling 2026, #3013, #3140).
 	ca.ErrAKProfileRefused: http.StatusForbidden,
+	// Generic issuance refuses the EK profile (go-xkms#2876).
+	ca.ErrEKProfileRefused: http.StatusForbidden,
 	// Generic issuance refuses the publisher profile (publisher-identity).
 	ca.ErrPublisherProfileRefused: http.StatusForbidden,
 }
@@ -407,6 +409,12 @@ func mapCAError(err error) int {
 		if errors.Is(err, sentinelErr) {
 			return status
 		}
+	}
+	// So is a request the service refuses, a crypto policy's refusal among
+	// them, unless its sentinel has a status of its own above.
+	var validation *xkms.ErrValidation
+	if errors.As(err, &validation) {
+		return http.StatusBadRequest
 	}
 	return http.StatusInternalServerError
 }

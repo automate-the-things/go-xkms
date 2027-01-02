@@ -29,7 +29,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
-	"os"
+	"net"
 	"path/filepath"
 	"testing"
 	"time"
@@ -102,20 +102,21 @@ func dialUnixGRPC(t *testing.T, socketPath string) *grpc.ClientConn {
 	return conn
 }
 
-// waitForCASocket blocks until socketPath exists or the test fails on
-// timeout, then gives the listener a short grace period to finish
-// registering its services.
+// waitForCASocket blocks until socketPath accepts a connection or the test
+// fails on timeout. The socket file exists from bind, before listen, so its
+// presence alone does not prove a client can connect. A connection made before
+// the services are registered waits in the listen backlog until Serve.
 func waitForCASocket(t *testing.T, socketPath string) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err := os.Stat(socketPath); err == nil {
-			time.Sleep(100 * time.Millisecond)
+		if conn, err := net.Dial("unix", socketPath); err == nil {
+			_ = conn.Close()
 			return
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	t.Fatal("socket file never appeared")
+	t.Fatal("socket never accepted a connection")
 }
 
 // TestGRPCServer_GetCACertificate_NoCA verifies a CA RPC over the Unix

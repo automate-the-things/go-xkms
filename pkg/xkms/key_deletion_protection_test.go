@@ -77,7 +77,7 @@ func TestDeletionProtection_RefusesVersionRetirement(t *testing.T) {
 	assert.True(t, errors.Is(err, ErrKeyDeletionProtected), "got %v", err)
 
 	_, err = svc.Decrypt(ctx, &transport.DecryptRequest{
-		Backend: "software", KeyID: "aead", Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag, KeyVersion: enc.KeyVersion,
+		Backend: "software", KeyID: "aead", Ciphertext: enc.Ciphertext, Nonce: enc.Nonce, Tag: enc.Tag, GCMNonceMode: enc.GCMNonceMode, KeyVersion: enc.KeyVersion,
 	})
 	require.NoError(t, err, "version 1 still decrypts")
 }

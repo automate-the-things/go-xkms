@@ -132,11 +132,11 @@ go-xkms serves the same operations over **six client interfaces**:
 | **Unix socket** | TLS over a unix socket | `xkms-data/xkms.sock` | Local administration; `xkmsctl`'s default |
 | **REST** | HTTPS | 8443/tcp | Web services, language-agnostic |
 | **gRPC** | gRPC/Protobuf over TLS | 9443/tcp | High-performance RPC |
-| **QUIC** | HTTP/3 over QUIC | 8444/udp | Low-latency, UDP-based |
-| **MCP** | JSON-RPC | 9444/tcp | Model Context Protocol |
+| **QUIC** | HTTP/3 over QUIC | 8443/udp (the REST port) | Low-latency, UDP-based; on with REST unless `rest.http3` is `false` |
+| **MCP** | JSON-RPC over HTTPS, at `/mcp` | 9444/tcp | Model Context Protocol |
 | **CLI** | `xkmsctl` | — | Interactive, scripts |
 
-Every transport is served from the same `Servicer` interface (`pkg/api/transport/servicer.go`), which is what keeps them in step. See [docs/architecture/api-specifications.md](docs/architecture/api-specifications.md) for per-protocol method coverage.
+Every transport is served from the same `XKMSServicer` interface (`pkg/api/transport/servicer.go`), which is what keeps them in step. See [docs/architecture/api.md](docs/architecture/api.md) for per-protocol method coverage.
 
 ### Interface Examples
 
@@ -158,12 +158,14 @@ xkmsctl cert delete my-key
 
 # Admin Management (--method fido2 is the default; mtls is also supported)
 xkmsctl admin status
-xkmsctl admin create admin@example.com --display-name "Admin"
-xkmsctl admin create admin@example.com --method mtls --cert-file client.pem
+# fido2 needs --email. It prints a one-time link; "xkmsctl user invite redeem"
+# redeems it and enrolls the first credential.
+xkmsctl admin create alice --email alice@example.com --display-name "Alice"
+xkmsctl admin create bob --method mtls --cert-file client.pem
 xkmsctl admin list
-xkmsctl admin get admin@example.com
-xkmsctl admin disable admin@example.com
-xkmsctl admin enable admin@example.com
+xkmsctl admin get bob
+xkmsctl admin disable bob
+xkmsctl admin enable bob
 
 # FIDO2 Operations (external hardware security keys)
 xkmsctl fido2 list-devices   # List connected security keys
@@ -179,23 +181,23 @@ xkmsctl backends info software # Show one backend's capabilities
 The REST port is TLS, so these are `https`. `-k` accepts a development root; a
 real deployment passes `--cacert`. Every `/api/v1` route requires
 authentication — supply a bearer token or a client certificate. Only `/health*`
-and the discovery endpoints are public.
+and the discovery endpoints are public. The key routes need the backend name.
 
 ```bash
 # Generate a key
 curl -k -X POST https://localhost:8443/api/v1/keys \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $TOKEN" \
-  -d '{"key_id": "my-key", "key_type": "rsa", "key_size": 2048}'
+  -d '{"key_id": "my-key", "backend": "software", "key_type": "signing", "algorithm": "rsa", "key_size": 2048}'
 
 # List keys
-curl -k -H "Authorization: Bearer $TOKEN" https://localhost:8443/api/v1/keys
+curl -k -H "Authorization: Bearer $TOKEN" "https://localhost:8443/api/v1/keys?backend=software"
 
 # Get a key's public info
-curl -k -H "Authorization: Bearer $TOKEN" https://localhost:8443/api/v1/keys/my-key
+curl -k -H "Authorization: Bearer $TOKEN" "https://localhost:8443/api/v1/keys/my-key?backend=software"
 
 # Sign data
-curl -k -X POST https://localhost:8443/api/v1/keys/my-key/sign \
+curl -k -X POST "https://localhost:8443/api/v1/keys/my-key/sign?backend=software" \
   -H "Content-Type: application/json" \
   -H "Authorization: Bearer $TOKEN" \
   -d '{"data": "SGVsbG8gV29ybGQ=", "hash": "sha256"}'
@@ -224,33 +226,43 @@ client := pb.NewKeystoreServiceClient(conn)
 
 // Generate key
 resp, _ := client.GenerateKey(ctx, &pb.GenerateKeyRequest{
-    KeyId:   "my-key",
-    KeyType: "rsa",
-    KeySize: 2048,
+    KeyId:     "my-key",
+    Backend:   "software",
+    KeyType:   "signing",
+    Algorithm: "rsa",
+    KeySize:   2048,
 })
 
 // List keys
-keys, _ := client.ListKeys(ctx, &pb.ListKeysRequest{})
+keys, _ := client.ListKeys(ctx, &pb.ListKeysRequest{Backend: "software"})
 ```
 
 **MCP (Model Context Protocol - for AI assistants):**
+
+The endpoint is `https://localhost:9444/mcp`, authenticated like REST. After
+the MCP `initialize` handshake, each operation is a `tools/call`. Later
+requests carry the `Mcp-Session-Id` header that `initialize` returned.
+
 ```json
-{"jsonrpc": "2.0", "method": "xkms.generateKey",
- "params": {"key_id": "my-key", "key_type": "rsa", "key_size": 2048}, "id": 1}
+{"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+ "params": {"name": "xkms_v1_KeystoreService_GenerateKey",
+            "arguments": {"keyId": "my-key", "backend": "software", "keyType": "signing", "algorithm": "rsa", "keySize": 2048}}}
 
-{"jsonrpc": "2.0", "method": "xkms.listKeys", "params": {}, "id": 2}
+{"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+ "params": {"name": "xkms_v1_KeystoreService_ListKeys", "arguments": {"backend": "software"}}}
 
-{"jsonrpc": "2.0", "method": "xkms.sign",
- "params": {"key_id": "my-key", "data": "base64data", "hash": "sha256"}, "id": 3}
+{"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+ "params": {"name": "xkms_v1_KeystoreService_Sign",
+            "arguments": {"keyId": "my-key", "backend": "software", "data": "SGVsbG8gV29ybGQ=", "hash": "sha256"}}}
 ```
 
 **QUIC (HTTP/3 - low latency UDP-based):**
 ```bash
-# Same REST API over QUIC/HTTP3 (8444/udp)
-curl -k --http3 -H "Authorization: Bearer $TOKEN" https://localhost:8444/api/v1/keys
+# Same REST API over QUIC/HTTP3, on the REST port number (8443/udp)
+curl -k --http3 -H "Authorization: Bearer $TOKEN" "https://localhost:8443/api/v1/keys?backend=software"
 
 # Health check -- at the root, not under /api/v1
-curl -k --http3 https://localhost:8444/health
+curl -k --http3 https://localhost:8443/health
 ```
 
 ---
@@ -281,6 +293,11 @@ dependencies. With the native development packages installed on the host,
 `XKMS_NATIVE_BUILD=1 make build-server` builds in place instead.
 `make build-local` builds the CLI and the `libxkms` shared library.
 
+Each release also carries prebuilt Linux binaries for amd64 and arm64. The ones
+whose names end in `-fips` are the FIPS artifacts:
+Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+See [FIPS release artifacts](docs/fips/engineering.md#fips-release-artifacts).
+
 See [deploy/README.md](deploy/README.md) for systemd and OpenRC service installation.
 
 ---
@@ -305,14 +322,12 @@ server:
   host: "127.0.0.1"
   rest_port: 8443
   grpc_port: 9443
-  quic_port: 8444
   mcp_port: 9444
 
 protocols:
   unix: true      # xkmsctl's default transport
-  rest: true      # needed for the curl check in step 4
+  rest: true      # needed to unseal and for the curl checks below
   grpc: false
-  quic: false
   mcp: false
 
 unix:                       # the node's TLS listener, behind its auth chain
@@ -391,8 +406,11 @@ xkmsd init --config xkmsd.yaml \
   --hostname localhost
 ```
 
-It reports the SPKI pin of the server certificate, which is what clients use to
-pin their first connection. The default `--barrier-strategy` is `passphrase`;
+It writes the administrator's client certificate and key, `admin-cert.pem` and
+`admin-key.pem`, to the datastore path (`--data-dir` names another directory).
+It also writes `ca-bundle.pem` and `spki-pin.txt` there. These two do not
+verify the server: its certificate comes from the embedded CA, whose bundle the
+daemon writes to `unified-tls/ca-bundle.pem` under the datastore path. The default `--barrier-strategy` is `passphrase`;
 `pkcs11`, `tpm2`, `awskms`, `gcpkms`, `azurekv` and `vault` are also
 available. Holder enrolment and Shamir custody are go-qrdb's own ceremony, run
 against the node. The default login factor for the administrator is `mtls` —
@@ -418,7 +436,22 @@ when set, overrides it. If the daemon
 exits immediately, read the `gaps` field in the error — each entry names the
 exact configuration key to turn on.
 
-### 4. Verify the Server is Running
+### 4. Unseal the Server
+
+With the `passphrase` strategy the server starts sealed. `/health` answers 503
+and the key API is not served until an operator unseals it. The passphrase is
+the Security Officer PIN given to `xkmsd init`:
+
+```bash
+curl --cacert xkms-data/storage/unified-tls/cert.pem \
+  -X POST https://localhost:8443/v1/barrier/unseal \
+  -H "Content-Type: application/json" \
+  -d "{\"secret\": \"$(printf '%s' "$SO_PIN" | base64 -w0)\"}"
+```
+
+A successful unseal answers 204. Repeat it after every restart.
+
+### 5. Verify the Server is Running
 
 ```bash
 # Health check. The endpoint is /health at the root, not under /api/v1,
@@ -428,12 +461,16 @@ curl -k https://localhost:8443/health
 # Kubernetes-style probes are also served, unauthenticated
 curl -k https://localhost:8443/health/ready
 
-# List keys via CLI (defaults to the unix transport and xkms-data/xkms.sock,
-# so run this from the same directory as the config)
-xkmsctl key list
+# List keys via CLI over the unix socket, as the administrator. Run this from
+# the directory the server runs in. The socket path must be absolute.
+ADMIN=(--server "$PWD/xkms-data/xkms.sock"
+  --tls-cert xkms-data/storage/admin-cert.pem
+  --tls-key xkms-data/storage/admin-key.pem
+  --tls-ca xkms-data/storage/unified-tls/ca-bundle.pem)
+xkmsctl "${ADMIN[@]}" key list
 
 # Generate a test key. The key ID is positional.
-xkmsctl key generate test-key --key-algorithm rsa --key-size 2048
+xkmsctl "${ADMIN[@]}" key generate test-key --key-algorithm rsa --key-size 2048
 ```
 
 ---
@@ -545,6 +582,7 @@ import (
     "crypto/x509"
     "log"
 
+    qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
     "github.com/jeremyhahn/go-xkms/pkg/backend/software"
     "github.com/jeremyhahn/go-xkms/pkg/storage/file"
     "github.com/jeremyhahn/go-xkms/pkg/types"
@@ -571,6 +609,9 @@ func main() {
             "software": softwareKS,
         },
         DefaultBackend: "software",
+        // Every key use is audited. Without a sink every key use is refused.
+        // NewAuditFileLogger(path) writes to a file instead.
+        KeyUseAudit: qrdbsdk.NewAuditRingBuffer(1024),
     })
     if err != nil {
         log.Fatal(err)
@@ -752,6 +793,7 @@ import (
     "crypto/x509"
     "log"
 
+    qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
     "github.com/jeremyhahn/go-xkms/pkg/backend/software"
     "github.com/jeremyhahn/go-xkms/pkg/storage/file"
     "github.com/jeremyhahn/go-xkms/pkg/types"
@@ -775,6 +817,7 @@ func main() {
     err := xkms.Initialize(&xkms.ServiceConfig{
         Backends:       map[string]xkms.Backend{"software": ks},
         DefaultBackend: "software",
+        KeyUseAudit:    qrdbsdk.NewAuditRingBuffer(1024), // required for key use
     })
     if err != nil {
         log.Fatal(err)
@@ -864,7 +907,7 @@ go-xkms/
 │   │   ├── file/          # File-based storage
 │   │   └── hardware/      # PKCS#11 / TPM2 certificate storage, hybrid mode
 │   │
-│   ├── backend/           # Backend interface & types
+│   ├── backend/           # Backend errors & shared types
 │   │   ├── software/      # Software backend (PKCS#8 + AES/ChaCha20)
 │   │   ├── pkcs11/        # HSM backend
 │   │   ├── tpm2/          # TPM2 backend
@@ -1019,7 +1062,7 @@ go doc github.com/jeremyhahn/go-xkms/pkg/certstore
 
 Comprehensive documentation is available in the [docs/](docs/) directory, one directory per feature of [docs/SPEC.md](docs/SPEC.md):
 
-- [Architecture](docs/architecture/overview.md) - Overview of the system and its API surfaces
+- [Architecture](docs/architecture/architecture.md) - Overview of the system and its API surfaces
 - [Certificate Authority](docs/certificate-authority/architecture.md) - CA module, certificate lifecycle, and ACME
 - [Hardware Certificate Storage](docs/certificate-authority/engineering.md#hardware-certificate-storage--pkgstoragehardware) - Storing certificates in PKCS#11 and TPM2 modules
 - [Backend Guide](docs/crypto-backends/) - Backend-specific configuration and usage
@@ -1137,6 +1180,10 @@ licensing@automatethethings.com
 https://automatethethings.com
 
 See [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) for more details.
+
+### The open specification of the attestation manifest
+
+One folder has a licence of its own: [`pkg/attestation/manifestspec/`](pkg/attestation/manifestspec/README.md), the open specification of the attestation manifest, is under the [Apache License 2.0](pkg/attestation/manifestspec/LICENSE). Everything else in this repository is under the licences above.
 
 ### Choosing the Right License
 

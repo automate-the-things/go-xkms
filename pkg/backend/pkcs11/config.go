@@ -58,15 +58,15 @@ type Config struct {
 	// SecretValue custody rules as PIN.
 	SOPIN *types.SecretValue `yaml:"so-pin,omitempty" json:"so_pin,omitempty" mapstructure:"so-pin"`
 
-	// Slot is the slot number where the token is located.
-	// Can be nil if TokenLabel is used instead.
+	// Slot is the slot number where the token is located. Optional: when set it
+	// is used as is, without matching TokenLabel; nil finds the slot by label.
 	//
 	// For YubiKey PIV: This is the PIV slot number (e.g., 0x9a, 0x9c, 0x9d, 0x9e)
 	// For standard PKCS#11: This is the physical token slot number (e.g., 0, 1, 2)
 	Slot *int `yaml:"slot,omitempty" json:"slot,omitempty" mapstructure:"slot"`
 
-	// TokenLabel is the label of the PKCS#11 token to use.
-	// This is an alternative to specifying a slot number.
+	// TokenLabel is the label of the PKCS#11 token to use. Required, also when
+	// Slot is set; it selects the token when Slot is nil.
 	TokenLabel string `yaml:"label" json:"label" mapstructure:"label"`
 
 	// KeyStorage is the underlying storage for key metadata.

@@ -27,6 +27,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
@@ -123,6 +124,10 @@ func TestBindCAProviders_UnsupportedCAKeyWarnsLogOff(t *testing.T) {
 // the CA key and not under another key, so the node applied the head-signer
 // option rather than go-qrdb's software key.
 func TestEmbeddedNode_LogCheckpointSignedWithCAKey(t *testing.T) {
+	// In FIPS mode go-qrdb separates duties and seeds no Owner role to act as.
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	xkms.Reset()
 	defer xkms.Reset()
 	ctx := context.Background()
@@ -174,6 +179,10 @@ func TestEmbeddedNode_LogCheckpointSignedWithCAKey(t *testing.T) {
 // server hands the CA (compose.CAParams.TransparencyLog) writes to the
 // node's own issuance log: created on first use, signed by the CA key, and authorized without a caller identity of its own.
 func TestEmbeddedNode_TransparencyLogAppendsToNodeLog(t *testing.T) {
+	// In FIPS mode go-qrdb separates duties and seeds no Owner role to act as.
+	if !fipstest.OutsideFIPS(t) {
+		return
+	}
 	xkms.Reset()
 	defer xkms.Reset()
 	ctx := context.Background()

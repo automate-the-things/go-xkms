@@ -87,6 +87,55 @@ func TestRegistry_OSLayerClaims(t *testing.T) {
 	}
 }
 
+// TestRegistry_ModuleValidationClasses pins the classes of a module
+// validation claim: its tie to the certificate is measured or endorsed, and
+// neither the appraiser's word nor an assertion stands in for one.
+func TestRegistry_ModuleValidationClasses(t *testing.T) {
+	c, ok := Lookup("module.validation")
+	if !ok {
+		t.Fatal("module.validation is not registered")
+	}
+	if c.Layer != LayerProperties {
+		t.Fatalf("module.validation layer %s, want properties", c.Layer)
+	}
+	for _, class := range []Class{ClassMeasured, ClassEndorsed} {
+		if err := Check("module.validation", class); err != nil {
+			t.Fatalf("Check(module.validation, %s) = %v", class, err)
+		}
+	}
+	for _, class := range []Class{ClassVerified, ClassDeclared} {
+		if err := Check("module.validation", class); !errors.Is(err, ErrClassNotAllowed) {
+			t.Fatalf("Check(module.validation, %s) = %v, want ErrClassNotAllowed", class, err)
+		}
+	}
+}
+
+// TestPlacementClaimsEndorsedOnly: only the cloud provider that signed an
+// instance's identity document vouches for where the instance runs. No
+// measuring root records it, the appraiser does not establish it, and the
+// instance's own word for it is no claim, so every other class is refused.
+func TestPlacementClaimsEndorsedOnly(t *testing.T) {
+	for _, name := range []string{"infrastructure_provider", "region", "zone", "instance_family"} {
+		t.Run(name, func(t *testing.T) {
+			c, ok := Lookup(name)
+			if !ok {
+				t.Fatalf("%s is not registered", name)
+			}
+			if c.Layer != LayerNode || c.Type != TypeString || c.Mandatory {
+				t.Errorf("%s = %+v, want an optional string of the node layer", name, c)
+			}
+			if err := Check(name, ClassEndorsed); err != nil {
+				t.Errorf("Check(%s, endorsed) = %v, want nil", name, err)
+			}
+			for _, class := range []Class{ClassMeasured, ClassVerified, ClassDeclared} {
+				if err := Check(name, class); !errors.Is(err, ErrClassNotAllowed) {
+					t.Errorf("Check(%s, %s) = %v, want ErrClassNotAllowed", name, class, err)
+				}
+			}
+		})
+	}
+}
+
 // TestVMLayerServed loads a registry carrying a vm-layer claim and requires
 // ByLayer(LayerVM) to return it: the vm layer sits between node and unit in
 // the layer order, and a claim registered there must be served from it.
@@ -129,13 +178,21 @@ func TestClassNotAllowedRefused(t *testing.T) {
 	}
 }
 
-func TestUnregisteredOnlyDeclared(t *testing.T) {
+// TestCheck_RefusesUnregisteredNameAsDeclared: a name the registry does not
+// know is not a claim in any class. A declared value outside the registry is
+// a signed declaration, never a claim Check passes.
+func TestCheck_RefusesUnregisteredNameAsDeclared(t *testing.T) {
 	const name = "vendor_note"
 	if _, ok := Lookup(name); ok {
 		t.Fatalf("%s is registered", name)
 	}
-	if err := Check(name, ClassDeclared); err != nil {
-		t.Fatalf("Check(%s, declared) = %v, want nil", name, err)
+	err := Check(name, ClassDeclared)
+	if !errors.Is(err, ErrUnregistered) {
+		t.Fatalf("Check(%s, declared) = %v, want ErrUnregistered", name, err)
+	}
+	var ce *ClaimError
+	if !errors.As(err, &ce) || ce.Name != name {
+		t.Fatalf("Check(%s, declared) = %v, want a ClaimError naming it", name, err)
 	}
 	for _, class := range []Class{ClassMeasured, ClassVerified, ClassEndorsed} {
 		if err := Check(name, class); !errors.Is(err, ErrUnregistered) {
@@ -147,6 +204,61 @@ func TestUnregisteredOnlyDeclared(t *testing.T) {
 	}
 	if err := Check("", ClassDeclared); !errors.Is(err, ErrUnregistered) {
 		t.Fatalf("Check(\"\", declared) = %v, want ErrUnregistered", err)
+	}
+}
+
+// TestCheck_RefusesDeclaredNamespaceForEveryClass: a name under "declared."
+// belongs to a signed declaration, so no class makes it a registry claim.
+func TestCheck_RefusesDeclaredNamespaceForEveryClass(t *testing.T) {
+	for _, name := range []string{"declared.", "declared.x", "declared.x/y"} {
+		for _, class := range classes {
+			err := Check(name, class)
+			if !errors.Is(err, ErrUnregistered) {
+				t.Errorf("Check(%s, %s) = %v, want ErrUnregistered", name, class, err)
+				continue
+			}
+			if !strings.Contains(err.Error(), "reserved") {
+				t.Errorf("Check(%s, %s) = %v, want the error to say the name is reserved", name, class, err)
+			}
+		}
+	}
+}
+
+// TestLoad_RefusesDeclaredNamespaceName: a registry document cannot register
+// a name under "declared.", whatever class it allows. A name that only starts
+// with the word is not under it.
+func TestLoad_RefusesDeclaredNamespaceName(t *testing.T) {
+	for _, name := range []string{"declared.", "declared.x", "declared.x/y"} {
+		for _, class := range classes {
+			r, err := load(registryWith(claimJSON(name, "string", "vm", fmt.Sprintf("[%q]", class), "customer", "member")))
+			if !errors.Is(err, ErrInvalidRegistry) {
+				t.Errorf("load(%s, %s) = %v, want ErrInvalidRegistry", name, class, err)
+				continue
+			}
+			var ce *ClaimError
+			if !errors.As(err, &ce) || ce.Name != name {
+				t.Errorf("load(%s, %s) = %v, want a ClaimError naming it", name, class, err)
+			}
+			if r != nil {
+				t.Errorf("load(%s, %s) returned a registry with its error", name, class)
+			}
+		}
+	}
+	if _, err := load(registryWith(claimJSON("declared_by", "string", "vm", `["declared"]`, "customer", "member"))); err != nil {
+		t.Errorf("load(declared_by) = %v, want nil", err)
+	}
+}
+
+// TestEmbeddedRegistry_NoDeclaredNamespaceName: the shipped registry holds no
+// name under "declared.".
+func TestEmbeddedRegistry_NoDeclaredNamespaceName(t *testing.T) {
+	if len(embedded.claims) == 0 {
+		t.Fatal("the embedded registry holds no claim")
+	}
+	for _, c := range embedded.claims {
+		if strings.HasPrefix(c.Name, "declared.") {
+			t.Errorf("the embedded registry registers %s", c.Name)
+		}
 	}
 }
 

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/fips140"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -50,7 +51,8 @@ func TestServer_DefaultRolesDevicesOnboard(t *testing.T) {
 		{role: qrdbsdk.RoleNameOperator, allowed: false},
 		{role: qrdbsdk.RoleNameUser, allowed: false},
 		{role: qrdbsdk.RoleNameAuditor, allowed: false},
-		{role: qrdbsdk.RoleNameOwner, allowed: true},
+		// In FIPS mode go-qrdb separates duties and the Owner role grants nothing.
+		{role: qrdbsdk.RoleNameOwner, allowed: !fips140.Enabled()},
 	}
 	for _, tc := range tests {
 		t.Run(tc.role, func(t *testing.T) {

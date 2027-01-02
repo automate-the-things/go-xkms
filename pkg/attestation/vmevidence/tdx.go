@@ -100,11 +100,11 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 	if len(chain) != 0 && !equalChains(chain, q.pckChain) {
 		return nil, fmt.Errorf("%w: the caller's chain is not the quote's PCK chain", ErrChain)
 	}
-	path, err := v.verifyChain(q.pckChain, confidentialvm.FormatTDXQuote)
+	paths, err := v.verifyChain(q.pckChain, confidentialvm.FormatTDXQuote)
 	if err != nil {
 		return nil, err
 	}
-	leaf := path[0]
+	leaf := paths[0][0] // every path starts at the leaf
 	pck, ok := leaf.PublicKey.(*ecdsa.PublicKey)
 	if !ok || pck.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("%w: the PCK key is not ECDSA P-256", ErrEvidenceSignature)
@@ -133,11 +133,14 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 		Format:      confidentialvm.FormatTDXQuote,
 		Measurement: bytes.Clone(q.body[tdxBodyOffMRTD : tdxBodyOffMRTD+tdxMRTDLen]),
 		Leaf:        leaf,
-		Chain:       path,
+		chain:       paths[0],
 	}
 	copy(res.ReportData[:], q.body[tdxBodyOffReportData:])
 	if v.coll != nil {
-		status, err := v.checkTDXCollateral(q, path)
+		if res.chain, err = v.unrevokedPath(collateral.VendorIntel, paths); err != nil {
+			return nil, err
+		}
+		status, err := v.checkTDXCollateral(q, res.chain)
 		if err != nil {
 			return nil, err
 		}
@@ -148,14 +151,11 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 }
 
 // checkTDXCollateral checks the quote against the tenant's collateral: the
-// PCK path against Intel's lists, the platform's TCB against the TCB info
-// for its FMSPC, and the QE report against the TD QE identity. It returns
-// the platform's TCB status.
+// platform's TCB against the TCB info for its FMSPC, and the QE report
+// against the TD QE identity. path is the PCK path that passed Intel's
+// lists. It returns the platform's TCB status.
 func (v *Verifier) checkTDXCollateral(q *tdxQuote, path []*x509.Certificate) (string, error) {
 	now := v.now()
-	if err := v.coll.CheckRevocation(collateral.VendorIntel, path, now); err != nil {
-		return "", err
-	}
 	root := path[len(path)-1]
 	var teeTCBSVN [tdxTEETCBSVNLen]byte
 	copy(teeTCBSVN[:], q.body[tdxBodyOffTEETCBSVN:])

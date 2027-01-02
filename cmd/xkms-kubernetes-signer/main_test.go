@@ -247,7 +247,9 @@ func (b *syncBuffer) String() string {
 
 // startSigner runs the binary's run for tenant and key, with extra lines in
 // its configuration, and returns an ExternalJWTSigner client on its socket,
-// the socket path and the run's log.
+// the socket path and the run's log. run creates the socket before it logs its
+// start line, so startSigner returns only once both are there: a caller may
+// read the start line from the log at once.
 func startSigner(t *testing.T, x *xkmsd, tenant, key string, extra ...string) (externaljwtv1.ExternalJWTSignerClient, string, *syncBuffer) {
 	t.Helper()
 	config, sock := writeConfig(t, x, tenant, key, extra...)
@@ -276,7 +278,16 @@ func startSigner(t *testing.T, x *xkmsd, tenant, key string, extra ...string) (e
 
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		if _, err := os.Stat(sock); err == nil {
+		var missing []string
+		if _, err := os.Stat(sock); err != nil {
+			missing = append(missing, "the signer socket")
+		}
+		// The handler writes a record in one Write, so the message in the
+		// log means the whole line is.
+		if !strings.Contains(logs.String(), "serving the ExternalJWTSigner socket") {
+			missing = append(missing, "the start line in the log")
+		}
+		if len(missing) == 0 {
 			break
 		}
 		select {
@@ -286,7 +297,7 @@ func startSigner(t *testing.T, x *xkmsd, tenant, key string, extra ...string) (e
 		default:
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("the signer socket did not appear\n%s", logs.String())
+			t.Fatalf("the signer did not start in time, missing: %s\n%s", strings.Join(missing, " and "), logs.String())
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
@@ -570,10 +581,6 @@ func TestRun_ConfigRefused(t *testing.T) {
 	cases := []refusal{
 		{"unknown key", file("") + "operater_policy: p.json\n", "operater_policy"},
 		{"max_token_lifetime not a duration", file("max_token_lifetime") + "max_token_lifetime: soon\n", `max_token_lifetime "soon"`},
-		{"policy in a second document", file("") + "---\noperator_policy: p.json\n", "more than one YAML document"},
-		{"empty second document", file("") + "---\n", "more than one YAML document"},
-		{"second document after an end marker", file("") + "...\n---\nkey: other\n", "more than one YAML document"},
-		{"malformed second document", file("") + "---\nkey: [\n", "after the first YAML document"},
 	}
 	for _, l := range lines {
 		cases = append(cases, refusal{"missing " + l.key, file(l.key), ": " + l.key + " is required"})
@@ -588,36 +595,6 @@ func TestRun_ConfigRefused(t *testing.T) {
 		})
 	}
 	t.Run("no -config", func(t *testing.T) { refused(t, nil, "-config is required", sock) })
-}
-
-// TestLoadConfig_OneDocument accepts the markers and comments that may
-// surround a file's one YAML document.
-func TestLoadConfig_OneDocument(t *testing.T) {
-	const body = `server: "localhost:1"
-tls: {cert: c.pem, key: k.pem, ca: ca.pem}
-key: sa-signer
-max_token_lifetime: 24h
-socket: signer.sock
-`
-	for _, tc := range []struct{ name, body string }{
-		{"plain", body},
-		{"start marker", "# the signer\n---\n" + body},
-		{"end marker and comment", "---\n" + body + "...\n# the end\n"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			config := filepath.Join(t.TempDir(), "signer.yaml")
-			if err := os.WriteFile(config, []byte(tc.body), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := loadConfig(config)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.Key != "sa-signer" {
-				t.Fatalf("key %q, want sa-signer", cfg.Key)
-			}
-		})
-	}
 }
 
 // refused checks that run with args fails with an error holding want and

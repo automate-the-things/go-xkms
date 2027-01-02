@@ -1,13 +1,7 @@
 # FIPS 140 Strategy — Engineering
 
-> **Status: REFERENCE** · Feature: `fips` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: REFERENCE** · Feature: `fips` · Repo: `go-xkms` · Last verified: 2026-12-27
 > Cross-cutting reference: how go-xkms defers FIPS 140 enforcement to the Go standard library, and the gaps that remain.
-
-This file merges the former `docs/fips/README.md`, `docs/fips/gcm-sites.md` and
-`docs/fips/xkey.md`. The last two sections, [AES-GCM sites under
-`fips140=only`](#aes-gcm-sites-under-fips140only) and [The xkey module under
-`fips140=only`](#the-xkey-module-under-fips140only), had no Last verified date
-in their source files.
 
 ## Overview
 
@@ -60,7 +54,7 @@ GODEBUG=fips140=on ./xkmsd
 GODEBUG=fips140=only ./xkmsd
 
 # Enable FIPS mode at build time (module active by default, no GODEBUG needed)
-GOFIPS140=latest go build ./cmd/xkmsd
+GOFIPS140=v1.26.0 go build -tags fips ./cmd/xkmsd
 ```
 
 ## Build provenance
@@ -96,6 +90,40 @@ advertisement — see [FIPS Mode Detection](#fips-mode-detection)
 above). It does not decide whether a given *algorithm* may run. That decision
 belongs to the Go standard library — see "Algorithm enforcement" below.
 
+## FIPS release artifacts
+
+The release binaries whose names end in `-fips` (`xkmsctl`, `xkmsd` and
+`xkms-kubernetes-kms`, linux/amd64 and linux/arm64) are described by one
+sentence, and by no other:
+
+> Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode.
+
+`release.yml` builds them with `GOFIPS140=v1.26.0`, `CGO_ENABLED=0` and the
+`fips` build tag, which compiles go-truststrap's X25519 handshake out. The pin
+is an exact version because `latest`, `inprocess` and `certified` move with the
+toolchain. `GOFIPS140_FIPS` in the Makefile has the same default, so
+`make build-pkcs11-module-fips` builds on the same module.
+
+Before the upload, `scripts/check-fips-artifacts.sh` reads each binary's build
+information (`go version -m`) and fails the release unless every `-fips` binary
+records `GOFIPS140=v1.26.0` (the toolchain appends the start of the module's
+checksum) and every other binary records no module. A standard artifact claims
+nothing; it can still be started with `GODEBUG=fips140=only`.
+
+The certificate's tested configurations are the systems in Table 3 of its
+[security policy](https://csrc.nist.gov/CSRC/media/projects/cryptographic-module-validation-program/documents/security-policies/140sp5581.pdf).
+For Linux on amd64 and arm64 they are named distributions on named hardware,
+among them Red Hat Enterprise Linux 9 and 10, SUSE Linux Enterprise Server 16.0,
+Oracle Linux 9, Amazon Linux 2023 and an Alpine Linux 3.22 image. A `-fips`
+binary also runs on Linux systems outside that table, and the release notes say
+that the tested configurations do not include them.
+
+`make test-fips` runs the packages in `FIPS_TEST_PKGS` built as the FIPS
+artifacts are, with `GODEBUG=fips140=only`, on the pinned module. Run it again
+with `GOFIPS140_FIPS=latest` for the module in the toolchain's source tree. A
+test of an algorithm the module refuses re-runs itself with `fips140=off`
+(`pkg/testing/fipstest`).
+
 ## Algorithm enforcement
 
 go-xkms keeps no approved-algorithm allowlist of its own. Earlier revisions
@@ -106,8 +134,7 @@ a hand-maintained list that has to be kept in sync with what the Go toolchain
 actually enforces is a list that drifts, and the toolchain already enforces
 its own answer correctly.
 
-Under `GODEBUG=fips140=only`, or a binary built with an enabling `GOFIPS140`,
-the standard library crypto package that implements an algorithm refuses it
+Under `GODEBUG=fips140=only`, the standard library crypto package that implements an algorithm refuses it
 on its own:
 
 | Algorithm | Enforced by | Behavior under `fips140=only` |
@@ -134,28 +161,41 @@ Module and the toolchain cannot refuse it for us.
 
 ### Crypto the standard library cannot see
 
-Two post-quantum parameter sets have no Go Cryptographic Module
-implementation and stay on `github.com/cloudflare/circl`, a library outside
-the module boundary that `crypto/fips140.Enabled()` cannot see and therefore
-cannot refuse on its own:
+Four algorithms have no Go standard library implementation and use
+`github.com/cloudflare/circl`, a library outside the module boundary that the
+standard library therefore cannot refuse on its own:
 
 | Algorithm | Package | Why CIRCL |
 |-----------|---------|-----------|
 | ML-KEM-512 | `pkg/quantum/mlkem512` | `crypto/mlkem` implements only the 768 and 1024 parameter sets |
+| SLH-DSA (all twelve FIPS 205 parameter sets) | `pkg/quantum/slhdsa` | the standard library has no SLH-DSA |
+| Blind RSA (issuing and requesting anonymous tokens) | `pkg/anontoken` | `crypto/rsa` has no blind signature protocol |
+| Ed448 (checking DNSSEC signatures) | `pkg/dnssec` | the standard library has no Ed448 |
 
 `pkg/quantum/mlkem512.New` and `.Create` are this algorithm's one shared
 seam: both refuse with `ErrFIPSMode` when `crypto/fips140.Enabled()` is true,
 before any CIRCL call runs. Every other exported method operates on an
 already-constructed `*MLKEM512`, so gating construction is sufficient.
+`pkg/quantum/slhdsa` refuses the same way in `New`, `Create` and
+`ParsePublicKey`, so SLH-DSA verification is refused in FIPS mode as well.
 
-Ed448, ML-DSA-44/65/87, and ML-KEM-768/1024 previously listed here as
-CIRCL-backed now use `crypto/mldsa` and `crypto/mlkem` respectively (see the
-table above); `pkg/quantum/dilithium2`, `pkg/quantum/mldsa65`,
+HSS/LMS signature verification (`pkg/quantum/hsslms`) is outside the module
+boundary too, without CIRCL: it is code of this repository over stdlib hashes.
+`hsslms.ParsePublicKey` and `hsslms.Verify` both refuse with `ErrFIPSMode` when
+`crypto/fips140.Enabled()` is true.
+
+`pkg/anontoken` refuses issuance and token requests with its own `ErrFIPSMode`
+when `crypto/fips140.Enabled()` is true. Verifying a token is RSASSA-PSS from the
+standard library and runs in either mode. `pkg/dnssec` treats Ed448 as an
+algorithm it does not check when `crypto/fips140.Enforced()` is true.
+
+ML-DSA-44/65/87 and ML-KEM-768/1024 use `crypto/mldsa` and `crypto/mlkem`
+(see the table above); `pkg/quantum/dilithium2`, `pkg/quantum/mldsa65`,
 `pkg/quantum/mldsa87`, `pkg/quantum/kyber768` and `pkg/quantum/mlkem1024`
 wrap the standard library, not CIRCL. No production code path in this
-repository currently implements Ed448 as a standalone signature algorithm
-(it appears only as a FROST ciphersuite curve, gated as described above, and
-as PKCS#11 curve/OID metadata).
+repository signs with Ed448: apart from the DNSSEC check above it appears only as
+a FROST ciphersuite curve, gated as described above, and as PKCS#11 curve/OID
+metadata.
 
 ## KDF Selection
 
@@ -177,7 +217,7 @@ Argon2id is the default because it provides superior resistance to GPU/ASIC atta
 
 ## PasswordHasher
 
-`PasswordHasher` in `pkg/crypto/kdf` provides FIPS-aware password hashing with versioned algorithms. Both adapters (Argon2id and PBKDF2) are always initialized, allowing verification of hashes produced by any version regardless of the current mode.
+`PasswordHasher` in `pkg/crypto/kdf` provides FIPS-aware password hashing with versioned algorithms. Outside FIPS mode a hasher derives a record of either version. In FIPS mode a record that names Argon2id is refused with `kdf.ErrUnsupportedAlgorithm`: no Argon2 code runs, and the record is neither changed nor converted.
 
 ```mermaid
 graph TD
@@ -186,7 +226,9 @@ graph TD
     B --> D[PasswordHasher]
     C --> D
     D -->|Hash| E[key + salt + version]
-    D -->|DeriveKey| F[Verify any version]
+    D -->|DeriveKey| F{FIPS mode and an Argon2id record?}
+    F -->|no| G[Derived key]
+    F -->|yes| H[ErrUnsupportedAlgorithm]
 ```
 
 ### Versions
@@ -219,7 +261,7 @@ derived, err := hasher.DeriveKey([]byte("my-password"), salt, version)
 ### Explicit Version Selection
 
 ```go
-// Force Argon2id regardless of FIPS mode.
+// Argon2id. In FIPS mode its derivations return kdf.ErrUnsupportedAlgorithm.
 hasher, err := kdf.NewPasswordHasher(kdf.HashV1)
 
 // Force PBKDF2 regardless of FIPS mode.
@@ -233,18 +275,25 @@ if hasher.IsFIPS() {
 
 ### Cross-Version Verification
 
-A hasher created with any version can verify hashes from any other version, because both Argon2id and PBKDF2 adapters are always initialized internally:
+The stored version selects the derivation, not the hasher's own version. A hash made in FIPS mode therefore verifies after the process leaves FIPS mode:
 
 ```go
-// Hash was created in standard mode (V1/Argon2id).
-key, salt, version, _ := standardHasher.Hash(password)
+// Hash was created in FIPS mode (V2/PBKDF2).
+key, salt, version, _ := fipsHasher.Hash(password)
 
-// System later switches to FIPS mode (V2/PBKDF2).
-fipsHasher := kdf.NewFIPSAwareHasher()
-
-// Verification still works -- DeriveKey dispatches on the stored version.
-derived, err := fipsHasher.DeriveKey(password, salt, version)
+// Verified later by a process outside FIPS mode.
+derived, err := kdf.NewFIPSAwareHasher().DeriveKey(password, salt, version)
 ```
+
+The other direction is refused. A process in FIPS mode does not verify a hash made with Argon2id:
+
+```go
+// Hash was created in standard mode (V1/Argon2id); this process is in FIPS mode.
+_, err := kdf.NewFIPSAwareHasher().DeriveKey(password, salt, kdf.HashV1)
+errors.Is(err, kdf.ErrUnsupportedAlgorithm) // true
+```
+
+`DeriveKeyFromParams` answers the same for a stored `PasswordKeyParams` record, and answers it before it looks at the password. To use such a password in FIPS mode, set it again there: the new record names PBKDF2.
 
 ## Integration Points
 
@@ -253,11 +302,13 @@ The FIPS strategy is consumed by several subsystems:
 | Subsystem | Usage |
 |-----------|-------|
 | xkey backup encryption | `go-xkey/pkg/backup/key.go` derives the backup key through the SDK's `NewFIPSAwareHasher` (`sdk/go/kdf.go:51`), so the version follows the process's FIPS state |
+| FIDO2 authenticator PINs | `pkg/fido2/authenticator` derives the keys of the Security Officer PIN and the user PIN through `NewFIPSAwareHasher`. The stored state holds a record of each derivation; `NewAuthenticator` returns `kdf.ErrUnsupportedAlgorithm` in FIPS mode for a state with a record that names Argon2id, and leaves the state as it is. Remove the stored authenticator state and set the PINs again |
 | Raw PKCS#1 v1.5 signatures | `Sign` / `Verify` with hash `NONE` on an in-process RSA key refuse with `types.ErrRawPKCS1v15Enforced` under `GODEBUG=fips140=only` (see [Hash selection](#hash-selection)) |
 | AEAD auto-selection | Forces AES-256-GCM over ChaCha20-Poly1305 ([AEAD Auto-Selection](../symmetric-aead/engineering.md#algorithm-auto-selection--pkgcryptoaeadautogo)) |
-| Key-ID grammar | `pkg/validation` and `pkg/xkms/keyid` validate spelling only; algorithm approval is enforced by the stdlib crypto package a caller reaches for, not here |
+| Key-ID grammar | `pkg/validation` and `pkg/xkms` (`keyid.go`) validate spelling only; algorithm approval is enforced by the stdlib crypto package a caller reaches for, not here |
 | ML-KEM-512 | `pkg/quantum/mlkem512.New`/`.Create` refuse with `ErrFIPSMode` under `crypto/fips140.Enabled()`, since CIRCL is outside the module boundary the stdlib polices (see [Crypto the standard library cannot see](#crypto-the-standard-library-cannot-see)) |
-| PKCS#11 authenticated wrapping | Refuses `C_WrapKeyAuthenticated` / `C_UnwrapKeyAuthenticated` with `CKR_MECHANISM_INVALID` when the runtime withholds arbitrary-IV GCM (see [AEAD construction](#aead-construction)) |
+| SLH-DSA | `pkg/quantum/slhdsa.New`/`.Create`/`.ParsePublicKey` refuse with `ErrFIPSMode` for the same reason |
+| PKCS#11 authenticated wrapping | When the runtime withholds arbitrary-IV GCM, `C_WrapKeyAuthenticated` seals only under a token-generated IV and the full 128-bit tag, and `C_UnwrapKeyAuthenticated` opens only the full tag; anything else is `CKR_MECHANISM_PARAM_INVALID` (see [AEAD construction](#aead-construction)) |
 
 Under `fips140=only`, `pkg/pkcs11/module` seals `CKM_AES_GCM` only under an IV
 the token generates. `CK_GCM_PARAMS` (PKCS#11 v3.2 §6.13.2) hands the token a
@@ -294,6 +345,8 @@ var (
     ErrHasherInvalidVersion  // unsupported hash version
     ErrHasherInvalidPassword // empty password
     ErrHasherInvalidSalt     // salt is nil or shorter than 16 bytes
+    ErrHasherParamsMismatch  // stored parameters differ from what their version pins
+    ErrUnsupportedAlgorithm  // the algorithm is not available in this process
 )
 ```
 
@@ -310,15 +363,11 @@ purpose-scoped the way SP 800-131A Rev. 2 is:
 - **Certificate display thumbprints** -- `certstore.ToString` (exported through
   the SDK as `CertToString`) prints a **SHA-256** fingerprint and no SHA-1 one.
   `crypto/sha1.Sum` *panics* under `GODEBUG=fips140=only` rather than returning
-  an error, so any FIPS-activated process that formatted a certificate for
-  display used to die there. The line is removed rather than guarded: the
-  question a guard must ask is "is SHA-1 fatal in this process", the
-  `fips140=only` *activation* state specifically, and no predicate answers it:
-  `crypto/fips140.Enabled()` is true under both `fips140=on` and
-  `fips140=only` and cannot distinguish them, and `fips.Built()` is
-  provenance, which says nothing about how the process was started. A
-  guard would therefore fail open precisely for FIPS artifacts. `crypto/sha1`
-  is no longer imported by the package. Consumers comparing against
+  an error, and no predicate tells `fips140=only` from `fips140=on`
+  (`crypto/fips140.Enabled()` is true under both; `fips.Built()` is
+  provenance and says nothing about how the process was started). A guard
+  would therefore fail open precisely for FIPS artifacts, so the package does
+  not import `crypto/sha1` and prints no SHA-1 line. Consumers comparing against
   `openssl x509 -fingerprint` must pass `-sha256`.
 - **Raw PKCS#1 v1.5 signatures (hash `NONE`)** -- `Sign` and `Verify` accept
   the hash name `NONE` to sign or check caller-built bytes verbatim, which is
@@ -362,9 +411,10 @@ arbitrary-IV GCM. It is a runtime probe -- one throwaway seal, cached for the
 life of the process -- for the same reason `types.HashUsable` is: `Available()`
 reports linkage, `fips140.Enabled()` is true under both `on` and `only`, and
 the standard library exports no predicate for the only mode. The PKCS#11
-authenticated wrap verbs gate on it and answer `CKR_MECHANISM_INVALID`, the
-code for a mechanism the token does not offer, rather than reporting the
-regime restriction as an internal fault.
+authenticated wrap verbs gate on it (`authWrapFIPSRefusal`): a wrap with a
+caller-supplied IV, and a wrap or unwrap with a truncated tag, answer
+`CKR_MECHANISM_PARAM_INVALID`. A wrap under a token-generated IV with the full
+tag works, and an unwrap opens any 12-byte IV under the full tag.
 
 ### Random-nonce GCM for the default Encrypt path
 
@@ -395,10 +445,9 @@ as nonce+tag combined -- so `GCMNonceMode` is `GCMNonceModeExplicit`, the
 zero value, unless a `fips140=only` process actually produced the ciphertext
 with the random-nonce construction. The on-disk TLV envelope
 (`pkg/keyprovider/symmetric.Marshal`/`Unmarshal`) records the mode in one
-marker byte that always follows the version byte; there is only one wire
-version, and the earlier version that had no marker byte is no longer
-accepted -- `Unmarshal` refuses it with a typed error naming the removed
-format, rather than reading it through a dual reader.
+marker byte that always follows the version byte. Only wire version 2 is
+accepted. `Unmarshal` refuses version 1, which has no marker byte, with an
+`*errs.Message` that asks to re-encrypt; there is no sentinel for it.
 
 A `fips140=only` process cannot open a `GCMNonceModeExplicit` (legacy,
 caller-nonce) ciphertext either, for the identical reason `NewGCM` itself is
@@ -450,12 +499,14 @@ their AEAD with `cipher.NewGCMWithRandomNonce` instead:
   in-process key-wrap format `nonce (12) || ciphertext || tag (16)`). The
   wire format is byte-for-byte unchanged — `cipher.NewGCMWithRandomNonce`'s
   own framing already matches it — only the nonce's source moved from
-  `crypto/rand` in this package to the module's internal generator.
+  `crypto/rand` in this package to the module's internal generator. A key
+  wrapped under one that a PIN derives also authenticates the record of that
+  derivation as additional data.
 
 `go-xkey/pkg/nativemsg/crypto.go` (the browser-extension session cipher) is
 deliberately NOT converted. Its handshake is X25519, which `fips140=only`
 refuses before any AES-GCM call, so the channel cannot run in FIPS mode until
-the X25519 question at the end of this document is ruled on. Its GCM nonce is also the replay
+the X25519 question at the end of this document is decided. Its GCM nonce is also the replay
 counter, authenticated by the tag, and its TypeScript peer
 (`go-xkey/extension/src/crypto.ts`) builds the same nonce. Converting it means
 changing both sides together, with the counter carried as additional
@@ -480,7 +531,7 @@ under `fips140=only` therefore uses the message-based API.
 
 `pkg/pkcs11/module/mechanism.go`'s per-mechanism `FIPSApproved` table was
 evaluated for removal in favour of relying on `crypto/fips140.Enabled`
-outright, per this file's "Algorithm enforcement" ruling, and kept: it is not
+outright, per this file's "Algorithm enforcement" section, and kept: it is not
 a duplicate of stdlib enforcement, because the stdlib gives no signal for
 most of what it decides. `CKM_SHA1_RSA_PKCS`, for example, is
 `FIPSApproved: false` under SP 800-131A Rev. 2's bar on SHA-1 signature
@@ -494,17 +545,21 @@ client. `fipsModeEnabled` (the table's one activation signal) already is
 
 ## Root-module sweep under `fips140=only`
 
-Measured 2026-10-22 on go1.27.3 with the Makefile test tags and
+With the Makefile test tags and
 `GOFIPS140=latest GODEBUG=fips140=only go test -count=1`, over every root
-package except `pkg/pkcs11/...` and `pkg/ssh/console` (each has its own
-change) and the separate `xkey` module (#23):
+package except `pkg/pkcs11/...` and `pkg/ssh/console`:
 
-| Package | Failing before | After | Disposition |
-|---|---|---|---|
-| `pkg/testing/pkcs11test` | 2 (`TestCryptoMockClient_EncryptDecrypt`, `TestCryptoMockClient_Decrypt_WrongNonceLength`) | 0 | Decrypt opens the construction the request's `GCMNonceMode` names, so the random-nonce round trip passes in both modes; an explicit-IV request is refused with the typed `aead.ErrArbitraryIVGCMUnavailable` after the nonce length check |
-| `pkg/acme/client` | 5 (`TestDeviceAttestDICE*`) | 5 | Need the tfwsim simulator, which runs only in CI; not a FIPS failure |
+| Package | Failing | Reason |
+|---|---|---|
+| `pkg/acme/client` | 5 (`TestDeviceAttestDICE*`) | Need the tfwsim simulator, which runs only in CI; not a FIPS failure |
+| `pkg/acme/linter` | 8 (each test that lints a certificate) | `github.com/zmap/zcrypto` panics on MD5, see [the blockers below](#known-blockers-outside-this-repositorys-control) |
+| `pkg/acme/issuance` | 2 (`TestIssueWithZlint*`) | The same panic, through the pre-signing lint |
+| `pkg/acme/server/handlers` | 10 (the finalize tests that reach the lint) | The same panic; attested device issuance is among them |
+| `cmd/xkmsd` | 2 (`TestStartACMEServer_IssuesCertificateOverHTTP01`, `TestACME_SVIDOrderUnderTenantCA`) | The same panic: both finalize an ACME order |
 
-Every other root package passes under `fips140=only`.
+The last four rows count the tests that reach the panic, each run in a process
+of its own, because the first panic ends a whole package run. They were measured after the sweep, so
+this table does not show that every package it leaves out passes.
 
 ## Panics the stdlib raises instead of returning an error
 
@@ -531,11 +586,13 @@ substitute for either:
 
 - **The stdlib has a modern, error-returning equivalent.** `crypto/hkdf.Key`
   (Go 1.24+) replaces `golang.org/x/crypto/hkdf.New`; every production HKDF
-  call site in this repository (`pkg/crypto/kdf`, `pkg/crypto/ecdh`,
-  `pkg/crypto/x25519`, `pkg/seal`, `pkg/trust/clusterca`,
-  `pkg/keyprovider/pkcs8`) uses it. `github.com/youmark/pkcs8`'s default
+  call site in this repository (among them `pkg/crypto/kdf`, `pkg/crypto/ecdh`,
+  `pkg/crypto/x25519`, `pkg/seal` and `pkg/keyprovider/pkcs8`) uses it, except
+  the CTAP2 PIN protocol 2 derivations in `pkg/fido2/authenticator`, whose input
+  is a 32-byte ECDH coordinate. `github.com/youmark/pkcs8`'s default
   8-byte PBKDF2 salt is replaced with an explicit 16-byte
-  `pkcs8.PBKDF2Opts` in `pkg/encoding` and `pkg/keyprovider/pkcs8` instead --
+  `pkcs8.PBKDF2Opts` (`encoding.PKCS8EncryptOpts`, which `pkg/keyprovider/pkcs8`
+  uses too) instead --
   the salt size is a caller-supplied option, not a construction with no
   error-returning alternative.
 - **No such equivalent exists** (`crypto/sha1.Sum`, `crypto/hmac.New`,
@@ -552,36 +609,59 @@ substitute for either:
   ok/error," so a genuinely unexpected panic elsewhere in the same package
   still crashes the process as it should.
 
+## go-tpm under `fips140=only`
+
+Upstream `github.com/google/go-tpm` v0.9.8 panics under `fips140=only` in its
+session parameter encryption (AES-CFB) and in HMAC sessions with a short key.
+Every module of this repository that requires it therefore replaces it with
+the `github.com/jeremyhahn/go-tpm` fork; `internal/buildgates`
+(`TestGoTPMForkPinned`) fails when a `go.mod` drops the `replace`, adds
+another `replace` of go-tpm, or names a different fork version than the other
+module. The gate compares the two modules' versions with each other; it does
+not know which version is the right one, so moving both to the same wrong
+version passes it.
+
+`make test-tpm2-simulator-fips` runs, under `GODEBUG=fips140=only`, the
+simulator suites of `pkg/tpm2` and `pkg/backend/tpm2`, all of `pkg/ca` (EK, AK,
+IDevID, LAK and device enrollment issuance included), all of `pkg/xkms` (the
+service on a TPM backend) and the `pkg/acme/server/handlers` tests named for
+TCG issuance, endorse-01, enrollment, device attestation, or the compliance
+hooks over PCRs, quotes, event logs and device profiles
+(`TPM2_FIPS_HANDLER_TESTS` in the Makefile). CI runs it in the coverage job's
+lanes part (`make coverage-lanes`), and `internal/buildgates`
+(`TestTPM2FIPSSuiteIsWired`) checks that wiring, the `tpm_simulator` tag and
+the handler tests selected included.
+
+The target does not cover attested device issuance through ACME: finalizing
+such an order reaches the pre-signing lint, which panics in this mode (see
+[the blockers below](#known-blockers-outside-this-repositorys-control)), so
+`TestFinalizeIssuesAnAttestedDeviceIdentityUnderThePrivatePKILint` is not among
+the tests it selects.
+
 ## Known blockers outside this repository's control
 
 The dispositions above (error-returning replacement, or a local
 `recover`/typed-error boundary) require a call site this repository owns.
-Two dependencies panic on FIPS-refused input from *inside* their own code,
+Two upstream dependencies panic on FIPS-refused input from *inside* their own code,
 with no call site of ours to wrap:
 
-- **`github.com/google/go-tpm` v0.9.8** panics rather than returning an error
-  when its own session-encryption internals hit a refused primitive:
-  `deriveAndEncrypt`/`(*hmacSession).Encrypt` call `crypto/cipher.NewCFBEncrypter`
-  for TPM command/response parameter encryption on every simulator-backed
-  operation, and TPM2 credential-activation HMAC sessions can select a key
-  under the 112-bit FIPS floor for `crypto/hmac.New`. Both panic unconditionally
-  under `fips140=only`, with no error return to recover at a boundary this
-  repository controls -- the panic originates inside go-tpm's own call stack,
-  not at a point where go-xkms invokes go-tpm and can wrap the result. This
-  reaches every package that exercises the TPM 2.0 simulator under the
-  `tpm_simulator` build tag: `pkg/xkms` (`TestNewTPM2KeyProvider_ExtractsAllConfigKeys`,
-  which provisions a simulator EK/SRK), `pkg/tpm2` (`CreateSRK`, `Random`/PCR
-  quoting, credential activation), and `pkg/backend/tpm2` (`WrapKey`/`CreateDuplicate`).
-  Because Go's `testing` package cannot recover a panic that happens in a
-  goroutine it did not spawn defensively for that purpose, one such test
-  crashes the whole package's test binary, not just that test: run
-  `GODEBUG=fips140=only go test -tags tpm_simulator ./pkg/xkms/...` and the
-  process aborts partway through, silently skipping every test alphabetically
-  after the first TPM-simulator test rather than reporting them as failed.
-  This is an upstream go-tpm defect (no FIPS-aware code path
-  exists in v0.9.8), tracked as a blocker, not fixed here; a fix requires
-  either an upstream go-tpm release or vendoring a patched session-encryption
-  path, both out of scope here.
+- **`github.com/zmap/zcrypto`** computes MD5 and SHA-1 fingerprints of every
+  certificate it parses (`x509.parseCertificate`), so ACME's pre-signing lint
+  (`pkg/acme/linter`) panics under `fips140=only` before a certificate is
+  signed. ACME order finalization that runs the lint, a device identity
+  certificate included, does not work in that mode yet. The CA's own TCG
+  issuance and endorse-01's EK certificate do not run it.
+- A third, **`github.com/google/go-tpm` v0.9.8**, is replaced here (see
+  [go-tpm under `fips140=only`](#go-tpm-under-fips140only)): upstream panics
+  rather than returning an error when its session encryption (`crypto/cipher`
+  CFB) or a session HMAC key under 112 bits hits the FIPS refusal.
+  `go.mod` therefore replaces it with the fork `github.com/jeremyhahn/go-tpm`.
+  The fork uses its own CFB code for parameter encryption, and a session
+  whose HMAC key is under 112 bits (neither salted nor bound, with a short or
+  empty authorization value) returns
+  `tpm2.ErrHMACKeyTooShort` under `fips140=only`. A `replace` directive counts
+  only in the main module: a module that imports go-xkms needs the same line to
+  get the fork.
 - **`github.com/gorilla/websocket`** computes the RFC 6455 §4.2.2
   `Sec-WebSocket-Accept` key with SHA-1 (`computeAcceptKey`) after it has
   hijacked the connection, so the `crypto/sha1` `Sum` panic can be neither
@@ -632,15 +712,15 @@ lists every GCM site and how each one behaves in that mode (#23).
 |---|---|
 | `aead.NewGCMForFreshEncrypt` ([random_nonce.go:71](../../pkg/crypto/aead/random_nonce.go#L71)) | Builds a GCM whose nonce comes from the module when the caller supplies none. A caller-supplied nonce under FIPS fails with `aead.ErrArbitraryIVGCMUnavailable` ([random_nonce.go:44](../../pkg/crypto/aead/random_nonce.go#L44)). |
 | `aead.SplitGCMWithRandomNonce` / `JoinGCMWithRandomNonce` ([random_nonce.go:142](../../pkg/crypto/aead/random_nonce.go#L142), [:159](../../pkg/crypto/aead/random_nonce.go#L159)) | Split the module's `nonce‖ciphertext‖tag` output into the wire fields, and join them back. |
-| `fipstest.OutsideFIPSAfterRefusal` ([fipstest.go:58](../../pkg/testing/fipstest/fipstest.go#L58)) | In the FIPS run, a test asserts the refusal: `errors.Is(err, want)`, or the stdlib's "not allowed in FIPS 140-only mode" text when `want` is nil. It then re-runs itself with `fips140=off` to prove the round trip. |
+| `fipstest.OutsideFIPSAfterRefusal` ([fipstest.go:62](../../pkg/testing/fipstest/fipstest.go#L62)) | In the FIPS run, a test asserts the refusal: `errors.Is(err, want)`, or the stdlib's "not allowed in FIPS 140-only mode" text when `want` is nil. It then re-runs itself with `fips140=off` to prove the round trip. |
 
 ### Production sites
 
 | Site | Behaviour under `fips140=only` |
 |---|---|
-| Azure Key Vault symmetric encrypt ([azurekv_symmetric.go:377](../../pkg/backend/azurekv/azurekv_symmetric.go#L377)) | Module nonce. A caller nonce is refused with `ErrArbitraryIVGCMUnavailable`. |
+| Azure Key Vault symmetric encrypt ([azurekv_symmetric.go:382](../../pkg/backend/azurekv/azurekv_symmetric.go#L382)) | Module nonce. A caller nonce is refused with `ErrArbitraryIVGCMUnavailable`. |
 | TPM symmetric encrypt ([symmetric.go:416](../../pkg/tpm2/symmetric.go#L416)) | Same. |
-| Symmetric key provider ([backend.go:894](../../pkg/keyprovider/symmetric/backend.go#L894)) | Same. |
+| Symmetric key provider ([backend.go:899](../../pkg/keyprovider/symmetric/backend.go#L899)) | Same. |
 | Vault BYOK import ([vault_importexport.go:183](../../pkg/backend/vault/vault_importexport.go#L183)) | Vault's BYOK wrap fixes a zero nonce, so the import is refused with `ErrArbitraryIVGCMUnavailable` before `cipher.NewGCM` runs. |
 | `pkcs11test` mock decrypt ([crypto_mock_client.go:483](../../pkg/testing/pkcs11test/crypto_mock_client.go#L483)) | Opens the construction the request's `GCMNonceMode` names, as the service does. A random-nonce ciphertext opens; an explicit-IV one is refused with `ErrArbitraryIVGCMUnavailable`, after the nonce length is checked. |
 
@@ -666,7 +746,7 @@ These are not GCM, but they come up in the same suite.
   `pkg/trust/bootstrap`, `pkg/pairingproto`, `pkg/trust/clusterca` and
   `cmd/xkmsctl` assert that refusal, then the round trip outside FIPS.
 - **HKDF secrets under 112 bits.** The personal vault derives keys with stdlib
-  `crypto/hkdf` ([vault.go:573](../../pkg/staticpw/vault.go#L573)). That
+  `crypto/hkdf` ([vault.go:589](../../pkg/staticpw/vault.go#L589)). That
   returns the refusal as a `*VaultCryptoError`, where `x/crypto/hkdf`
   panicked. Real factor secrets are 160 bits or more.
 
@@ -704,7 +784,7 @@ behaves in that mode (#23). The root-module GCM sites are in
 
 Each test that runs one of these primitives asserts the refusal under
 `fips140=only` with `fipstest.OutsideFIPSAfterRefusal`
-([fipstest.go:58](../../pkg/testing/fipstest/fipstest.go#L58)), then re-runs
+([fipstest.go:62](../../pkg/testing/fipstest/fipstest.go#L62)), then re-runs
 itself under `fips140=off` to prove the round trip. The per-package helper is a
 `fips_test.go`: `noiseOutsideFIPS` in `go-xkey/pkg/phone`, `go-xkey/pkg/pairing` and
 `go-xkey/pkg/attestation/attesttest`, `x25519OutsideFIPS` in

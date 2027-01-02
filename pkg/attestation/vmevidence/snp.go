@@ -78,11 +78,11 @@ func (v *Verifier) verifySNP(report []byte, chain [][]byte, nonce []byte) (*Resu
 		return nil, fmt.Errorf("%w: SNP signing key %d", ErrEvidenceSignature, signingKey)
 	}
 
-	path, err := v.verifyChain(v.withCachedAMDCertificates(chain), confidentialvm.FormatSEVSNPReport)
+	paths, err := v.verifyChain(v.withCachedAMDCertificates(chain), confidentialvm.FormatSEVSNPReport)
 	if err != nil {
 		return nil, err
 	}
-	leaf := path[0]
+	leaf := paths[0][0] // every path starts at the leaf
 	if err := verifySNPSignature(leaf, report); err != nil {
 		return nil, err
 	}
@@ -99,11 +99,11 @@ func (v *Verifier) verifySNP(report []byte, chain [][]byte, nonce []byte) (*Resu
 		ReportedTCB: binary.LittleEndian.Uint64(report[snpOffReportedTCB:]),
 		ChipID:      bytes.Clone(report[snpOffChipID : snpOffChipID+snpChipIDLen]),
 		Leaf:        leaf,
-		Chain:       path,
+		chain:       paths[0],
 	}
 	copy(res.ReportData[:], report[snpOffReportData:])
 	if v.coll != nil {
-		if err := v.coll.CheckRevocation(collateral.VendorAMD, path, v.now()); err != nil {
+		if res.chain, err = v.unrevokedPath(collateral.VendorAMD, paths); err != nil {
 			return nil, err
 		}
 		res.CollateralChecked = true

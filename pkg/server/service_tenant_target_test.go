@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"net/http"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -14,6 +15,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
+	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -98,6 +100,38 @@ func TestWireServiceAuthorization_DaemonForeignCreateAskedOfHostTarget(t *testin
 	for _, u := range listed.Users {
 		assert.NotEqual(t, "device-b", u.Username, "tenant-b must hold no user the system administrator was refused")
 	}
+}
+
+// TestNewServer_ServiceDecidesForeignTenantOnHostTarget: xkmsd's production
+// constructor leaves the composed service with the target-aware authorizer
+// the unified server handed the xkms module. A system administrator's create
+// in a provisioned second tenant is therefore decided on that tenant and
+// refused by go-qrdb's self-scope rule, never by the service's own refusal
+// for a missing target authorizer, which is what a dropped one would answer.
+func TestNewServer_ServiceDecidesForeignTenantOnHostTarget(t *testing.T) {
+	node := startHSMDeviceNode(t, func(cfg *config.Config) {
+		cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
+	})
+	status, body, err := node.call(&node.peer, http.MethodPost, "/api/v1/tenants/",
+		map[string]any{"id": "tenant-b", "name": "Tenant B",
+			"admin_username": testutil.FirstBootTenantAdmin, "admin_key_fingerprint": testutil.FirstAdminKeyFingerprint()})
+	require.NoError(t, err)
+	require.Equalf(t, http.StatusCreated, status, "create the second tenant: %s", body)
+
+	svc, err := xkms.Get()
+	require.NoError(t, err)
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{
+		Subject:  "admin",
+		TenantID: qrdbsdk.SystemTenantID,
+		Roles:    []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
+	})
+	_, err = svc.CreateUser(ctx, &transport.CreateUserRequest{
+		Username: "device-b", WithoutEmailLoginKey: true, TenantID: "tenant-b",
+	})
+	var denied *qrdbsdk.PermissionDeniedError
+	require.ErrorAs(t, err, &denied)
+	assert.Contains(t, denied.Reason, "self-scope permission",
+		"the refusal must be go-qrdb's scope rule on tenant-b, not the service's missing-target denial")
 }
 
 // TestWireServiceAuthorization_NoHostTargetRefusesForeignCreate: a host that

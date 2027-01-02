@@ -21,6 +21,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/base64"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -35,6 +36,7 @@ import (
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // Compile-time interface check.
@@ -153,6 +155,13 @@ func (am *accountManager) Client(ctx context.Context, name string) (*client.Clie
 	if err := checkAccountKeyStore(name, cfg.Key); err != nil {
 		return nil, err
 	}
+	// The binding is checked here for the same reason. NewClient keeps its
+	// own copy of the HMAC key, so this one is wiped on every return.
+	eabKey, err := decodeAccountEAB(name, cfg.EAB)
+	if err != nil {
+		return nil, err
+	}
+	defer secure.Wipe(eabKey)
 	signer, err := generateSigner(cfg.Key)
 	if err != nil {
 		return nil, err
@@ -192,6 +201,10 @@ func (am *accountManager) Client(ctx context.Context, name string) (*client.Clie
 		Logger:             am.logger,
 		Storage:            accountDAO,
 		CertificateStorage: certDAO,
+	}
+	if cfg.EAB != nil {
+		params.EABKeyID = cfg.EAB.KID
+		params.EABHMACKey = eabKey
 	}
 	c, err := client.NewClient(params)
 	if err != nil {
@@ -366,7 +379,49 @@ func validateAccountConfig(name string, cfg *AccountConfig) error {
 	if cfg.Key.Store == "" {
 		return ErrInvalidAccountConfig{Name: name, Reason: "key store is required"}
 	}
-	return checkAccountKeyStore(name, cfg.Key)
+	if err := checkAccountKeyStore(name, cfg.Key); err != nil {
+		return err
+	}
+	return checkAccountEAB(name, cfg.EAB)
+}
+
+// checkAccountEAB refuses an external account binding the client could not
+// send, so that it is refused when it is configured.
+func checkAccountEAB(name string, eab *EABConfig) error {
+	key, err := decodeAccountEAB(name, eab)
+	secure.Wipe(key)
+	return err
+}
+
+// decodeAccountEAB returns the HMAC key of an account's external account
+// binding (RFC 8555 section 7.3.4), or nil when the account has none. The
+// caller wipes the key. ACME servers hand the key out as base64url without
+// padding; the same with padding is accepted too. No error holds the key, a
+// part of it or the decoder's own text.
+func decodeAccountEAB(name string, eab *EABConfig) ([]byte, error) {
+	if eab == nil {
+		return nil, nil
+	}
+	if eab.KID == "" {
+		return nil, ErrInvalidAccountConfig{Name: name, Reason: "eab.kid is required with an external account binding"}
+	}
+	if eab.HMACKey == "" {
+		return nil, ErrInvalidAccountConfig{Name: name, Reason: "eab.hmac_key is required with an external account binding"}
+	}
+	encoding := base64.RawURLEncoding
+	if strings.Contains(eab.HMACKey, "=") {
+		encoding = base64.URLEncoding
+	}
+	key, err := encoding.DecodeString(eab.HMACKey)
+	if err != nil {
+		// DecodeString returns what it decoded before the fault.
+		secure.Wipe(key)
+		return nil, ErrInvalidAccountConfig{Name: name, Reason: "eab.hmac_key is not valid base64url"}
+	}
+	if len(key) == 0 {
+		return nil, ErrInvalidAccountConfig{Name: name, Reason: "eab.hmac_key decodes to an empty key"}
+	}
+	return key, nil
 }
 
 // softwareAccountKeyStores are the key stores whose account key the client

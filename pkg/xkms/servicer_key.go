@@ -59,11 +59,11 @@ var unwrapSymmetricAlgorithms = map[int]types.SymmetricAlgorithm{
 // delegates to the appropriate generation method (RSA, ECDSA, Ed25519, or symmetric).
 func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKeyRequest) (resp *transport.GenerateKeyResponse, err error) {
 	start := time.Now()
-	backendName := ""
+	backendName, metricsBackend := "", ""
 	if req != nil {
-		backendName = s.metricsBackendName(req.Backend)
+		backendName, metricsBackend = s.operationBackend(req.Backend)
 	}
-	defer func() { recordServiceOp(metrics.OpGenerate, backendName, start, err) }()
+	defer func() { recordServiceOp(metrics.OpGenerate, metricsBackend, start, err) }()
 
 	if req == nil {
 		return nil, ErrNilConfig
@@ -130,6 +130,9 @@ func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKe
 // attributes here: without it a tenant's symmetric key was stored as a
 // system key, invisible to the tenant that created it.
 func generateKeyWithAttributes(ctx context.Context, b Backend, backendName string, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if err := refuseWrappingKey(attrs); err != nil {
+		return nil, err
+	}
 	if attrs.SymmetricAlgorithm != "" {
 		if scoped, ok := b.(*TenantScopedBackend); ok {
 			attrs.TenantID = scoped.tenantID
@@ -305,14 +308,12 @@ type keyGroup struct {
 // appendPagedKeys appends every key in keys, as listed from b under name, to
 // listed -- once per key, however many versions it has. A version's backend
 // key ("K--v2") is folded into its key K and never listed on its own, and the
-// key is described by its current version.
+// key is described by its current version. A secret key whose name a key pair
+// has is not listed (see keyNameHolders).
 func (s *XKMSService) appendPagedKeys(ctx context.Context, listed []pagedKey, b Backend, name string, keys []*types.KeyAttributes) ([]pagedKey, error) {
 	var order []keyGroup
 	groups := make(map[keyGroup]map[uint32]*types.KeyAttributes)
-	for _, attrs := range keys {
-		if attrs == nil {
-			continue
-		}
+	for _, attrs := range keyNameHolders(keys) {
 		keyID, n, ok := keyversion.Parse(attrs.CN)
 		if !ok {
 			keyID, n = attrs.CN, 1
@@ -479,6 +480,9 @@ func (s *XKMSService) ImportKey(ctx context.Context, req *transport.ImportKeyReq
 
 	attrs, err := buildImportKeyAttributes(req, backendName, b.Type())
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseWrappingKey(attrs); err != nil {
 		return nil, err
 	}
 	if err := s.refuseRotatedKeyID(ctx, scopedTenantIDFromContext(ctx), backendName, req.KeyID); err != nil {
@@ -673,7 +677,7 @@ func (s *XKMSService) RotateKey(ctx context.Context, req *transport.RotateKeyReq
 // backends reports a default size or curve. With no policy store wired
 // there is nothing to judge and the key is not read.
 func (s *XKMSService) permitKeyRotation(ctx context.Context, b Backend, backendName, keyID string) error {
-	if s.cryptoPolicyFault.Load() == nil && s.cryptoPolicies.load() == nil {
+	if store, err := s.cryptoPolicyState(); err == nil && store == nil {
 		return nil
 	}
 	k, err := s.resolveKey(ctx, b, backendName, keyID)
@@ -776,11 +780,11 @@ func (s *XKMSService) GetImportParameters(ctx context.Context, req *transport.Ge
 // lookup) are not separately metered here.
 func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest) (resp *transport.CopyKeyResponse, err error) {
 	start := time.Now()
-	destBackend := ""
+	destBackend, metricsBackend := "", ""
 	if req != nil {
-		destBackend = s.metricsBackendName(req.DestBackend)
+		destBackend, metricsBackend = s.operationBackend(req.DestBackend)
 	}
-	defer func() { recordServiceOp(metrics.OpCopyKey, destBackend, start, err) }()
+	defer func() { recordServiceOp(metrics.OpCopyKey, metricsBackend, start, err) }()
 
 	if req == nil {
 		return nil, ErrNilConfig
@@ -796,8 +800,8 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if sourceBackend == "" {
 		sourceBackend = s.defaultBackendName()
 	}
-	// destBackend was already resolved above, before the guard clauses, for
-	// the metrics label -- s.metricsBackendName applies the same
+	// destBackend was already resolved above, before the guard clauses, with
+	// its metrics label -- s.operationBackend applies the same
 	// empty-string-to-default resolution used here.
 
 	srcB, err := s.resolveTenantBackend(sourceBackend, scopedTenantIDFromContext(ctx))
@@ -867,6 +871,9 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 			ECCAttributes:      srcAttrs.ECCAttributes,
 			SymmetricAlgorithm: srcAttrs.SymmetricAlgorithm,
 		}
+	}
+	if err := refuseWrappingKey(destAttrs(srcKey.representative())); err != nil {
+		return nil, err
 	}
 	algorithm := backend.WrappingAlgorithmRSAES_OAEP_SHA_256
 	if req.Algorithm != "" {
@@ -1728,6 +1735,9 @@ func (s *XKMSService) UnwrapKeyByID(ctx context.Context, req *transport.UnwrapKe
 
 	targetAttrs, err := unwrapTargetAttributes(req, len(keyMaterial), targetBackend.Type())
 	if err != nil {
+		return nil, err
+	}
+	if err := refuseWrappingKey(targetAttrs); err != nil {
 		return nil, err
 	}
 

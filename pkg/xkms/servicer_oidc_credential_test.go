@@ -15,9 +15,12 @@ package xkms
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -25,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc/credential"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
+	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/barriertest"
 )
 
@@ -151,6 +155,150 @@ func TestOIDCCredential_RefusesOtherUsersAndBadScopes(t *testing.T) {
 	_, err = svc.OIDCCredentialGet(ctx, &transport.OIDCCredentialRef{Scope: "bogus", Name: "mine"})
 	var invalid *scope.InvalidScopeError
 	assert.ErrorAs(t, err, &invalid)
+}
+
+// oidcCredentialCalls calls each OIDCCredential method that reaches the
+// credential service with a valid request in tenantID ("" is the caller's).
+func oidcCredentialCalls(svc *XKMSService, tenantID string) map[string]func(context.Context) error {
+	ref := transport.OIDCCredentialRef{TenantID: tenantID, Scope: transport.OIDCCredentialScopeTenant, Name: "ci"}
+	return map[string]func(context.Context) error{
+		"Create": func(ctx context.Context) error {
+			_, err := svc.OIDCCredentialCreate(ctx, &transport.OIDCCredentialCreateRequest{
+				OIDCCredentialRef: ref, Config: transport.OIDCCredentialConfig{Template: "anthropic"},
+			})
+			return err
+		},
+		"Import": func(ctx context.Context) error {
+			_, err := svc.OIDCCredentialImport(ctx, &transport.OIDCCredentialImportRequest{
+				OIDCCredentialRef: ref, Tokens: transport.OIDCCredentialTokens{AccessToken: "at"},
+			})
+			return err
+		},
+		"Get": func(ctx context.Context) error { _, err := svc.OIDCCredentialGet(ctx, &ref); return err },
+		"List": func(ctx context.Context) error {
+			_, err := svc.OIDCCredentialList(ctx, &transport.OIDCCredentialListRequest{TenantID: tenantID})
+			return err
+		},
+		"Delete":  func(ctx context.Context) error { return svc.OIDCCredentialDelete(ctx, &ref) },
+		"Refresh": func(ctx context.Context) error { _, err := svc.OIDCCredentialRefresh(ctx, &ref); return err },
+		"GetAccessToken": func(ctx context.Context) error {
+			_, err := svc.OIDCCredentialGetAccessToken(ctx, &ref)
+			return err
+		},
+		"DeviceStart": func(ctx context.Context) error { _, err := svc.OIDCCredentialDeviceStart(ctx, &ref); return err },
+		"DevicePoll":  func(ctx context.Context) error { _, err := svc.OIDCCredentialDevicePoll(ctx, &ref); return err },
+	}
+}
+
+// oidcDirectory is a tenant directory with a fixed answer that records the
+// tenants it is asked for.
+type oidcDirectory struct {
+	qrdbsdk.ServiceTenantServicer
+	info  *qrdbsdk.ServiceTenantInfo
+	err   error
+	asked []string
+}
+
+func (d *oidcDirectory) GetTenant(_ context.Context, tenantID string) (*qrdbsdk.ServiceTenantInfo, error) {
+	d.asked = append(d.asked, tenantID)
+	return d.info, d.err
+}
+
+// oidcNoBarrierService returns a service whose barrier registry holds no
+// barrier for any tenant, and a context carrying user alice of tenant
+// shared.
+func oidcNoBarrierService(t *testing.T) (*XKMSService, context.Context) {
+	t.Helper()
+	creds, err := credential.New(credential.RegistryBarriers(barriertest.NewRegistry(t)))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, creds.Close()) })
+	svc := &XKMSService{}
+	svc.SetOIDCCredentialService(creds)
+	return svc, auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "shared"})
+}
+
+// The barrier registry reports a tenant without a barrier of its own as it
+// reports an unknown one. Every method tells them apart by the tenant
+// directory, and keeps the registry's error when the directory cannot say
+// the tenant exists.
+func TestOIDCCredential_TenantWithoutABarrier(t *testing.T) {
+	tenant := func(id string, status qrdbsdk.TenantStatus) *qrdbsdk.ServiceTenantInfo {
+		return &qrdbsdk.ServiceTenantInfo{ID: id, IsolationType: qrdbsdk.TenantIsolationPrefix, Status: status}
+	}
+	active := tenant("shared", qrdbsdk.TenantStatusActive)
+	unavailable := errors.New("directory unavailable")
+	tests := []struct {
+		name      string
+		directory *oidcDirectory
+		records   TenantRecords
+		typed     bool
+	}{
+		{name: "exists", directory: &oidcDirectory{info: active}, typed: true},
+		{name: "exists with an active record", directory: &oidcDirectory{info: active},
+			records: &recordsFake{record: &transport.TenantRecord{Status: transport.TenantStatusActive}}, typed: true},
+		{name: "suspended", directory: &oidcDirectory{info: tenant("shared", qrdbsdk.TenantStatusSuspended)}, typed: true},
+		{name: "unknown", directory: &oidcDirectory{err: fmt.Errorf("lookup: %w", qrdbsdk.ErrTenantMissing)}},
+		{name: "recorded as deleted", directory: &oidcDirectory{info: active},
+			records: &recordsFake{record: &transport.TenantRecord{Status: transport.TenantStatusDeleted}}},
+		{name: "no directory"},
+		{name: "failing directory", directory: &oidcDirectory{err: unavailable}},
+		{name: "failing records", directory: &oidcDirectory{info: active}, records: &recordsFake{err: unavailable}},
+		{name: "empty answer", directory: &oidcDirectory{}},
+		{name: "answer for another tenant", directory: &oidcDirectory{info: tenant("other", qrdbsdk.TenantStatusActive)}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, ctx := oidcNoBarrierService(t)
+			if tt.directory != nil {
+				svc.SetTenantService(tt.directory)
+			}
+			if tt.records != nil {
+				svc.SetTenantRecords(tt.records)
+			}
+			// An empty tenant is the caller's own: the error names it.
+			for _, tenantID := range []string{"", "shared"} {
+				for method, call := range oidcCredentialCalls(svc, tenantID) {
+					err := call(ctx)
+					if !tt.typed {
+						assert.Equal(t, seal.ErrTenantNotFound, err, "%s in %q", method, tenantID)
+						continue
+					}
+					var noBarrier *credential.TenantBarrierError
+					if assert.ErrorAs(t, err, &noBarrier, "%s in %q", method, tenantID) {
+						assert.Equal(t, "shared", noBarrier.TenantID, method)
+						assert.Contains(t, err.Error(), "tenant shared has no barrier of its own", method)
+					}
+				}
+			}
+			if tt.directory != nil {
+				assert.Len(t, tt.directory.asked, 18, "one lookup for each call")
+				assert.NotContains(t, tt.directory.asked, "", "the resolved tenant is looked up")
+			}
+		})
+	}
+}
+
+// A caller of another tenant is refused before the directory is asked, so
+// the answer is the same whether or not the tenant exists.
+func TestOIDCCredential_ForeignTenantIsRefusedBeforeTheDirectory(t *testing.T) {
+	svc, _ := oidcNoBarrierService(t)
+	directory := &oidcDirectory{info: &qrdbsdk.ServiceTenantInfo{ID: "shared", Status: qrdbsdk.TenantStatusActive}}
+	svc.SetTenantService(directory)
+	for name, ctx := range map[string]context.Context{
+		"another tenant":  auth.WithIdentity(context.Background(), &auth.Identity{Subject: "mallory", TenantID: "globex"}),
+		"system tenant":   auth.WithIdentity(context.Background(), &auth.Identity{Subject: "root", TenantID: scope.SystemTenant}),
+		"unauthenticated": context.Background(),
+	} {
+		t.Run(name, func(t *testing.T) {
+			for method, call := range oidcCredentialCalls(svc, "shared") {
+				err := call(ctx)
+				assert.ErrorIs(t, err, scope.ErrRefused, method)
+				var noBarrier *credential.TenantBarrierError
+				assert.False(t, errors.As(err, &noBarrier), method)
+			}
+		})
+	}
+	assert.Empty(t, directory.asked)
 }
 
 func TestOIDCCredentialToTransport_DeviceLogin(t *testing.T) {

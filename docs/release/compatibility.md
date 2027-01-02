@@ -7,15 +7,17 @@ and the file that defines it. It lists only surfaces the code has. A surface
 the row names that the code does not yet have is listed under
 [Not yet in the code](#not-yet-in-the-code).
 
-Platform version: `0.67.0-alpha` (`VERSION`).
+Platform version: `0.70.0-alpha` (`VERSION`).
 
 ## Compatibility rule
 
 - **Until the version 1 release-candidate freeze**, any surface may change,
   with no compatibility or migration code.
 - **From the freeze**, within a major version: no removal and no
-  incompatible change, additive change only. A deprecation is stated in the
-  release notes with its deprecation period, and an upgrade from the previous
+  incompatible change, additive change only. A deprecated
+  name keeps working until the next major version and through at least two
+  minor releases after the one that deprecates it, and the release notes name
+  its replacement. An upgrade from the previous
   release is tested in CI, per the stack's stability contract.
 
 ## Surfaces
@@ -24,30 +26,42 @@ Platform version: `0.67.0-alpha` (`VERSION`).
 
 | Surface | Version | Defined in | Guard |
 |---|---|---|---|
-| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | `0.67.0-alpha` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
-| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | `0.67.0-alpha` | `go.mod`, `pkg/` | patch-growth check only (see [Go API guard](#go-api-guard)) |
+| `sdk/go` exported API (module `github.com/jeremyhahn/go-xkms/sdk/go`) | `0.70.0-alpha` (lockstep with the root module) | `sdk/go/go.mod`, `sdk/go/` | patch releases only: no added, removed or changed name (see [Go API guard](#go-api-guard)) |
+| Root module `github.com/jeremyhahn/go-xkms` exported API (`pkg/`) | `0.70.0-alpha` | `go.mod`, `pkg/` | patch releases only: no added, removed or changed name (see [Go API guard](#go-api-guard)) |
 
 These are the only two Go modules (`go.mod`, `sdk/go/go.mod`).
 
 #### Go API guard
 
-What `scripts/release-alpha.sh` enforces today is a **patch-growth check**:
-when the release is a patch bump and the current tag exists, it builds
-`scripts/exportsurface`, lists the exported names of both modules at that
-tag and at the release tree, and refuses the release if any name was
-**added** (`+` lines). Nothing else is checked:
+What `scripts/release-alpha.sh` enforces today is a **patch check**: when the
+release is a patch bump and the current tag exists, it builds
+`scripts/exportsurface`, compares the exported Go API of both modules at that
+tag with the release tree, and refuses the release if any exported name was
 
-- a **removed** exported name (`-` lines) passes the gate;
+- **added** (`+` lines),
+- **removed** (`-` lines), or
+- **changed** (`~` lines, with the old and the new form).
+
+`exportsurface` records each exported name with its declaration, struct fields
+and interface methods among them. A changed function signature, field type,
+interface method, type parameter, variable type or constant value is a change;
+a renamed parameter, a comment, formatting or a move within the package is
+not.
+
+What the check does not see:
+
 - a minor or major bump, or a release with no baseline tag, skips the
-  comparison entirely;
-- `exportsurface` records names only (`<module>:<pkg>.<name>`,
-  struct fields and interface methods among them), not types or signatures,
-  so a changed type, function signature or field type passes.
+  comparison entirely. Until the freeze a minor release may change any
+  surface;
+- `exportsurface` reads source and resolves no types. It cannot see a type
+  inferred from a function call, a constant's value taken from another package,
+  or a change inside an unexported type that an exported name leads to. The
+  full list is in
+  [What a source reader cannot see](../release-engineering/engineering.md#what-a-source-reader-cannot-see).
 
-**Gap:** there is no Go API breaking-change guard yet. The row's
-"no removal and no incompatible change within a major version" needs a
-check that refuses removals on every non-major bump and compares
-signatures, not names.
+**Gap:** no Go API guard covers a minor release yet. From the freeze, the row's
+"no removal and no incompatible change within a major version" needs a check
+that refuses a removed or changed name on every non-major bump.
 
 ### Wire APIs
 
@@ -70,6 +84,7 @@ signatures, not names.
 | Enclave provider envelope `XKEP`: the binary envelope (magic `XKEP`, version byte, purpose byte `1` protected key / `2` sealed root, the backend's `types.SealedData` fields length-prefixed, key version, metadata, HMAC-SHA256 tag) that `enclaveprovider.KeyProtector.Protect` and `ProvisionRoot` return | version `1` (`envelopeVersion`) | `pkg/enclaveprovider/envelope.go` (`encodeEnvelope`, reader `decodeEnvelope`), readers `KeyProtector.Unprotect` and `RootUnsealer.UnsealRoot` in `pkg/enclaveprovider/provider.go` | goldens `pkg/enclaveprovider/testdata/envelope-golden/protected-key.hex` and `sealed-root.hex`, test `pkg/enclaveprovider/envelope_golden_test.go`: each read (decode, tag verified, every field recovered) and re-written byte for byte. Gap: the goldens are sealed by a test sealer, so no backend's own sealed payload inside an envelope is pinned |
 | TPM enclave key blob: the blob the TPM enclave provider's `Protect` returns (version byte, then the sealed object's TPM2B_PUBLIC and TPM2B_PRIVATE areas, each with a 16-bit length) | version `1` (`tpmBlobVersion`) | `pkg/enclaveprovider/tpm/blob.go` (`encodeBlob`, reader `parseBlob`) | `pkg/enclaveprovider/tpm/blob_test.go`: `TestBlob_RoundTrip` (version byte and layout), `TestBlob_Refused` (version `2` refused); golden `pkg/enclaveprovider/tpm/testdata/blob-golden/key-blob-v1.hex`, test `pkg/enclaveprovider/tpm/blob_golden_test.go` (read by `parseBlob`, the public area held to the sealed-object template, re-framed byte for byte, altered framing refused). Gap: the golden's private area is not one a TPM sealed, so no device unseal of a committed blob is pinned |
 | Confidential-VM enclave key blob: the blob the AMD SEV-SNP confidential-VM provider's `Protect` returns (version byte and the `MSG_KEY_REQ` key request as AES-GCM additional data, then nonce, ciphertext and tag) | version `1` (`blobVersion`) | `pkg/enclaveprovider/confidentialvm/keyprotector.go` (`sealBlob`, reader `blobRequest`) | `pkg/enclaveprovider/confidentialvm/keyprotector_test.go`: `TestBlob_RoundTripsAndRefusesEveryAlteredByte` (version byte and layout), `TestBlobRequest_RefusesABlobThisGuestDidNotMake` (version `2` refused); golden `pkg/enclaveprovider/confidentialvm/testdata/blob-golden/key-blob-v1.hex`, test `pkg/enclaveprovider/confidentialvm/blob_golden_test.go` (sealed by `sealBlob` under a fixed derived key: its key request read by `blobRequest`, opened by `openBlob`, the header `sealBlob` writes matched byte for byte; the nonce is random, so the rest is not) |
+| vTPM generation record: JSON (`id`, `format_version`, `key`, `generation`) under the key `{tenant}/vtpm-generations/shared/{host EK digest, hex}/{VM ID}`, entity type `vtpm_generations` | format version `1` (`generationFormatVersion`; any other version is refused) | `pkg/attestation/vtpmappraisal/generations.go` (`generationEntity`, `generationKey`, reader `GenerationRecords.Generation`) | golden `pkg/attestation/vtpmappraisal/testdata/stored-format/vtpm-generation-v1.json`, test `pkg/attestation/vtpmappraisal/generations_test.go` (`TestGenerations_StoredFormGolden`: written byte for byte, read back, and refused with another format version, with none, or with no generation) |
 | OP-TEE sealed blob (COSE_Encrypt0, version header `1`) | `1` | SPEC row `optee-sealed-blob`, `docs/optee-sealed-blob/` | that row's tests |
 
 ### Attestation formats
@@ -122,12 +137,26 @@ things:
 |---|---|---|---|
 | `crypto-agility` algorithm identifiers, their registry code points (JOSE, COSE, X.509, TLS, TPM, LUKS2), and the composed suite (`<KEM>/<KDF>/<AEAD>`) and hybrid signature (`<classical>+<ML-DSA>`) names | platform version | canonical table: [section 1 of the crypto-agility contract](../crypto-agility/engineering.md#1-identifiers); code: `pkg/cryptoagility/names.go`, `pkg/cryptoagility/registry.go`, `pkg/cryptoagility/suite.go` | golden `pkg/cryptoagility/testdata/algorithm-identifiers.golden` (every identifier and code point; representative suite and hybrid names, among them the key-release suite, parsed and re-encoded), test `pkg/cryptoagility/identifiers_golden_test.go`; names: `pkg/cryptoagility/names_test.go` (`TestNames_ExactMatch`, `TestClasses`, `TestFIPS_OutsideModule`) and `pkg/cryptoagility/names_doc_test.go` (`TestNames_MatchTheCanonicalTable`: the names of every kind equal the canonical table); registry code points: `pkg/cryptoagility/registry_test.go` (`TestRegistryMap_RoundTrip`, `TestRegistryMap_KnownValues`, `TestRegistryMap_UnknownRefused`) |
 
+### Kubernetes plugins
+
+Built with the `kubernetes` build tag, as separate binaries. The API server
+stores the `key_id` and the ciphertext in etcd beside each data key, so both
+are stored formats.
+
+| Surface | Version | Defined in | Guard |
+|---|---|---|---|
+| Kubernetes KMS plugin `xkms-kubernetes-kms`: the upstream KMS gRPC service (`k8s.io/kms/apis/v2`) on a Unix socket | upstream KMS API `v2` (`APIVersion`, the version `Status` reports) | `cmd/xkms-kubernetes-kms`, `pkg/kubernetes/kmsplugin/service.go` | `pkg/kubernetes/kmsplugin/service_test.go`, `cmd/xkms-kubernetes-kms/main_test.go`; `internal/publicsurface/compatibility_doc_test.go` (`TestCompatibilityDoc_KubernetesKMSPlugin`) holds the rows of this table to the constants |
+| KMS plugin `key_id`: `<key>/<version>`, a go-xkms key name (1 to 255 ASCII letters, digits, `_`, `.`, `-`) and its version in canonical decimal from 1; any other form is refused | no version number of its own | `pkg/kubernetes/kmsplugin/keyid.go` (`keyID`, reader `parseKeyID`) | `pkg/kubernetes/kmsplugin/keyid_test.go`; the `key_id` `golden-kek/1` of the ciphertext goldens below |
+| KMS plugin ciphertext: format byte, nonce mode byte (`0` explicit, `1` random, the FIPS-only mode), nonce length byte, nonce, tag length byte, tag, sealed bytes; under 1024 bytes; sealed with the additional data `go-xkms kubernetes-kms-plugin\x00`, format byte, nonce mode byte, key name | format `1` (`formatV1`), label `additionalDataLabel` | `pkg/kubernetes/kmsplugin/sealed.go` (`sealed.marshal`, reader `parseSealed`, `additionalData`) | goldens `pkg/kubernetes/kmsplugin/testdata/stored-format/kms-ciphertext-v1.hex` and `kms-ciphertext-v1-fips.hex` (written under `fips140=only`), test `pkg/kubernetes/kmsplugin/sealed_golden_test.go`: each sealed by the software backend under a fixed test key, opened by the plugin's `Decrypt`, re-framed byte for byte, and refused with a changed format byte, nonce mode or key name; `pkg/kubernetes/kmsplugin/sealed_test.go` |
+
 ## Not yet in the code
 
-- **Kubernetes-facing plugins** (the KMS plugin and the other plugins of the
-  `kubernetes-pki` row, which track upstream Kubernetes interface versions):
-  no plugin is on `main` yet. When one lands, add it here with the upstream
-  interface version it implements.
+- **Other Kubernetes-facing plugins** (such as the token signer, whose
+  service package is on `main` without a binary; they track upstream
+  Kubernetes interface versions): the KMS plugin
+  [above](#kubernetes-plugins) is the only one with a binary on `main`. When
+  another lands, add it there with the upstream interface version it
+  implements.
 - **Evidence envelope**: there is no single versioned envelope type; the
   evidence types above are per technology. The row's envelope gets its entry
   when it exists.

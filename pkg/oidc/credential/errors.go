@@ -15,6 +15,10 @@ package credential
 
 import (
 	"errors"
+
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 var (
@@ -112,4 +116,31 @@ func (e *RefreshError) Unwrap() []error {
 		return []error{ErrReloginRequired, e.Err}
 	}
 	return []error{e.Err}
+}
+
+// TenantBarrierError is returned for a tenant that exists but has no barrier
+// of its own to seal credentials on: it shares the system barrier, which has
+// no key namespace per tenant.
+type TenantBarrierError struct {
+	// TenantID is the tenant.
+	TenantID string
+}
+
+// afterRedemption returns the error of a write that failed once the provider
+// had taken a code or refresh token valid once. A not-leader error becomes
+// ErrReloginRequired: a transport would send the caller to the leader, where
+// the provider refuses the spent value. The transports write its text out, so
+// the caller logs the cause.
+func afterRedemption(err error) error {
+	var notLeader *qrdbtransport.NotLeaderError
+	if !errors.As(err, &notLeader) {
+		return err
+	}
+	return &errs.Detail{Err: ErrReloginRequired, Detail: "the new tokens could not be stored, log in again"}
+}
+
+// Error implements error.
+func (e *TenantBarrierError) Error() string {
+	return "oidc credential: tenant " + e.TenantID + " has no barrier of its own on this server: " +
+		"only a tenant with barrier, volume or raft isolation has one"
 }

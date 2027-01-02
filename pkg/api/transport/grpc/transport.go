@@ -188,19 +188,19 @@ func (t *Transport) Connect(ctx context.Context) error {
 	// Connect to the server
 	conn, err := grpc.NewClient(t.config.Address, opts...)
 	if err != nil {
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.conn = conn
 	t.client = pb.NewKeystoreServiceClient(conn)
 
 	// Test connection with health check
-	_, err = t.Health(ctx)
-	if err != nil {
+	if _, err = t.Health(ctx); err != nil {
 		if closeErr := t.conn.Close(); closeErr != nil {
 			log.Printf("failed to close gRPC connection after health check failure: %v", closeErr)
 		}
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
+		t.conn, t.client = nil, nil
+		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
 	t.connected = true
@@ -1611,36 +1611,19 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 		return nil, &errs.Wrapped{Msg: "is revoked check failed", Err: err}
 	}
 
-	return &transport.IsRevokedResponse{
+	status := &transport.IsRevokedResponse{
 		Revoked: resp.GetRevoked(),
 		Reason:  int(resp.GetReason()),
 		Message: resp.GetMessage(),
-	}, nil
+	}
+	if resp.GetRevokedAt() != nil {
+		revokedAt := resp.GetRevokedAt().AsTime()
+		status.RevokedAt = &revokedAt
+	}
+	return status, nil
 }
 
 // ==================== TCG CA Operations ====================
-
-// IssueEKCertificate issues an Endorsement Key certificate.
-func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	if !t.connected {
-		return nil, ErrNotConnected
-	}
-
-	resp, err := t.client.IssueEKCertificate(ctx, &pb.IssueEKCertificateRequest{
-		CommonName:   req.CommonName,
-		Organization: req.Organization,
-		EkPublicKey:  req.EKPublicKey,
-	})
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "issue EK certificate failed", Err: err}
-	}
-
-	return &transport.IssueEKCertificateResponse{
-		CertificateDER: resp.GetCertificateDer(),
-		CertificatePEM: resp.GetCertificatePem(),
-		SerialNumber:   resp.GetSerialNumber(),
-	}, nil
-}
 
 // IssueAKCertificate issues an Attestation Key certificate.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {

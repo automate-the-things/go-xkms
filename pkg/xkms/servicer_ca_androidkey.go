@@ -25,6 +25,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	android "github.com/jeremyhahn/go-xkms/pkg/attestation/android"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
 // AttestationFormatAndroidKey is the wire tag for Android key attestation
@@ -34,6 +37,26 @@ import (
 // exactly one literal for the tag: the phone, xkey and xkms must all agree on
 // it, and a second copy here is a place they could silently diverge.
 const AttestationFormatAndroidKey = attestation.FormatAndroidKey
+
+// AndroidKeyFormatEntry is the format registry entry of Android key
+// attestation: a key attested by the Android Keystore, whose chain ends in
+// an android-root endorsement, with the device's verified boot state and
+// the key's origin. Its verifier is the SignCSR gate, registered with the
+// format conformance suite (plan 2819 slice 2); until then the format is
+// known by name, class and root purpose, and format.Registry.Verify refuses
+// its evidence with format.ErrNoVerifier.
+func AndroidKeyFormatEntry() format.Entry {
+	return format.Entry{
+		Name:         format.Name(AttestationFormatAndroidKey),
+		Class:        "android-keystore",
+		RootPurposes: []string{string(appraisal.EndorsementAndroidRoot)},
+		Claims: map[string]claims.Class{
+			"key_origin": claims.ClassVerified,
+			"boot_state": claims.ClassVerified,
+			"root_class": claims.ClassVerified,
+		},
+	}
+}
 
 // Android enrollment refusals.
 var (

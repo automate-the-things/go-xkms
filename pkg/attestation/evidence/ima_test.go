@@ -35,6 +35,9 @@ type imaTestEntry struct {
 	path      string
 	sig       []byte
 	violation bool
+	// modsigDigest and modsig are ima-modsig's d-modsig field, whole, and
+	// its modsig field; buf is ima-buf's.
+	modsigDigest, modsig, buf []byte
 }
 
 // imaField encodes one template field: its little-endian length and data.
@@ -48,8 +51,15 @@ func imaTemplateData(e imaTestEntry) []byte {
 	d := append([]byte(e.algo+":\x00"), e.digest...)
 	data := imaField(d)
 	data = append(data, imaField(append([]byte(e.path), 0))...)
-	if e.template == "ima-sig" {
+	switch e.template {
+	case "ima-sig":
 		data = append(data, imaField(e.sig)...)
+	case "ima-modsig":
+		data = append(data, imaField(e.sig)...)
+		data = append(data, imaField(e.modsigDigest)...)
+		data = append(data, imaField(e.modsig)...)
+	case "ima-buf":
+		data = append(data, imaField(e.buf)...)
 	}
 	return data
 }
@@ -101,6 +111,26 @@ func imaExtend(hash crypto.Hash, entries ...imaTestEntry) []byte {
 func imaFile(path string) imaTestEntry {
 	sum := sha256.Sum256([]byte(path))
 	return imaTestEntry{pcr: IMAPCR, template: "ima-ng", algo: "sha256", digest: sum[:], path: path}
+}
+
+// imaModsigFile is the entry of a kernel module with a signature in its
+// extended attributes and another appended to it.
+func imaModsigFile(path string) imaTestEntry {
+	e := imaFile(path)
+	unsigned := sha256.Sum256([]byte("module"))
+	e.template = "ima-modsig"
+	e.sig = []byte{0x03, 0x02}
+	e.modsigDigest = append([]byte("sha256:\x00"), unsigned[:]...)
+	e.modsig = []byte("pkcs7")
+	return e
+}
+
+// imaBuffer is the entry of a measured buffer.
+func imaBuffer(name string, buf []byte) imaTestEntry {
+	e := imaFile(name)
+	sum := sha256.Sum256(buf)
+	e.template, e.digest, e.buf = "ima-buf", sum[:], buf
+	return e
 }
 
 func imaTestList() []imaTestEntry {
@@ -325,7 +355,7 @@ func TestIMA_UnknownTemplateIsNamed(t *testing.T) {
 		t.Fatalf("legacy ima entry: err = %v, want ErrIMATemplate naming it", err)
 	}
 
-	for _, name := range []string{"ima-buf", "ima-modsig"} {
+	for _, name := range []string{"ima-ngv2", "ima-sigv2"} {
 		e := imaFile("/usr/bin/bash")
 		e.template = name
 		_, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), e))
@@ -344,7 +374,7 @@ func TestIMA_UnknownTemplateIsNamed(t *testing.T) {
 // first entry is unsupported returns none.
 func TestIMA_UnknownTemplateReturnsThePrefix(t *testing.T) {
 	e := imaFile("/usr/bin/bash")
-	e.template = "ima-buf"
+	e.template = "ima-ngv2"
 	log, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), imaFile("/usr/bin/ls"), e))
 	var unsupported *IMATemplateError
 	if !errors.As(err, &unsupported) || unsupported.Entry != 2 {
@@ -355,6 +385,159 @@ func TestIMA_UnknownTemplateReturnsThePrefix(t *testing.T) {
 	}
 	if log, err := ParseIMA(encodeIMA(e)); !errors.Is(err, ErrIMATemplate) || log != nil {
 		t.Fatalf("first entry unsupported: log = %+v, err = %v", log, err)
+	}
+}
+
+// parseOne parses a list of boot_aggregate and e and returns e's entry.
+func parseOne(t *testing.T, e imaTestEntry) (IMAEntry, error) {
+	t.Helper()
+	log, err := ParseIMA(encodeIMA(imaFile("boot_aggregate"), e))
+	if err != nil {
+		if log != nil {
+			t.Fatalf("a refused list returned a log: %+v", log)
+		}
+		return IMAEntry{}, err
+	}
+	return log.Entries[1], nil
+}
+
+// TestIMA_ModsigEntryIsParsed: an ima-modsig entry carries the file's own
+// digest, its signature, the digest without the appended signature and that
+// signature; the last two are empty, together, for a file without one.
+func TestIMA_ModsigEntryIsParsed(t *testing.T) {
+	module := imaModsigFile("/usr/lib/modules/6.1/a.ko")
+	got, err := parseOne(t, module)
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	unsigned := sha256.Sum256([]byte("module"))
+	if got.Template != IMATemplateModsig || got.Path != module.path || got.FileHash != crypto.SHA256 || !bytes.Equal(got.FileDigest, module.digest) ||
+		!bytes.Equal(got.Signature, module.sig) || !bytes.Equal(got.Modsig, module.modsig) || got.Buffer != nil ||
+		got.ModsigHashName != "sha256" || got.ModsigHash != crypto.SHA256 || !bytes.Equal(got.ModsigDigest, unsigned[:]) {
+		t.Fatalf("entry = %+v", got)
+	}
+
+	plain := imaFile("/usr/bin/bash")
+	plain.template = "ima-modsig"
+	got, err = parseOne(t, plain)
+	if err != nil {
+		t.Fatalf("without an appended signature: %v", err)
+	}
+	if !bytes.Equal(got.FileDigest, plain.digest) || got.Signature == nil || len(got.Signature) != 0 ||
+		got.Modsig != nil || got.ModsigDigest != nil || got.ModsigHash != 0 || got.ModsigHashName != "" {
+		t.Fatalf("entry without an appended signature = %+v", got)
+	}
+
+	// An algorithm this package does not know is named, not refused, as in
+	// a d-ng field.
+	other := module
+	other.modsigDigest = []byte("sm3:\x00digest")
+	if got, err = parseOne(t, other); err != nil || got.ModsigHashName != "sm3" || got.ModsigHash != 0 || string(got.ModsigDigest) != "digest" {
+		t.Fatalf("unknown algorithm: entry = %+v, err = %v", got, err)
+	}
+
+	for name, change := range map[string]func(*imaTestEntry){
+		"digest without a signature":  func(e *imaTestEntry) { e.modsig = nil },
+		"signature without a digest":  func(e *imaTestEntry) { e.modsigDigest = nil },
+		"digest names no algorithm":   func(e *imaTestEntry) { e.modsigDigest = []byte("digest") },
+		"digest of the wrong length":  func(e *imaTestEntry) { e.modsigDigest = e.modsigDigest[:20] },
+		"file digest, wrong length":   func(e *imaTestEntry) { e.digest = e.digest[:20] },
+		"path over the bound":         func(e *imaTestEntry) { e.path = "/" + strings.Repeat("a", MaxIMAPath) },
+		"path with a NUL byte within": func(e *imaTestEntry) { e.path = "/usr/\x00bin" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := module
+			change(&e)
+			if _, err := parseOne(t, e); !errors.Is(err, ErrIMAMalformed) {
+				t.Fatalf("err = %v, want ErrIMAMalformed", err)
+			}
+		})
+	}
+	refuseFieldCount(t, module, 5)
+}
+
+// TestIMA_BufEntryIsParsed: an ima-buf entry carries the buffer's name, its
+// digest and the buffer.
+func TestIMA_BufEntryIsParsed(t *testing.T) {
+	cmdline := imaBuffer("kexec-cmdline", []byte("root=/dev/sda1 quiet"))
+	got, err := parseOne(t, cmdline)
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	if got.Template != IMATemplateBuf || got.Path != "kexec-cmdline" || got.FileHash != crypto.SHA256 || !bytes.Equal(got.FileDigest, cmdline.digest) ||
+		!bytes.Equal(got.Buffer, cmdline.buf) || got.Signature != nil || got.Modsig != nil || got.ModsigDigest != nil {
+		t.Fatalf("entry = %+v", got)
+	}
+
+	for name, change := range map[string]func(*imaTestEntry){
+		"digest of the wrong length": func(e *imaTestEntry) { e.digest = e.digest[:20] },
+		"no name":                    func(e *imaTestEntry) { e.path = "" },
+		"name over the bound":        func(e *imaTestEntry) { e.path = strings.Repeat("a", MaxIMAPath) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := cmdline
+			change(&e)
+			if _, err := parseOne(t, e); !errors.Is(err, ErrIMAMalformed) {
+				t.Fatalf("err = %v, want ErrIMAMalformed", err)
+			}
+		})
+	}
+	refuseFieldCount(t, cmdline, 3)
+}
+
+// refuseFieldCount checks that e's template data with its last field
+// removed, or with one more field than its template's fields, is malformed.
+func refuseFieldCount(t *testing.T, e imaTestEntry, fields int) {
+	t.Helper()
+	whole := imaTemplateData(e)
+	end := 0
+	for range fields - 1 {
+		end += 4 + int(binary.LittleEndian.Uint32(whole[end:]))
+	}
+	for name, data := range map[string][]byte{
+		"one field less": whole[:end],
+		"one field more": append(bytes.Clone(whole), imaField([]byte("x"))...),
+	} {
+		h := crypto.SHA1.New()
+		h.Write(data)
+		list := binary.LittleEndian.AppendUint32(nil, e.pcr)
+		list = append(list, h.Sum(nil)...)
+		list = append(list, imaField([]byte(e.template))...)
+		list = append(list, imaField(data)...)
+		if _, err := ParseIMA(list); !errors.Is(err, ErrIMAMalformed) {
+			t.Fatalf("%s, %s: err = %v, want ErrIMAMalformed", e.template, name, err)
+		}
+	}
+}
+
+// TestIMA_ModsigAndBufReplayInTheQuotedBank: the entries of both templates
+// extend the quoted bank as the others do, and a change to a field only
+// they carry is refused.
+func TestIMA_ModsigAndBufReplayInTheQuotedBank(t *testing.T) {
+	list := append(imaTestList(), imaModsigFile("/usr/lib/modules/6.1/a.ko"), imaBuffer("kexec-cmdline", []byte("quiet")), imaFile("/usr/bin/ls"))
+	log, err := ParseIMA(encodeIMA(list...))
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	signature := append([]imaTestEntry(nil), list...)
+	signature[4].modsig = []byte("other")
+	buffer := append([]imaTestEntry(nil), list...)
+	buffer[5].buf = []byte("other")
+	for _, hash := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+		quoted := imaExtend(hash, list...)
+		r, err := log.Replay(hash, IMAPCR, quoted)
+		if err != nil || r.Proven != len(list) || r.Unjudged != 0 {
+			t.Fatalf("Replay(%v) = %+v, %v; want %d proven", hash, r, err, len(list))
+		}
+		for name, entries := range map[string][]imaTestEntry{"signature": signature, "buffer": buffer} {
+			altered, err := ParseIMA(encodeIMA(entries...))
+			if err != nil {
+				t.Fatalf("altered %s: ParseIMA: %v", name, err)
+			}
+			if _, err := altered.Replay(hash, IMAPCR, quoted); !errors.Is(err, ErrIMAReplay) {
+				t.Fatalf("altered %s, %v: err = %v, want ErrIMAReplay", name, hash, err)
+			}
+		}
 	}
 }
 
@@ -458,6 +641,8 @@ func FuzzParseIMA(f *testing.F) {
 	v.violation = true
 	f.Add(encodeIMA(list[0], v))
 	f.Add(encodeIMA(list[2]))
+	f.Add(encodeIMA(list[0], imaModsigFile("/usr/lib/modules/6.1/a.ko")))
+	f.Add(encodeIMA(list[0], imaBuffer("kexec-cmdline", []byte("root=/dev/sda1"))))
 	f.Add([]byte{})
 	f.Fuzz(func(t *testing.T, data []byte) {
 		log, err := ParseIMA(data)
@@ -468,11 +653,36 @@ func FuzzParseIMA(f *testing.F) {
 			return
 		}
 		for _, e := range log.Entries {
-			if e.Template != "ima-ng" && e.Template != "ima-sig" {
+			switch e.Template {
+			case "ima-ng", "ima-sig", "ima-modsig", "ima-buf":
+			default:
 				t.Fatalf("template %q accepted", e.Template)
 			}
 		}
 		_, _ = log.Replay(crypto.SHA256, IMAPCR, make([]byte, sha256.Size))
 		_, _ = log.Replay(crypto.SHA384, IMAPCR, bytes.Repeat([]byte{1}, crypto.SHA384.Size()))
 	})
+}
+
+// A parsed list owns its bytes: reusing the caller's buffer changes neither
+// what the replay hashes nor any reported field.
+func TestIMA_ParsedEntriesDoNotAliasTheInput(t *testing.T) {
+	list := imaTestList()
+	data := encodeIMA(list...)
+	log, err := ParseIMA(data)
+	if err != nil {
+		t.Fatalf("ParseIMA: %v", err)
+	}
+	for i := range data {
+		data[i] = 0xA5
+	}
+	got := log.Entries[2]
+	if got.Path != list[2].path || !bytes.Equal(got.FileDigest, list[2].digest) || !bytes.Equal(got.Signature, list[2].sig) ||
+		!bytes.Equal(got.Data, imaTemplateData(list[2])) {
+		t.Fatalf("entry 2 changed with the source buffer: %+v", got)
+	}
+	r, err := log.Replay(crypto.SHA256, IMAPCR, imaExtend(crypto.SHA256, list...))
+	if err != nil || r.Proven != len(list) {
+		t.Fatalf("replay after the source buffer was reused = %+v, %v", r, err)
+	}
 }

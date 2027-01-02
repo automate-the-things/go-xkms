@@ -89,6 +89,11 @@ type Client struct {
 	certificateStorage qrdbsdk.GenericDAO[*entities.ACMECertificate]
 	orderStorage       qrdbsdk.GenericDAO[*entities.ACMEOrder]
 	eab                *acme.ExternalAccountBinding
+	// http01Responders, when set, receives each http-01 responder the client
+	// starts, so a test can listen on port 0 and learn the port. A responder
+	// is dropped when the buffer is full. A channel, unlike a function, keeps
+	// Client comparable.
+	http01Responders chan *http01.Responder
 }
 
 // Params defines the parameters for creating a new ACME client
@@ -388,6 +393,8 @@ func (c *Client) fetchCABundle(directoryURL string) ([]*x509.Certificate, error)
 
 // AccountSigner returns the ACME account signer
 func (c *Client) AccountSigner() crypto.Signer {
+	c.mutex.RLock()
+	defer c.mutex.RUnlock()
 	return c.accountSigner
 }
 
@@ -1066,7 +1073,7 @@ func (c *Client) solveAuthorization(ctx context.Context, req *CertificateRequest
 	if err != nil {
 		return caerrors.InternalServerError("failed to generate key authorization: %v", err)
 	}
-	cleanup, err := setUpChallenge(req, challenge, keyAuth)
+	cleanup, err := c.setUpChallenge(req, challenge, keyAuth)
 	if err != nil {
 		return caerrors.InternalServerError("challenge setup failed: %v", err)
 	}
@@ -1092,7 +1099,7 @@ func (c *Client) solveAuthorization(ctx context.Context, req *CertificateRequest
 // it. A caller-supplied ChallengeSetup does the work, with ChallengeCleanup
 // as the undo; without one, an HTTP01Addr makes the client serve the http-01
 // key authorization there until the undo closes the responder.
-func setUpChallenge(req *CertificateRequest, challenge *acme.Challenge, keyAuth string) (func(), error) {
+func (c *Client) setUpChallenge(req *CertificateRequest, challenge *acme.Challenge, keyAuth string) (func(), error) {
 	cleanup := func() {
 		if req.ChallengeCleanup != nil {
 			req.ChallengeCleanup(challenge.Type)
@@ -1110,6 +1117,10 @@ func setUpChallenge(req *CertificateRequest, challenge *acme.Challenge, keyAuth 
 	responder, err := http01.NewResponder(http01.ResponderConfig{Addr: req.HTTP01Addr, KeyAuth: keyAuth})
 	if err != nil {
 		return nil, fmt.Errorf("http-01 responder on %s: %w", req.HTTP01Addr, err)
+	}
+	select {
+	case c.http01Responders <- responder:
+	default:
 	}
 	return func() { _ = responder.Close() }, nil
 }
@@ -1204,7 +1215,7 @@ func (c *Client) RevokeCertificate(ctx context.Context, cert *x509.Certificate, 
 
 	err := c.client.RevokeCert(ctx, nil, cert.Raw, reason)
 	if err != nil {
-		return caerrors.InternalServerError("failed to revoke certificate: %v", err)
+		return caerrors.Wrap(caerrors.InternalServer, err, "failed to revoke certificate: %v", err)
 	}
 
 	c.logger.Info("successfully revoked certificate", slog.String("subject", cert.Subject.CommonName))
