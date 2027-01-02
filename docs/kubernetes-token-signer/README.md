@@ -1,6 +1,6 @@
 # Kubernetes token signer
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -20,5 +20,12 @@ The feature is planned: the Acceptance section above is the target. On main toda
   - `Sign` checks the key's algorithm against the operator and tenant policies before it signs. It refuses a signature that does not verify under the published key.
   - `FetchKeys` leaves out an enabled version whose algorithm those policies no longer let anyone verify.
   - A disabled key signs nothing, but its enabled versions stay published, so tokens it already signed still verify.
+- `cmd/xkms-kubernetes-signer` (tag `kubernetes`) is the separate binary that serves the Unix socket.
 
-Not built yet: the separate binary that serves the Unix socket, and the acceptance test against an unmodified API server.
+## Documents
+
+- [user.md](user.md): build, configure and run `xkms-kubernetes-signer`, the key's policy, the API server's flags, rotation and the signing rate.
+
+## Tests
+
+The acceptance test `TestTokenSigner_APIServerAcceptance` (`test/integration/kubernetes/signer_test.go`, `make integration-test-kubernetes`) runs the signer binary against xkmsd over mutual TLS as the only token signer of a stock API server of each supported minor: an OIDC verifier accepts a projected token against the published keys, accepts it and a new one after a rotation, and refuses it once the old version is disabled. One run signs with a key in SoftHSM. `TestTokenSigner_SoftHSMRate`, in the same file, logs the signing rate the user guide states and needs no API server.
