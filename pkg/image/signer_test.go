@@ -30,8 +30,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -70,6 +72,7 @@ func (f *signerFixture) signer(t *testing.T, key crypto.Signer, timestamper Time
 		Certificate: f.pki.codeSigning(t, key.Public()),
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 		Timestamper: timestamper,
 	})
 	require.NoError(t, err)
@@ -77,13 +80,17 @@ func (f *signerFixture) signer(t *testing.T, key crypto.Signer, timestamper Time
 }
 
 // verifier returns a Verifier of f's registry configured by cfg, trusting
-// f's PKI unless cfg names other roots.
+// f's PKI unless cfg names other roots, with nothing revoked unless cfg names
+// a revocation source.
 func (f *signerFixture) verifier(t *testing.T, cfg VerifierConfig[purpose]) *Verifier {
 	t.Helper()
 	cfg.Registry = f.client
 	cfg.Purpose = testPurpose
 	if cfg.Roots == nil {
 		cfg.Roots = f.pki.roots()
+	}
+	if cfg.Revocations == nil {
+		cfg.Revocations = &testRevocations{}
 	}
 	verifier, err := NewVerifier(&cfg)
 	require.NoError(t, err)
@@ -107,7 +114,7 @@ func TestNewSigner(t *testing.T) {
 	key := kms(newECDSAKey(t))
 	certificate := f.pki.codeSigning(t, key.Public())
 
-	signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client})
+	signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 	require.NoError(t, err)
 	decoded, err := encoding.DecodeCertificateChainPEM(signer.certificatePEM)
 	require.NoError(t, err)
@@ -120,6 +127,7 @@ func TestNewSigner(t *testing.T) {
 		Certificate: certificate,
 		Chain:       []*x509.Certificate{f.pki.certificate},
 		Registry:    f.client,
+		Log:         &tlogRecorder{},
 	})
 	require.NoError(t, err)
 	chain, err := encoding.DecodeCertificateChainPEM(signer.chainPEM)
@@ -138,18 +146,18 @@ func TestNewSigner_Errors(t *testing.T) {
 	now := time.Now()
 
 	config := func(certificate *x509.Certificate) *SignerConfig {
-		return &SignerConfig{Signer: key, Certificate: certificate, Registry: f.client}
+		return &SignerConfig{Signer: key, Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}}
 	}
 	tests := map[string]struct {
 		cfg  *SignerConfig
 		want error
 	}{
 		"no config":      {cfg: nil, want: ErrSignerRequired},
-		"no signer":      {cfg: &SignerConfig{Certificate: certificate, Registry: f.client}, want: ErrSignerRequired},
-		"no certificate": {cfg: &SignerConfig{Signer: key, Registry: f.client}, want: ErrCertificateRequired},
+		"no signer":      {cfg: &SignerConfig{Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}}, want: ErrSignerRequired},
+		"no certificate": {cfg: &SignerConfig{Signer: key, Registry: f.client, Log: &tlogRecorder{}}, want: ErrCertificateRequired},
 		"no registry":    {cfg: &SignerConfig{Signer: key, Certificate: certificate}, want: ErrRegistryRequired},
 		"unsupported key": {
-			cfg:  &SignerConfig{Signer: failingSigner{public: exchange.PublicKey()}, Certificate: certificate, Registry: f.client},
+			cfg:  &SignerConfig{Signer: failingSigner{public: exchange.PublicKey()}, Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}},
 			want: ErrUnsupportedKey,
 		},
 		"another key's certificate": {cfg: config(f.pki.codeSigning(t, newECDSAKey(t).Public())), want: ErrKeyMismatch},
@@ -195,11 +203,11 @@ func TestNewSigner_RefusesSoftwareKey(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			certificate := f.pki.codeSigning(t, key.Public())
 
-			signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client})
+			signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 			require.ErrorIs(t, err, ErrSoftwareKey)
 			assert.Nil(t, signer)
 
-			signer, err = NewSigner(&SignerConfig{Signer: kms(key), Certificate: certificate, Registry: f.client})
+			signer, err = NewSigner(&SignerConfig{Signer: kms(key), Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 			require.NoError(t, err)
 			assert.NotNil(t, signer)
 		})
@@ -234,7 +242,7 @@ func TestNewSigner_RefusesSelfLabelledSigner(t *testing.T) {
 	for name, key := range signerKeys(t) {
 		t.Run(name, func(t *testing.T) {
 			certificate := f.pki.codeSigning(t, key.Public())
-			signer, err := NewSigner(&SignerConfig{Signer: selfLabelled{key}, Certificate: certificate, Registry: f.client})
+			signer, err := NewSigner(&SignerConfig{Signer: selfLabelled{key}, Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 			require.ErrorIs(t, err, ErrSoftwareKey)
 			assert.Nil(t, signer)
 
@@ -257,10 +265,14 @@ func TestNewSigner_SignsThroughBackendSigner(t *testing.T) {
 			wrapper := signOverride{kmsKey: backend, called: &called}
 			certificate := f.pki.codeSigning(t, key.Public())
 
-			signer, err := NewSigner(&SignerConfig{Signer: wrapper, Certificate: certificate, Registry: f.client})
+			signer, err := NewSigner(&SignerConfig{Signer: wrapper, Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 			require.NoError(t, err)
 			assert.Equal(t, crypto.Signer(backend), signer.signer, "the backend's signer signs, not the wrapper")
-			_, err = signEnvelope(signer.signer, PayloadTypeInToto, []byte("{}"))
+			algorithm, err := envelopeAlgorithm(key.Public())
+			require.NoError(t, err)
+			envelopeSigner, err := dsse.NewSigner(signer.signer, dsse.SignOptions{Algorithm: algorithm, Use: cryptoagility.UseSignedDocument})
+			require.NoError(t, err)
+			_, err = envelopeSigner.SignStatement(dsse.Statement{})
 			require.NoError(t, err)
 			assert.False(t, called, "the wrapper's Sign is never called")
 		})
@@ -290,7 +302,7 @@ func TestNewSigner_SignsOnlyWithAKMSStore(t *testing.T) {
 	}
 	for name, signer := range refused {
 		t.Run("refuses "+name, func(t *testing.T) {
-			s, err := NewSigner(&SignerConfig{Signer: signer, Certificate: certificate, Registry: f.client})
+			s, err := NewSigner(&SignerConfig{Signer: signer, Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 			require.ErrorIs(t, err, ErrSoftwareKey)
 			assert.Nil(t, s)
 		})
@@ -298,7 +310,7 @@ func TestNewSigner_SignsOnlyWithAKMSStore(t *testing.T) {
 	for _, store := range []types.StoreType{types.StoreTPM2, types.StorePKCS11, types.StoreAWSKMS, types.StoreGCPKMS, types.StoreAzureKV} {
 		t.Run("accepts "+string(store), func(t *testing.T) {
 			assert.True(t, IsKMSStore(store))
-			s, err := NewSigner(&SignerConfig{Signer: heldIn(key, store), Certificate: certificate, Registry: f.client})
+			s, err := NewSigner(&SignerConfig{Signer: heldIn(key, store), Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 			require.NoError(t, err)
 			assert.NotNil(t, s)
 		})
@@ -322,14 +334,17 @@ func TestSigner_SignImage(t *testing.T) {
 			_, tagged := f.registry.manifest("team/app", result.Push.AttestationTag)
 			assert.True(t, tagged, "the .att tag is written beside the referrer")
 
-			env, err := parseEnvelope(result.Envelope)
+			env, err := dsse.Parse(result.Envelope, dsse.PayloadTypeInToto)
 			require.NoError(t, err)
-			statement, err := parseStatement(env.Payload)
+			statement, err := dsse.ParseStatement(env.Payload)
 			require.NoError(t, err)
 			assert.Equal(t, PredicateTypeCosign, statement.PredicateType)
+			algorithm, err := envelopeAlgorithm(key.Public())
+			require.NoError(t, err)
+			assert.Equal(t, algorithm, statement.SignatureAlgorithm, "the statement names its algorithm")
 			require.Len(t, statement.Subject, 1)
 			assert.Equal(t, f.registry.host()+"/team/app", statement.Subject[0].Name)
-			assert.True(t, statement.names(f.digest))
+			assert.True(t, namesDigest(statement, f.digest))
 
 			verified, err := f.verifier(t, VerifierConfig[purpose]{}).VerifyImage(t.Context(), f.ref)
 			require.NoError(t, err)
@@ -413,6 +428,7 @@ func TestSigner_SignImage_TransparencyLog(t *testing.T) {
 			Signer:          kms(key),
 			Certificate:     f.pki.codeSigning(t, key.Public()),
 			Registry:        f.client,
+			Log:             &tlogRecorder{},
 			TransparencyLog: log,
 		})
 		require.NoError(t, err)
@@ -548,7 +564,7 @@ func TestRequestCodeSigningCertificate(t *testing.T) {
 			assert.Equal(t, []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}, certificate.ExtKeyUsage)
 			assert.True(t, key.Public().(interface{ Equal(crypto.PublicKey) bool }).Equal(certificate.PublicKey))
 
-			signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client})
+			signer, err := NewSigner(&SignerConfig{Signer: key, Certificate: certificate, Registry: f.client, Log: &tlogRecorder{}})
 			require.NoError(t, err, "the issued certificate signs images")
 			assert.NotNil(t, signer)
 		})

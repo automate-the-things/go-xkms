@@ -25,6 +25,8 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	db "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
@@ -35,6 +37,13 @@ type TenantHandlers struct {
 	// endorsements keeps the device endorsement approvals admins record
 	// (#2616); nil when the host has no approval store.
 	endorsements EndorsementApprovalStore
+	// approvalHooks are the host's hooks and observers of those approvals
+	// (#3645); nil when it has none.
+	approvalHooks *endorsement.ApprovalHooks
+	// auditLog records each approval before it is stored, and again when it
+	// then was not stored or that is unknown; nil when the host keeps no
+	// trail.
+	auditLog audit.AuditLogger
 	// deviceConfigurations keeps the device configurations admins define
 	// for enroll-01 (#2615); nil when the host has no configuration store.
 	deviceConfigurations DeviceConfigurationStore
@@ -174,6 +183,11 @@ func (h *TenantHandlers) UpdateTenant(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, ErrTenantNotFound) {
 			writeTenantNotFound(w)
+			return
+		}
+		var denied *qrdbsdk.PermissionDeniedError
+		if errors.As(err, &denied) || errors.Is(err, auth.ErrUnauthenticated) {
+			writePermissionDenied(w)
 			return
 		}
 		h.logger.Error("failed to update tenant", slog.String("id", tenantID), slog.String("error", err.Error()))

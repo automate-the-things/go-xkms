@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -82,6 +83,7 @@ type Result struct {
 	// chain is the verified certificate chain, leaf first, ending at the
 	// trust-root store's vm-vendor root it anchors on: for an SEV-SNP
 	// report the VCEK or VLEK, the ASK or ASVK, then the product's ARK.
+	// When the collateral was checked it is the path that passed.
 	// It stays private to the appraisal: its root is the trust store's own
 	// certificate, which a caller must never be able to reach and modify.
 	chain []*x509.Certificate
@@ -114,12 +116,12 @@ func (v *Verifier) Verify(ctx context.Context, ev enclave.Evidence, chain [][]by
 	}
 }
 
-// verifyChain parses chain and returns the verified path, leaf first and
-// the store's root last. It verifies the leaf through the intermediates
+// verifyChain parses chain and returns every verified path, each leaf first
+// and the store's root last. It verifies the leaf through the intermediates
 // to a vm-vendor root read from the store now that is named as format's
 // vendor root (rootFitsFormat): one purpose holds both vendors' roots, so an
 // SNP chain never anchors on Intel's root nor a TDX chain on an AMD ARK.
-func (v *Verifier) verifyChain(chain [][]byte, format string) ([]*x509.Certificate, error) {
+func (v *Verifier) verifyChain(chain [][]byte, format string) ([][]*x509.Certificate, error) {
 	if len(chain) < 2 {
 		return nil, fmt.Errorf("%w: want the leaf and its intermediates, got %d certificates", ErrChain, len(chain))
 	}
@@ -161,7 +163,60 @@ func (v *Verifier) verifyChain(chain [][]byte, format string) ([]*x509.Certifica
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrChain, err)
 	}
-	return paths[0], nil
+	return paths, nil
+}
+
+// unrevokedPath returns the path of paths, the verified paths of one leaf,
+// that the tenant's revocation lists accept: the shortest when several pass,
+// so the order in which the certificates arrived decides nothing. A path
+// passes only when it holds every list vendor's rule requires of it.
+//
+// A revocation found on any path refuses every path that has the revoked
+// certificate's key below its root. A revoked leaf therefore refuses them
+// all, and so does a revoked issuer of the leaf, whichever certificate of
+// that key a path goes through, since a revoked key may be a compromised
+// one. A revoked intermediate whose key a path does not have leaves that
+// path alone.
+//
+// When no path passes, the error wraps collateral.ErrRevoked if any path met
+// a revocation, and collateral.ErrCollateralUnavailable otherwise.
+func (v *Verifier) unrevokedPath(vendor collateral.Vendor, paths [][]*x509.Certificate) ([]*x509.Certificate, error) {
+	now := v.now()
+	var revoked, unavailable error
+	revokedKeys := make(map[string]bool)
+	for _, path := range paths {
+		// Each certificate is asked about with its issuer alone, so a list
+		// missing elsewhere on the path hides no revocation.
+		for i, cert := range path[:len(path)-1] {
+			if err := v.coll.CheckRevocation(vendor, path[i:i+2], now); errors.Is(err, collateral.ErrRevoked) {
+				revokedKeys[string(cert.RawSubjectPublicKeyInfo)] = true
+				if revoked == nil {
+					revoked = err
+				}
+			}
+		}
+	}
+	hasRevokedKey := func(cert *x509.Certificate) bool {
+		return revokedKeys[string(cert.RawSubjectPublicKeyInfo)]
+	}
+	shortestFirst := slices.Clone(paths)
+	slices.SortStableFunc(shortestFirst, func(a, b []*x509.Certificate) int { return len(a) - len(b) })
+	for _, path := range shortestFirst {
+		if slices.ContainsFunc(path[:len(path)-1], hasRevokedKey) {
+			continue
+		}
+		err := v.coll.CheckRevocation(vendor, path, now)
+		if err == nil {
+			return path, nil
+		}
+		if unavailable == nil {
+			unavailable = err
+		}
+	}
+	if revoked != nil {
+		return nil, revoked
+	}
+	return nil, unavailable
 }
 
 // checkNonce compares the evidence's report data with the nonce,

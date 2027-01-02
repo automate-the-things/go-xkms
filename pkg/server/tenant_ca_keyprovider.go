@@ -56,7 +56,8 @@ const tenantLoginCAIntentID = tenantLoginCAKeyCN + ":intent"
 
 // tenantLoginCAProvenanceWait bounds how long adoption waits for another
 // node's provisioning pass to record the provenance of a key it just made.
-const tenantLoginCAProvenanceWait = 2 * time.Second
+// A variable so a test can shorten it.
+var tenantLoginCAProvenanceWait = 2 * time.Second
 
 // tenantLoginCALockPrefix prefixes the go-qrdb lease key of a tenant's
 // provisioning lock.
@@ -91,6 +92,82 @@ type tenantCAKeyFactory struct {
 	// with the same label, so only the lock keeps two passes from each
 	// making a key.
 	locks *leaselock.Locker
+	// lifecycle locks a tenant ID while a tenant is created or deleted under
+	// it, around the passes that take locks (LockTenantLifecycle).
+	lifecycle *leaselock.Locker
+}
+
+// tenantLifecycleLockPrefix prefixes the go-qrdb lease key of a tenant ID's
+// lifecycle lock.
+const tenantLifecycleLockPrefix = "xkms/tenant-lifecycle/lock/"
+
+var _ xkms.TenantLifecycleLocker = (*provisioningTenantService)(nil)
+
+// LockTenantLifecycle holds tenantID, on every replica, for one creation or
+// deletion of a tenant and what is kept beside it. A clustered node without a
+// lease service gets an error, never a lock of its own process.
+func (p *provisioningTenantService) LockTenantLifecycle(ctx context.Context, tenantID string) (xkms.TenantLifecycleLock, error) {
+	f, ok := p.keys.(*tenantCAKeyFactory)
+	if !ok {
+		return nil, errTenantCAKeyFactoryUnbound
+	}
+	f.mu.RLock()
+	locks := f.lifecycle
+	f.mu.RUnlock()
+	if locks == nil {
+		return nil, errTenantCAKeyFactoryUnbound
+	}
+	held, err := locks.Lock(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+// clusterTenantService is the tenant service of a clustered node whose
+// tenants' login CA keys are go-qrdb's own (the operator supplies the Raft
+// TLS): the node's service with the lifecycle lock of every replica.
+type clusterTenantService struct {
+	qrdbsdk.ServiceTenantServicer
+	// leases is read at the first lock: the service is adopted before the
+	// server serves.
+	leases func() (leaselock.Leases, error)
+
+	mu    sync.Mutex
+	locks *leaselock.Locker
+}
+
+var _ xkms.TenantLifecycleLocker = (*clusterTenantService)(nil)
+
+// LockTenantLifecycle is provisioningTenantService's, under the same lease
+// keys. Without a lease service it returns an error, and the next call asks
+// for one again.
+func (c *clusterTenantService) LockTenantLifecycle(ctx context.Context, tenantID string) (xkms.TenantLifecycleLock, error) {
+	locks, err := c.locker()
+	if err != nil {
+		return nil, err
+	}
+	held, err := locks.Lock(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	return held, nil
+}
+
+func (c *clusterTenantService) locker() (*leaselock.Locker, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.locks == nil {
+		leases, err := c.leases()
+		if err != nil {
+			return nil, err
+		}
+		if leases == nil {
+			return nil, errNoClusterLeases
+		}
+		c.locks = leaselock.New(leases, tenantLifecycleLockPrefix, tenantLoginCALockTTL)
+	}
+	return c.locks, nil
 }
 
 // tenantLookup is the part of go-qrdb's tenant service the factory uses to
@@ -164,6 +241,7 @@ func (f *tenantCAKeyFactory) Bind(base xkms.Backend, claims storage.Backend, lea
 	if f.locks == nil {
 		// Bound once: a second Bind keeps the lock table its passes queue on.
 		f.locks = leaselock.New(leases, tenantLoginCALockPrefix, tenantLoginCALockTTL)
+		f.lifecycle = leaselock.New(leases, tenantLifecycleLockPrefix, tenantLoginCALockTTL)
 	}
 	f.mu.Unlock()
 	return nil
@@ -1011,9 +1089,16 @@ func adoptTenantLoginCAKey(ctx context.Context, scoped *xkms.TenantScopedBackend
 		case <-waitCtx.Done():
 			// No pass finished it in time. If this path recorded its intent
 			// before generating, the key is an interrupted provisioning:
-			// finish it over the same key. Otherwise it was not made here.
+			// finish it over the same key.
 			if tenantLoginCAIntentRecorded(ctx, scoped) {
 				return finishTenantLoginCAKey(ctx, scoped, tenantID, signer)
+			}
+			// A pass saves the provenance before it deletes its intent, so
+			// with no intent left, the pass may have finished since the
+			// last poll: look once more before calling the key a collision
+			// (#3300). Otherwise it was not made here.
+			if tenantLoginCAKeyProvisioned(ctx, scoped, signer.Public()) {
+				return ensureTenantLoginCACert(ctx, scoped, tenantID, signer)
 			}
 			return fmt.Errorf("tenant %q: %w", tenantID, errTenantLoginCAKeyCollision)
 		case <-ticker.C:
@@ -1588,11 +1673,18 @@ func (s *Server) tenantCAKeyProviderOptions() []qrdbnode.NodeOption {
 // boot pass calls it, once, to bind the factory; the lookups go-qrdb makes
 // afterwards read the bound backend and never take the server's lock.
 func (s *Server) tenantCAKeyBackend() (xkms.Backend, error) {
+	_, b, err := s.namedTenantCAKeyBackend()
+	return b, err
+}
+
+// namedTenantCAKeyBackend is tenantCAKeyBackend with the name the backend is
+// configured under.
+func (s *Server) namedTenantCAKeyBackend() (string, xkms.Backend, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	name := xkms.ResolveDefaultBackend(string(s.config.Default), s.backends)
 	if name == "" {
-		return nil, errTenantCAKeyFactoryUnbound
+		return "", nil, errTenantCAKeyFactoryUnbound
 	}
-	return s.backends[name], nil
+	return name, s.backends[name], nil
 }

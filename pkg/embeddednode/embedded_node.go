@@ -143,7 +143,13 @@ var nodeSealResolvers = map[string]nodeSealResolver{
 // they resolve an IDENTICAL seal posture before either one opens the node.
 // An unknown strategy, or a cloud strategy not compiled into the binary,
 // fails closed.
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error) {
+//
+// A cloud seal with credential_source "preseal" reads its credential for as
+// long as the node runs. Each read opens the TPM, which fails while another
+// part of the process has it open: a caller whose process holds a TPM
+// connection passes readSecret, which releases a named secret over it. Only
+// the first readSecret is used.
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error) {
 	if !datastoreModeIsStandalone(cfg) || !cfg.Barrier.Enabled {
 		return ResolvedNodeSeal{}, nil
 	}
@@ -151,7 +157,11 @@ func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal,
 	if resolve, ok := nodeSealResolvers[strategy]; ok {
 		return resolve(cfg, logger)
 	}
-	res, err := resolveCloudNodeSeal(context.Background(), cfg, strategy, logger)
+	read := ownPresealRead(cfg, logger)
+	if len(readSecret) > 0 {
+		read = readSecret[0]
+	}
+	res, err := resolveCloudNodeSeal(context.Background(), cfg, strategy, logger, read)
 	if err != nil {
 		return ResolvedNodeSeal{}, err
 	}
@@ -331,6 +341,9 @@ func EmbeddedNodeStorageConfig(cfg *config.Config, sealRes ResolvedNodeSeal) *qr
 	dataDir := absDatastorePath(cfg.Datastore.Path)
 	qcfg.Raft.DataDir = dataDir
 
+	// 0 stays 0: go-qrdb applies its own default.
+	qcfg.Storage.MaxOpenHomes = cfg.Datastore.MaxOpenHomes
+
 	// Engine selects the local qrdb database backend directly from the
 	// global datastore configuration -- never hardcoded. An empty Engine (a
 	// caller that skipped Validate) falls back to the same
@@ -445,22 +458,16 @@ type EmbeddedNodeOptions struct {
 	// is used when nil.
 	AuditSink qrdbsdk.NodeAuditLogger
 
-	// ExtraServerOptions and ExtraNodeOptions are appended after the options
-	// this function derives from the resolved seal posture (TLS, additional
-	// ServiceModules, cluster tuning -- concerns specific to the caller, not
-	// to the node's on-disk identity).
+	// ExtraServerOptions and ExtraNodeOptions are appended after every option
+	// OpenEmbeddedNode derives itself: the audit sink, the factor registry
+	// and the resolved seal posture. go-qrdb applies options in order, so an
+	// extra option overrides the derived one of its kind. That includes the
+	// security posture: a seal, factor registry or audit logger option here
+	// replaces what the configuration resolved, so pass one only to do that.
+	// The callers in this repository outside tests, xkmsd init and
+	// pkg/datastore.Open, pass no extra options.
 	ExtraServerOptions []qrdbserver.ServerOption
 	ExtraNodeOptions   []qrdbnode.NodeOption
-
-	// Cluster describes the topology. The zero value builds a standalone
-	// node, which is what xkmsd init and the SDK/library composition path
-	// always use (a one-shot bootstrap ceremony, or an embedded library
-	// caller, is never a cluster member).
-	Cluster ClusterOptions
-
-	// RaftMTLSResolver supplies inter-node mTLS material for a multi-node
-	// cluster. Unused (and safe to leave nil) for a standalone node.
-	RaftMTLSResolver RaftMTLSResolver
 }
 
 // OpenEmbeddedNode resolves this deployment's node-barrier seal posture,
@@ -508,10 +515,8 @@ func openEmbeddedNodeWithSeal(ctx context.Context, opts EmbeddedNodeOptions, sea
 		}
 	}
 
-	nodeOpts := append([]qrdbnode.NodeOption{qrdbnode.WithLogger(opts.Logger)}, opts.ExtraNodeOptions...)
-	serverOpts := append([]qrdbserver.ServerOption{
-		qrdbserver.WithAuditLogger(auditSink),
-	}, opts.ExtraServerOptions...)
+	nodeOpts := []qrdbnode.NodeOption{qrdbnode.WithLogger(opts.Logger)}
+	serverOpts := []qrdbserver.ServerOption{qrdbserver.WithAuditLogger(auditSink)}
 	if opts.FactorRegistry != nil {
 		serverOpts = append(serverOpts, qrdbserver.WithFactorRegistry(opts.FactorRegistry))
 	}
@@ -523,13 +528,17 @@ func openEmbeddedNodeWithSeal(ctx context.Context, opts EmbeddedNodeOptions, sea
 	nodeOpts = append(nodeOpts, sealNodeOpts...)
 	serverOpts = append(serverOpts, sealServerOpts...)
 
+	// The caller's options go last, so they override the derived ones.
+	nodeOpts = append(nodeOpts, opts.ExtraNodeOptions...)
+	serverOpts = append(serverOpts, opts.ExtraServerOptions...)
+
+	// Always standalone: a standalone node starts no cluster TLS advertiser,
+	// so the result carries nothing to stop besides the node.
 	res, err := NewNode(ctx, &NodeOptions{
-		QRDB:             qcfg,
-		Cluster:          opts.Cluster,
-		Logger:           opts.Logger,
-		ServerOptions:    serverOpts,
-		NodeOptions:      nodeOpts,
-		RaftMTLSResolver: opts.RaftMTLSResolver,
+		QRDB:          qcfg,
+		Logger:        opts.Logger,
+		ServerOptions: serverOpts,
+		NodeOptions:   nodeOpts,
 	})
 	if err != nil {
 		return nil, err

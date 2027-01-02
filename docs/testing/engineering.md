@@ -1,7 +1,7 @@
 # Testing — Engineering
 
-> **Status: REFERENCE** · Feature: `testing` · Repo: `go-xkms` · Last verified: 2026-12-23
-> Scope: the test tiers and top-level test Make targets, the integration suites under `test/integration/`, the Docker Compose layout and CI images, the live-backend Playwright tier, and the GUI / CLI / xkmsctl parity matrix.
+> **Status: REFERENCE** · Feature: `testing` · Repo: `go-xkms` · Last verified: 2026-12-27
+> Scope: the test tiers and top-level test Make targets, the integration suites under `test/integration/`, the Docker Compose layout and CI images, the dev server for live tests, and the map of `xkmsctl` commands to REST routes.
 
 This file merges the former `docs/testing/README.md`, `integration-tests.md`,
 `docker-testing.md`, `live-e2e.md` and `parity-matrix.md`. Each former guide is
@@ -19,6 +19,15 @@ one section below and keeps its own Last verified date.
 make test
 ```
 
+`make test` (`Makefile:925`) runs `test-scripts`, `test-go`, `test-nofrost`,
+`test-noui`, `test-runtimesecret`, `test-pkcs11` and `test-web`, in this order,
+and stops at the first failure.
+
+A unit test never opens the TPM of the host (`pkg/tpm2/tpmdev`). The Makefile
+also sets `XKMS_DENY_HARDWARE_TPM=1` for `make test` and `make test-go`, which
+holds for every process a test starts. Set `XKMS_TEST_HARDWARE_TPM=1` to allow
+the hardware TPM.
+
 ### Integration Tests
 - End-to-end testing with real backends
 - Docker-based isolated environments
@@ -28,20 +37,20 @@ make test
 make integration-test
 ```
 
-`integration-test` (`Makefile:2062`) runs the aggregate list of backend,
+`integration-test` (`Makefile:2139`) runs the aggregate list of backend,
 API, CLI and SDK suites. Any `make integration-test-<dir>` without its own
 rule falls through to a pattern rule that runs `test/integration/<dir>`
-(`Makefile:6078`).
+(`Makefile:6231`).
 
 ### Backend-Specific Tests
 - PKCS#11: `make integration-test-pkcs11` (alias of
-  `integration-test-pkcs11-backend`, `Makefile:2422`)
-- TPM2: `make integration-test-tpm2` (`Makefile:2760`)
-- Software: `make integration-test-software` (`Makefile:2398`)
-- ACME challenge framework (enroll01/endorse01): `make integration-test-challenges` (`Makefile:2812`)
+  `integration-test-pkcs11-backend`, `Makefile:2501`)
+- TPM2: `make integration-test-tpm2` (`Makefile:2846`)
+- Software: `make integration-test-software` (`Makefile:2477`)
+- ACME challenge framework (enroll01/endorse01): `make integration-test-challenges` (`Makefile:2898`)
 - ACME + TPM end-to-end (device-attest-01/enroll-01/permanent-identifier),
   run on its own, outside the `integration-test` aggregate, pending
-  go-xkms#737: `make integration-test-acme-tpm` (`Makefile:2797`)
+  go-xkms#737: `make integration-test-acme-tpm` (`Makefile:2883`)
 
 ### Touched Tests
 A local verify runs the tests a change touches.
@@ -117,7 +126,7 @@ for f in $(scripts/touched-features origin/main HEAD); do
 done
 ```
 
-`integration-test-feature` (`Makefile:6070`) runs `integration-test-$(FEATURE)`,
+`integration-test-feature` (`Makefile:6223`) runs `integration-test-$(FEATURE)`,
 the explicit rule when there is one, else the pattern rule; it fails on a missing
 `FEATURE` or a name that is neither a feature nor an explicit
 `integration-test-<name>` rule. The worker has Docker but no devices (no
@@ -135,12 +144,23 @@ change prints every feature and no `ALL`, that a docs-only change prints
 nothing, that every feature resolves to an `integration-test-<feature>`
 target, and that every `INTEGRATION_FEATURES_NEED_DEVICE` name is a feature.
 
+`virtual-tpm-appraisal` (the vTPM layer appraisal) reads recorded evidence, so
+it needs no device, no service and no Docker:
+`make integration-test-virtual-tpm-appraisal` runs `go test` itself, on the
+worker or a workstation. It never uses the devcontainer, which is privileged
+and cannot start on a worker. With `SUITE_BUILD=` empty (the CI shards and
+`make integration-test`) the same command runs in the unprivileged suite image
+instead, through `test/integration/virtual-tpm-appraisal/docker-compose.yml`,
+because those runners need no Go of their own.
+`internal/buildgates/virtual_tpm_suite_direct_test.go` holds both forms.
+
 ## Testing Guides
 
 - [Docker Testing](#docker-integration-testing-guide) - Using Docker for isolated integration tests
+- [CI Coverage](ci-coverage.md) - Which event (pull request, merge group, push, nightly) runs which suite
 - [Integration Tests](#integration-test-suites) - Writing and running integration tests
-- [Live-Backend E2E](#live-backend-e2e-testing) - Playwright against a real xkey app and xkms-server
-- [Parity Matrix](#xkey-gui-cli-and-xkmsctl-parity-matrix) - GUI / CLI / xkmsctl operations and their live-test status
+- [Dev server for live tests](#dev-server-for-live-tests) - A real xkms-server that a client on the host can reach
+- [xkmsctl commands and REST routes](#xkmsctl-commands-and-rest-routes) - Which route each command calls
 
 ## Test Coverage
 
@@ -151,7 +171,7 @@ View coverage for specific packages:
 make coverage
 
 # Coverage for one package: coverage-<name> covers ./pkg/<name> or
-# ./cmd/<name> (pattern rule, Makefile:6086)
+# ./cmd/<name> (pattern rule, Makefile:6239)
 make coverage-xkms
 make coverage-backend
 make coverage-certstore
@@ -167,7 +187,7 @@ make coverage-certstore
 
 ## Integration test suites
 
-> Section last verified: 2026-12-23 (former `integration-tests.md`).
+> Section last verified: 2026-12-27 (former `integration-tests.md`).
 > Scope: the backend, PKCS#11 conformance, WebAuthn and ACME integration suites under `test/integration/` and the Make targets that run them.
 
 This section describes how to run the go-xkms backend integration tests.
@@ -197,7 +217,7 @@ Integration tests use Docker Compose to provide:
 `integration` (or other suite) build tag, because that tag is never set —
 which is how a package API change can break an integration suite with
 nothing noticing until someone runs it in the devcontainer. `make
-vet-integration` (`Makefile:4725`) closes that gap without running anything:
+vet-integration` (`Makefile:4904`) closes that gap without running anything:
 it discovers every distinct `//go:build` tag combination declared under
 `test/integration/` and runs one `go vet -tags "..."` per combination,
 scoped to `./test/integration/...`.
@@ -208,12 +228,11 @@ to `integration && !grpc`), and unioning every tag would compile both
 halves of a pair together and fail on a conflict no real build
 configuration ever produces. `scripts/vet-integration.sh` has the full
 discovery algorithm and is called by both `make vet-integration` and CI's
-Static Analysis job, which splits the combinations into two halves
-(`make vet-integration VET_SHARD=<n> VET_SHARDS=2`, `.github/workflows/ci.yml`).
+Static Analysis job, which splits the combinations into four parts
+(`make vet-integration VET_SHARD=<n> VET_SHARDS=4`, `.github/workflows/ci.yml`).
 
 This gate is compile-only: it never runs a test body, dials hardware, or
-touches the host. The suites themselves still run only in the devcontainer
-via `make integration-test-*`.
+touches the host. The suites themselves run via `make integration-test-*`.
 
 ### Test Structure
 
@@ -265,7 +284,7 @@ There is no `test/integration/software/` directory; see
 make integration-test
 ```
 
-This runs the aggregate (`Makefile:2062`): bootstrap and the backends below
+This runs the aggregate (`Makefile:2139`): bootstrap and the backends below
 except acme-tpm, plus pkcs8, the PKCS#11 barrier and module suites, storage,
 utils, quantum, FROST, WebAuthn, FIDO2, the CLI, SDK, sshagent, init-ceremony,
 virtual-TPM appraisal and Kubernetes suites.
@@ -317,7 +336,7 @@ make integration-test-software
 
 No Compose environment: the target runs
 `go test -v -tags=integration ./pkg/backend/software/...` in the devcontainer
-(`Makefile:2398`). No file in `pkg/backend/software` carries an
+(`Makefile:2477`). No file in `pkg/backend/software` carries an
 `integration` build tag, so this runs that package's regular tests.
 
 
@@ -330,7 +349,7 @@ make integration-test-pkcs11
 ```
 
 `integration-test-pkcs11` is an alias of `integration-test-pkcs11-backend`
-(`Makefile:2422`), which runs the backend suite in `test/integration/pkcs11`.
+(`Makefile:2501`), which runs the backend suite in `test/integration/pkcs11`.
 
 #### Manual Execution
 
@@ -362,10 +381,10 @@ BOTH tags are passed.
 make integration-test-pkcs11-conformance
 ```
 
-The target (`Makefile:2518`) runs in the devcontainer against a live
+The target (`Makefile:2604`) runs in the devcontainer against a live
 `xkms-server` (same transport env as `integration-test-pkcs11-module`) and is
 part of the aggregate `make integration-test` through
-`integration-test-pkcs11-module-all` (`Makefile:2704`).
+`integration-test-pkcs11-module-all` (`Makefile:2790`).
 
 
 ### WebAuthn Integration Tests
@@ -380,8 +399,8 @@ login (404) and the cross-origin CORS path
 (`test/integration/webauthn-browser/tests/rp-ceremony.spec.ts`).
 
 ```bash
-make integration-test-webauthn           # alias of the target below (Makefile:2931)
-make integration-test-webauthn-browser   # runs on the host; needs Node + Chromium (Makefile:2935)
+make integration-test-webauthn           # alias of the target below (Makefile:3017)
+make integration-test-webauthn-browser   # runs on the host; needs Node + Chromium (Makefile:3021)
 ```
 
 A second Go/chromedp suite used to live in `test/integration/webauthn`. It was
@@ -431,7 +450,7 @@ docker compose down -v
 make integration-test-challenges
 ```
 
-Part of the `make integration-test` aggregate (`Makefile:2812`).
+Part of the `make integration-test` aggregate (`Makefile:2898`).
 
 #### Manual Execution
 
@@ -457,12 +476,10 @@ docker compose down -v
 make integration-test-acme-tpm
 ```
 
-**Not** part of the `make integration-test` aggregate: `device-attest-01` has
-no registered server-side challenge verifier yet (go-xkms#737, pending an
-owner ruling on go-xkms#828), so a subset of this suite fails against current
-`main` for a known, tracked reason rather than a regression. Run it on its
-own; the comment above `Makefile`'s `integration-test-acme-tpm` target
-(`Makefile:2797`) explains where to add it back once #737 lands.
+**Not** part of the `make integration-test` aggregate: run it on its own. The
+comment above the `integration-test-acme-tpm` target (`Makefile:2883`) names
+go-xkms#737 as the reason. The server has a `device-attest-01` verifier today
+(`NewDeviceAttestVerifier`, `pkg/acme/server/handlers/device_attest.go`).
 
 #### Manual Execution
 
@@ -606,7 +623,7 @@ Or test individual backends as needed.
 
 ## Docker integration testing guide
 
-> Section last verified: 2026-12-23 (former `docker-testing.md`).
+> Section last verified: 2026-12-27 (former `docker-testing.md`).
 > Scope: the per-backend Docker Compose integration suites under `test/integration/` and the `integration-test-<backend>` Make targets that drive them.
 
 This section describes how the Docker-based backend integration suites are
@@ -639,13 +656,14 @@ Backends covered here:
 
 | Backend | Dependency | Make target |
 |---|---|---|
-| software | none; no compose file, runs `./pkg/backend/software/...` in the devcontainer | `integration-test-software` (`Makefile:2398`) |
-| tpm2 | `tpm-simulator` (swtpm) | `integration-test-tpm2` (`Makefile:2760`) |
-| pkcs11 | SoftHSM2 inside the test image | `integration-test-pkcs11` (`Makefile:2422`) |
-| awskms | `floci` (Floci AWS emulator) | `integration-test-awskms` (`Makefile:2849`) |
-| gcpkms | `floci-gcp` (Floci GCP emulator) plus a mock client | `integration-test-gcpkms` (`Makefile:2859`) |
-| azurekv | none; mock client | `integration-test-azurekv` (`Makefile:2868`) |
-| vault | `vault` (HashiCorp Vault, dev mode) | `integration-test-vault` (`Makefile:2877`) |
+| software | none; no compose file, runs `./pkg/backend/software/...` in the devcontainer | `integration-test-software` (`Makefile:2477`) |
+| tpm2 | `tpm-simulator` (swtpm) | `integration-test-tpm2` (`Makefile:2846`) |
+| pkcs11 | SoftHSM2 inside the test image | `integration-test-pkcs11` (`Makefile:2501`) |
+| awskms | `floci` (Floci AWS emulator) | `integration-test-awskms` (`Makefile:2935`) |
+| gcpkms | `floci-gcp` (Floci GCP emulator) plus a mock client | `integration-test-gcpkms` (`Makefile:2945`) |
+| azurekv | none; mock client | `integration-test-azurekv` (`Makefile:2954`) |
+| vault | `vault` (HashiCorp Vault, dev mode) | `integration-test-vault` (`Makefile:2963`) |
+| virtual-tpm-appraisal | none; recorded evidence, runs `go test` directly unless `SUITE_BUILD` is empty | `integration-test-virtual-tpm-appraisal` (`Makefile:3853`) |
 
 ### Quick Start
 
@@ -655,8 +673,8 @@ Backends covered here:
 make integration-test
 ```
 
-`integration-test` (`Makefile:2062`) runs a much longer list than the seven
-backends above: bootstrap, pkcs8, the PKCS#11 barrier and module suites, ACME
+`integration-test` (`Makefile:2139`) runs a much longer list than the
+suites above: bootstrap, pkcs8, the PKCS#11 barrier and module suites, ACME
 challenges, storage, quantum, FROST, WebAuthn, FIDO2, the CLI and SDK
 suites, and more. Read the target's prerequisites for the current list.
 
@@ -670,10 +688,10 @@ job built for the run. Compose projects are named under the
 `<repository>-ci-` prefix (`CI_STACK_PREFIX`). Each job first runs
 `scripts/reap-stale-ci-stacks.sh "$CI_STACK_PREFIX"`, which removes stacks a
 dead runner left behind, and ends with `make clean-test-containers` under
-`if: always()`. The job runs on a push to `main`, a merge-queue run, a
-schedule or `workflow_dispatch`, and on a pull request labelled `ci:full`;
-on a pull request it also needs a changed file that matches the integration
-paths.
+`if: always()`. The job runs on a merge-queue run, a schedule or
+`workflow_dispatch`, on a push to `main` that changes more than documentation,
+and on a pull request labelled `ci:full`; on a pull request it also needs a
+changed file that matches the integration paths. [CI coverage](ci-coverage.md) lists every suite by event.
 
 #### CI images
 
@@ -704,6 +722,41 @@ covers `scripts/ci-registry.sh`. The gates
 toolchain stage without taking the hand-over fails the build) and
 `internal/buildgates/pool_toolchain_image_test.go` check the image plumbing.
 
+#### Version list of the hand-over images
+
+`.github/workflows/handoff-package-list.yml` lists the versions of the private
+package `go-xkms-ci-handoff`, which holds the integration images of the section
+above. It is scheduled hourly (a run may start hours late or be skipped) and
+runs on `workflow_dispatch`, on `main` only. It reads the package with the job
+token (`packages: read`) and changes nothing. A reader takes the artifact
+`go-xkms-ci-handoff-versions` (kept 3 days) of a run on `main`, the newest
+successful one, through the Actions API. It holds
+`go-xkms-ci-handoff-versions.json`:
+
+| Field | Meaning |
+|---|---|
+| `package` | `go-xkms-ci-handoff` |
+| `listed_at` | When the listing began, UTC, RFC 3339 |
+| `count` | The number of entries in `versions` |
+| `versions` | One entry per version, by `created_at`, then `id`: `id`, `digest` (`sha256:…`), `tags`, `created_at`, `updated_at` |
+
+**Treat a digest that is not in the list as in use.** A version created after
+`listed_at` is not in it, and a version removed while the pages are read can
+hide another. A run that cannot read the list to its end fails and publishes no
+artifact.
+
+A reader also follows these rules:
+
+- **Refuse an old list.** Set an age for yourself and refuse a list whose
+  `listed_at` is older. This check also shows that runs fail: the workflow opens
+  no failure issue.
+- **Do not go by age alone.** The dates are of the push, not of the last use. A
+  version tagged `*-main`, `queue-*` or `gocache-*` serves later runs whatever
+  its age, so also keep what is in use on your own host.
+
+`internal/buildgates/handoff_package_list_test.go` checks the workflow
+and runs its listing step against a fake `curl`.
+
 #### Run Individual Backend Tests
 
 ```bash
@@ -719,9 +772,9 @@ make integration-test-vault
 ### Backend-Specific Details
 
 The Make targets run Compose as `docker compose -p <namespace>-<backend>`
-(the `compose` macro, `Makefile:342`). Running Compose by hand works too,
+(the `compose` macro, `Makefile:347`). Running Compose by hand works too,
 but the test image mounts the `gomodauth` build secret from
-`build/docker/devcontainer/gomodauth.env`: run `make stage-gomodauth` (`Makefile:4140`)
+`build/docker/devcontainer/gomodauth.env`: run `make stage-gomodauth` (`Makefile:4269`)
 first.
 
 #### Software
@@ -897,7 +950,7 @@ When you run a compose-backed `make integration-test-<backend>`:
    vault; the others rely on `depends_on`)
 3. **Build and run**: `docker compose run $(SUITE_BUILD) --rm test` runs the
    `test` service's command. `SUITE_BUILD` defaults to `--build`
-   (`Makefile:3034`); `make integration-test` empties it, since its
+   (`Makefile:3141`); `make integration-test` empties it, since its
    `integration-images` prerequisite has built the images already
 4. **Cleanup**: a shell `trap` runs `docker compose down -v --remove-orphans`
    on exit, including on failure or interrupt
@@ -957,270 +1010,113 @@ pull request labelled `ci:full` does (see [In CI](#in-ci)).
 
 For more details on specific backends, see [Integration test suites](#integration-test-suites).
 
-## Live-backend E2E testing
+## Dev server for live tests
 
-> Section last verified: 2026-12-23 (former `live-e2e.md`).
-> Scope: the live-backend Playwright tier (`go-xkey/frontend/tests/e2e/live/`) and the `dev-server-*` Make targets.
+> Section last verified: 2026-12-27 (former `live-e2e.md`).
+> Scope: the `dev-server-*` Make targets.
 
-This section describes the end-to-end testing tier that exercises the
-**real** xkey Wails app against a **real** xkms-server. It exists to
-catch bugs that fall through every other tier: Wails RPC wiring, native
-OS dialogs, real file I/O, TLS handshakes, and actual bootstrap wire
-format. The xkey app and its tests live in the go-xkey repository; the
-`go-xkey/...` paths below are paths in that repository.
+`make dev-server-up` starts a real `xkmsd` that a client on the host can reach.
+Use it to test a client against a real TLS handshake and the real bootstrap
+wire format. This repository holds no client GUI and no test suite that drives
+one against this server. The xkey app and its live tests are in the go-xkey
+repository.
 
-`dev-server-up` runs the `xkms-server` service of
+The target runs the `xkms-server` service of
 `test/integration/bootstrap/docker-compose.yml`, whose config is written by
 `test/integration/bootstrap/scripts/generate-test-certs.sh`. `xkmsd` refuses
-to start on any `config.ComplianceGaps` finding (`cmd/xkmsd/main.go:184`),
+to start on any `config.ComplianceGaps` finding (`cmd/xkmsd/main.go:203`),
 so that config names an authenticator (`auth.enabled: true`, type
 `composite`) and a `ca` section.
 
-### Testing tiers at a glance
-
-| Tier | What it tests | Where |
-|---|---|---|
-| Go unit | Service methods as functions, in-memory | `go-xkey/pkg/gui/services/*_test.go` |
-| Go httptest integration | Wire format against synthetic server | `go-xkey/pkg/gui/services/*_integration_test.go` |
-| Devcontainer integration | Service methods against real xkms-server | `go-xkey/test/integration/*/` |
-| Mocked-UI Playwright | Svelte DOM with injected `window.go` stubs | `go-xkey/frontend/tests/e2e/*.spec.ts` |
-| **Live-backend Playwright** | Real Wails + real xkms-server | `go-xkey/frontend/tests/e2e/live/` |
-
-Every tier above the live-backend tier stubs something important.
-The live tier is the only tier that proves the full chain actually works.
-
-### Three-terminal workflow
-
-Terminal 1 runs from this repository's root. Terminals 2 and 3 run in a
-go-xkey checkout: the xkey app and the live Playwright suite live there, and
-this repository's Makefile has no target for either.
-
 ```shell
-# ── Terminal 1: start the xkms-server ──
-# Brings up the bootstrap compose's xkms-server, publishes its REST/TLS
-# (8443) and Noise (8445) ports on ephemeral host ports, and prints the
-# actual ports plus CA cert / SPKI pin / Noise key.
+# Publishes the REST/TLS (8443) and Noise (8445) ports on ephemeral host
+# ports, and prints the actual ports plus CA cert / SPKI pin / Noise key.
 make dev-server-up
 
 # Pin the host ports instead of taking ephemeral ones:
-# XKMS_HOST_REST_PORT=8443 XKMS_HOST_NOISE_PORT=8445 make dev-server-up
+XKMS_HOST_REST_PORT=8443 XKMS_HOST_NOISE_PORT=8445 make dev-server-up
 
-# ── Terminal 2 (go-xkey): start xkey in Wails dev (browser) mode ──
-# Serves the app on http://localhost:34115 for Playwright to connect to.
-
-# ── Terminal 3 (go-xkey): run the live Playwright tests ──
-# Set the LIVE_XKMS_* variables that requireLiveEnv() reads
-# (live/helpers.ts) from the connection info dev-server-up printed, then
-# run frontend/tests/e2e/live/.
-```
-
-When finished:
-
-```shell
+# When finished:
 make dev-server-down
 ```
 
-### Dev server management
-
 | Target | Purpose |
 |---|---|
-| `make dev-server-up` | Start the `xkms-server` container, publish ports, wait up to 30 s for health, emit connection info (`Makefile:5715`) |
-| `make dev-server-down` | Stop the stack and remove its volumes (`Makefile:5731`) |
-| `make dev-server-info` | Re-print CA cert / SPKI pin / Noise key / xkey wiring hints |
+| `make dev-server-up` | Start the `xkms-server` container, publish ports, wait up to 30 s for health, print connection info (`Makefile:5868`) |
+| `make dev-server-down` | Stop the stack and remove its volumes (`Makefile:5884`) |
+| `make dev-server-info` | Print the connection info again |
 | `make dev-server-logs` | Tail server logs |
 
-### Writing a new live test
+The config sets `tls.client_auth: verify` (line 196 of
+`generate-test-certs.sh`): the admin API authenticates the first-boot
+administrator's mTLS pair, and clients without a certificate (health check,
+bootstrap discovery) still complete the handshake. On first boot
+`xkmsd` writes that pair into its container as `/data/datastore/admin-cert.pem`
+and `/data/datastore/admin-key.pem`.
 
-1. Create `go-xkey/frontend/tests/e2e/live/<operation>.spec.ts`.
-2. `import { requireLiveEnv, waitForBackendReady, assertLiveWailsMode } from './helpers';`
-3. In each test: call `requireLiveEnv()` to read the `LIVE_XKMS_*`
-   variables and skip when they are not set (`live/helpers.ts:38`).
-4. Use the normal helpers from `../helpers.ts` for navigation.
-5. **Never** set `window.go` — if you do, you're writing a mocked-UI
-   test, not a live-backend test. `assertLiveWailsMode` will catch this (`live/helpers.ts:70`).
-6. Snapshot state before the operation (e.g., `TrustService.CertificateCount()`,
-   `go-xkey/pkg/gui/services/trust_service.go:328`)
-   and assert the delta, not the absolute value. The live backend may
-   have state from prior runs.
-7. Cover at minimum: happy path, one failure path (bad pin / wrong URL),
-   and one idempotency case (re-running produces zero-added, not an
-   error).
+`test/integration/bootstrap/bootstrap_test.go` covers the DANE bootstrap.
 
-### Extending for mTLS / admin flows
+## xkmsctl commands and REST routes
 
-The dev server config (`test/integration/bootstrap/scripts/generate-test-certs.sh`)
-already has `auth.enabled: true` and `tls.client_auth: verify` (line 196):
-the admin API authenticates the first-boot administrator's mTLS pair, and
-clients without a certificate (health check, bootstrap discovery) still
-complete the handshake. For operations that require authenticated admin
-access (CA issue, key generate, admin backends), we still need to:
+> Section last verified: 2026-12-27 (former `parity-matrix.md`).
+> Scope: the main `xkmsctl` commands that reach the server, and the REST route of each operation.
 
-1. Have the live tier obtain an admin client certificate and key the
-   server accepts; `generate-test-certs.sh` produces only the CA and the
-   server certificate.
-2. Plumb the admin client cert/key into the xkey GUI config (Settings →
-   Server → mTLS Client Cert / Key) when running xkey in browser dev mode.
-
-This is tracked as a separate task — needed before the CA / Keys /
-Admin / Tenant rows of the parity matrix can be tested.
-
-### Known gaps
-
-- **DANE**: the CoreDNS fixture does not produce DNSSEC AD-validated
-  responses. `TrustStrapImportRequest` does take a resolver override
-  (`DNSServer`, `go-xkey/pkg/gui/services/trust_service.go:447`), but without
-  AD-validated answers the live tier cannot pass DANE. DANE coverage stays at the devcontainer integration
-  tier via `test/integration/bootstrap/bootstrap_test.go`.
-- **mTLS admin flows**: see section above.
-
-### Parity matrix
-
-See [xkey GUI, CLI and xkmsctl parity matrix](#xkey-gui-cli-and-xkmsctl-parity-matrix) for the full inventory of
-server-backed operations, their GUI / CLI / xkmsctl entry points, and
-their live-test status.
-
-## xkey GUI, CLI and xkmsctl parity matrix
-
-> Section last verified: 2026-12-23 (former `parity-matrix.md`, titled "xkey GUI / CLI / xkmsctl Parity Matrix"); the REST routes and line numbers were checked against this repository, the GUI and xkey CLI columns are go-xkey's and were not re-checked here.
-> Scope: server-backed operations, their GUI / xkey CLI / xkmsctl entry points and REST routes, and their live-backend test status.
-
-Surface-level map of every operation that round-trips to the xkms-server,
-with the corresponding GUI service method, xkey CLI command, xkmsctl
-command, and backend endpoint. This is the inventory used to plan the
-live-backend Playwright test suite under `go-xkey/frontend/tests/e2e/live/`.
-
-Status legend:
-- `ok` — a live E2E test exists in `go-xkey/frontend/tests/e2e/live/`
-- `none` — no coverage at the live-backend tier
-- `n/a` — the surface is purely local, does not involve xkms-server
-
-In the CLI and GUI columns, `none` means no such entry point exists.
-
-Sources: GUI methods are on the services in `go-xkey/pkg/gui/services/`
-(`trust_service.go`, `ca_service.go`, `key_service.go`,
-`certificate_service.go`, `admin_service.go`, `tenant_service.go`,
-`oidc_service.go`). xkey commands are in `go-xkey/cmd/xkey/cmd/`, xkmsctl
-commands in `cmd/xkmsctl/`. REST routes are the route table in
-`pkg/api/rest/routes.go` (the `/api/v1` routes are written there relative
-to that prefix); line numbers below are that file's.
+The commands are in `cmd/xkmsctl/`. The routes are in the table of
+`pkg/api/rest/routes.go`, which writes the `/api/v1` routes relative to that
+prefix; the line numbers below are that file's. `xkmsctl` has more commands than
+these: `xkmsctl <command> --help` lists them.
 
 ### Trust Store
 
-| Operation | GUI (service.method) | xkey CLI | xkmsctl | Backend endpoint | Live test |
-|---|---|---|---|---|---|
-| Fetch CA bundle (Direct HTTPS) | `TrustService.ImportFromTrustStrap` method=direct | `xkey trust bootstrap --method=direct` | `xkmsctl bootstrap direct` (copies an operator-supplied bundle file; no fetch) | `GET /v1/ca/bootstrap` (`:162`) | none |
-| Fetch CA bundle (SPKI pin) | `TrustService.ImportFromTrustStrap` method=spki | `xkey trust bootstrap --method=spki` | `xkmsctl bootstrap spki` | `GET /v1/ca/bootstrap` (SPKI-verified) | **ok** |
-| Fetch CA bundle (Noise_NK) | `TrustService.ImportFromTrustStrap` method=noise | `xkey trust bootstrap --method=noise` | `xkmsctl bootstrap noise` | Noise_NK listener | **ok** |
-| Fetch CA bundle (DANE/TLSA) | `TrustService.ImportFromTrustStrap` method=dane | `xkey trust bootstrap --method=dane` | `xkmsctl bootstrap dane` | DANE-verified `GET /v1/ca/bootstrap` | none (DNSSEC gap) |
-| List certificates | `TrustService.ListCertificates` | `xkey trust list` | n/a (client local) | n/a | none |
-| Import PEM | `TrustService.AddCertificatesPEM` | `xkey trust add <pem-file>` | n/a | n/a | none |
-| Import file | `TrustService.ImportCertificateFile` | `xkey trust add <pem-file>` | n/a | n/a | none |
-| Export bundle | `TrustService.ExportBrowserTrustBundle` | none | n/a | n/a | none |
-| Install to system | `TrustService.InstallToSystem` | `xkey trust install <fingerprint>` | n/a | n/a | none |
-| Remove | `TrustService.RemoveCertificate` | `xkey trust remove <fingerprint>` | n/a | n/a | none |
-
-`xkey trust bootstrap` takes `--method` as a list (`go-xkey/cmd/xkey/cmd/trust.go:336`).
+| Operation | xkmsctl | Backend endpoint |
+|---|---|---|
+| Fetch CA bundle (Direct HTTPS) | `xkmsctl bootstrap direct` (copies an operator-supplied bundle file; no fetch) | none |
+| Fetch CA bundle (SPKI pin) | `xkmsctl bootstrap spki` | `GET /v1/ca/bootstrap` (`:162`, SPKI-verified) |
+| Fetch CA bundle (Noise_NK) | `xkmsctl bootstrap noise` | Noise_NK listener |
+| Fetch CA bundle (DANE/TLSA) | `xkmsctl bootstrap dane` | DANE-verified `GET /v1/ca/bootstrap` |
 
 ### CA (Certificate Authority)
 
-| Operation | GUI (service.method) | xkey CLI | xkmsctl | Backend endpoint | Live test |
-|---|---|---|---|---|---|
-| Get CA bundle | `CAService.GetCABundle` | `xkey ca bundle` | `xkmsctl ca bundle` | `GET /api/v1/ca/bundle` (`:363`) | none |
-| Get CA certificate | `CAService.GetCAInfo` | `xkey ca info` | `xkmsctl ca certificate` | `GET /api/v1/ca/certificate` (`:364`) | none |
-| Sign CSR | `CAService.SignCSR` | `xkey ca sign-csr` | `xkmsctl ca sign-csr` | `POST /api/v1/ca/sign-csr` (`:365`) | none |
-| Issue certificate | `CAService.IssueCertificate` | `xkey ca issue` | `xkmsctl ca issue` | `POST /api/v1/ca/issue` (`:366`) | none |
-| Revoke certificate | `CAService.RevokeCertificate` | `xkey ca revoke <serial>` | `xkmsctl ca revoke` | `POST /api/v1/ca/revoke` (`:367`) | none |
-| Generate / fetch CRL | `CAService.GenerateCRL` | `xkey ca crl` | `xkmsctl ca crl` | `POST /api/v1/ca/crl` (`:368`), `GET /api/v1/ca/crl` (`:371`) | none |
-| Check revocation | `CAService.IsRevoked` | `xkey ca check-revocation <serial>` | `xkmsctl ca status --serial` | `GET /api/v1/ca/revoked/{serial}` (`:372`) | none |
+| Operation | xkmsctl | Backend endpoint |
+|---|---|---|
+| Get CA bundle | `xkmsctl ca bundle` | `GET /api/v1/ca/bundle` (`:363`) |
+| Get CA certificate | `xkmsctl ca certificate` | `GET /api/v1/ca/certificate` (`:364`) |
+| Sign CSR | `xkmsctl ca sign-csr` | `POST /api/v1/ca/sign-csr` (`:365`) |
+| Issue certificate | `xkmsctl ca issue` | `POST /api/v1/ca/issue` (`:366`) |
+| Revoke certificate | `xkmsctl ca revoke` | `POST /api/v1/ca/revoke` (`:367`) |
+| Generate / fetch CRL | `xkmsctl ca crl` | `POST /api/v1/ca/crl` (`:368`), `GET /api/v1/ca/crl` (`:371`) |
+| Check revocation | `xkmsctl ca status --serial` | `GET /api/v1/ca/revoked/{serial}` (`:372`) |
 
 ### Keys
 
-| Operation | GUI (service.method) | xkey CLI | xkmsctl | Backend endpoint | Live test |
-|---|---|---|---|---|---|
-| List keys | `KeyService.ListKeys` | none | `xkmsctl key list` | `GET /api/v1/keys` (`:205`) | none |
-| Generate key | `KeyService.GenerateKey` | none | `xkmsctl key generate <key-id>` | `POST /api/v1/keys` (`:204`) | none |
-| Delete key | `KeyService.DeleteKey` | none | `xkmsctl key delete <key-id>` | `DELETE /api/v1/keys/{id}` (`:207`) | none |
-| Sign | `KeyService.SignData` | none | `xkmsctl key sign <key-id> <data>` | `POST /api/v1/keys/{id}/sign` (`:208`) | none |
-| Verify | `KeyService.VerifySignature` | none | `xkmsctl key verify <key-id> <data> <signature>` | `POST /api/v1/keys/{id}/verify` (`:209`) | none |
+| Operation | xkmsctl | Backend endpoint |
+|---|---|---|
+| List keys | `xkmsctl key list` | `GET /api/v1/keys` (`:205`) |
+| Generate key | `xkmsctl key generate <key-id>` | `POST /api/v1/keys` (`:204`) |
+| Delete key | `xkmsctl key delete <key-id>` | `DELETE /api/v1/keys/{id}` (`:207`) |
+| Sign | `xkmsctl key sign <key-id> <data>` | `POST /api/v1/keys/{id}/sign` (`:208`) |
+| Verify | `xkmsctl key verify <key-id> <data> <signature>` | `POST /api/v1/keys/{id}/verify` (`:209`) |
 
 ### Certificates (server-side store)
 
-| Operation | GUI (service.method) | xkey CLI | xkmsctl | Backend endpoint | Live test |
-|---|---|---|---|---|---|
-| List certificates | `CertificateService.ListCertificates` | none | `xkmsctl cert list` | `GET /api/v1/certs` (`:292`) | none |
-| Get certificate | none | none | `xkmsctl cert get <key-id>` | `GET /api/v1/certs/{id}` (`:293`) | none |
-| Store certificate | none | none | `xkmsctl cert save <key-id> <cert-file>` | `POST /api/v1/certs` (`:291`) | none |
+| Operation | xkmsctl | Backend endpoint |
+|---|---|---|
+| List certificates | `xkmsctl cert list` | `GET /api/v1/certs` (`:292`) |
+| Get certificate | `xkmsctl cert get <key-id>` | `GET /api/v1/certs/{id}` (`:293`) |
+| Store certificate | `xkmsctl cert save <key-id> <cert-file>` | `POST /api/v1/certs` (`:291`) |
 
 ### Admin / Backends
 
-| Operation | GUI (service.method) | xkey CLI | xkmsctl | Backend endpoint | Live test |
-|---|---|---|---|---|---|
-| List backends | `AdminService.ListBackends` | none | `xkmsctl backends list` | `GET /api/v1/backends` (`:200`) | none |
-| Backend detail | `AdminService.GetBackendInfo` | none | `xkmsctl backends info <backend>` | `GET /api/v1/backends/{id}` (`:201`) | none |
+| Operation | xkmsctl | Backend endpoint |
+|---|---|---|
+| List backends | `xkmsctl backends list` | `GET /api/v1/backends` (`:200`) |
+| Backend detail | `xkmsctl backends info <backend>` | `GET /api/v1/backends/{id}` (`:201`) |
 
 ### Tenant
 
-| Operation | GUI (service.method) | xkey CLI | xkmsctl | Backend endpoint | Live test |
-|---|---|---|---|---|---|
-| Create tenant | `TenantService.CreateTenant` | none | `xkmsctl tenant create` | `POST /api/v1/tenants/` (`:397`) | none |
-
-### OIDC
-
-| Operation | GUI (service.method) | xkey CLI | xkmsctl | Backend endpoint | Live test |
-|---|---|---|---|---|---|
-| Discover provider | `OIDCService.DiscoverProvider` | none | n/a | OIDC .well-known | none |
-| Login / token | `OIDCService.Login` | `xkey oidc login`, `xkey oidc token` | n/a | IdP token endpoint | none |
-| Callback / AWS flow | `OIDCService.Callback` | `xkey oidc aws` | n/a | varies | none |
-
-### Purely local (no xkms-server — OUT OF SCOPE for live tests)
-
-- Local FIDO2 virtual authenticator (`FIDO2DeviceService`)
-- Local TPM operations (`TPMService`)
-- Local PIN / barrier / seal (`PINService`, `BarrierService`, `SealService`)
-- Local password vault (`StaticPasswordService`)
-- OATH TOTP (`OATHService`)
-- PIV smart card (`PIVService` — talks to local smart card, not server)
-- Browser launch (`BrowserService`, `SecureBrowserService`)
-- LUKS device mount (`StorageService`)
-
-These are covered by the mocked-UI Playwright tier (`tests/e2e/*.spec.ts`)
-plus the Go unit / integration tests. Adding a live-backend tier for them
-has no value because there's no backend to talk to.
-
-### CLI-only by design
-
-These commands have no GUI entry point, and a parity gap is not reported
-against them:
-
-- `xkey fido2` — starts a virtual authenticator; the GUI app is itself the
-  authenticator.
-- `xkey extension host` — the browser native-messaging stdio launcher.
-- `xkey extension serve` — the headless IPC server.
-- `xkey device listen` and `xkey device relay` — long-running daemon
-  processes.
-- `xkey uhid setup` — a one-time privileged setup command.
-- `xkmsctl bootstrap auto|noise|dane|spki` — provisioning that runs before
-  any GUI session exists.
-- `xkey completion` — shell integration.
-
-### Summary of live coverage
-
-| Category | Operations | Live tests |
-|---|---:|---:|
-| Trust Store | 10 | 2 |
-| CA | 7 | 0 |
-| Keys | 5 | 0 |
-| Certificates (server) | 3 | 0 |
-| Admin / Backends | 2 | 0 |
-| Tenant | 1 | 0 |
-| OIDC | 3 | 0 |
-| **Total** | **31** | **2** |
-
-29 of the 31 rows have no live-backend test; six of those (the client-local
-trust-store rows) never reach the server. The only live specs are in
-`go-xkey/frontend/tests/e2e/live/truststrap-import.spec.ts` (SPKI and Noise).
-The pattern is reusable — each operation needs about one spec file with
-2–4 test cases (happy path + error paths).
+| Operation | xkmsctl | Backend endpoint |
+|---|---|---|
+| Create tenant | `xkmsctl tenant create` | `POST /api/v1/tenants/` (`:397`) |
 
 ## See Also
 

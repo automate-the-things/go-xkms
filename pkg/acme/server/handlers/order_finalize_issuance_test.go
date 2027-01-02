@@ -49,8 +49,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
-// newIssuanceCA returns an initialized in-memory pkg/ca CA.
-func newIssuanceCA(t *testing.T) ca.TCGCA {
+// newIssuanceCA returns an initialized in-memory pkg/ca CA, built from the
+// default configuration after each of configure has changed it.
+func newIssuanceCA(t *testing.T, configure ...func(*ca.MultiIdentityCAConfig)) ca.TCGCA {
 	t.Helper()
 	swBackend, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
 	require.NoError(t, err)
@@ -62,6 +63,9 @@ func newIssuanceCA(t *testing.T) ca.TCGCA {
 	config := ca.DefaultMultiIdentityCAConfig()
 	config.Identity[0].Subject.CommonName = "Finalize Issuance Test CA"
 	config.Identity[0].Keys[0].KeyType = "CA"
+	for _, change := range configure {
+		change(config)
+	}
 	trustedCA, err := ca.NewFromMultiIdentityConfig(&ca.MultiIdentityParams{
 		Config:   config,
 		KeyStore: backend,
@@ -96,6 +100,8 @@ func finalizeIdentifierThroughCA(t *testing.T, curve elliptic.Curve, params *Par
 	service, _, cleanup := setupTestService(t)
 	t.Cleanup(cleanup)
 	setCAWithParams(t, service, newIssuanceCA(t), params)
+	service.preSignHooks = params.OrderPreSignHooks
+	service.params.OrderFinalizeHooks = params.OrderFinalizeHooks
 
 	key := generateTestKey(t)
 	account := createTestAccount(t, service, key)

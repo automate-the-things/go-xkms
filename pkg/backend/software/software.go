@@ -225,13 +225,17 @@ func (b *SoftwareBackend) Capabilities() types.Capabilities {
 	}
 }
 
-// keyAlgorithms joins the asymmetric keys of the PKCS#8 provider and the
-// symmetric keys of the symmetric provider.
+// keyAlgorithms joins the asymmetric keys of the PKCS#8 provider, the
+// symmetric keys of the symmetric provider and the ML-DSA and ML-KEM
+// parameter sets of the quantum provider.
 func (b *SoftwareBackend) keyAlgorithms() types.KeyAlgorithms {
 	algorithms := b.pkcs8Backend.Capabilities().KeyAlgorithms
 	symmetricKeys := b.symmetricBackend.Capabilities().KeyAlgorithms
 	algorithms.Symmetric = symmetricKeys.Symmetric
 	algorithms.HMAC = symmetricKeys.HMAC
+	quantumKeys := b.quantumBackend.Capabilities().KeyAlgorithms
+	algorithms.MLDSA = quantumKeys.MLDSA
+	algorithms.MLKEM = quantumKeys.MLKEM
 	return algorithms
 }
 
@@ -510,6 +514,16 @@ func (b *SoftwareBackend) GetImportParameters(ctx context.Context, attrs *types.
 		return nil, ErrStorageClosed
 	}
 
+	return b.importParameters(ctx, attrs, algorithm)
+}
+
+// importParameters is GetImportParameters' core, without the closed check.
+// ExportKey calls it directly rather than calling GetImportParameters,
+// because ExportKey already checked b.closed under its own b.mu.RLock();
+// GetImportParameters' closed check takes b.mu.RLock() too, and a read lock
+// taken again by its holder waits for good once a writer has asked for the
+// lock in between.
+func (b *SoftwareBackend) importParameters(ctx context.Context, attrs *types.KeyAttributes, algorithm backend.WrappingAlgorithm) (*backend.ImportParameters, error) {
 	// Validate algorithm
 	if !isValidWrappingAlgorithm(algorithm) {
 		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: algorithm.String()}
@@ -706,14 +720,16 @@ func (b *SoftwareBackend) ImportKey(ctx context.Context, attrs *types.KeyAttribu
 	// implementer will read it.
 	defer secure.Wipe(keyMaterial)
 
-	// Parse and store the key based on type
+	// Symmetric key material is raw bytes; an asymmetric key is parsed from
+	// PKCS8. unwrapKey took the token, so a failure from here on spent it.
+	store := b.importAsymmetricKey
 	if attrs.IsSymmetric() {
-		// For symmetric keys, the key material is raw bytes
-		return b.importSymmetricKey(ctx, attrs, keyMaterial)
+		store = b.importSymmetricKey
 	}
-
-	// For asymmetric keys, parse the PKCS8 private key
-	return b.importAsymmetricKey(ctx, attrs, keyMaterial)
+	if err := store(ctx, attrs, keyMaterial); err != nil {
+		return &importtoken.SpentError{Err: err}
+	}
+	return nil
 }
 
 // ExportKey exports a key in wrapped form for secure transport.
@@ -756,8 +772,10 @@ func (b *SoftwareBackend) ExportKey(ctx context.Context, attrs *types.KeyAttribu
 		return nil, err
 	}
 
-	// Generate import parameters for wrapping
-	params, err := b.GetImportParameters(ctx, attrs, algorithm)
+	// Generate import parameters for wrapping. This calls the core directly,
+	// not the public GetImportParameters, which would take b.mu.RLock()
+	// again -- see importParameters' doc comment.
+	params, err := b.importParameters(ctx, attrs, algorithm)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to generate import parameters", Err: err}
 	}

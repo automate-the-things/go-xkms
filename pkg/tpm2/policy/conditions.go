@@ -347,6 +347,24 @@ func pcrDigest(pcrs []uint, values map[uint][]byte) []byte {
 	return h.Sum(nil)
 }
 
+// completeValues checks the structure of c's stored values.
+func completeValues(c *Condition) bool {
+	bank, err := pkgtpm2.ParsePCRBankAlgID(c.Bank)
+	if err != nil {
+		return false
+	}
+	hash, err := bank.Hash()
+	if err != nil || len(c.PCRValues) != len(c.PCRs) {
+		return false
+	}
+	for _, pcr := range c.PCRs {
+		if len(c.PCRValues[pcr]) != hash.Size() {
+			return false
+		}
+	}
+	return true
+}
+
 // verifyBranch compares b's pcr condition, if it has one, with the live PCRs
 // of t.
 func verifyBranch(t *pkgtpm2.TPM2, scope string, b Branch) (BranchVerification, error) {
