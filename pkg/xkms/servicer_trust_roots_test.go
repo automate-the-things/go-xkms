@@ -33,6 +33,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -241,12 +242,12 @@ func TestTrustRoot_SignedListManagesItsPurpose(t *testing.T) {
 	require.NoError(t, err)
 	payload, err := json.Marshal(truststore.RootList{Purpose: truststore.PurposeUserCA, Sequence: 1, Roots: [][]byte{listed.Raw}})
 	require.NoError(t, err)
-	digest := sha256.Sum256(truststore.RootListPAE(payload))
+	digest := sha256.Sum256(dsse.PAE(truststore.RootListPayloadType, payload))
 	sig, err := ecdsa.SignASN1(rand.Reader, authKey, digest[:])
 	require.NoError(t, err)
-	signed, err := json.Marshal(truststore.RootListEnvelope{
+	signed, err := json.Marshal(dsse.Envelope{
 		PayloadType: truststore.RootListPayloadType, Payload: payload,
-		Signatures: []truststore.RootListSignatureItem{{KeyID: truststore.Fingerprint(authCert), Sig: sig}},
+		Signatures: []dsse.Signature{{KeyID: truststore.Fingerprint(authCert), Sig: sig}},
 	})
 	require.NoError(t, err)
 	_, err = svc.TrustRootStore().ApplyRootList(ctx, truststore.RootListAuthority{Purpose: truststore.PurposeUserCA, Certificate: authCert}, signed)

@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -106,7 +107,8 @@ type Signer struct {
 	nodeLog        tlog.Appender
 	signerID       string
 	log            TransparencyLog
-	policies       []*cryptoagility.Policy
+	operatorPolicy *cryptoagility.Policy
+	tenantPolicy   *cryptoagility.Policy
 	// repository, when set, is the only repository whose images this
 	// signer signs and pushes attestations for (NewRepositorySigner).
 	repository string
@@ -166,8 +168,7 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 	if cfg.Log == nil {
 		return nil, ErrLogRequired
 	}
-	policies := []*cryptoagility.Policy{cfg.OperatorPolicy, cfg.TenantPolicy}
-	if err := validatePolicies(policies...); err != nil {
+	if err := validatePolicies(cfg.OperatorPolicy, cfg.TenantPolicy); err != nil {
 		return nil, err
 	}
 	if err := checkCodeSigning(cfg.Certificate, signer.Public(), time.Now()); err != nil {
@@ -196,7 +197,8 @@ func NewSigner(cfg *SignerConfig) (*Signer, error) {
 		nodeLog:        tlog.Required(cfg.Log),
 		signerID:       hex.EncodeToString(signerSum[:]),
 		log:            cfg.TransparencyLog,
-		policies:       policies,
+		operatorPolicy: cfg.OperatorPolicy,
+		tenantPolicy:   cfg.TenantPolicy,
 	}, nil
 }
 
@@ -222,11 +224,8 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 	if err := checkValidity(s.certificate, time.Now()); err != nil {
 		return nil, err
 	}
-	_, hash, err := signatureInput(s.signer.Public(), nil)
+	envelopeSigner, err := newEnvelopeSigner(s.signer, s.operatorPolicy, s.tenantPolicy)
 	if err != nil {
-		return nil, err
-	}
-	if err := permitSignature(signatureName(s.signer.Public(), hash), s.signer.Public(), time.Time{}, s.policies...); err != nil {
 		return nil, err
 	}
 
@@ -247,11 +246,10 @@ func (s *Signer) SignImage(ctx context.Context, ref string, opts *SignOptions) (
 	if err != nil {
 		return nil, err
 	}
-	payload, err := json.Marshal(statement)
-	if err != nil {
+	env, err := envelopeSigner.SignStatement(*statement)
+	if errors.Is(err, ErrInvalidStatement) {
 		return nil, &errs.Joined{Lead: ErrEncodingFailed, Detail: "statement", Cause: err}
 	}
-	env, err := signEnvelope(s.signer, PayloadTypeInToto, payload)
 	if err != nil {
 		return nil, err
 	}
@@ -408,7 +406,7 @@ func checkKMSSigner(signer crypto.Signer) (crypto.Signer, error) {
 // checkCodeSigning returns nil when certificate certifies publicKey, a
 // supported key, for code signing and is valid at now.
 func checkCodeSigning(certificate *x509.Certificate, publicKey crypto.PublicKey, now time.Time) error {
-	if _, _, err := signatureInput(publicKey, nil); err != nil {
+	if _, err := envelopeAlgorithm(publicKey); err != nil {
 		return err
 	}
 	key, ok := publicKey.(interface{ Equal(crypto.PublicKey) bool })
