@@ -43,10 +43,7 @@ func ensureDatabase(ctx context.Context, client *qrdbsdk.Client, cfg config.Data
 		return checkRecordedBackend(clustered, name, info)
 	}
 
-	_, err := client.Database().CreateDatabase(ctx, qrdbtransport.CreateDatabaseRequest{
-		Name:    name,
-		Backend: resolveDatabaseBackend(cfg, clustered, name),
-	})
+	err := createDatabase(ctx, client, clustered, name, resolveDatabaseBackend(cfg, clustered, name))
 	if err == nil {
 		return nil
 	}
@@ -63,6 +60,22 @@ func ensureDatabase(ctx context.Context, client *qrdbsdk.Client, cfg config.Data
 		return &ErrEnsureDatabase{Name: name, Err: err}
 	}
 	return checkRecordedBackend(clustered, name, info)
+}
+
+// createDatabase creates the named database on backend. Every create of this
+// package goes through it: on a clustered node it refuses a backend other than
+// Raft with *ErrDatabaseNotClustered before go-qrdb is called, so nothing is
+// recorded that would refuse the member's next start. The node's role cannot
+// refuse it instead: go-qrdb asks databases:create of a create on Raft too.
+func createDatabase(ctx context.Context, client *qrdbsdk.Client, clustered bool, name, backend string) error {
+	if clustered && backend != clusteredBackend {
+		return &ErrDatabaseNotClustered{Name: name, Backend: backend, unrecorded: true}
+	}
+	_, err := client.Database().CreateDatabase(ctx, qrdbtransport.CreateDatabaseRequest{
+		Name:    name,
+		Backend: backend,
+	})
+	return err
 }
 
 // checkRecordedBackend refuses, on a clustered node, a database recorded on

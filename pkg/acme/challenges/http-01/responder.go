@@ -20,7 +20,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -138,13 +137,13 @@ type Responder struct {
 	server          *http.Server
 	shutdownTimeout time.Duration
 
-	// stopMu serializes teardown so a Shutdown and a Close racing each other
-	// cannot both close the listener, and stopped records that the teardown
-	// succeeded so later calls are no-ops. A teardown that FAILED does not
-	// set stopped, which is what lets a caller fall back from a Shutdown that
-	// missed its deadline to a Close that forces the issue.
-	stopMu  sync.Mutex
-	stopped bool
+	// stopped records that a teardown succeeded, so that later calls are
+	// no-ops. A teardown that FAILED does not set it, which is what lets a
+	// caller fall back from a Shutdown that missed its deadline to a Close
+	// that forces the issue. No lock is held during a teardown: a Close has to
+	// get past a Shutdown that still waits for requests, and the http.Server
+	// allows both at once.
+	stopped atomic.Bool
 
 	// serve is the terminal error of the serve goroutine, published when
 	// done closes.
@@ -248,7 +247,9 @@ func (r *Responder) Err() error {
 // Shutdown.
 //
 // A Shutdown that misses its deadline returns ResponderShutdownError and
-// leaves the responder running; Close then forces the teardown.
+// leaves the responder running; Close then forces the teardown. A Close that
+// comes while Shutdown still waits ends the requests it waits for, and with
+// them the wait.
 func (r *Responder) Shutdown(ctx context.Context) error {
 	if _, hasDeadline := ctx.Deadline(); !hasDeadline {
 		var cancel context.CancelFunc
@@ -256,35 +257,49 @@ func (r *Responder) Shutdown(ctx context.Context) error {
 		defer cancel()
 	}
 
-	r.stopMu.Lock()
-	defer r.stopMu.Unlock()
-
-	if r.stopped {
+	if r.stopped.Load() {
 		return nil
 	}
 	if err := r.server.Shutdown(ctx); err != nil {
 		return ResponderShutdownError{Addr: r.server.Addr, Err: err}
 	}
-	r.stopped = true
+	r.stopped.Store(true)
 	return nil
 }
 
 // Close stops the responder immediately, without waiting for in-flight
-// requests. It is the remedy for a Shutdown that missed its deadline.
+// requests. It is the remedy for a Shutdown that missed its deadline, and
+// interrupts one that is still running.
+//
+// When Close returns nil, the address is free to be bound again. If the serve
+// loop has not ended within the configured ShutdownTimeout, counted from the
+// call, Close returns a ResponderShutdownError and can be called again.
 //
 // Once the responder has stopped, further calls to Close or Shutdown are
 // no-ops returning nil.
 func (r *Responder) Close() error {
-	r.stopMu.Lock()
-	defer r.stopMu.Unlock()
+	timeout := time.NewTimer(r.shutdownTimeout)
+	defer timeout.Stop()
 
-	if r.stopped {
-		return nil
+	if !r.stopped.Load() {
+		if err := r.server.Close(); err != nil {
+			return ResponderShutdownError{Addr: r.server.Addr, Err: err}
+		}
 	}
-	if err := r.server.Close(); err != nil {
-		return ResponderShutdownError{Addr: r.server.Addr, Err: err}
+
+	// The server closes only a listener that Serve has registered. Before
+	// that, it is Serve that closes the listener as it returns.
+	select {
+	case <-r.done:
+	case <-timeout.C:
+		// Both may be ready. A serve loop that has ended is what counts.
+		select {
+		case <-r.done:
+		default:
+			return ResponderShutdownError{Addr: r.server.Addr, Err: context.DeadlineExceeded}
+		}
 	}
-	r.stopped = true
+	r.stopped.Store(true)
 	return nil
 }
 
