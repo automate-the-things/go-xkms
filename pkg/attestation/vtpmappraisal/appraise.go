@@ -34,11 +34,14 @@
 //     binding digest keyrelease.VTPMBindingDigest over the call's
 //     parameters, the nonce and the vTPM attestation key, on the TPM boot
 //     and restart of the stored result and not before it;
-//  5. the VM quote, appraised against the VM's signed reference values, and
-//     the vTPM state generation of the VM on that host for that tenant;
+//  5. the VM quote, appraised with the VM's logs, each of which must replay
+//     when present, against the VM's signed reference values, and the vTPM
+//     state generation of the VM on that host for that tenant;
 //  6. the result: root class virtual, boundary hypervisor, host class none,
 //     signed by the Issuer as the vm layer of the VM quote's appraisal,
-//     its basis naming the host's appraisal, never above the host's result.
+//     its basis naming the host's appraisal, never above the host's result
+//     nor above what the layers of the VM quote's appraisal claim for the
+//     executables and the configuration.
 //
 // The first step that fails refuses the appraisal with its typed error.
 package vtpmappraisal
@@ -53,6 +56,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -129,6 +133,17 @@ type Evidence struct {
 	VTPMAKChain       []*x509.Certificate
 	// Quote is the vTPM's quote of the VM.
 	Quote *Quote
+	// EventLog, MeasurementLog, PCRBank and IMALog are the VM's logs,
+	// judged with Quote as appraisal.AppraiseQuoteRequest judges a physical
+	// machine's: the boot event log, the measurement log (its LaunchLog)
+	// with the bank it is read in, and the kernel's IMA measurement list.
+	// Each is optional, and one that is present must replay to the quoted
+	// registers. A present but empty MeasurementLog or IMALog is evidence,
+	// not an absent log.
+	EventLog       []byte
+	MeasurementLog []appraisal.MeasurementLogEntry
+	PCRBank        string
+	IMALog         []byte
 	// Nonce is the verifier's fresh nonce and Params the call's algorithm
 	// parameters (the binding hash name and the suite offer) the binding
 	// digest covers.
@@ -167,6 +182,20 @@ type Result struct {
 	// checks and the VM quote were judged by, the positions the kept vm
 	// layer reports (docs/SPEC.md trust-root-list-sync).
 	TrustRootLists []truststore.RootListPosition `json:"trust-root-lists,omitempty"`
+
+	// What the appraisal judged and an in-process key release needs. None
+	// of it is part of the result's JSON.
+
+	// BindingDigest is keyrelease.VTPMBindingDigest as step 4 computed it
+	// and the host's binding quote proved it.
+	BindingDigest []byte `json:"-"`
+	// VTPMAttestationKey is the public key of the vTPM's verified AK
+	// certificate.
+	VTPMAttestationKey crypto.PublicKey `json:"-"`
+	// HostResultID and HostRootClass are the identifier and the root class
+	// of the stored host result.
+	HostResultID  string           `json:"-"`
+	HostRootClass claims.RootClass `json:"-"`
 }
 
 // Appraiser appraises vTPM evidence.
@@ -175,7 +204,9 @@ type Appraiser struct {
 	// from.
 	Results *appraisal.Results
 	// Quotes appraises the VM quote; the tenant's ek-root and ak-root
-	// endorsements it keeps are the EK and AK anchors.
+	// endorsements it keeps are the EK and AK anchors. It needs a results
+	// store (appraisal.WithResults), which keeps the VM quote's appraisal
+	// with its log entries under Result.AppraisalID.
 	Quotes *appraisal.Appraiser
 	// EndorsementIntermediate is the only issuer of a vTPM EK certificate.
 	EndorsementIntermediate *x509.Certificate
@@ -204,6 +235,11 @@ func (a *Appraiser) now() time.Time {
 func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error) {
 	if a == nil || a.Results == nil || a.Quotes == nil || a.EndorsementIntermediate == nil || a.Issuer == nil {
 		return nil, ErrAppraiserConfig
+	}
+	// The result names the VM quote's appraisal, whose log entries a reader
+	// finds under that identifier: it is kept before it is named.
+	if a.Quotes.Results() == nil {
+		return nil, fmt.Errorf("%w: the quote appraiser has no results store", ErrAppraiserConfig)
 	}
 	if ev == nil || ev.HostAKCertificate == nil {
 		return nil, ErrHostResultMissing
@@ -286,13 +322,14 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 	}
 
 	// 4. The binding quote under the host AK certificate's key.
-	if err := checkBinding(ev, vtpmAK, record.QuoteClock); err != nil {
+	bindingDigest, err := checkBinding(ev, vtpmAK, record.QuoteClock)
+	if err != nil {
 		return nil, err
 	}
 
 	// 5. The VM quote against the named reference values, then the
 	// generation.
-	appraisalID, err := a.appraiseVMQuote(ctx, ev, vtpmAKChain)
+	appraisalID, guest, err := a.appraiseVMQuote(ctx, ev, vtpmAKChain)
 	if err != nil {
 		return nil, err
 	}
@@ -309,14 +346,14 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 
 	// 6. The result, never above the host's: the issuer gives the
 	// vector's hardware claim the host's tier and the status the worst
-	// claim. Steps 2 to 4 affirm the instance identity, step 5 the
-	// executables and configuration.
+	// claim. Steps 2 to 4 affirm the instance identity; the executables and
+	// the configuration are what the layers of step 5's appraisal claim.
 	signed, token, err := a.Issuer.IssueVM(tenant, appraisalID, results.Result{
 		AppraisedAt: now,
 		TrustVector: results.TrustVector{
 			InstanceIdentity: results.ValueAffirming,
-			Executables:      results.ValueAffirming,
-			Configuration:    results.ValueAffirming,
+			Executables:      guest.Executables,
+			Configuration:    guest.Configuration,
 		},
 		Basis:          results.Basis{ReferenceValues: ev.ReferenceValues, HostAppraisal: record.Result.ID},
 		RootClass:      claims.RootVirtual,
@@ -364,6 +401,11 @@ func (a *Appraiser) Appraise(ctx context.Context, ev *Evidence) (*Result, error)
 		ID:              signed.ID,
 		Token:           token,
 		TrustRootLists:  positions,
+
+		BindingDigest:      bindingDigest,
+		VTPMAttestationKey: vtpmAK,
+		HostResultID:       record.Result.ID,
+		HostRootClass:      record.Result.RootClass,
 	}, nil
 }
 
@@ -455,21 +497,43 @@ func withoutWithdrawn(chain []*x509.Certificate, withdrawn map[string]struct{}) 
 // it only lowers the host's tier, never raises it. A token that does not
 // decode has none, which ranks below every tier.
 func storedStatus(token string) results.Tier {
-	parts := strings.Split(token, ".")
-	if len(parts) != 3 {
-		return ""
-	}
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return ""
-	}
 	var claims struct {
 		Status results.Tier `json:"status"`
 	}
-	if json.Unmarshal(payload, &claims) != nil {
+	if storedClaims(token, &claims) != nil {
 		return ""
 	}
 	return claims.Status
+}
+
+// storedVector is the trust vector of a signed layer result kept on a quote
+// appraisal, read as storedStatus reads a status: it only worsens a claim. A
+// token that does not decode or carries no vector is an error.
+func storedVector(token string) (results.TrustVector, error) {
+	var claims struct {
+		TrustVector *results.TrustVector `json:"trust-vector"`
+	}
+	if err := storedClaims(token, &claims); err != nil {
+		return results.TrustVector{}, fmt.Errorf("read a signed layer result: %w", err)
+	}
+	if claims.TrustVector == nil {
+		return results.TrustVector{}, errors.New("a signed layer result carries no trust vector")
+	}
+	return *claims.TrustVector, nil
+}
+
+// storedClaims decodes the payload of token, a compact JWS, into claims
+// without verifying the signature.
+func storedClaims(token string, claims any) error {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return errors.New("not a compact JWS")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(payload, claims)
 }
 
 // hostResult is step 1's stored host result.
@@ -662,36 +726,36 @@ var bankHash = map[tpm2.TPMAlgID]crypto.Hash{
 	tpm2.TPMAlgSHA512: crypto.SHA512,
 }
 
-// checkBinding is step 4.
-func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteClock) error {
+// checkBinding is step 4; it returns the binding digest the host quoted.
+func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteClock) ([]byte, error) {
 	spki, err := x509.MarshalPKIXPublicKey(vtpmAK)
 	if err != nil {
-		return fmt.Errorf("%w: encode the vTPM attestation key: %v", ErrBindingQuoteRefused, err)
+		return nil, fmt.Errorf("%w: encode the vTPM attestation key: %v", ErrBindingQuoteRefused, err)
 	}
 	digest, err := keyrelease.VTPMBindingDigest(ev.Params, ev.Nonce, spki)
 	if errors.Is(err, keyrelease.ErrNoAllowedAlgorithm) {
-		return fmt.Errorf("%w: %v", ErrBindingHash, err)
+		return nil, fmt.Errorf("%w: %v", ErrBindingHash, err)
 	}
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
+		return nil, fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
 	}
 	if ev.Binding == nil {
-		return ErrBindingQuoteMissing
+		return nil, ErrBindingQuoteMissing
 	}
 	// The qualifying data is the digest's hash in the bank the quote
 	// selects; the bank is read before the signature is checked, and the
 	// signature then covers it.
 	parsed, err := evidence.ParseQuote(ev.Binding.Attest)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
+		return nil, fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
 	}
 	bank, ok := bankHash[parsed.Bank]
 	if !ok {
-		return fmt.Errorf("%w: register bank %v", ErrBindingQuoteRefused, parsed.Bank)
+		return nil, fmt.Errorf("%w: register bank %v", ErrBindingQuoteRefused, parsed.Bank)
 	}
 	qualifying, err := keyrelease.VTPMQuoteQualifyingData(digest, bank)
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
+		return nil, fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
 	}
 	quote, err := evidence.VerifyQuote(evidence.QuoteInput{
 		Attest:         ev.Binding.Attest,
@@ -701,37 +765,39 @@ func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteC
 		PCRs:           ev.Binding.PCRs,
 	})
 	if err != nil {
-		return fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
+		return nil, fmt.Errorf("%w: %v", ErrBindingQuoteRefused, err)
 	}
 	if quote.Clock.ResetCount != stored.ResetCount || quote.Clock.RestartCount != stored.RestartCount {
-		return ErrHostRestarted
+		return nil, ErrHostRestarted
 	}
 	if quote.Clock.Clock < stored.Clock {
-		return ErrBindingQuoteStale
+		return nil, ErrBindingQuoteStale
 	}
-	return nil
+	return digest, nil
 }
 
 // appraiseVMQuote is the VM quote part of step 5. It returns the VM
-// quote appraisal's identifier, the appraisal identifier of the vm result.
-func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain []*x509.Certificate) (string, error) {
+// quote appraisal's identifier, the appraisal identifier of the vm result,
+// and the claims the layers of that appraisal make about the guest.
+func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain []*x509.Certificate) (string, results.TrustVector, error) {
+	none := results.TrustVector{}
 	if ev.ReferenceValues == "" {
-		return "", ErrReferenceValuesMissing
+		return "", none, ErrReferenceValuesMissing
 	}
 	if _, err := a.Quotes.GetReferenceValues(ctx, ev.Tenant, &appraisal.GetReferenceValuesRequest{Name: ev.ReferenceValues}); err != nil {
 		var missing *appraisal.RecordNotFoundError
 		if errors.As(err, &missing) {
-			return "", ErrReferenceValuesMissing
+			return "", none, ErrReferenceValuesMissing
 		}
-		return "", fmt.Errorf("%w: %v", ErrReferenceValuesMissing, err)
+		return "", none, fmt.Errorf("%w: %v", ErrReferenceValuesMissing, err)
 	}
 	if ev.Quote == nil {
-		return "", ErrVMQuoteRefused
+		return "", none, ErrVMQuoteRefused
 	}
 	pcrs := make(map[uint32][]byte, len(ev.Quote.PCRs))
 	for i, v := range ev.Quote.PCRs {
 		if i < 0 {
-			return "", fmt.Errorf("%w: register %d", ErrVMQuoteRefused, i)
+			return "", none, fmt.Errorf("%w: register %d", ErrVMQuoteRefused, i)
 		}
 		pcrs[uint32(i)] = v
 	}
@@ -742,23 +808,123 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 		Nonce:            ev.Nonce,
 		PCRs:             pcrs,
 		ReferenceValues:  ev.ReferenceValues,
+		EventLog:         ev.EventLog,
+		PCRBank:          ev.PCRBank,
+		LaunchLog:        ev.MeasurementLog,
+		IMALog:           ev.IMALog,
 	})
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
+		return "", none, fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
 	}
 	if !passed(result.Checks, appraisal.AppraisalCheckAKCertificate) || !passed(result.Checks, appraisal.AppraisalCheckQuote) {
-		return "", ErrVMQuoteRefused
+		return "", none, ErrVMQuoteRefused
+	}
+	// A log that is present must replay. It is judged before the reference
+	// values: a log that does not replay leaves them without a verdict, and
+	// the refusal names the log.
+	for _, log := range []struct {
+		present bool
+		check   string
+	}{
+		{len(ev.EventLog) > 0, appraisal.AppraisalCheckEventLog},
+		{ev.MeasurementLog != nil, appraisal.AppraisalCheckLaunchLog},
+		{ev.IMALog != nil, appraisal.AppraisalCheckIMALog},
+	} {
+		if log.present && !passed(result.Checks, log.check) {
+			return "", none, fmt.Errorf("%w: the check %s did not pass", ErrVMQuoteRefused, log.check)
+		}
+	}
+	// The launch log's check also passes when a register outside the
+	// configured launch registers was left out of its replay.
+	if index, found := unreplayedRegister(ev, result.Checks); found {
+		return "", none, fmt.Errorf("%w: the measurement log records quoted register %d, which was not replayed", ErrVMQuoteRefused, index)
 	}
 	if !passed(result.Checks, appraisal.AppraisalCheckBaseline) {
-		return "", ErrVMRegisterNotInReferenceValues
+		return "", none, ErrVMRegisterNotInReferenceValues
 	}
 	if !result.Verified || result.CryptographicFailure {
-		return "", ErrVMQuoteRefused
+		return "", none, ErrVMQuoteRefused
 	}
 	if result.ID == "" {
-		return "", fmt.Errorf("%w: the appraisal has no identifier", ErrVMQuoteRefused)
+		return "", none, fmt.Errorf("%w: the appraisal has no identifier", ErrVMQuoteRefused)
 	}
-	return result.ID, nil
+	guest, err := a.guestClaims(ev.Tenant, result)
+	if err != nil {
+		return "", none, fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
+	}
+	return result.ID, guest, nil
+}
+
+// unreplayedRegister returns a register of the VM quote that ev's
+// measurement log has an entry on in the quoted bank and that the passing
+// launch-log check does not name as replayed. The check's reason is the
+// appraiser's record of what it replayed: "replayed launch PCR 16, 17 in
+// bank sha256", then what it left out. A reason that does not read names no
+// register, so every quoted register the log records is then unreplayed.
+func unreplayedRegister(ev *Evidence, checks []appraisal.AppraisalCheck) (int, bool) {
+	replayed := map[string]bool{}
+	for _, c := range checks {
+		if c.Name != appraisal.AppraisalCheckLaunchLog {
+			continue
+		}
+		scope, ok := strings.CutPrefix(c.Reason, "replayed launch PCR ")
+		if !ok {
+			continue
+		}
+		if list, _, ok := strings.Cut(scope, " in bank "); ok {
+			for _, index := range strings.Split(list, ", ") {
+				replayed[index] = true
+			}
+		}
+	}
+	for i := range ev.MeasurementLog {
+		e := &ev.MeasurementLog[i]
+		if _, quoted := ev.Quote.PCRs[e.PCR]; quoted && e.Bank == ev.PCRBank && !replayed[strconv.Itoa(e.PCR)] {
+			return e.PCR, true
+		}
+	}
+	return 0, false
+}
+
+// guestClaims is what the layers of the VM quote's appraisal claim for the
+// guest's executables and configuration: for each the worst value of any
+// layer, and no claim where no layer makes one. The layers are those the
+// issuer gives the appraisal's checks and those the quote appraiser's own
+// issuer signed and kept, so the vm result is never above a signed verdict.
+// An event of the boot event log that neither the log's own facts nor a
+// stage table places leaves the quote verified and its layer's executables
+// at a warning.
+func (a *Appraiser) guestClaims(tenant string, quote *appraisal.AttestationResult) (results.TrustVector, error) {
+	layers, err := a.Issuer.Results(tenant, quote)
+	if err != nil {
+		return results.TrustVector{}, err
+	}
+	vectors := make([]results.TrustVector, 0, len(layers)+len(quote.Results))
+	for _, l := range layers {
+		vectors = append(vectors, l.TrustVector)
+	}
+	for _, token := range quote.Results {
+		v, err := storedVector(token)
+		if err != nil {
+			return results.TrustVector{}, err
+		}
+		vectors = append(vectors, v)
+	}
+	var guest results.TrustVector
+	for _, v := range vectors {
+		guest.Executables = worseClaim(guest.Executables, v.Executables)
+		guest.Configuration = worseClaim(guest.Configuration, v.Configuration)
+	}
+	return guest, nil
+}
+
+// worseClaim is the worse of two claims: a higher value is worse, zero is
+// none, and a negative one is malformed and contraindicates.
+func worseClaim(a, b results.Value) results.Value {
+	if a < 0 || b < 0 {
+		return results.ValueContraindicated
+	}
+	return max(a, b)
 }
 
 // tierRank orders tiers from best to worst.
