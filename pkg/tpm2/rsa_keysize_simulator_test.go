@@ -20,6 +20,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -50,6 +51,30 @@ func TestCreateRSA_RefusesUndersizedModulus_Simulator(t *testing.T) {
 	var sizeErr *types.RSAKeySizeError
 	require.True(t, errors.As(err, &sizeErr), "refusal must be the typed types.RSAKeySizeError, got %T: %v", err, err)
 	require.Equal(t, 1024, sizeErr.Requested)
+}
+
+// TestCreateRSA_SizeWraps: a size past uint16 is refused as asked, not wrapped
+// to a size that passes (67584 is 65536 + 2048), and leaves no key behind.
+func TestCreateRSA_SizeWraps(t *testing.T) {
+	tpm, srkAttrs, backend := deleteKeyRegressionFixture(t)
+
+	attrs := &types.KeyAttributes{
+		CN:            "wrapped-rsa-size",
+		KeyAlgorithm:  x509.RSA,
+		KeyType:       types.KeyTypeSigning,
+		StoreType:     types.StoreTPM2,
+		Parent:        srkAttrs,
+		RSAAttributes: &types.RSAAttributes{KeySize: 67584},
+	}
+
+	pub, err := tpm.(*TPM2).CreateRSA(attrs, backend, true)
+	var sizeErr *types.RSAKeySizeError
+	require.ErrorAs(t, err, &sizeErr)
+	require.Equal(t, 67584, sizeErr.Requested)
+	require.Nil(t, pub)
+
+	_, err = backend.Get(attrs, store.FSEXT_PUBLIC_BLOB)
+	require.Error(t, err, "a refused size must not leave a key")
 }
 
 // TestCreateRSA_AcceptsDocumentedSizes_Simulator is the success-path

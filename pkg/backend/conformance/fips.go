@@ -14,11 +14,15 @@
 package conformance
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // The suite has its own code to leave FIPS mode and does not share that of
@@ -26,15 +30,39 @@ import (
 // package, and this one is neither. It is a package the backends of other
 // modules run, so it stands on its own.
 
-// moduleRefusal is the phrase in every refusal the Go Cryptographic Module
-// returns under GODEBUG=fips140=only, as in "crypto/ecdh: use of X25519 is not
-// allowed in FIPS 140-only mode". The standard library exports no sentinel.
-const moduleRefusal = "not allowed in FIPS 140-only mode"
+// nonApproved maps each shape whose algorithm the Go Cryptographic Module does
+// not approve to the text of the error that refuses it under
+// GODEBUG=fips140=only: crypto/ecdh for X25519, and
+// golang.org/x/crypto/chacha20poly1305 for both ChaCha20-Poly1305 variants,
+// which share one text. Neither package exports a sentinel. The whole text is
+// compared, because the refusals of SHA-1 and of GCM under a caller's nonce
+// share its last words.
+var nonApproved = map[string]string{
+	x25519Name:                               "crypto/ecdh: use of X25519 is not allowed in FIPS 140-only mode",
+	string(types.SymmetricChaCha20Poly1305):  "chacha20poly1305: use of ChaCha20Poly1305 is not allowed in FIPS 140-only mode",
+	string(types.SymmetricXChaCha20Poly1305): "chacha20poly1305: use of ChaCha20Poly1305 is not allowed in FIPS 140-only mode",
+}
 
-// isModuleRefusal reports whether err is the refusal of a non-approved
-// algorithm by the Go Cryptographic Module. No error is not a refusal.
-func isModuleRefusal(err error) bool {
-	return err != nil && strings.Contains(err.Error(), moduleRefusal)
+// isModuleRefusal reports whether err is, or wraps, the refusal of the
+// algorithm of the shape called name by the Go Cryptographic Module. The
+// refusal of another algorithm is not one, and neither is no error.
+func isModuleRefusal(name string, err error) bool {
+	refusal, ok := nonApproved[name]
+	return ok && chainHolds(err, refusal)
+}
+
+// chainHolds reports whether err, or an error it wraps, has exactly text as
+// its message.
+func chainHolds(err error, text string) bool {
+	for ; err != nil; err = errors.Unwrap(err) {
+		if err.Error() == text {
+			return true
+		}
+		if joined, ok := err.(interface{ Unwrap() []error }); ok {
+			return slices.ContainsFunc(joined.Unwrap(), func(e error) bool { return chainHolds(e, text) })
+		}
+	}
+	return false
 }
 
 // rerunOutsideFIPS runs the case t again from the test binary at binary, in a

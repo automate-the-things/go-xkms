@@ -176,7 +176,12 @@ func (tpm *TPM2) writeCertToStore(keyAttrs *types.KeyAttributes, cert *x509.Cert
 }
 
 // validateCertPublicKey validates that the certificate's public key matches the TPM key.
+// A nil certificate is refused with ErrNVCertEmpty.
 func validateCertPublicKey(cert *x509.Certificate, keyAttrs *types.KeyAttributes) error {
+	if cert == nil {
+		return ErrNVCertEmpty
+	}
+
 	if keyAttrs == nil || keyAttrs.TPMAttributes == nil {
 		return ErrInvalidKeyAttributes
 	}

@@ -475,6 +475,12 @@ func TestValidateCertPublicKey_UnsupportedKeyType(t *testing.T) {
 	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
 }
 
+// TestValidateCertPublicKey_Nil: a nil certificate is an error, not a panic.
+func TestValidateCertPublicKey_Nil(t *testing.T) {
+	keyAttrs := &types.KeyAttributes{TPMAttributes: &types.TPMAttributes{}}
+	require.ErrorIs(t, validateCertPublicKey(nil, keyAttrs), ErrNVCertEmpty)
+}
+
 // TestValidateCertPublicKey_NilTPMAttributes tests handling of nil TPMAttributes
 func TestValidateCertPublicKey_NilTPMAttributes(t *testing.T) {
 	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)

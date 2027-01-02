@@ -25,6 +25,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	pkcs11backend "github.com/jeremyhahn/go-xkms/pkg/backend/pkcs11"
@@ -37,6 +38,9 @@ import (
 type loadedModule struct {
 	info   ModuleInfo
 	p11ctx *pkcs11.Ctx
+	// hold is the manager's share of the module, which other parts of the
+	// program may have open too.
+	hold *pkcs11module.Hold
 }
 
 // memoryManager is the production implementation of Manager.
@@ -75,7 +79,8 @@ func (m *memoryManager) IsAvailable() bool {
 	return true
 }
 
-// RegisterModule loads a PKCS#11 library, calls C_Initialize, and enumerates slots.
+// RegisterModule loads a PKCS#11 library, initializes it unless another part of
+// the program has, and enumerates its slots.
 func (m *memoryManager) RegisterModule(libraryPath, displayName string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -99,16 +104,23 @@ func (m *memoryManager) RegisterModule(libraryPath, displayName string) (string,
 		return "", ErrModuleLoadFailed
 	}
 
-	if err := p11ctx.Initialize(); err != nil {
+	hold, err := pkcs11module.Acquire(libraryPath, func() (bool, error) {
+		err := p11ctx.Initialize()
+		if errors.Is(err, pkcs11.Error(pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED)) {
+			return false, nil
+		}
+		return err == nil, err
+	}, p11ctx.Finalize)
+	if err != nil {
 		p11ctx.Destroy()
 		return "", ErrModuleInitFailed
 	}
 
 	slots, err := m.enumerateSlots(p11ctx)
 	if err != nil {
-		finalizeErr := p11ctx.Finalize()
+		releaseErr := hold.Release()
 		p11ctx.Destroy()
-		return "", errors.Join(err, finalizeErr)
+		return "", errors.Join(err, releaseErr)
 	}
 
 	mod := &loadedModule{
@@ -120,6 +132,7 @@ func (m *memoryManager) RegisterModule(libraryPath, displayName string) (string,
 			Slots:       slots,
 		},
 		p11ctx: p11ctx,
+		hold:   hold,
 	}
 
 	m.modules[moduleID] = mod
@@ -132,7 +145,8 @@ func (m *memoryManager) RegisterModule(libraryPath, displayName string) (string,
 	return moduleID, nil
 }
 
-// UnregisterModule finalizes and unloads a PKCS#11 module.
+// UnregisterModule unloads a PKCS#11 module, and finalizes it if no other part
+// of the program uses it.
 func (m *memoryManager) UnregisterModule(moduleID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -158,7 +172,9 @@ func (m *memoryManager) UnregisterModule(moduleID string) error {
 		}
 	}
 
-	if err := mod.p11ctx.Finalize(); err != nil {
+	// The hold is given back once: after a failure the module stays listed with
+	// its error, and the next call only unloads it.
+	if err := mod.hold.Release(); err != nil {
 		mod.info.State = ModuleStateError
 		mod.info.ErrorMsg = err.Error()
 		return ErrModuleFinalizeFailed
@@ -603,7 +619,7 @@ func (m *memoryManager) ListConnections() []*Connection {
 	return result
 }
 
-// Close finalizes all modules and releases resources.
+// Close gives back all modules, as UnregisterModule does, and releases resources.
 func (m *memoryManager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -625,9 +641,9 @@ func (m *memoryManager) Close() error {
 	}
 	m.connections = make(map[string]*Connection)
 
-	// Finalize all modules
+	// Give back all modules
 	for id, mod := range m.modules {
-		if err := mod.p11ctx.Finalize(); err != nil {
+		if err := mod.hold.Release(); err != nil {
 			m.log.Warn("pkcs11 manager: finalize failed during close",
 				"module_id", id,
 				"error", err)
