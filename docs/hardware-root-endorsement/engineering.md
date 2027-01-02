@@ -6,4 +6,5 @@
 ## hardware-root-endorsement
 
 - A new hardware platform is a new format implementation plus its trust anchor and reference values, with no protocol or core change.
-- The format registry replaces the fixed dispatch tables (`evidenceVerifiers` in `pkg/acme/challenges/device-attest-01`, the endorsement kinds of `pkg/attestation/appraisal`).
+- One format registry (`pkg/attestation/format`) serves `pkg/acme/challenges/device-attest-01` and the endorsement kinds of `pkg/attestation/appraisal`, with no fixed dispatch table.
+- No hardware-root format is registered yet: the EdgeLock enclave of the i.MX 95 is the first one planned.
