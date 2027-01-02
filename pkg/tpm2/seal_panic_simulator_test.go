@@ -434,7 +434,7 @@ func TestSealOperations_PanicInParentFlush(t *testing.T) {
 // lockForKey flushes the transient parent. The outputs must not be handed over,
 // the resolved passwords of the key, of its parent and of the parent's own
 // parent must be wiped, and the operation lock must be free again. The flush
-// reached the TPM, so the second one must change nothing.
+// reached the TPM and must not be sent again.
 func TestLockForKey_PanicInParentFlush(t *testing.T) {
 	h := newSimHarness(t, nil)
 	sim := h.TPM.transport
@@ -465,8 +465,8 @@ func TestLockForKey_PanicInParentFlush(t *testing.T) {
 	h.TPM.transport = late
 	require.PanicsWithValue(t, "panic after a TPM command", end)
 	h.TPM.transport = sim
-	require.Equal(t, 2, late.sent, "the flush must be tried once more")
-	require.Equal(t, baseline, loadedHandles(t, sim), "the second flush changed what is loaded")
+	require.Equal(t, 1, late.sent, "the flush must be sent exactly once")
+	require.Equal(t, baseline, loadedHandles(t, sim), "the flush must leave only the parent unloaded")
 
 	require.True(t, keyAttrs.TPMAttributes == nil, "the panic handed over the TPM attributes")
 	require.True(t, keyAttrs.SealData == nil, "the panic handed over the sealed data")
@@ -479,85 +479,116 @@ func TestLockForKey_PanicInParentFlush(t *testing.T) {
 	}))
 }
 
-// flushPanicTransport panics with the values of panics, one for each
-// TPM2_FlushContext in turn, before it forwards the command. Later flushes and
-// all other commands reach the TPM.
-type flushPanicTransport struct {
+// flushHookTransport runs beforeFlush before it forwards a TPM2_FlushContext
+// and afterFlush once the TPM has answered it. Either may panic or be nil. All
+// other commands reach the TPM.
+type flushHookTransport struct {
 	transport.TPM
-	panics  []string
-	flushes int
-	onFlush func()
+	beforeFlush func()
+	afterFlush  func()
 }
 
 // Send implements transport.TPM.
-func (p *flushPanicTransport) Send(input []byte) ([]byte, error) {
+func (p *flushHookTransport) Send(input []byte) ([]byte, error) {
 	if len(input) < tpmCCOffset+4 {
 		return nil, errShortTPMCommand
 	}
-	if tpm2.TPMCC(binary.BigEndian.Uint32(input[tpmCCOffset:tpmCCOffset+4])) == tpm2.TPMCCFlushContext {
-		p.onFlush()
-		p.flushes++
-		if p.flushes <= len(p.panics) {
-			panic(p.panics[p.flushes-1])
-		}
+	flush := tpm2.TPMCC(binary.BigEndian.Uint32(input[tpmCCOffset:tpmCCOffset+4])) == tpm2.TPMCCFlushContext
+	if flush && p.beforeFlush != nil {
+		p.beforeFlush()
 	}
-	return p.TPM.Send(input)
+	response, err := p.TPM.Send(input)
+	if flush && p.afterFlush != nil {
+		p.afterFlush()
+	}
+	return response, err
+}
+
+// TestLockForKey_PanicAfterParentFlushKeepsOtherObject panics once the flush
+// of the transient parent took effect and the TPM has given the freed handle
+// to an object created without the operation lock. That object must stay
+// loaded.
+func TestLockForKey_PanicAfterParentFlushKeepsOtherObject(t *testing.T) {
+	const panicValue = "panic after the parent flush"
+	h := newSimHarness(t, nil)
+	sim := h.TPM.transport
+	t.Cleanup(func() { h.TPM.transport = sim })
+
+	keyAttrs := sealedKeyAttrs(t, h, "panic-lock", false, mustPassword(t, []byte("object-password")))
+	keyAttrs.Parent = unloadedStorageParent(t, h, "panic-storage-parent")
+	attrs, end, err := h.TPM.lockForKey(keyAttrs)
+	require.NoError(t, err)
+	parentHandle := attrs.Parent.TPMAttributes.Handle
+	// The TPM hands out its lowest free handle. Loading the parent left the
+	// one below it free, so it is taken first.
+	filler, err := h.TPM.CreateActivationKey()
+	require.NoError(t, err)
+	require.Less(t, filler.Handle, parentHandle, "the parent's handle must be the lowest one once it is flushed")
+
+	var other *ActivationKey
+	var errOther error
+	h.TPM.transport = &flushHookTransport{TPM: sim, afterFlush: func() {
+		if other == nil && errOther == nil {
+			other, errOther = h.TPM.CreateActivationKey()
+			panic(panicValue)
+		}
+	}}
+	require.PanicsWithValue(t, panicValue, end)
+	h.TPM.transport = sim
+
+	require.NoError(t, errOther)
+	require.Equal(t, parentHandle, other.Handle, "the second object must get the freed handle")
+	require.True(t, loadedHandles(t, sim)[other.Handle], "the panic evicted the object of another operation")
+	name, _, err := h.TPM.ReadHandle(other.Handle)
+	require.NoError(t, err)
+	require.Equal(t, other.Name, name, "the handle must still name the second object")
+	h.TPM.Flush(other.Handle)
+	h.TPM.Flush(filler.Handle)
 }
 
 // TestLockForKey_PanicBeforeParentFlush panics before the flush of the
-// transient parent reaches the TPM. The flush must be tried once more under the
-// operation lock, and the first panic must reach the caller with the passwords
-// wiped and the lock free, whether or not the second try panics too.
+// transient parent reaches the TPM. The flush must be tried once, under the
+// operation lock, and the panic must reach the caller with the passwords wiped
+// and the lock free. The parent stays loaded, and the next operation must
+// still succeed beside it.
 func TestLockForKey_PanicBeforeParentFlush(t *testing.T) {
-	const first = "panic before the first flush"
-	tests := []struct {
-		name    string
-		panics  []string
-		flushed bool
-	}{
-		{name: "the second flush succeeds", panics: []string{first}, flushed: true},
-		{name: "the second flush panics", panics: []string{first, "panic before the second flush"}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			h := newSimHarness(t, nil)
-			sim := h.TPM.transport
-			t.Cleanup(func() { h.TPM.transport = sim })
+	const panicValue = "panic before the parent flush"
+	h := newSimHarness(t, nil)
+	sim := h.TPM.transport
+	t.Cleanup(func() { h.TPM.transport = sim })
 
-			keyAttrs := sealedKeyAttrs(t, h, "panic-lock", false,
-				tpmBackedPassword(t, h, "panic-password-source", "tpm-backed-pin"))
-			keyAttrs.Parent = unloadedStorageParent(t, h, "panic-storage-parent")
-			baseline := loadedHandles(t, sim)
+	keyAttrs := sealedKeyAttrs(t, h, "panic-lock", false,
+		tpmBackedPassword(t, h, "panic-password-source", "tpm-backed-pin"))
+	keyAttrs.Parent = unloadedStorageParent(t, h, "panic-storage-parent")
+	baseline := loadedHandles(t, sim)
 
-			attrs, end, err := h.TPM.lockForKey(keyAttrs)
-			require.NoError(t, err)
-			parentHandle := attrs.Parent.TPMAttributes.Handle
-			require.True(t, loadedHandles(t, sim)[parentHandle], "the parent must be loaded")
+	attrs, end, err := h.TPM.lockForKey(keyAttrs)
+	require.NoError(t, err)
+	parentHandle := attrs.Parent.TPMAttributes.Handle
+	require.True(t, loadedHandles(t, sim)[parentHandle], "the parent must be loaded")
 
-			unlocked := 0
-			flushes := &flushPanicTransport{TPM: sim, panics: tt.panics, onFlush: func() {
-				if h.TPM.operations.mu.TryLock() {
-					h.TPM.operations.mu.Unlock()
-					unlocked++
-				}
-			}}
-			h.TPM.transport = flushes
-			require.PanicsWithValue(t, first, end)
-			h.TPM.transport = sim
+	flushes, unlocked := 0, 0
+	h.TPM.transport = &flushHookTransport{TPM: sim, beforeFlush: func() {
+		flushes++
+		if h.TPM.operations.mu.TryLock() {
+			h.TPM.operations.mu.Unlock()
+			unlocked++
+		}
+		panic(panicValue)
+	}}
+	require.PanicsWithValue(t, panicValue, end)
+	h.TPM.transport = sim
 
-			require.Equal(t, 2, flushes.flushes, "the flush must be tried exactly once more")
-			require.Zero(t, unlocked, "every flush must run under the operation lock")
-			require.Nil(t, attrs.Password.Bytes(), "the panic left the resolved password in memory")
-			if !tt.flushed {
-				h.TPM.Flush(parentHandle)
-			}
-			require.Equal(t, baseline, loadedHandles(t, sim), "the panic left the parent loaded")
-			require.NoError(t, runWithin(t, sealPanicTimeout, func() error {
-				_, err := h.TPM.SealKey(keyAttrs, h.Backend, true)
-				return err
-			}), "the operation after the recovered panic")
-		})
-	}
+	require.Equal(t, 1, flushes, "the flush must be tried exactly once")
+	require.Zero(t, unlocked, "the flush must run under the operation lock")
+	require.Nil(t, attrs.Password.Bytes(), "the panic left the resolved password in memory")
+	require.True(t, loadedHandles(t, sim)[parentHandle], "the flush never reached the TPM")
+	require.NoError(t, runWithin(t, sealPanicTimeout, func() error {
+		_, err := h.TPM.SealKey(keyAttrs, h.Backend, true)
+		return err
+	}), "the operation after the recovered panic")
+	h.TPM.Flush(parentHandle)
+	require.Equal(t, baseline, loadedHandles(t, sim), "only the parent may have stayed loaded")
 }
 
 // readerFunc is a random source made of one function.
