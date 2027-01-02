@@ -110,7 +110,7 @@ and `cmd/pkcs11-module/offline.go`.
   first: `InitializeUnlogged` (`module.go:517`) hands it the line to write. A
   refused `Initialize` closes and drops the client and the token storage it made,
   whatever refused it, a panic in its last step included (`releaseRefusedInit`,
-  `:683`), and the next one reads the file and the environment again, unless the
+  `:697`), and the next one reads the file and the environment again, unless the
   caller passed a configuration to `Initialize` or `WithConfig`. A configuration
   that has initialized the module stays over `C_Finalize`. What `WithClient` or
   `WithStorage` handed in stays open.
@@ -199,7 +199,7 @@ sees the same token, PINs and keys.
 | `XKMS_PKCS11_DEFAULT_BACKEND` | which keystore backend the token's keys use |
 | `XKMS_PKCS11_SO_PIN` / `XKMS_PKCS11_USER_PIN` | PINs — no prompt is possible in this context |
 | `XKMS_PKCS11_TOKEN_LABEL` | token label presented to consumers |
-| `XKMS_PKCS11_AUTO_INIT_TOKEN` | at `C_Initialize`, initialize a token that is not initialized yet. Needs the SO PIN; the label defaults to `XKMSToken`. A failure is logged and does not fail `C_Initialize` (`module.go:650-656`) |
+| `XKMS_PKCS11_AUTO_INIT_TOKEN` | at `C_Initialize`, initialize a token that is not initialized yet. Needs the SO PIN; the label defaults to `XKMSToken`. A failure is logged and does not fail `C_Initialize` (`module.go:652-659`) |
 | `XKMS_PKCS11_STORAGE_TYPE` / `_STORAGE_PATH` | state storage: `memory` (the default), `file` (needs the path) or `remote` (needs the token label) |
 | `XKMS_PKCS11_PIV_BACKENDS` | PIV backends exposed through the token; see [PIV objects](#piv-objects) |
 | `XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING` | `true`/`1`/`yes`/`on` keeps `CKF_SIGN` on `CKM_SHA1_RSA_PKCS` and `CKM_ECDSA_SHA1`; otherwise they advertise verify only (`mechanism.go:2386-2407`). Both modes |
@@ -516,8 +516,8 @@ in `pkg/config/config.go` refuse operations the module still lists:
 ## PIV objects
 
 With `piv_backends` set, `Initialize` calls `LoadPIVObjects`
-(`module_piv.go:305`) for each listed backend (`module.go:661-672`). This is
-**best effort**: a failure is logged (`logInitWarning`, `:669`) and does not
+(`module_piv.go:305`) for each listed backend (`module.go:664-675`). This is
+**best effort**: a failure is logged (`logInitWarning`, `:672`) and does not
 fail `C_Initialize`.
 
 Each occupied slot yields a certificate, public key and private key sharing

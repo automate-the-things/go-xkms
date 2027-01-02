@@ -911,6 +911,49 @@ func TestInitialize_LatePanicIsRolledBack(t *testing.T) {
 	require.Equal(t, CKR_OK, m.Finalize())
 }
 
+// TestInitialize_LatePanicKeepsNoToken: a start that panics in the discovery of
+// PIV slots writes no token record, so the retry sets up the token with the PINs
+// it was given and not with those of the refused start.
+func TestInitialize_LatePanicKeepsNoToken(t *testing.T) {
+	captureRefusals(t)
+	dir := t.TempDir()
+	config := func(soPIN, userPIN string) *Config {
+		cfg := DefaultConfig()
+		cfg.StorageType, cfg.StoragePath = StorageTypeFile, dir
+		cfg.AutoInitToken, cfg.SOPIN, cfg.UserPIN = true, soPIN, userPIN
+		cfg.PIVBackends = []string{"yubikey"}
+		return cfg
+	}
+	client := &pivPanicClient{closeCountingClient: closeCountingClient{mockClient: newMockClient()}}
+	refused, err := New(WithClient(client))
+	require.NoError(t, err)
+	client.module = refused
+	require.Panics(t, func() { refused.Initialize(config("so-refused", "user-refused")) })
+	require.Equal(t, 1, client.lists, "the panic is the one of the PIV discovery")
+
+	// The second start reads the record the first one wrote.
+	for _, start := range []struct{ name, soPIN, userPIN string }{
+		{"retry", "so-retried", "user-retried"},
+		{"next start", "so-ignored", "user-ignored"},
+	} {
+		m, err := New(WithClient(newMockClient()))
+		require.NoError(t, err)
+		require.Equal(t, CKR_OK, m.Initialize(config(start.soPIN, start.userPIN)), start.name)
+		require.NoError(t, m.LastStorageError(), start.name)
+		for _, login := range []struct {
+			user       UserType
+			right, bad string
+		}{{CKU_USER, "user-retried", "user-refused"}, {CKU_SO, "so-retried", "so-refused"}} {
+			session, rv := m.OpenSession(0, CKF_SERIAL_SESSION|CKF_RW_SESSION)
+			require.Equal(t, CKR_OK, rv, start.name)
+			assert.Equal(t, CKR_PIN_INCORRECT, m.Login(session, login.user, []byte(login.bad)), start.name)
+			assert.Equal(t, CKR_OK, m.Login(session, login.user, []byte(login.right)), start.name)
+			require.Equal(t, CKR_OK, m.CloseSession(session), start.name)
+		}
+		require.Equal(t, CKR_OK, m.Finalize(), start.name)
+	}
+}
+
 func TestInitialize_RefusalHidesTargetCredentials(t *testing.T) {
 	tests := []struct {
 		name          string
