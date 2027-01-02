@@ -388,10 +388,6 @@ func unloadedStorageParent(t *testing.T, h *simHarness, cn string) *types.KeyAtt
 // TPM-backed password flushes its transient parent, the last command it sends.
 // The caller must get no outputs, the resolved password and a generated secret
 // must be wiped, and the next operation on the same TPM must finish.
-// TestSealOperations_PanicInParentFlush panics while a seal or unseal under a
-// TPM-backed password flushes its transient parent, the last command it sends.
-// The caller must get no outputs, the resolved password and a generated secret
-// must be wiped, and the next operation on the same TPM must finish.
 // getHookBackend runs onGet before it reads a blob.
 type getHookBackend struct {
 	KeyBackend
@@ -456,10 +452,24 @@ func TestSealOperations_PanicInParentFlush(t *testing.T) {
 			counted := callerAttrs()
 			counter := &latePanicTransport{TPM: sim}
 			h.TPM.transport = counter
-			require.NoError(t, tt.op(h, counted, h.Backend, sealed))
+			// An unseal reads the backend after it copied the caller's
+			// attributes. Seal data set there differs from that copy, so any
+			// write of it by the unseal shows.
+			var sentinel types.SealData
+			var countedBackend KeyBackend = h.Backend
+			if !tt.seals {
+				sentinel = types.NewSealData([]byte("set while the unseal runs"))
+				countedBackend = &getHookBackend{KeyBackend: h.Backend, onGet: func() { counted.SealData = sentinel }}
+			}
+			require.NoError(t, tt.op(h, counted, countedBackend, sealed))
 			h.TPM.transport = sim
 			require.NotNil(t, counted.TPMAttributes, "a completed operation must fill in the caller's attributes")
-			require.Equal(t, tt.seals, counted.SealData != nil, "only a seal hands generated data over")
+			if tt.seals {
+				require.True(t, counted.SealData != nil, "a seal must hand generated data over")
+			} else {
+				require.True(t, sentinel != nil && counted.SealData == sentinel, "an unseal must not write the caller's seal data")
+				require.Equal(t, []byte("set while the unseal runs"), sentinel.Bytes(), "an unseal must not wipe the caller's seal data")
+			}
 			require.Equal(t, tpm2.TPMCCFlushContext, tpm2.TPMCC(binary.BigEndian.Uint32(counter.last[tpmCCOffset:tpmCCOffset+4])))
 			handle := binary.BigEndian.Uint32(counter.last[tpmCCOffset+4:])
 			require.Equal(t, uint32(tpm2.TPMHTTransient), handle>>24, "the last command must flush the parent")
