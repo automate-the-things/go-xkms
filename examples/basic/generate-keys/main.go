@@ -41,9 +41,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend (software keys)
+	// Create PKCS#8 backend (software keys). The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -169,5 +172,5 @@ func main() {
 	fmt.Printf("Ed25519 key type: %T\n", ed25519Key)
 
 	fmt.Println("\n✓ All key generation examples completed successfully!")
-	fmt.Printf("\nKeys stored in: %s\n", tmpDir)
+	fmt.Printf("\nThe keys were stored in %s, which this example removes when it ends\n", tmpDir)
 }

@@ -16,8 +16,13 @@ package main
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -31,6 +36,14 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
+// Errors the example's own checks end with.
+var (
+	errNotECDSA        = errors.New("key is not an ECDSA key")
+	errKeyNotRotated   = errors.New("the key is still the one from before the rotation")
+	errNotTheNewKey    = errors.New("the stored key is not the one the rotation returned")
+	errSignatureFailed = errors.New("signature does not verify")
+)
+
 func main() {
 	// Create a temporary directory
 	tmpDir := filepath.Join(os.TempDir(), "keystore-rotation")
@@ -42,9 +55,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend
+	// Create PKCS#8 backend. The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -117,13 +133,17 @@ func demonstrateBasicRotation(ks xkms.Backend) {
 	}
 	fmt.Printf("      ✓ Key rotated: %T\n", key2)
 
-	// Verify old key is gone
+	// Verify the old key is gone: the stored key is the new one
 	fmt.Println("   c. Verifying rotation...")
 	currentKey, err := ks.GetKey(context.Background(), keyAttrs)
 	if err != nil {
 		log.Fatalf("Failed to get current key: %v", err)
 	}
 	fmt.Printf("      ✓ Current key retrieved: %T\n", currentKey)
+	if err := verifyRotated(key1, key2, currentKey); err != nil {
+		log.Fatalf("Rotation check failed: %v", err)
+	}
+	fmt.Printf("      ✓ Public key differs from the one before the rotation\n")
 	fmt.Printf("      ✓ Rotation completed successfully\n")
 }
 
@@ -240,9 +260,12 @@ func demonstrateBlueGreenRotation(ks xkms.Backend) {
 
 	// Verify green is working
 	fmt.Println("      - Verifying green key operation...")
-	_, err = ks.GetKey(context.Background(), greenAttrs)
+	greenKey, err := ks.GetKey(context.Background(), greenAttrs)
 	if err != nil {
 		log.Fatalf("Failed to get green key: %v", err)
+	}
+	if err := verifySigns(greenKey); err != nil {
+		log.Fatalf("Green key check failed: %v", err)
 	}
 	fmt.Printf("        ✓ Green key operational\n")
 
@@ -330,7 +353,7 @@ func demonstrateEmergencyRotation(ks xkms.Backend) {
 
 	// Generate key
 	fmt.Println("      - Initial key in use...")
-	_, err := ks.GenerateECDSA(context.Background(), compromisedAttrs)
+	compromisedKey, err := ks.GenerateECDSA(context.Background(), compromisedAttrs)
 	if err != nil {
 		log.Fatalf("Failed to generate key: %v", err)
 	}
@@ -352,14 +375,77 @@ func demonstrateEmergencyRotation(ks xkms.Backend) {
 	rotationTime := time.Since(startTime)
 	fmt.Printf("        ✓ Key rotated in %v\n", rotationTime)
 	fmt.Printf("        ✓ New key type: %T\n", newKey)
-	fmt.Printf("        ✓ Compromised key deleted\n")
-	fmt.Printf("      ✓ Emergency rotation completed\n")
 
-	// Verify new key
+	// Verify new key: the compromised one must not be in use any more
 	fmt.Println("      - Verifying new key...")
-	_, err = ks.GetKey(context.Background(), compromisedAttrs)
+	storedKey, err := ks.GetKey(context.Background(), compromisedAttrs)
 	if err != nil {
 		log.Fatalf("Failed to get new key: %v", err)
 	}
+	if err := verifyRotated(compromisedKey, newKey, storedKey); err != nil {
+		log.Fatalf("Emergency rotation check failed: %v", err)
+	}
+	fmt.Printf("        ✓ Compromised key replaced: the public key differs\n")
+	if err := verifySigns(storedKey); err != nil {
+		log.Fatalf("New key check failed: %v", err)
+	}
 	fmt.Printf("        ✓ New key operational\n")
+	fmt.Printf("      ✓ Emergency rotation completed\n")
+}
+
+// verifyRotated checks that a rotation replaced the key: the stored key must
+// not have the public key from before the rotation, and must have the one the
+// rotation returned.
+func verifyRotated(before, rotated, stored crypto.PrivateKey) error {
+	oldPub, err := ecdsaPublicKey(before)
+	if err != nil {
+		return err
+	}
+	newPub, err := ecdsaPublicKey(rotated)
+	if err != nil {
+		return err
+	}
+	storedPub, err := ecdsaPublicKey(stored)
+	if err != nil {
+		return err
+	}
+
+	if storedPub.Equal(oldPub) {
+		return errKeyNotRotated
+	}
+	if !storedPub.Equal(newPub) {
+		return errNotTheNewKey
+	}
+	return nil
+}
+
+// verifySigns checks that a key works: it signs a message and verifies the
+// signature with the public key.
+func verifySigns(key crypto.PrivateKey) error {
+	pub, err := ecdsaPublicKey(key)
+	if err != nil {
+		return err
+	}
+	hash := sha256.Sum256([]byte("message signed after the rotation"))
+	signature, err := key.(crypto.Signer).Sign(rand.Reader, hash[:], crypto.SHA256)
+	if err != nil {
+		return fmt.Errorf("failed to sign: %w", err)
+	}
+	if !ecdsa.VerifyASN1(pub, hash[:], signature) {
+		return errSignatureFailed
+	}
+	return nil
+}
+
+// ecdsaPublicKey returns the public key of an ECDSA private key.
+func ecdsaPublicKey(key crypto.PrivateKey) (*ecdsa.PublicKey, error) {
+	signer, ok := key.(crypto.Signer)
+	if !ok {
+		return nil, fmt.Errorf("%w: %T", errNotECDSA, key)
+	}
+	pub, ok := signer.Public().(*ecdsa.PublicKey)
+	if !ok {
+		return nil, fmt.Errorf("%w: %T", errNotECDSA, key)
+	}
+	return pub, nil
 }

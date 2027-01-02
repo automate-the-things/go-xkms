@@ -49,9 +49,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend
+	// Create PKCS#8 backend. The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -197,7 +200,7 @@ func main() {
 	}
 
 	fmt.Println("\n✓ All file signing examples completed successfully!")
-	fmt.Printf("\nFiles stored in: %s\n", tmpDir)
+	fmt.Printf("\nThe files were stored in %s, which this example removes when it ends\n", tmpDir)
 }
 
 // signFile signs a file and returns the signature and file hash

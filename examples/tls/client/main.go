@@ -22,13 +22,16 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -49,9 +52,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend
+	// Create PKCS#8 backend. The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -107,13 +113,9 @@ func main() {
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{tlsCert},
 		RootCAs:      rootCAs,
-		MinVersion:   tls.VersionTLS13,
-		CipherSuites: []uint16{
-			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
-			tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
-			tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
-		},
+		// Go chooses the TLS 1.3 cipher suites itself: it ignores
+		// CipherSuites for this version
+		MinVersion: tls.VersionTLS13,
 	}
 	fmt.Printf("   ✓ TLS configuration created\n\n")
 
@@ -127,20 +129,27 @@ func main() {
 	}
 	fmt.Printf("   ✓ HTTPS client created\n\n")
 
-	// Step 7: Make requests to demonstrate different scenarios
+	// Step 7: Start a server to talk to. It runs in this process, on a free
+	// port, and accepts only clients with a certificate of the CA.
+	fmt.Println("7. Starting a local HTTPS server that requires a client certificate...")
+	serverURL, stopServer := startServer(ks, caCert, caKey)
+	defer stopServer()
+	fmt.Printf("   ✓ Server listening on: %s\n\n", serverURL)
+
+	// Step 8: Make requests to demonstrate different scenarios
 	fmt.Println("=== Making Test Requests ===")
 
 	// Example 1: Simple GET request
-	fmt.Println("1. Making GET request to https://example.com...")
-	demoRequest(client, "https://example.com")
+	fmt.Println("1. Making GET request...")
+	demoRequest(client, http.MethodGet, serverURL, "")
 
-	// Example 2: POST request with data
-	fmt.Println("\n2. Making POST request (simulated)...")
-	fmt.Printf("   Note: POST requests work the same way as GET\n")
-	fmt.Printf("   The client certificate is automatically presented\n")
+	// Example 2: POST request with data. The client presents its certificate
+	// in the same way.
+	fmt.Println("\n2. Making POST request...")
+	demoRequest(client, http.MethodPost, serverURL, "data from the client")
 
-	// Example 3: Display connection state
-	fmt.Println("\n3. Displaying TLS connection information...")
+	// Example 3: Display the client's TLS configuration
+	fmt.Println("\n3. Displaying TLS configuration...")
 	displayConnectionInfo(tlsConfig, clientCert)
 
 	// Example 4: Demonstrate certificate verification
@@ -148,7 +157,7 @@ func main() {
 	demonstrateCertVerification(clientCert, caCert)
 
 	fmt.Println("\n✓ TLS client examples completed successfully!")
-	fmt.Printf("\nClient files stored in: %s\n", tmpDir)
+	fmt.Printf("\nThe client files were stored in %s, which this example removes when it ends\n", tmpDir)
 }
 
 // createCA creates a Certificate Authority
@@ -267,21 +276,112 @@ func createClientCertificate(ks xkms.Backend, caCert *x509.Certificate, caSigner
 	return clientCert
 }
 
-// demoRequest makes a demo request and displays the response
-func demoRequest(client *http.Client, url string) {
-	resp, err := client.Get(url)
+// startServer starts an HTTPS server with a certificate of the CA. The server
+// requires a client certificate of the same CA. startServer returns the URL of
+// the server and the function that stops it.
+func startServer(ks xkms.Backend, caCert *x509.Certificate, caSigner crypto.Signer) (string, func()) {
+	serverKeyAttrs := &types.KeyAttributes{
+		CN:           "localhost",
+		KeyType:      backend.KEY_TYPE_TLS,
+		StoreType:    backend.STORE_SW,
+		KeyAlgorithm: x509.ECDSA,
+		ECCAttributes: &types.ECCAttributes{
+			Curve: elliptic.P256(),
+		},
+	}
+
+	_, err := ks.GenerateECDSA(context.Background(), serverKeyAttrs)
 	if err != nil {
-		fmt.Printf("   Request to %s:\n", url)
-		fmt.Printf("   Status: Failed (%v)\n", err)
-		fmt.Printf("   Note: This is expected as we're using a self-signed CA\n")
-		return
+		log.Fatalf("Failed to generate server key: %v", err)
+	}
+	serverSigner, err := ks.Signer(context.Background(), serverKeyAttrs)
+	if err != nil {
+		log.Fatalf("Failed to get server signer: %v", err)
+	}
+
+	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		log.Fatalf("Failed to generate serial number: %v", err)
+	}
+	notBefore := time.Now()
+	serverCertBytes, err := x509.CreateCertificate(
+		rand.Reader,
+		&x509.Certificate{
+			SerialNumber: serialNumber,
+			Subject:      pkix.Name{CommonName: "localhost"},
+			NotBefore:    notBefore,
+			NotAfter:     notBefore.Add(24 * time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+		},
+		caCert,
+		serverSigner.Public(),
+		caSigner,
+	)
+	if err != nil {
+		log.Fatalf("Failed to create server certificate: %v", err)
+	}
+
+	clientCAs := x509.NewCertPool()
+	clientCAs.AddCert(caCert)
+	listener, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: [][]byte{serverCertBytes},
+			PrivateKey:  serverSigner,
+		}},
+		ClientAuth: tls.RequireAndVerifyClientCert,
+		ClientCAs:  clientCAs,
+		MinVersion: tls.VersionTLS13,
+	})
+	if err != nil {
+		log.Fatalf("Failed to listen: %v", err)
+	}
+
+	server := &http.Server{
+		// A request only gets here with a verified client certificate
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, "client certificate accepted")
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("Server failed: %v", err)
+		}
+	}()
+
+	stop := func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := server.Shutdown(ctx); err != nil {
+			log.Printf("Failed to stop the server: %v", err)
+		}
+	}
+	return "https://" + listener.Addr().String(), stop
+}
+
+// demoRequest makes a demo request and displays the response
+func demoRequest(client *http.Client, method, url, data string) {
+	req, err := http.NewRequestWithContext(context.Background(), method, url, strings.NewReader(data))
+	if err != nil {
+		log.Fatalf("Failed to create request: %v", err)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		log.Fatalf("%s request failed: %v", method, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, _ := io.ReadAll(resp.Body)
-	fmt.Printf("   Request to %s:\n", url)
-	fmt.Printf("   Status: %s\n", resp.Status)
-	fmt.Printf("   Body length: %d bytes\n", len(body))
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		log.Fatalf("Failed to read response: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		log.Fatalf("%s request failed: %s", method, resp.Status)
+	}
+	fmt.Printf("   ✓ %s request succeeded: %s\n", method, resp.Status)
+	fmt.Printf("   Body: %s\n", body)
 
 	if resp.TLS != nil {
 		fmt.Printf("   TLS Version: %s\n", tlsVersionString(resp.TLS.Version))
@@ -293,7 +393,6 @@ func demoRequest(client *http.Client, url string) {
 func displayConnectionInfo(config *tls.Config, cert *x509.Certificate) {
 	fmt.Println("   TLS Configuration:")
 	fmt.Printf("     Minimum TLS Version: %s\n", tlsVersionString(config.MinVersion))
-	fmt.Printf("     Cipher Suites: %d configured\n", len(config.CipherSuites))
 	fmt.Printf("     Client Certificates: %d loaded\n", len(config.Certificates))
 
 	fmt.Println("\n   Client Certificate:")
@@ -316,8 +415,7 @@ func demonstrateCertVerification(cert, caCert *x509.Certificate) {
 
 	chains, err := cert.Verify(opts)
 	if err != nil {
-		fmt.Printf("   ✗ Certificate verification failed: %v\n", err)
-		return
+		log.Fatalf("Certificate verification failed: %v", err)
 	}
 
 	fmt.Printf("   ✓ Certificate verified successfully\n")

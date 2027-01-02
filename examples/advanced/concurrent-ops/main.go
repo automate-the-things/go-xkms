@@ -46,9 +46,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend
+	// Create PKCS#8 backend. The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -131,6 +134,7 @@ func demonstrateConcurrentGeneration(ks xkms.Backend) {
 	fmt.Printf("   Results:\n")
 	fmt.Printf("     ✓ Successful: %d keys\n", successCount.Load())
 	fmt.Printf("     ✗ Failed: %d keys\n", errorCount.Load())
+	stopOnErrors(errorCount.Load())
 	fmt.Printf("     Duration: %v\n", duration)
 	fmt.Printf("     Rate: %.2f keys/sec\n", float64(numKeys)/duration.Seconds())
 }
@@ -190,6 +194,7 @@ func demonstrateConcurrentSigning(ks xkms.Backend) {
 	fmt.Printf("   Results:\n")
 	fmt.Printf("     ✓ Successful: %d signatures\n", successCount.Load())
 	fmt.Printf("     ✗ Failed: %d signatures\n", errorCount.Load())
+	stopOnErrors(errorCount.Load())
 	fmt.Printf("     Duration: %v\n", duration)
 	fmt.Printf("     Rate: %.2f signatures/sec\n", float64(numSignatures)/duration.Seconds())
 }
@@ -249,6 +254,7 @@ func demonstrateConcurrentReads(ks xkms.Backend) {
 	fmt.Printf("   Results:\n")
 	fmt.Printf("     ✓ Successful: %d reads\n", successCount.Load())
 	fmt.Printf("     ✗ Failed: %d reads\n", errorCount.Load())
+	stopOnErrors(errorCount.Load())
 	fmt.Printf("     Duration: %v\n", duration)
 	fmt.Printf("     Rate: %.2f reads/sec\n", float64(numReads)/duration.Seconds())
 }
@@ -262,6 +268,29 @@ func demonstrateMixedOperations(ks xkms.Backend) {
 	var deleteCount atomic.Int64
 	var errorCount atomic.Int64
 
+	// mixedKeyAttrs names the key that operation id works on
+	mixedKeyAttrs := func(id int) *types.KeyAttributes {
+		return &types.KeyAttributes{
+			CN:           fmt.Sprintf("mixed-key-%d", id),
+			KeyType:      backend.KEY_TYPE_TLS,
+			StoreType:    backend.STORE_SW,
+			KeyAlgorithm: x509.ECDSA,
+			ECCAttributes: &types.ECCAttributes{
+				Curve: elliptic.P256(),
+			},
+		}
+	}
+
+	// The reads and deletes need a key that exists; the writes create theirs
+	for id := 0; id < numOperations; id++ {
+		if id%3 == 0 {
+			continue
+		}
+		if _, err := ks.GenerateECDSA(context.Background(), mixedKeyAttrs(id)); err != nil {
+			log.Fatalf("Failed to generate key %d: %v", id, err)
+		}
+	}
+
 	fmt.Printf("   Performing %d mixed operations...\n", numOperations)
 	startTime := time.Now()
 
@@ -270,38 +299,30 @@ func demonstrateMixedOperations(ks xkms.Backend) {
 		go func(id int) {
 			defer wg.Done()
 
-			keyAttrs := &types.KeyAttributes{
-				CN:           fmt.Sprintf("mixed-key-%d", id),
-				KeyType:      backend.KEY_TYPE_TLS,
-				StoreType:    backend.STORE_SW,
-				KeyAlgorithm: x509.ECDSA,
-				ECCAttributes: &types.ECCAttributes{
-					Curve: elliptic.P256(),
-				},
-			}
+			keyAttrs := mixedKeyAttrs(id)
 
 			// Perform different operations based on ID
+			var err error
+			var done *atomic.Int64
 			switch id % 3 {
 			case 0: // Write
-				_, err := ks.GenerateECDSA(context.Background(), keyAttrs)
-				if err != nil {
-					errorCount.Add(1)
-					return
-				}
-				writeCount.Add(1)
+				_, err = ks.GenerateECDSA(context.Background(), keyAttrs)
+				done = &writeCount
 
-			case 1: // Read (might fail if key doesn't exist)
-				_, err := ks.GetKey(context.Background(), keyAttrs)
-				if err == nil {
-					readCount.Add(1)
-				}
+			case 1: // Read
+				_, err = ks.GetKey(context.Background(), keyAttrs)
+				done = &readCount
 
-			case 2: // Delete (might fail if key doesn't exist)
-				err := ks.DeleteKey(context.Background(), keyAttrs)
-				if err == nil {
-					deleteCount.Add(1)
-				}
+			case 2: // Delete
+				err = ks.DeleteKey(context.Background(), keyAttrs)
+				done = &deleteCount
 			}
+			if err != nil {
+				errorCount.Add(1)
+				log.Printf("Mixed operation %d failed: %v", id, err)
+				return
+			}
+			done.Add(1)
 		}(i)
 	}
 
@@ -313,6 +334,7 @@ func demonstrateMixedOperations(ks xkms.Backend) {
 	fmt.Printf("     Reads: %d\n", readCount.Load())
 	fmt.Printf("     Deletes: %d\n", deleteCount.Load())
 	fmt.Printf("     Errors: %d\n", errorCount.Load())
+	stopOnErrors(errorCount.Load())
 	fmt.Printf("     Duration: %v\n", duration)
 	fmt.Printf("     Rate: %.2f ops/sec\n", float64(numOperations)/duration.Seconds())
 }
@@ -323,7 +345,7 @@ func demonstrateLoadTest(ks xkms.Backend) {
 	const numWorkers = 10
 
 	var operations atomic.Int64
-	var errors atomic.Int64
+	var errorCount atomic.Int64
 	var wg sync.WaitGroup
 
 	fmt.Printf("   Running load test for %v with %d workers...\n", duration, numWorkers)
@@ -351,22 +373,31 @@ func demonstrateLoadTest(ks xkms.Backend) {
 				// Generate key
 				_, err := ks.GenerateECDSA(context.Background(), keyAttrs)
 				if err != nil {
-					errors.Add(1)
-					continue
+					errorCount.Add(1)
+					log.Printf("Worker %d failed to generate a key: %v", workerID, err)
+					return
 				}
 
 				// Sign something
 				signer, err := ks.Signer(context.Background(), keyAttrs)
-				if err == nil {
-					hash := sha256.Sum256([]byte("test"))
-					_, err = signer.Sign(rand.Reader, hash[:], nil)
-					if err != nil {
-						errors.Add(1)
-					}
+				if err != nil {
+					errorCount.Add(1)
+					log.Printf("Worker %d failed to get a signer: %v", workerID, err)
+					return
+				}
+				hash := sha256.Sum256([]byte("test"))
+				if _, err := signer.Sign(rand.Reader, hash[:], nil); err != nil {
+					errorCount.Add(1)
+					log.Printf("Worker %d failed to sign: %v", workerID, err)
+					return
 				}
 
 				// Delete key
-				_ = ks.DeleteKey(context.Background(), keyAttrs)
+				if err := ks.DeleteKey(context.Background(), keyAttrs); err != nil {
+					errorCount.Add(1)
+					log.Printf("Worker %d failed to delete a key: %v", workerID, err)
+					return
+				}
 
 				operations.Add(1)
 				opCount++
@@ -380,8 +411,17 @@ func demonstrateLoadTest(ks xkms.Backend) {
 	totalOps := operations.Load()
 	fmt.Printf("   Results:\n")
 	fmt.Printf("     Total operations: %d\n", totalOps)
-	fmt.Printf("     Errors: %d\n", errors.Load())
+	fmt.Printf("     Errors: %d\n", errorCount.Load())
+	stopOnErrors(errorCount.Load())
 	fmt.Printf("     Duration: %v\n", testDuration)
 	fmt.Printf("     Average rate: %.2f ops/sec\n", float64(totalOps)/testDuration.Seconds())
 	fmt.Printf("     Per-worker rate: %.2f ops/sec\n", float64(totalOps)/float64(numWorkers)/testDuration.Seconds())
+}
+
+// stopOnErrors ends the example when an operation failed, so that it does not
+// report success for a run that had errors.
+func stopOnErrors(count int64) {
+	if count > 0 {
+		log.Fatalf("%d operations failed", count)
+	}
 }

@@ -27,9 +27,12 @@ import (
 	"io"
 	"log"
 	"math/big"
+	"net"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -44,7 +47,29 @@ import (
 // crypto.Signer, so it has no public key to put in a certificate.
 var errKeyCannotSign = errors.New("key is not a crypto.Signer")
 
+// shutdownTimeout is how long the server waits for open requests when it stops.
+const shutdownTimeout = 10 * time.Second
+
 func main() {
+	listener, err := net.Listen("tcp", "localhost:8443")
+	if err != nil {
+		log.Fatalf("Failed to listen: %v", err)
+	}
+	if err := run(listener); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// run creates the server's keys and certificates and serves HTTPS on the
+// listener until the process is interrupted. It returns its errors instead of
+// ending the process, so that its deferred calls always remove the keys.
+func run(listener net.Listener) error {
+	defer func() { _ = listener.Close() }()
+
+	// Stop on Ctrl+C or a termination request
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	// Create a temporary directory
 	tmpDir := filepath.Join(os.TempDir(), "keystore-tls-server")
 	defer func() { _ = os.RemoveAll(tmpDir) }()
@@ -52,13 +77,13 @@ func main() {
 	// Initialize storage backend
 	store, err := file.New(tmpDir)
 	if err != nil {
-		log.Fatalf("Failed to create storage: %v", err)
+		return fmt.Errorf("failed to create storage: %w", err)
 	}
 
 	// Create PKCS#8 backend
 	pkcs8Backend, err := newKeyBackend(store)
 	if err != nil {
-		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
+		return fmt.Errorf("failed to create PKCS#8 backend: %w", err)
 	}
 	defer func() { _ = pkcs8Backend.Close() }()
 
@@ -68,7 +93,7 @@ func main() {
 		CertStorage: store,
 	})
 	if err != nil {
-		log.Fatalf("Failed to create keystore: %v", err)
+		return fmt.Errorf("failed to create keystore: %w", err)
 	}
 	defer func() { _ = ks.Close() }()
 
@@ -78,7 +103,7 @@ func main() {
 	fmt.Println("1. Creating Certificate Authority...")
 	caCert, caKey, err := createCA(ks)
 	if err != nil {
-		log.Fatalf("Failed to create CA: %v", err)
+		return err
 	}
 	fmt.Printf("   ✓ CA created\n\n")
 
@@ -86,7 +111,7 @@ func main() {
 	fmt.Println("2. Creating server certificate...")
 	serverCert, err := createServerCertificate(ks, caCert, caKey)
 	if err != nil {
-		log.Fatalf("Failed to create server certificate: %v", err)
+		return err
 	}
 	fmt.Printf("   ✓ Server certificate created\n\n")
 
@@ -102,7 +127,7 @@ func main() {
 		},
 	})
 	if err != nil {
-		log.Fatalf("Failed to get TLS certificate: %v", err)
+		return fmt.Errorf("failed to get TLS certificate: %w", err)
 	}
 	fmt.Printf("   ✓ TLS certificate loaded\n\n")
 
@@ -151,7 +176,6 @@ func main() {
 	// Step 6: Create HTTPS server
 	fmt.Println("6. Starting HTTPS server...")
 	server := &http.Server{
-		Addr:         ":8443",
 		Handler:      mux,
 		TLSConfig:    tlsConfig,
 		ReadTimeout:  15 * time.Second,
@@ -159,22 +183,45 @@ func main() {
 		IdleTimeout:  60 * time.Second,
 	}
 
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	if err != nil {
+		return fmt.Errorf("failed to read the server's port: %w", err)
+	}
+	url := "https://localhost:" + port
+
 	fmt.Println("\n=== Server Information ===")
-	fmt.Printf("Server listening on: https://localhost:8443\n")
+	fmt.Printf("Server listening on: %s\n", url)
 	fmt.Printf("Available endpoints:\n")
-	fmt.Printf("  - https://localhost:8443/\n")
-	fmt.Printf("  - https://localhost:8443/health\n")
-	fmt.Printf("  - https://localhost:8443/cert-info\n")
+	fmt.Printf("  - %s/\n", url)
+	fmt.Printf("  - %s/health\n", url)
+	fmt.Printf("  - %s/cert-info\n", url)
 	fmt.Println("\nTo test the server (in another terminal):")
-	fmt.Printf("  curl -k https://localhost:8443/\n")
-	fmt.Printf("  curl -k https://localhost:8443/cert-info\n")
+	fmt.Printf("  curl -k %s/\n", url)
+	fmt.Printf("  curl -k %s/cert-info\n", url)
 	fmt.Println("\nPress Ctrl+C to stop the server")
 	fmt.Println()
 
 	// Start server
-	if err := server.ListenAndServeTLS("", ""); err != nil {
-		log.Fatalf("Server failed: %v", err)
+	served := make(chan error, 1)
+	go func() { served <- server.ServeTLS(listener, "", "") }()
+
+	select {
+	case err := <-served:
+		return fmt.Errorf("server failed: %w", err)
+	case <-ctx.Done():
 	}
+
+	// Step 7: Stop the server. From here on a second Ctrl+C ends the process
+	// at once.
+	stop()
+	fmt.Println("7. Stopping HTTPS server...")
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancel()
+	if err := server.Shutdown(shutdownCtx); err != nil {
+		return fmt.Errorf("failed to stop the server: %w", err)
+	}
+	fmt.Println("   ✓ Server stopped")
+	return nil
 }
 
 // newKeyBackend creates the PKCS#8 backend that keeps the example's keys. The
@@ -193,6 +240,8 @@ func newTLSConfig(cert tls.Certificate) *tls.Config {
 	return &tls.Config{
 		Certificates: []tls.Certificate{cert},
 		MinVersion:   tls.VersionTLS13,
+		// Go ignores this list for TLS 1.3 and chooses the suites itself. It
+		// only takes effect if you lower MinVersion to TLS 1.2.
 		CipherSuites: []uint16{
 			tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
 			tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
@@ -205,7 +254,7 @@ func newTLSConfig(cert tls.Certificate) *tls.Config {
 // printTLSConfig prints the settings of the server's TLS configuration.
 func printTLSConfig(w io.Writer, config *tls.Config) {
 	_, _ = fmt.Fprintf(w, "     Minimum TLS version: %s\n", tlsVersionString(config.MinVersion))
-	_, _ = fmt.Fprintf(w, "     Cipher suites: %d configured\n\n", len(config.CipherSuites))
+	_, _ = fmt.Fprintf(w, "     Cipher suites: chosen by Go (TLS 1.3 ignores a configured list)\n\n")
 }
 
 // createCA creates a Certificate Authority
@@ -335,5 +384,3 @@ func tlsVersionString(version uint16) string {
 		return fmt.Sprintf("Unknown (0x%04x)", version)
 	}
 }
-
-// testServer performs a simple test of the server

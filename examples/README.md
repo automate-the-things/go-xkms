@@ -45,19 +45,11 @@ The PKCS#11 examples need the build tag `pkcs11`, and the cloud KMS examples nee
 
 ### Examples that stop with an error
 
-These examples build, but they do not run to the end:
+`webauthn/server` builds, but it does not run to the end. It stops when it builds its
+credential store. The error is
+`qrdb/auth: unauthenticated: no valid credentials provided`.
 
-- `basic/generate-keys`, `basic/store-retrieve`, `signing/sign-verify`,
-  `signing/file-signing`, `certificates/create-ca`, `certificates/issue-cert`,
-  `tls/client`, `advanced/key-rotation` and `advanced/concurrent-ops` generate keys
-  without a password. The PKCS#8 backend refuses to store such a key unless
-  `pkcs8.Config.AllowPlaintextKeys` is set, and these examples do not set it. The
-  error is `pkcs8: plaintext key persistence is not allowed`.
-- `webauthn/server` stops when it builds its credential store. The error is
-  `qrdb/auth: unauthenticated: no valid credentials provided`.
-
-`certificates/manage-chain` and `tls/server` set `AllowPlaintextKeys` and run. The
-sections below describe what the code of each example does.
+The sections below describe what the code of each example does.
 
 ## Examples Overview
 
@@ -75,8 +67,17 @@ Demonstrates generating different types of cryptographic keys:
 go run examples/basic/generate-keys/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Key Generation Examples ===
+1. Generating RSA-2048 key...
+   ✓ RSA-2048 key generated: rsa-example-key
+
+2. Generating RSA-4096 key...
+   ✓ RSA-4096 key generated: rsa-4096-key
+
+[...]
+```
 
 **Key Concepts:**
 - Creating an xkms instance with the PKCS#8 backend
@@ -99,8 +100,17 @@ Shows how to store keys and retrieve them later:
 go run examples/basic/store-retrieve/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Store and Retrieve Keys ===
+1. Generating and storing RSA key...
+   ✓ RSA key generated and stored: stored-rsa-key
+
+2. Retrieving stored RSA key...
+   ✓ RSA key retrieved: *opaque.Opaque
+
+[...]
+```
 
 **Key Concepts:**
 - Persistent key storage
@@ -125,8 +135,17 @@ Demonstrates digital signature operations:
 go run examples/signing/sign-verify/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Sign and Verify Examples ===
+Message to sign: Hello, go-xkms! This is a test message for signing.
+
+1. RSA-2048 Signing...
+   ✓ RSA signature created (256 bytes)
+   ✓ RSA signature verified successfully
+
+[...]
+```
 
 **Key Concepts:**
 - Using crypto.Signer interface
@@ -150,8 +169,20 @@ Shows how to sign files and verify file signatures:
 go run examples/signing/file-signing/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== File Signing Examples ===
+Created test file: /tmp/keystore-file-signing/test-document.txt (102 bytes)
+
+1. Generating ECDSA P-256 signing key...
+   ✓ Signing key generated: file-signing-key
+
+2. Signing the file...
+   ✓ File signed successfully
+   Signature file: /tmp/keystore-file-signing/test-document.txt.sig
+
+[...]
+```
 
 **Key Concepts:**
 - Hashing files with SHA-256
@@ -178,8 +209,19 @@ Demonstrates creating a Certificate Authority:
 go run examples/certificates/create-ca/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Certificate Authority Creation ===
+1. Generating CA private key (ECDSA P-384)...
+   ✓ CA private key generated
+
+2. Creating CA certificate template...
+   Certificate template:
+     Common Name: Example Root CA
+     Organization: Example Organization
+
+[...]
+```
 
 **Key Concepts:**
 - CA certificate structure
@@ -204,8 +246,17 @@ Shows how to issue certificates signed by a CA:
 go run examples/certificates/issue-cert/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Certificate Issuance Examples ===
+1. Creating Certificate Authority...
+   ✓ CA created: Example Root CA
+
+2. Issuing server certificate...
+   ✓ Server certificate issued for: server.example.com
+
+[...]
+```
 
 **Key Concepts:**
 - Server vs client certificates
@@ -262,9 +313,9 @@ go run examples/certificates/manage-chain/main.go
 Creates a TLS server using xkms certificates:
 - Setting up TLS configuration
 - Creating HTTPS server
-- Configuring cipher suites
 - Multiple endpoints
 - Server information display
+- Stopping on Ctrl+C and removing the keys
 
 **Run:**
 ```bash
@@ -299,8 +350,8 @@ curl -k https://localhost:8443/cert-info
 
 **Key Concepts:**
 - TLS configuration
-- Cipher suite selection
 - HTTPS server setup
+- Graceful shutdown
 - Certificate loading from xkms
 - HTTP handlers with TLS
 
@@ -308,7 +359,8 @@ curl -k https://localhost:8443/cert-info
 
 #### 9. TLS Client (`tls/client/`)
 
-Creates a TLS client with client certificates:
+Creates a TLS client with a client certificate. The example starts its own local server, which
+accepts only clients with a certificate of the example's CA:
 - Client certificate authentication
 - Trusted CA pool
 - TLS configuration
@@ -320,8 +372,17 @@ Creates a TLS client with client certificates:
 go run examples/tls/client/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== TLS Client Example ===
+1. Creating Certificate Authority...
+   ✓ CA created
+
+2. Creating client certificate...
+   ✓ Client certificate created
+
+[...]
+```
 
 **Key Concepts:**
 - Client certificate authentication
@@ -454,8 +515,21 @@ Demonstrates various key rotation strategies:
 go run examples/advanced/key-rotation/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Key Rotation Examples ===
+1. Basic Key Rotation
+   a. Generating initial key...
+      ✓ Initial key generated: *opaque.Opaque
+   b. Rotating key...
+      ✓ Key rotated: *opaque.Opaque
+   c. Verifying rotation...
+      ✓ Current key retrieved: *opaque.Opaque
+      ✓ Public key differs from the one before the rotation
+      ✓ Rotation completed successfully
+
+[...]
+```
 
 **Key Concepts:**
 - Zero-downtime rotation
@@ -480,8 +554,17 @@ Shows thread-safe concurrent operations:
 go run examples/advanced/concurrent-ops/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Concurrent Operations Examples ===
+1. Concurrent Key Generation
+   Generating 10 keys concurrently...
+   Results:
+     ✓ Successful: 10 keys
+     ✗ Failed: 0 keys
+
+[...]
+```
 
 **Key Concepts:**
 - Thread-safety
@@ -506,22 +589,39 @@ go run examples/advanced/concurrent-ops/main.go
 
 ## Common Patterns
 
+The snippets leave out imports and, where `err` is assigned but not used, its check. `ctx` is a
+`context.Context`.
+
 ### Creating a Keystore
 
 ```go
-// Keys and certificates in one directory
-store, err := file.New("/path/to/storage")
+// Keep keys and certificates in directories of their own
+keyStorage, err := file.New("/path/to/keys")
+if err != nil {
+    return err
+}
+certStorage, err := file.New("/path/to/certs")
+if err != nil {
+    return err
+}
 
-// Create the PKCS#8 key provider
-provider, err := pkcs8.NewBackend(&pkcs8.Config{
-    KeyStorage: store,
+// Create the key provider. Without AllowPlaintextKeys it refuses to store a
+// key that has no password (KeyAttributes.Password).
+keyProvider, err := pkcs8.NewBackend(&pkcs8.Config{
+    KeyStorage: keyStorage,
 })
+if err != nil {
+    return err
+}
 
-// Create xkms
+// Create the keystore
 ks, err := xkms.New(&xkms.BackendConfig{
-    Backend:     provider,
-    CertStorage: store,
+    Backend:     keyProvider,
+    CertStorage: certStorage,
 })
+if err != nil {
+    return err
+}
 defer ks.Close()
 ```
 
@@ -532,7 +632,12 @@ The PKCS#8 backend refuses to store a key without a password, unless
 
 ```go
 ctx := context.Background()
-password, err := types.NewPassword([]byte("my-secure-password"))
+
+// The password encrypts the stored keys
+password, err := types.NewPassword([]byte("use-a-strong-secret"))
+if err != nil {
+    return err
+}
 
 // RSA key
 rsaAttrs := &types.KeyAttributes{
@@ -586,9 +691,9 @@ signature, err := signer.Sign(rand.Reader, hash[:], crypto.SHA256)
 ### Symmetric Encryption
 
 ```go
-// Create the symmetric key provider
-provider, err := symmetric.NewBackend(&symmetric.Config{
-    KeyStorage: store,
+// Create a key provider for symmetric keys (pkg/keyprovider/symmetric)
+symmetricKeys, err := symmetric.NewBackend(&symmetric.Config{
+    KeyStorage: keyStorage,
 })
 
 // Generate AES-256-GCM key
@@ -597,11 +702,12 @@ attrs := &types.KeyAttributes{
     KeyType:            backend.KEY_TYPE_ENCRYPTION,
     StoreType:          backend.STORE_SW,
     SymmetricAlgorithm: types.SymmetricAES256GCM,
+    Password:           password,
 }
-key, err := provider.GenerateSymmetricKey(ctx, attrs)
+key, err := symmetricKeys.GenerateSymmetricKey(ctx, attrs)
 
 // Get encrypter
-encrypter, err := provider.SymmetricEncrypter(ctx, attrs)
+encrypter, err := symmetricKeys.SymmetricEncrypter(ctx, attrs)
 
 // Encrypt data with AAD
 plaintext := []byte("sensitive data")
@@ -625,23 +731,30 @@ template := &x509.Certificate{
     Subject: pkix.Name{
         CommonName: "example.com",
     },
+    DNSNames:    []string{"example.com"},
     NotBefore:   time.Now(),
     NotAfter:    time.Now().Add(365 * 24 * time.Hour),
     KeyUsage:    x509.KeyUsageDigitalSignature,
     ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 }
 
-// Create certificate
+// Create certificate. The signers come from ks.Signer.
 certBytes, err := x509.CreateCertificate(
     rand.Reader,
     template,
     caCert,
-    publicKey,
-    caPrivateKey,
+    signer.Public(),
+    caSigner,
 )
+if err != nil {
+    return err
+}
 
 // Store certificate
-cert, _ := x509.ParseCertificate(certBytes)
+cert, err := x509.ParseCertificate(certBytes)
+if err != nil {
+    return err
+}
 err = ks.SaveCert(ctx, "example.com", cert)
 ```
 
@@ -704,6 +817,7 @@ Use secure TLS settings:
 ```go
 tlsConfig := &tls.Config{
     MinVersion: tls.VersionTLS12,
+    // For TLS 1.2 only: Go ignores this list for TLS 1.3
     CipherSuites: []uint16{
         tls.TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
         tls.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,

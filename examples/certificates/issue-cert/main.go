@@ -48,9 +48,12 @@ func main() {
 		log.Fatalf("Failed to create storage: %v", err)
 	}
 
-	// Create PKCS#8 backend
+	// Create PKCS#8 backend. The backend refuses to store a key without a
+	// password unless it is told to; this example's keys are for demonstration
+	// only. Give each key a password (KeyAttributes.Password) in production.
 	pkcs8Backend, err := pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage: storage,
+		KeyStorage:         storage,
+		AllowPlaintextKeys: true,
 	})
 	if err != nil {
 		log.Fatalf("Failed to create PKCS#8 backend: %v", err)
@@ -91,33 +94,40 @@ func main() {
 
 	// Step 5: Verify server certificate chain
 	fmt.Println("5. Verifying server certificate...")
-	if err := verifyCertificate(serverCert, caCert); err != nil {
+	if err := verifyCertificate(serverCert, caCert, x509.ExtKeyUsageServerAuth); err != nil {
 		log.Fatalf("Server certificate verification failed: %v", err)
 	}
 	fmt.Printf("   ✓ Server certificate verified\n\n")
 
 	// Step 6: Verify client certificate chain
 	fmt.Println("6. Verifying client certificate...")
-	if err := verifyCertificate(clientCert, caCert); err != nil {
+	if err := verifyCertificate(clientCert, caCert, x509.ExtKeyUsageClientAuth); err != nil {
 		log.Fatalf("Client certificate verification failed: %v", err)
 	}
 	fmt.Printf("   ✓ Client certificate verified\n\n")
 
-	// Step 7: Export certificates to PEM files
-	fmt.Println("7. Exporting certificates to PEM files...")
+	// Step 7: Verify wildcard certificate chain
+	fmt.Println("7. Verifying wildcard certificate...")
+	if err := verifyCertificate(wildcardCert, caCert, x509.ExtKeyUsageServerAuth); err != nil {
+		log.Fatalf("Wildcard certificate verification failed: %v", err)
+	}
+	fmt.Printf("   ✓ Wildcard certificate verified\n\n")
+
+	// Step 8: Export certificates to PEM files
+	fmt.Println("8. Exporting certificates to PEM files...")
 	exportCertToPEM(filepath.Join(tmpDir, "server.crt"), serverCert)
 	exportCertToPEM(filepath.Join(tmpDir, "client.crt"), clientCert)
 	exportCertToPEM(filepath.Join(tmpDir, "wildcard.crt"), wildcardCert)
 	fmt.Printf("   ✓ Certificates exported\n\n")
 
-	// Step 8: Display certificate information
-	fmt.Println("8. Certificate Summary:")
+	// Step 9: Display certificate information
+	fmt.Println("9. Certificate Summary:")
 	displayCertInfo("Server", serverCert)
 	displayCertInfo("Client", clientCert)
 	displayCertInfo("Wildcard", wildcardCert)
 
 	fmt.Println("\n✓ All certificates issued and verified successfully!")
-	fmt.Printf("\nCertificates stored in: %s\n", tmpDir)
+	fmt.Printf("\nThe certificates were stored in %s, which this example removes when it ends\n", tmpDir)
 }
 
 // createCA creates a Certificate Authority
@@ -361,13 +371,16 @@ func issueWildcardCertificate(ks xkms.Backend, caCert *x509.Certificate, caSigne
 	return wildcardCert
 }
 
-// verifyCertificate verifies a certificate against the CA
-func verifyCertificate(cert, caCert *x509.Certificate) error {
+// verifyCertificate verifies a certificate against the CA for the given usage.
+// Without KeyUsages, Verify asks for server authentication, which a client
+// certificate does not have.
+func verifyCertificate(cert, caCert *x509.Certificate, usage x509.ExtKeyUsage) error {
 	roots := x509.NewCertPool()
 	roots.AddCert(caCert)
 
 	opts := x509.VerifyOptions{
-		Roots: roots,
+		Roots:     roots,
+		KeyUsages: []x509.ExtKeyUsage{usage},
 	}
 
 	_, err := cert.Verify(opts)
@@ -388,8 +401,9 @@ func exportCertToPEM(filename string, cert *x509.Certificate) {
 	}
 	defer func() { _ = f.Close() }()
 
-	// #nosec G104 - Example code, error handling omitted for clarity
-	_ = pem.Encode(f, pemBlock)
+	if err := pem.Encode(f, pemBlock); err != nil {
+		log.Fatalf("Failed to write %s: %v", filename, err)
+	}
 }
 
 // displayCertInfo displays certificate information
