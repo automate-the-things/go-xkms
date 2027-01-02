@@ -156,8 +156,17 @@ type Measurement struct {
 	// otherValues is set when the measurement states a value the fields
 	// above do not carry (a version, flags, a raw-value mask, an address,
 	// a serial number, a UEID, a UUID, integrity registers or an
-	// authorizing key): a folder never carries one (Folders).
+	// authorizing key), or one this package cannot read: a folder never
+	// carries one (Folders).
 	otherValues bool
+}
+
+// HasOtherValues reports whether the signed measurement states a value that
+// no field of m carries, or its environment a selector that no field of
+// Environment does. A caller that compares only these fields must not take
+// such a measurement as met.
+func (m Measurement) HasOtherValues() bool {
+	return m.otherValues
 }
 
 // Measurement key kinds, as Veraison names them.
@@ -729,6 +738,7 @@ func buildManifest(signed *corim.SignedCorim) (*Manifest, error) {
 			rvs = append(rvs, convertReferenceValue(rv))
 		}
 		setPathKeys(rvs, paths)
+		markUndecoded(rvs, body)
 		m.ReferenceValues = append(m.ReferenceValues, rvs...)
 	}
 	if err := checkRegisterKeys(m); err != nil {
@@ -1006,18 +1016,84 @@ func convertMeasurement(meas comid.Measurement) Measurement {
 		case *comid.TaggedMinSVN:
 			n := uint64(*v)
 			out.MinSVN = &n
+		default:
+			out.otherValues = true
 		}
 	}
 	if r := meas.Val.RawValue; r != nil {
-		if b, err := r.GetBytes(); err == nil {
-			out.RawValue = bytes.Clone(b)
+		b, err := r.GetBytes()
+		if err != nil {
+			out.otherValues = true
 		}
+		out.RawValue = bytes.Clone(b)
 	}
 	v := meas.Val
-	out.otherValues = v.Ver != nil || v.Flags != nil || v.RawValueMask != nil || v.MACAddr != nil ||
+	out.otherValues = out.otherValues || v.Ver != nil || v.Flags != nil || v.RawValueMask != nil || v.MACAddr != nil ||
 		v.IPAddr != nil || v.SerialNumber != nil || v.UEID != nil || v.UUID != nil ||
 		v.IntegrityRegisters != nil || meas.AuthorizedBy != nil
 	return out
+}
+
+// Map keys the CoMID decoder reads (draft-ietf-rats-corim). It drops any
+// other without an error.
+var (
+	environmentKeys = []int64{0, 1, 2}
+	classKeys       = []int64{0, 1, 2, 3, 4}
+	measurementKeys = []int64{measurementKeyMkey, measurementKeyMval, 2}
+	mvalKeys        = []int64{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 14}
+)
+
+const (
+	environmentKeyClass = 0
+	measurementKeyMval  = 1
+)
+
+// markUndecoded sets otherValues on each measurement of rvs, the reference
+// values decoded from the CoMID body, whose signed form holds a map key the
+// decoder does not read, in itself or in its triple's environment. Where the
+// signed form cannot be followed the measurement is marked too.
+func markUndecoded(rvs []ReferenceValue, body []byte) {
+	// known decodes raw as a map and reports whether keys hold all of its.
+	known := func(raw cbor.RawMessage, keys []int64) (map[int64]cbor.RawMessage, bool) {
+		var m map[int64]cbor.RawMessage
+		if pathKeyMode.Unmarshal(raw, &m) != nil {
+			return nil, false
+		}
+		for k := range m {
+			if !slices.Contains(keys, k) {
+				return m, false
+			}
+		}
+		return m, true
+	}
+	var top, triples map[int64]cbor.RawMessage
+	var rts [][]cbor.RawMessage
+	followed := pathKeyMode.Unmarshal(body, &top) == nil &&
+		pathKeyMode.Unmarshal(top[comidKeyTriples], &triples) == nil &&
+		pathKeyMode.Unmarshal(triples[triplesKeyReferenceVals], &rts) == nil &&
+		len(rts) == len(rvs)
+	for i := range rvs {
+		var measurements []cbor.RawMessage
+		envKnown := false
+		if followed && len(rts[i]) == 2 && pathKeyMode.Unmarshal(rts[i][1], &measurements) == nil {
+			var env map[int64]cbor.RawMessage
+			if env, envKnown = known(rts[i][0], environmentKeys); envKnown && env[environmentKeyClass] != nil {
+				_, envKnown = known(env[environmentKeyClass], classKeys)
+			}
+		}
+		for j := range rvs[i].Measurements {
+			ok := envKnown && len(measurements) == len(rvs[i].Measurements)
+			if ok {
+				var meas map[int64]cbor.RawMessage
+				if meas, ok = known(measurements[j], measurementKeys); ok {
+					_, ok = known(meas[measurementKeyMval], mvalKeys)
+				}
+			}
+			if !ok {
+				rvs[i].Measurements[j].otherValues = true
+			}
+		}
+	}
 }
 
 // cloneUint copies an optional uint so the result does not alias the
