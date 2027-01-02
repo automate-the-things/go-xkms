@@ -415,7 +415,7 @@ policy.
 | named policy, with or without password | `AuthorizedObjectPolicy` (see [`../tpm-policies/engineering.md`](../tpm-policies/engineering.md)) | CLEAR | the authorized policy session; the password only where the policy asks for it |
 | caller digest (`SealOptions.AuthPolicy`), sealed data only | the caller's digest | CLEAR | a policy session the caller builds (systemd-cryptsetup for a `systemd-tpm2` LUKS token); xkms builds none |
 | no policy, password | empty | SET | salted HMAC session proving the password |
-| no policy, no password | empty | SET | an empty password: refused for sealed data by `SealKey` (`sealer.go:432`) with `ErrSealUnprotected` (`types.go:574`); allowed for keys, whose `TPM2_Load` is gated by the parent |
+| no policy, no password | empty | SET | an empty password: refused for sealed data by `SealKey` (`sealer.go:442`) with `ErrSealUnprotected` (`types.go:574`); allowed for keys, whose `TPM2_Load` is gated by the parent |
 
 - **`userWithAuth` is cleared on every object with an `authPolicy`**
   (`restrictUserRole`, `object_policy.go:102`). With it SET, TPM 2.0 lets the

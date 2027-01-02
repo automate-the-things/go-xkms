@@ -30,12 +30,16 @@ const sealPanicSecret = "secret that outlives a panic"
 var errShortTPMCommand = errors.New("the TPM command is shorter than its ten-byte header")
 
 // panicTransport panics in place of sending the command at position panicAt,
-// counted from zero over the commands other than TPM2_FlushContext. A negative
-// panicAt never panics.
+// counted from zero. It counts every command but TPM2_FlushContext, and of
+// those the flush of a session that follows a TPM2_Load: the loaded object has
+// no other owner yet. A negative panicAt never panics.
 type panicTransport struct {
 	transport.TPM
 	panicAt int
 	sent    int
+	// loadFlushes counts the session flushes that followed a load.
+	loadFlushes int
+	afterLoad   bool
 }
 
 // Send implements transport.TPM.
@@ -43,14 +47,28 @@ func (p *panicTransport) Send(input []byte) ([]byte, error) {
 	if len(input) < tpmCCOffset+4 {
 		return nil, errShortTPMCommand
 	}
-	if tpm2.TPMCC(binary.BigEndian.Uint32(input[tpmCCOffset:tpmCCOffset+4])) != tpm2.TPMCCFlushContext {
-		if p.sent == p.panicAt {
-			p.sent++
+	counted := true
+	if cc := commandCode(input); cc == tpm2.TPMCCFlushContext {
+		counted = p.afterLoad && isSessionHandle(tpm2.TPMHandle(binary.BigEndian.Uint32(input[tpmHandleOffset:tpmHandleOffset+4])))
+		if counted {
+			p.loadFlushes++
+		}
+	} else {
+		p.afterLoad = cc == tpm2.TPMCCLoad
+	}
+	if counted {
+		p.sent++
+		if p.sent-1 == p.panicAt {
 			panic("panic beneath a TPM command")
 		}
-		p.sent++
 	}
 	return p.TPM.Send(input)
+}
+
+// isSessionHandle reports whether handle names an HMAC or a policy session.
+func isSessionHandle(handle tpm2.TPMHandle) bool {
+	kind := tpm2.TPMHT(handle >> 24)
+	return kind == tpm2.TPMHTHMACSession || kind == tpm2.TPMHTPolicySession
 }
 
 // runWithin runs op and fails the test when it does not return in time.
@@ -68,9 +86,9 @@ func runWithin(t *testing.T, limit time.Duration, op func() error) error {
 }
 
 // TestSealOperations_PanicLeavesTPMUsable panics at each command of a seal or
-// unseal in turn. The panic must reach the caller, no session or object the
-// operation opened may stay loaded, and the same operation must then succeed on
-// the same TPM2.
+// unseal in turn, and at the session flush after a load. The panic must reach
+// the caller, no session or object the operation opened may stay loaded, and
+// the same operation must then succeed on the same TPM2.
 func TestSealOperations_PanicLeavesTPMUsable(t *testing.T) {
 	// unsealed adapts an unseal to an operation that checks its secret.
 	unsealed := func(unseal func() ([]byte, error)) func() error {
@@ -107,6 +125,9 @@ func TestSealOperations_PanicLeavesTPMUsable(t *testing.T) {
 	tests := []struct {
 		name  string
 		setup func(t *testing.T) (*TPM2, func() error)
+		// loadSession is set when the storage parent has an auth value, so
+		// the load has a session of its own to flush.
+		loadSession bool
 	}{
 		{name: "unseal blobs with a password", setup: unsealBlobs(false, "object-password")},
 		{name: "unseal blobs under the platform policy", setup: unsealBlobs(true, "")},
@@ -137,6 +158,41 @@ func TestSealOperations_PanicLeavesTPMUsable(t *testing.T) {
 					return f.h.TPM.UnsealKey(attrs, f.h.Backend)
 				})
 			},
+			loadSession: true,
+		},
+		{
+			name: "unseal blobs under a parent with an auth value",
+			setup: func(t *testing.T) (*TPM2, func() error) {
+				f := newPolicyFixture(t)
+				attrs := sealedKeyAttrsUnder(f.srk, "panic-parent-auth", mustPassword(t, []byte("object-password")))
+				ctx := context.Background()
+				sealed, err := f.h.TPM.Seal(ctx, []byte(sealPanicSecret), &types.SealOptions{KeyAttributes: attrs})
+				require.NoError(t, err)
+				require.NotEmpty(t, sealed.TPMPublic, "the unseal must take the blob path")
+				return f.h.TPM, unsealed(func() ([]byte, error) {
+					return f.h.TPM.Unseal(ctx, sealed, &types.UnsealOptions{KeyAttributes: attrs})
+				})
+			},
+			loadSession: true,
+		},
+		{
+			// The load opens the parent's session itself, and the caller owns
+			// the loaded object only once the call returns.
+			name: "load a stored key pair under a parent with an auth value",
+			setup: func(t *testing.T) (*TPM2, func() error) {
+				f := newPolicyFixture(t)
+				attrs := f.keyAttrs("panic-load", mustPassword(t, []byte("object-password")))
+				_, err := f.h.TPM.CreateECDSA(attrs, f.h.Backend, false)
+				require.NoError(t, err)
+				return f.h.TPM, func() error {
+					loaded, err := f.h.TPM.LoadKeyPair(attrs, nil, f.h.Backend)
+					if err == nil {
+						f.h.TPM.Flush(loaded.ObjectHandle)
+					}
+					return err
+				}
+			},
+			loadSession: true,
 		},
 		{
 			name: "seal under the platform policy",
@@ -161,6 +217,7 @@ func TestSealOperations_PanicLeavesTPMUsable(t *testing.T) {
 			tpm.transport = counter
 			require.NoError(t, op())
 			require.Positive(t, counter.sent)
+			require.Equal(t, tt.loadSession, counter.loadFlushes > 0, "a session flushed after a load")
 			baseline := loadedHandles(t, sim)
 
 			for i := range counter.sent {
@@ -199,6 +256,8 @@ type latePanicTransport struct {
 	panicAfter int
 	sent       int
 	last       []byte // the last command sent
+	// beforePanic runs just before the panic, when it is set.
+	beforePanic func()
 }
 
 // Send implements transport.TPM.
@@ -210,6 +269,9 @@ func (p *latePanicTransport) Send(input []byte) ([]byte, error) {
 	p.sent++
 	p.last = bytes.Clone(input)
 	if p.sent == p.panicAfter {
+		if p.beforePanic != nil {
+			p.beforePanic()
+		}
 		panic("panic after a TPM command")
 	}
 	return response, err
@@ -326,6 +388,18 @@ func unloadedStorageParent(t *testing.T, h *simHarness, cn string) *types.KeyAtt
 // TPM-backed password flushes its transient parent, the last command it sends.
 // The caller must get no outputs, the resolved password and a generated secret
 // must be wiped, and the next operation on the same TPM must finish.
+// getHookBackend runs onGet before it reads a blob.
+type getHookBackend struct {
+	KeyBackend
+	onGet func()
+}
+
+// Get implements KeyBackend.
+func (b *getHookBackend) Get(attrs *types.KeyAttributes, ext types.FSExtension) ([]byte, error) {
+	b.onGet()
+	return b.KeyBackend.Get(attrs, ext)
+}
+
 func TestSealOperations_PanicInParentFlush(t *testing.T) {
 	const cn = "panic-parent-flush"
 	tests := []struct {
@@ -378,10 +452,24 @@ func TestSealOperations_PanicInParentFlush(t *testing.T) {
 			counted := callerAttrs()
 			counter := &latePanicTransport{TPM: sim}
 			h.TPM.transport = counter
-			require.NoError(t, tt.op(h, counted, h.Backend, sealed))
+			// An unseal reads the backend after it copied the caller's
+			// attributes. Seal data set there differs from that copy, so any
+			// write of it by the unseal shows.
+			var sentinel types.SealData
+			var countedBackend KeyBackend = h.Backend
+			if !tt.seals {
+				sentinel = types.NewSealData([]byte("set while the unseal runs"))
+				countedBackend = &getHookBackend{KeyBackend: h.Backend, onGet: func() { counted.SealData = sentinel }}
+			}
+			require.NoError(t, tt.op(h, counted, countedBackend, sealed))
 			h.TPM.transport = sim
 			require.NotNil(t, counted.TPMAttributes, "a completed operation must fill in the caller's attributes")
-			require.Equal(t, tt.seals, counted.SealData != nil, "only a seal hands generated data over")
+			if tt.seals {
+				require.True(t, counted.SealData != nil, "a seal must hand generated data over")
+			} else {
+				require.True(t, sentinel != nil && counted.SealData == sentinel, "an unseal must not write the caller's seal data")
+				require.Equal(t, []byte("set while the unseal runs"), sentinel.Bytes(), "an unseal must not wipe the caller's seal data")
+			}
 			require.Equal(t, tpm2.TPMCCFlushContext, tpm2.TPMCC(binary.BigEndian.Uint32(counter.last[tpmCCOffset:tpmCCOffset+4])))
 			handle := binary.BigEndian.Uint32(counter.last[tpmCCOffset+4:])
 			require.Equal(t, uint32(tpm2.TPMHTTransient), handle>>24, "the last command must flush the parent")
@@ -425,6 +513,68 @@ func TestSealOperations_PanicInParentFlush(t *testing.T) {
 // lockForKey flushes the transient parent. The outputs must not be handed over,
 // the resolved passwords of the key and of its parent must be wiped, and the
 // operation lock must be free again.
+// TestSealKey_PanicInParentFlushSparesWaitingSeal panics while a seal that
+// generated its secret flushes the transient parent. Another seal of the same
+// attributes waits for the operation lock at that moment. The shared attributes
+// must hold no outputs before the lock is freed, and the second seal must store
+// and hand over a secret of its own. Under -race a write to the shared
+// attributes after the lock is freed is reported.
+func TestSealKey_PanicInParentFlushSparesWaitingSeal(t *testing.T) {
+	for _, tpmBacked := range []bool{false, true} {
+		name := "ordinary password"
+		if tpmBacked {
+			name = "TPM-backed password"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newSimHarness(t, nil)
+			sim := h.TPM.transport
+			t.Cleanup(func() { h.TPM.transport = sim })
+
+			password := mustPassword(t, []byte("object-password"))
+			if tpmBacked {
+				password = NewPlatformPassword(h.Logger, &pinSource{pin: "tpm-backed-pin"},
+					&types.KeyAttributes{CN: "source"}, h.Backend)
+			}
+			parent := unloadedStorageParent(t, h, "panic-storage-parent")
+			callerAttrs := func() *types.KeyAttributes {
+				attrs := sealedKeyAttrs(t, h, "panic-waiting-seal", false, password)
+				attrs.Parent = parent
+				attrs.TPMAttributes = nil
+				return attrs
+			}
+			counter := &latePanicTransport{TPM: sim}
+			h.TPM.transport = counter
+			_, err := h.TPM.SealKey(callerAttrs(), h.Backend, true)
+			require.NoError(t, err)
+
+			shared := callerAttrs()
+			var published bool
+			waiting := make(chan error, 1)
+			// The transport panics once, so the second seal runs on it as well.
+			h.TPM.transport = &latePanicTransport{TPM: sim, panicAfter: counter.sent, beforePanic: func() {
+				published = shared.SealData != nil || shared.TPMAttributes != nil
+				go func() {
+					_, err := h.TPM.SealKey(shared, h.Backend, true)
+					waiting <- err
+				}()
+			}}
+			require.PanicsWithValue(t, "panic after a TPM command", func() {
+				_, _ = h.TPM.SealKey(shared, h.Backend, true)
+			})
+			require.NoError(t, runWithin(t, sealPanicTimeout, func() error { return <-waiting }))
+			h.TPM.transport = sim
+
+			require.False(t, published, "the seal handed its outputs over before its parent was flushed")
+			require.True(t, shared.SealData != nil, "the second seal must hand its secret over")
+			secret := shared.SealData.Bytes()
+			require.False(t, bytes.Equal(make([]byte, 32), secret), "the second seal hands over wiped data")
+			stored, err := h.TPM.UnsealKey(shared, h.Backend)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(stored, secret), "the caller holds a secret that is not the stored one")
+		})
+	}
+}
+
 func TestLockForKey_PanicInParentFlush(t *testing.T) {
 	h := newSimHarness(t, nil)
 	sim := h.TPM.transport
@@ -522,7 +672,8 @@ func TestSealKey_PanicClearsGeneratedSealData(t *testing.T) {
 
 // TestSealKey_ErrorHandsOverOutputs fails the save of the key pair after the
 // seal has generated its data under a TPM-backed password. The caller must
-// receive the error, the TPM attributes and the generated data, not wiped.
+// receive the error and the TPM attributes, and not the generated data, which
+// was never stored and must be wiped.
 func TestSealKey_ErrorHandsOverOutputs(t *testing.T) {
 	h := newSimHarness(t, nil)
 	attrs := sealedKeyAttrs(t, h, "error-outputs", false,
@@ -532,10 +683,12 @@ func TestSealKey_ErrorHandsOverOutputs(t *testing.T) {
 
 	errSave := errors.New("the key pair cannot be saved")
 	var tpmAttrs *types.TPMAttributes
+	var used types.SealData
 	var generated []byte
 	backend := &saveHookBackend{KeyBackend: h.Backend, onSave: func(saved *types.KeyAttributes) error {
 		tpmAttrs = saved.TPMAttributes
-		generated = saved.SealData.Bytes()
+		used = saved.SealData
+		generated = used.Bytes()
 		return errSave
 	}}
 	response, err := h.TPM.SealKey(attrs, backend, true)
@@ -543,8 +696,8 @@ func TestSealKey_ErrorHandsOverOutputs(t *testing.T) {
 	require.Nil(t, response)
 	require.NotNil(t, tpmAttrs)
 	require.True(t, attrs.TPMAttributes == tpmAttrs, "the caller must receive the TPM attributes")
-	require.True(t, attrs.SealData != nil, "the caller must receive the generated data")
+	require.True(t, attrs.SealData == nil, "the caller must not receive data that was not stored")
 	require.Len(t, generated, 32)
 	require.False(t, bytes.Equal(make([]byte, 32), generated), "the seal must have generated a secret")
-	require.True(t, bytes.Equal(generated, attrs.SealData.Bytes()), "the caller must receive the data that was sealed")
+	require.True(t, bytes.Equal(make([]byte, 32), used.Bytes()), "the error left the generated secret in memory")
 }

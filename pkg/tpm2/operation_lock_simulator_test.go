@@ -21,36 +21,97 @@ import (
 // tpmRCOffset is the position of the response code in a TPM response.
 const tpmRCOffset = 6
 
-// signWatchTransport records, at each TPM2_Sign, the transient objects the TPM
-// holds, and counts the flushes the TPM refuses.
-type signWatchTransport struct {
+// tpmHandleOffset is the position of the first handle, which follows the
+// header of a TPM command or response.
+const tpmHandleOffset = 10
+
+// errInjectedCommand answers a command idevidWatchTransport refuses.
+var errInjectedCommand = errors.New("injected command failure")
+
+// idevidWatchTransport records, at each TPM2_Sign, the transient objects the
+// TPM holds, counts the flushes the TPM refuses, and records at each flush of
+// the IDevID primary key whether the operation lock is held. It answers the
+// first of those flushes with failFlush, when set, and does not send it. For
+// each command code in refuse it answers the command at that position, counted
+// from one, with errInjectedCommand.
+type idevidWatchTransport struct {
 	transport.TPM
+	tpm            *TPM2
+	failFlush      error
+	refuse         map[tpm2.TPMCC]int
+	seen           map[tpm2.TPMCC]int
+	primary        tpm2.TPMHandle
 	loadedAtSign   [][]tpm2.TPMHandle
+	lockedAtFlush  []bool
 	refusedFlushes int
 }
 
 // Send implements transport.TPM.
-func (w *signWatchTransport) Send(input []byte) ([]byte, error) {
-	cc := tpm2.TPMCC(binary.BigEndian.Uint32(input[tpmCCOffset : tpmCCOffset+4]))
-	if cc == tpm2.TPMCCSign {
+func (w *idevidWatchTransport) Send(input []byte) ([]byte, error) {
+	cc := commandCode(input)
+	if at, ok := w.refuse[cc]; ok {
+		if w.seen == nil {
+			w.seen = make(map[tpm2.TPMCC]int)
+		}
+		w.seen[cc]++
+		if w.seen[cc] == at {
+			return nil, errInjectedCommand
+		}
+	}
+	// The first handle of a command, or of a response, follows its header.
+	handle := func(message []byte) tpm2.TPMHandle {
+		return tpm2.TPMHandle(binary.BigEndian.Uint32(message[tpmHandleOffset : tpmHandleOffset+4]))
+	}
+	primaryFlush := cc == tpm2.TPMCCFlushContext && w.primary != 0 && handle(input) == w.primary
+	switch {
+	case cc == tpm2.TPMCCSign:
 		loaded, err := transientHandles(w.TPM)
 		if err != nil {
 			return nil, err
 		}
 		w.loadedAtSign = append(w.loadedAtSign, loaded)
+	case primaryFlush:
+		free := w.tpm.operations.mu.TryLock()
+		if free {
+			w.tpm.operations.mu.Unlock()
+		}
+		w.lockedAtFlush = append(w.lockedAtFlush, !free)
+		if err := w.failFlush; err != nil {
+			w.failFlush = nil
+			return nil, err
+		}
 	}
 	output, err := w.TPM.Send(input)
-	if err == nil && cc == tpm2.TPMCCFlushContext && binary.BigEndian.Uint32(output[tpmRCOffset:tpmRCOffset+4]) != 0 {
-		w.refusedFlushes++
+	if err != nil {
+		return nil, err
 	}
-	return output, err
+	accepted := binary.BigEndian.Uint32(output[tpmRCOffset:tpmRCOffset+4]) == 0
+	switch {
+	case cc == tpm2.TPMCCFlushContext && !accepted:
+		w.refusedFlushes++
+	case primaryFlush:
+		w.primary = 0
+	case cc == tpm2.TPMCCCreatePrimary && accepted && handle(input) == tpm2.TPMRHEndorsement:
+		w.primary = handle(output)
+	}
+	return output, nil
 }
 
-// TestCreateIDevID_FlushesThePrimaryBeforeTheLockIsFreed mints an IDevID. The
-// CSR is signed after the operation lock is freed, so the primary key must not
-// be loaded then, and it must be flushed only once.
-func TestCreateIDevID_FlushesThePrimaryBeforeTheLockIsFreed(t *testing.T) {
-	h := newSimHarness(t, func(c *Config) {
+// createWatchedIDevID mints an IDevID over a transport that watches it, and
+// returns the transport with the result.
+func createWatchedIDevID(t *testing.T, failFlush error) (*simHarness, *idevidWatchTransport, *TCG_CSR_IDEVID, error) {
+	t.Helper()
+	h := newIDevIDHarness(t)
+	watch := &idevidWatchTransport{failFlush: failFlush}
+	csr, err := watch.createIDevID(t, h)
+	return h, watch, csr, err
+}
+
+// newIDevIDHarness provisions a simulator that is configured for an IDevID and
+// holds none yet.
+func newIDevIDHarness(t *testing.T) *simHarness {
+	t.Helper()
+	return newSimHarness(t, func(c *Config) {
 		c.IDevID = &IDevIDConfig{
 			CN:                 "device-id-001",
 			Hash:               crypto.SHA256.String(),
@@ -63,6 +124,11 @@ func TestCreateIDevID_FlushesThePrimaryBeforeTheLockIsFreed(t *testing.T) {
 			SignatureAlgorithm: x509.SHA256WithRSAPSS.String(),
 		}
 	})
+}
+
+// createIDevID mints an IDevID on h with w between it and the simulator.
+func (w *idevidWatchTransport) createIDevID(t *testing.T, h *simHarness) (*TCG_CSR_IDEVID, error) {
+	t.Helper()
 	iak, err := h.TPM.IAKAttributes()
 	require.NoError(t, err)
 	ekPub, err := h.TPM.EKRSA()
@@ -70,19 +136,126 @@ func TestCreateIDevID_FlushesThePrimaryBeforeTheLockIsFreed(t *testing.T) {
 	sim := h.TPM.transport
 	require.Empty(t, loadedHandles(t, sim))
 
-	watch := &signWatchTransport{TPM: sim}
-	h.TPM.transport = watch
+	w.TPM, w.tpm = sim, h.TPM
+	h.TPM.transport = w
+	defer func() { h.TPM.transport = sim }()
 	_, csr, err := h.TPM.CreateIDevID(iak, selfSignedCertForKey(t, ekPub), nil)
-	h.TPM.transport = sim
+	return csr, err
+}
+
+// TestCreateIDevID_FlushesThePrimaryBeforeTheLockIsFreed mints an IDevID. The
+// CSR is signed after the operation lock is freed, so the primary key must be
+// flushed under the lock, once only, and must not be loaded at a signature.
+func TestCreateIDevID_FlushesThePrimaryBeforeTheLockIsFreed(t *testing.T) {
+	h, watch, csr, err := createWatchedIDevID(t, nil)
 	require.NoError(t, err)
 	require.NotNil(t, csr)
 
+	assert.Equal(t, []bool{true}, watch.lockedAtFlush, "the primary key must be flushed once, under the operation lock")
 	require.NotEmpty(t, watch.loadedAtSign, "the CSR must be signed by the TPM")
 	for i, loaded := range watch.loadedAtSign {
 		assert.Empty(t, loaded, "signature %d: the primary key is still loaded", i)
 	}
 	assert.Zero(t, watch.refusedFlushes, "the primary key must be flushed once only")
-	assert.Empty(t, loadedHandles(t, sim))
+	assert.Empty(t, loadedHandles(t, h.TPM.transport))
+}
+
+// TestCreateIDevID_FailedPrimaryFlush fails the first flush of the primary key
+// and no other command. CreateIDevID must return the cause, sign no CSR, and
+// flush the key before it frees the operation lock.
+func TestCreateIDevID_FailedPrimaryFlush(t *testing.T) {
+	h, watch, csr, err := createWatchedIDevID(t, errInjectedFlush)
+	require.ErrorIs(t, err, errInjectedFlush)
+	assert.Nil(t, csr)
+	assert.Empty(t, watch.loadedAtSign, "no CSR may be signed while the primary key is loaded")
+	assert.Equal(t, []bool{true, true}, watch.lockedAtFlush, "the failed flush must be tried again under the operation lock")
+	assert.Zero(t, watch.refusedFlushes)
+	assert.Empty(t, loadedHandles(t, h.TPM.transport), "the primary key stayed loaded")
+	require.True(t, h.TPM.operations.mu.TryLock(), "the operation lock must be free again")
+	h.TPM.operations.mu.Unlock()
+}
+
+// TestCreateIDevID_EarlyFailureRetriesThePrimaryFlush fails a command that
+// follows the creation of the primary key, and then the first flush of that
+// key. The flush must be tried again under the operation lock, and the caller
+// must receive both causes.
+func TestCreateIDevID_EarlyFailureRetriesThePrimaryFlush(t *testing.T) {
+	for name, cc := range map[string]tpm2.TPMCC{
+		"persisting fails": tpm2.TPMCCEvictControl,
+		"Certify fails":    tpm2.TPMCCCertify,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newIDevIDHarness(t)
+			watch := &idevidWatchTransport{failFlush: errInjectedFlush, refuse: map[tpm2.TPMCC]int{cc: 1}}
+			csr, err := watch.createIDevID(t, h)
+			require.ErrorIs(t, err, errInjectedCommand)
+			require.ErrorIs(t, err, errInjectedFlush)
+			assert.Nil(t, csr)
+			assert.Equal(t, []bool{true, true}, watch.lockedAtFlush, "the failed flush must be tried again under the operation lock")
+			assert.Zero(t, watch.refusedFlushes)
+			assert.Empty(t, loadedHandles(t, h.TPM.transport), "the primary key stayed loaded")
+			require.True(t, h.TPM.operations.mu.TryLock(), "the operation lock must be free again")
+			h.TPM.operations.mu.Unlock()
+		})
+	}
+}
+
+// TestCreateIDevID_FailureDropsTheCacheOfTheEvictedKey replaces a cached IDevID
+// with a distinct one and fails after the old key was evicted. IDevID must
+// answer from the TPM, never with the key that is gone.
+func TestCreateIDevID_FailureDropsTheCacheOfTheEvictedKey(t *testing.T) {
+	tests := []struct {
+		name    string
+		watch   *idevidWatchTransport
+		wantErr error
+		// persisted is set when the new key replaced the old one.
+		persisted bool
+	}{
+		{
+			name:      "primary flush fails",
+			watch:     &idevidWatchTransport{failFlush: errInjectedFlush},
+			wantErr:   errInjectedFlush,
+			persisted: true,
+		},
+		{
+			// The first EvictControl removes the old key, the second persists
+			// the new one.
+			name:    "persisting fails",
+			watch:   &idevidWatchTransport{refuse: map[tpm2.TPMCC]int{tpm2.TPMCCEvictControl: 2}},
+			wantErr: errInjectedCommand,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newIDevIDHarness(t)
+			_, err := (&idevidWatchTransport{}).createIDevID(t, h)
+			require.NoError(t, err)
+			evicted, err := h.TPM.IDevID()
+			require.NoError(t, err)
+
+			// The device string is part of the template the key derives from.
+			h.TPM.config.DeviceString = "SN-0000-0002"
+			_, err = tt.watch.createIDevID(t, h)
+			require.ErrorIs(t, err, tt.wantErr)
+
+			got, err := h.TPM.IDevID()
+			if !tt.persisted {
+				require.Error(t, err, "no IDevID is left in the TPM")
+				return
+			}
+			require.NoError(t, err)
+			_, public, err := h.TPM.ReadHandle(tpm2.TPMHandle(h.TPM.config.IDevID.Handle))
+			require.NoError(t, err)
+			detail, err := public.Parameters.RSADetail()
+			require.NoError(t, err)
+			unique, err := public.Unique.RSA()
+			require.NoError(t, err)
+			persistent, err := tpm2.RSAPub(detail, unique)
+			require.NoError(t, err)
+			assert.NotEqual(t, evicted, got, "IDevID returned the evicted key")
+			assert.Equal(t, persistent, got)
+		})
+	}
 }
 
 // TestLoadKeyPair_AsksOnlyForThePasswordsItUses loads a key with passwords
@@ -199,9 +372,10 @@ func (p *pinSource) UnsealKey(*types.KeyAttributes, store.KeyBackend) ([]byte, e
 }
 
 // TestLockForKey_PanicWhileTheParentLoads panics at each command that loads a
-// storage parent which is not in the TPM. The lock must be free again, no
-// session or object may stay loaded, the bytes of every TPM-backed password
-// must be wiped, and the next operation must complete.
+// storage parent which is not in the TPM, and at the session flush after the
+// load. The lock must be free again, no session or object may stay loaded, the
+// bytes of every TPM-backed password must be wiped, and the next operation must
+// complete.
 func TestLockForKey_PanicWhileTheParentLoads(t *testing.T) {
 	f := newPolicyFixture(t)
 	tpm := f.h.TPM
@@ -246,6 +420,7 @@ func TestLockForKey_PanicWhileTheParentLoads(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, lockedBytesInUse(t), locked, "the operation must hold resolved passwords")
 	end()
+	require.Positive(t, counter.loadFlushes, "the parent's session must be flushed after the load")
 	require.Greater(t, counter.sent, 1, "loading the parent must start a session and load the key")
 	require.Equal(t, locked, lockedBytesInUse(t))
 

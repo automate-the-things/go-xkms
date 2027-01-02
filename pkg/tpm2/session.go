@@ -73,11 +73,12 @@ var paramEncryptionOptions = map[paramEncryption]tpm2.AuthOption{
 // noopCloser is the closer handed back with a session that needs no flush.
 func noopCloser() error { return nil }
 
-// sessionGuard runs the closer of a session, or the release of a salt key, at
-// most once. A function that starts a session defers close, so a panic in a
+// sessionGuard runs the closer of a session, or the release of a salt key,
+// until it returns once; what it returns does not matter. A function that starts a session defers close, so a panic in a
 // later step -- the session cryptography can panic -- does not leave the
 // session loaded in the TPM. On a normal return the deferred close does
 // nothing: the session was closed in place, or handOver gave it to the caller.
+// A panic inside the closer leaves it due, so the deferred close runs it again.
 type sessionGuard struct {
 	closer  func() error
 	settled bool
@@ -93,13 +94,14 @@ func guardSession(closer func() error) *sessionGuard {
 	return &sessionGuard{closer: closer}
 }
 
-// close runs the closer unless it already ran or was handed over.
+// close runs the closer unless it already returned or was handed over.
 func (g *sessionGuard) close() error {
 	if g.settled {
 		return nil
 	}
+	err := g.closer()
 	g.settled = true
-	return g.closer()
+	return err
 }
 
 // handOver returns the closer to the session's next owner; close then does
@@ -495,7 +497,7 @@ func (tpm *TPM2) platformPolicySession(
 
 	hashAlgID, err := ParsePCRBankAlgID(tpm.config.PlatformPCRBank)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 
 	// Branch digests for PolicyOR. pcrDigest is only read from the TPM when
@@ -507,7 +509,7 @@ func (tpm *TPM2) platformPolicySession(
 		branch1Digest, branch2Digest, err = platformPolicyBranchDigests(
 			tpm2.TPMAlgID(pin.PCRBank), PCRSetFromMask(pin.PCRSelect), pin.PCRDigest)
 		if err != nil {
-			return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+			return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 		}
 		if tpm2.TPMAlgID(pin.PCRBank) != hashAlgID {
 			tpm.logger.Warn("tpm: platform policy pin was recorded in a different PCR bank",
@@ -517,12 +519,12 @@ func (tpm *TPM2) platformPolicySession(
 	} else {
 		pcrDigest, err = tpm.PlatformPolicyDigestHash()
 		if err != nil {
-			return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+			return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 		}
 		branch1Digest, branch2Digest, err = platformPolicyBranchDigests(
 			hashAlgID, tpm.config.PlatformPCRs, pcrDigest)
 		if err != nil {
-			return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+			return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 		}
 	}
 
@@ -559,7 +561,7 @@ func (tpm *TPM2) platformPolicySession(
 				tpm.logger.Error("failed to close session after PolicyAuthValue error",
 					slog.String("error", closeErr.Error()))
 			}
-			return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyAuthValue execute: %v", err)}
+			return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Detail: "PolicyAuthValue execute", Cause: err}
 		}
 		tpm.logger.Debug("tpm: PlatformPolicySession - password branch executed")
 	}
@@ -579,7 +581,7 @@ func (tpm *TPM2) platformPolicySession(
 			tpm.logger.Error("failed to close session after PolicyOR error",
 				slog.String("error", closeErr.Error()))
 		}
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyOR execute: %v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Detail: "PolicyOR execute", Cause: err}
 	}
 
 	// Get the final session policy digest for caching
@@ -623,7 +625,7 @@ func (tpm *TPM2) platformPolicyPCROver(
 		Pcrs:          platformPolicyPCRSelection(hashAlgID, pcrs),
 	}.Execute(tpm.transport)
 	if err != nil {
-		return &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyPCR execute: %v", err)}
+		return &errs.Joined{Lead: ErrPlatformPolicySession, Detail: "PolicyPCR execute", Cause: err}
 	}
 	return nil
 }
@@ -643,11 +645,11 @@ func (tpm *TPM2) platformPCRSession() (tpm2.Session, func() error, error) {
 func (tpm *TPM2) platformPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() error, error) {
 	hashAlgID, err := ParsePCRBankAlgID(tpm.config.PlatformPCRBank)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	pcrDigest, err := tpm.platformPCRDigestOver(hashAlgID, pcrs)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	session, closer, err := tpm.startPolicySession(hashAlgID, nil)
 	if err != nil {
@@ -671,15 +673,15 @@ func (tpm *TPM2) platformPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() error
 func (tpm *TPM2) platformORPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() error, error) {
 	hashAlgID, err := ParsePCRBankAlgID(tpm.config.PlatformPCRBank)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	pcrDigest, err := tpm.platformPCRDigestOver(hashAlgID, pcrs)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	branch1Digest, branch2Digest, err := platformPolicyBranchDigests(hashAlgID, pcrs, pcrDigest)
 	if err != nil {
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("%v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Cause: err}
 	}
 	session, closer, err := tpm.startPolicySession(hashAlgID, nil)
 	if err != nil {
@@ -703,7 +705,7 @@ func (tpm *TPM2) platformORPCRSessionOver(pcrs PCRSet) (tpm2.Session, func() err
 	}.Execute(tpm.transport)
 	if err != nil {
 		tpm.closeSession(closer, "platform PCR branch policy")
-		return nil, noopCloser, &errs.Detail{Err: ErrPlatformPolicySession, Detail: fmt.Sprintf("PolicyOR execute: %v", err)}
+		return nil, noopCloser, &errs.Joined{Lead: ErrPlatformPolicySession, Detail: "PolicyOR execute", Cause: err}
 	}
 	return session, guard.handOver(), nil
 }
@@ -757,7 +759,7 @@ func (tpm *TPM2) NonceSession(hierarchyAuth types.Password) (tpm2.Session, func(
 func (tpm *TPM2) CreateSession(
 	keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
 
-	keyAttrs, end, err := tpm.lockForAuth(keyAttrs)
+	keyAttrs, end, err := lockShared(keyAttrs, tpm.lockForAuth)
 	if err != nil {
 		return nil, noopCloser, err
 	}
@@ -945,7 +947,7 @@ func (tpm *TPM2) loadPlatformPolicyPin(
 func (tpm *TPM2) CreateKeySession(
 	keyAttrs *types.KeyAttributes) (tpm2.Session, func() error, error) {
 
-	keyAttrs, end, err := tpm.lockForAuth(keyAttrs)
+	keyAttrs, end, err := lockShared(keyAttrs, tpm.lockForAuth)
 	if err != nil {
 		return nil, noopCloser, err
 	}
@@ -1082,7 +1084,9 @@ func (tpm *TPM2) LoadKeyPair(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
-	keyAttrs, end, err := tpm.lockForLoad(keyAttrs, session)
+	keyAttrs, end, err := lockShared(keyAttrs, func(attrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+		return tpm.lockForLoad(attrs, session)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1140,7 +1144,9 @@ func (tpm *TPM2) loadKeyPairLocked(
 	// parent's own PlatformPolicy/Password), which is the correct entity
 	// to authorize for TPM2_Load -- the child key's own auth value plays
 	// no role in loading it.
-	closer := func() error { return nil }
+	// Closed in place after the load; the deferred call closes it on every
+	// other return and on a panic.
+	closer := noopCloser
 	if session == nil {
 		sess, sessCloser, err := tpm.createSessionLocked(keyAttrs)
 		if err != nil {
@@ -1148,15 +1154,10 @@ func (tpm *TPM2) loadKeyPairLocked(
 		}
 		session = &sess
 		if sessCloser != nil {
-			closer = sessCloser
+			closer = guardSession(sessCloser).close
 		}
 	}
-	defer func() {
-		if err := closer(); err != nil {
-			tpm.logger.Error("tpm: LoadKeyPair - failed to close parent session",
-				slog.String("error", err.Error()))
-		}
-	}()
+	defer tpm.closeSession(closer, "LoadKeyPair parent")
 
 	parentHandle := keyAttrs.Parent.TPMAttributes.Handle
 	parentName := keyAttrs.Parent.TPMAttributes.Name
@@ -1202,9 +1203,25 @@ func (tpm *TPM2) loadKeyPairLocked(
 		return nil, err
 	}
 
+	tpm.closeLoadSession(closer, "LoadKeyPair parent", loadResponse.ObjectHandle)
+
 	tpm.logger.Debug("tpm: loaded key pair", slog.String("handle", fmt.Sprintf("0x%x", loadResponse.ObjectHandle)))
 
 	return loadResponse, nil
+}
+
+// closeLoadSession closes the session that authorized a TPM2_Load before the
+// caller receives the loaded object. Until then no one else can flush the
+// object, so a panic while the session is closed flushes it.
+func (tpm *TPM2) closeLoadSession(closer func() error, what string, loaded tpm2.TPMHandle) {
+	closed := false
+	defer func() {
+		if !closed {
+			tpm.Flush(loaded)
+		}
+	}()
+	tpm.closeSession(closer, what)
+	closed = true
 }
 
 // LoadKeyPairFromBlobs loads a key pair from provided public and private blobs
@@ -1225,7 +1242,9 @@ func (tpm *TPM2) LoadKeyPairFromBlobs(
 		return nil, store.ErrInvalidParentAttributes
 	}
 
-	keyAttrs, end, err := tpm.lockForLoad(keyAttrs, session)
+	keyAttrs, end, err := lockShared(keyAttrs, func(attrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
+		return tpm.lockForLoad(attrs, session)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -1248,7 +1267,9 @@ func (tpm *TPM2) loadKeyPairFromBlobsLocked(
 		return nil, err
 	}
 
-	closer := func() error { return nil }
+	// Closed in place after the load; the deferred call closes it on every
+	// other return and on a panic.
+	closer := noopCloser
 	if session == nil {
 		sess, sessCloser, err := tpm.createSessionLocked(keyAttrs)
 		if err != nil {
@@ -1256,15 +1277,10 @@ func (tpm *TPM2) loadKeyPairFromBlobsLocked(
 		}
 		session = &sess
 		if sessCloser != nil {
-			closer = sessCloser
+			closer = guardSession(sessCloser).close
 		}
 	}
-	defer func() {
-		if err := closer(); err != nil {
-			tpm.logger.Error("tpm: LoadKeyPairFromBlobs - failed to close parent session",
-				slog.String("error", err.Error()))
-		}
-	}()
+	defer tpm.closeSession(closer, "LoadKeyPairFromBlobs parent")
 
 	parentHandle := keyAttrs.Parent.TPMAttributes.Handle
 	parentName := keyAttrs.Parent.TPMAttributes.Name
@@ -1309,6 +1325,8 @@ func (tpm *TPM2) loadKeyPairFromBlobsLocked(
 			slog.String("error", err.Error()))
 		return nil, err
 	}
+
+	tpm.closeLoadSession(closer, "LoadKeyPairFromBlobs parent", loadResponse.ObjectHandle)
 
 	tpm.logger.Debug("tpm: loaded key pair from blobs", slog.String("handle", fmt.Sprintf("0x%x", loadResponse.ObjectHandle)))
 

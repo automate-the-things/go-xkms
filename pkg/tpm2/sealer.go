@@ -3,7 +3,6 @@ package tpm2
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"strconv"
 
 	"github.com/jeremyhahn/go-enclave"
@@ -426,7 +425,7 @@ func (tpm *TPM2) unsealBlobs(
 	backend store.KeyBackend,
 	tpmPublic, tpmPrivate []byte) ([]byte, error) {
 
-	attrs, end, err := tpm.lockForKey(keyAttrs)
+	attrs, end, err := tpm.lockForSeal(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
@@ -458,7 +457,7 @@ func (tpm *TPM2) sealKey(
 
 	// Resolve first: an unreadable TPM-backed password reports
 	// ErrPlatformPasswordUnavailable, not a seal without protection.
-	attrs, end, err := tpm.lockForKey(keyAttrs)
+	attrs, end, err := tpm.lockForSeal(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
@@ -477,7 +476,7 @@ func (tpm *TPM2) UnsealKey(
 	keyAttrs *types.KeyAttributes,
 	backend KeyBackend) ([]byte, error) {
 
-	attrs, end, err := tpm.lockForKey(keyAttrs)
+	attrs, end, err := tpm.lockForSeal(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
@@ -486,44 +485,65 @@ func (tpm *TPM2) UnsealKey(
 	})
 }
 
-// runSealOperation runs a seal or unseal on attrs, the attributes lockForKey
-// returned for keyAttrs, and then end, the function lockForKey returned with
-// them. end runs also while a panic unwinds. When the operation panics, output
-// fields newly set on a separate copy of the attributes are not handed back:
-// they get the caller's values again before end copies them. When end panics,
-// it has not copied them.
+// lockForSeal is lockForKey for a seal or unseal, whose caller may share
+// keyAttrs with other operations. What keyAttrs holds as seal data and TPM
+// attributes is read once the lock is taken (see lockShared), and the returned
+// attributes are always a copy of the operation's own. The end function runs
+// publish after the parent is flushed and before the lock is freed: only there
+// may the operation write to keyAttrs. A panic in the flush skips publish.
+func (tpm *TPM2) lockForSeal(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(publish func()), error) {
+	if keyAttrs == nil {
+		attrs, end, err := tpm.lockForKey(nil)
+		return attrs, func(func()) { end() }, err
+	}
+	var beforeUnlock func()
+	attrs, end, err := tpm.lockResolved(withoutOutputs(keyAttrs), resolveSealAuth, func() { beforeUnlock() })
+	if err != nil {
+		return keyAttrs, func(func()) {}, err
+	}
+	attrs.SealData = keyAttrs.SealData
+	attrs.TPMAttributes = keyAttrs.TPMAttributes
+	return attrs, func(publish func()) {
+		beforeUnlock = publish
+		end()
+	}, nil
+}
+
+// runSealOperation runs a seal or unseal on attrs, the attributes lockForSeal
+// returned for keyAttrs, and then end, the function lockForSeal returned with
+// them. end runs also while a panic unwinds. The TPM attributes are handed to
+// keyAttrs once the operation has returned, with or without an error, and its
+// parent is flushed. A panic in the operation or in the flush hands nothing
+// over, so keyAttrs never needs a rollback.
 //
-// A seal without SealData generates it. After a panic nobody takes it over, so
-// it is wiped, and dropped so that no later seal of the same attributes takes
-// the wiped bytes for a secret. Data the caller supplied is never wiped.
+// A seal without SealData generates it, and hands it over only when it
+// succeeded: of two seals that share attributes without seal data, the second
+// seals what the first generated. Generated data that is not handed over is
+// wiped; until then only attrs refers to it. Data the caller supplied is never
+// wiped.
 func runSealOperation[T any](
 	keyAttrs, attrs *types.KeyAttributes,
-	end func(),
+	end func(publish func()),
 	operation func() (T, error)) (T, error) {
 
 	generates := attrs != nil && attrs.SealData == nil
-	wipeGenerated := func() {
-		if generates && attrs.SealData != nil {
+	handedOver := false
+	defer func() {
+		if generates && !handedOver && attrs.SealData != nil {
 			attrs.SealData.Clear()
-			attrs.SealData = nil
+		}
+	}()
+	publish := func() {}
+	defer func() { end(publish) }()
+	result, err := operation()
+	publish = func() {
+		copySealOutputs(keyAttrs, attrs)
+		// An unseal generates nothing and leaves the caller's seal data alone.
+		if generates && err == nil && attrs.SealData != nil {
+			handBackSealData(keyAttrs, attrs)
+			handedOver = true
 		}
 	}
-	returned, ended := false, false
-	defer func() {
-		if !ended {
-			wipeGenerated()
-		}
-	}()
-	defer func() {
-		if !returned {
-			wipeGenerated()
-			copySealOutputs(attrs, keyAttrs)
-		}
-		end()
-		ended = true
-	}()
-	result, err := operation()
-	returned = true
 	return result, err
 }
 
@@ -586,12 +606,73 @@ func resolveSealAuth(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(
 	return &resolved, wipe, nil
 }
 
-// copySealOutputs hands the attributes a seal operation filled in on its
-// resolved copy (the TPM attributes and the sealed data) back to the
-// caller's attributes; the caller's passwords are never touched. A seal or
-// unseal hands them back once it has returned and its parent is flushed, with
-// or without an error. When it panics, fields newly set on a separate copy of
-// the attributes are not handed back (see runSealOperation).
+// lockShared runs lock, one of the functions that resolve the passwords of
+// keyAttrs and then take the operation lock, for attributes other operations
+// may share. An operation writes the seal data and the TPM attributes of its
+// caller under the lock, so they are read under it too: lock gets a copy
+// without them, and the operation runs with what they hold once the lock is
+// taken. The returned function ends the operation.
+func lockShared(
+	keyAttrs *types.KeyAttributes,
+	lock func(*types.KeyAttributes) (*types.KeyAttributes, func(), error)) (*types.KeyAttributes, func(), error) {
+
+	if keyAttrs == nil {
+		return lock(nil)
+	}
+	attrs, end, err := lock(withoutOutputs(keyAttrs))
+	if err != nil {
+		return keyAttrs, func() {}, err
+	}
+	attrs.SealData = keyAttrs.SealData
+	attrs.TPMAttributes = keyAttrs.TPMAttributes
+	return attrs, func() {
+		copySealOutputs(keyAttrs, attrs)
+		end()
+	}, nil
+}
+
+// withoutOutputs copies every field of keyAttrs but the two an operation
+// writes, SealData and TPMAttributes. It names the fields because a copy of the
+// whole struct would read those two as well.
+func withoutOutputs(keyAttrs *types.KeyAttributes) *types.KeyAttributes {
+	return &types.KeyAttributes{
+		CN:                 keyAttrs.CN,
+		TenantID:           keyAttrs.TenantID,
+		Debug:              keyAttrs.Debug,
+		Hash:               keyAttrs.Hash,
+		KeyAlgorithm:       keyAttrs.KeyAlgorithm,
+		SymmetricAlgorithm: keyAttrs.SymmetricAlgorithm,
+		KeyType:            keyAttrs.KeyType,
+		Partition:          keyAttrs.Partition,
+		Parent:             keyAttrs.Parent,
+		Password:           keyAttrs.Password,
+		TPMPolicy:          keyAttrs.TPMPolicy,
+		PasswordCache:      keyAttrs.PasswordCache,
+		SignatureAlgorithm: keyAttrs.SignatureAlgorithm,
+		StoreType:          keyAttrs.StoreType,
+		Backend:            keyAttrs.Backend,
+		ECCAttributes:      keyAttrs.ECCAttributes,
+		RSAAttributes:      keyAttrs.RSAAttributes,
+		X25519Attributes:   keyAttrs.X25519Attributes,
+		QuantumAttributes:  keyAttrs.QuantumAttributes,
+		FrostAttributes:    keyAttrs.FrostAttributes,
+		AEADOptions:        keyAttrs.AEADOptions,
+		Exportable:         keyAttrs.Exportable,
+		Sensitive:          keyAttrs.Sensitive,
+		PIVSlot:            keyAttrs.PIVSlot,
+		KeyOrigin:          keyAttrs.KeyOrigin,
+		AttestLevel:        keyAttrs.AttestLevel,
+		Custody:            keyAttrs.Custody,
+		WrapAttributes:     keyAttrs.WrapAttributes,
+	}
+}
+
+// copySealOutputs hands the TPM attributes an operation filled in on its
+// resolved copy back to the caller's attributes; the caller's passwords are
+// never touched. A seal or unseal hands them back once it has returned and its
+// parent is flushed, with or without an error, and never when a panic cut it
+// short (see runSealOperation). Seal data is not handed back here: only a seal
+// assigns it (see handBackSealData).
 func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst == nil || src == nil || dst == src {
 		return
@@ -601,22 +682,17 @@ func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst.TPMAttributes != src.TPMAttributes {
 		dst.TPMAttributes = src.TPMAttributes
 	}
-	if !sameSealData(dst.SealData, src.SealData) {
-		dst.SealData = src.SealData
-	}
 }
 
-// sameSealData reports whether a and b are the same sealed data. Comparing two
-// interfaces that hold an uncomparable type panics, so such values are
-// compared by content.
-func sameSealData(a, b types.SealData) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
+// handBackSealData gives the caller's attributes the seal data a seal
+// assigned on its resolved copy. Only the operation that assigned it calls
+// this, under the operation lock: every other operation may share the
+// attributes, and seal data of any type cannot be compared to tell whether it
+// changed.
+func handBackSealData(dst, src *types.KeyAttributes) {
+	if dst != src {
+		dst.SealData = src.SealData
 	}
-	if reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() {
-		return a == b
-	}
-	return reflect.DeepEqual(a, b)
 }
 
 // resolvedPassword returns the resolved bytes of a TPM-backed password as a

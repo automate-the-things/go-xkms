@@ -69,7 +69,7 @@ func (tpm *TPM2) lockSessions() func() {
 // the slots are freed and the passwords wiped all the same. On an error
 // nothing is reserved.
 func (tpm *TPM2) lockForKey(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
-	return tpm.lockResolved(keyAttrs, resolveSealAuth)
+	return tpm.lockResolved(keyAttrs, resolveSealAuth, func() {})
 }
 
 // lockForLoad is lockForKey for an operation that only loads the key. TPM2_Load
@@ -79,16 +79,18 @@ func (tpm *TPM2) lockForLoad(keyAttrs *types.KeyAttributes, session *tpm2.Sessio
 	if session != nil {
 		return tpm.lockResolved(keyAttrs, func(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
 			return keyAttrs, func() {}, nil
-		})
+		}, func() {})
 	}
-	return tpm.lockResolved(keyAttrs, resolveParentAuth)
+	return tpm.lockResolved(keyAttrs, resolveParentAuth, func() {})
 }
 
 // lockResolved is lockForKey with resolve choosing the passwords the operation
-// needs.
+// needs. The end function runs beforeUnlock once the parent is flushed, while
+// the slots are still reserved; a panic in the flush skips it.
 func (tpm *TPM2) lockResolved(
 	keyAttrs *types.KeyAttributes,
-	resolve func(*types.KeyAttributes) (*types.KeyAttributes, func(), error)) (*types.KeyAttributes, func(), error) {
+	resolve func(*types.KeyAttributes) (*types.KeyAttributes, func(), error),
+	beforeUnlock func()) (*types.KeyAttributes, func(), error) {
 
 	resolved, release, err := resolve(keyAttrs)
 	if err != nil {
@@ -124,6 +126,7 @@ func (tpm *TPM2) lockResolved(
 		defer unlock()
 		flushParent()
 		copySealOutputs(keyAttrs, attrs)
+		beforeUnlock()
 	}, nil
 }
 
