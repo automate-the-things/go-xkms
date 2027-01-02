@@ -2985,15 +2985,22 @@ integration-test-acme-tpm:
 # The same swtpm compose as integration-test-tpm2, narrowed to these tests of
 # test/integration/acme-tpm. certgen writes the EK root the simulated TPM's EK
 # certificate chains to. go test passes when -run selects nothing, so each
-# test must also report PASS.
+# test must also report PASS. The command given here replaces the one of the
+# test service, so it has its own wait for the command port: one try a second,
+# and the target fails after the last one.
 ACME_TPM_SIMULATOR_TESTS := TestPreIssuanceHook_PCRValidation_BlocksEnrollment TestFinalizeTCGCSR_VerificationFailure
+ACME_TPM_SIMULATOR_WAIT_TRIES := 60
 integration-test-acme-tpm-simulator: integration-gocache
 	@echo "$(CYAN)$(BOLD)→ Running ACME+TPM refusal checks (swtpm)...$(RESET)"
 	@$(MAKE) --no-print-directory stage-gomodauth
 	@cd test/integration/tpm2 && $(call compose,acme-tpm-simulator) down -v >/dev/null 2>&1 || true
 	@cd test/integration/tpm2 && trap '$(call compose,acme-tpm-simulator) down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && \
 		$(call compose,acme-tpm-simulator) run $(SUITE_BUILD) --rm -e TPM_SOCKET_HOST=tpm-simulator -e TPM_SOCKET_PORT=2421 -e SWTPM_TEST_EK_ROOT_DIR=/tmp/ek-root test \
-		sh -c 'go run ./test/integration/acme-tpm/certgen -cert /tmp/acme.crt -key /tmp/acme.key -ca-cert /tmp/ek-root/swtpm-test-ek-root.crt -ca-key /tmp/ek-root/swtpm-test-ek-root.key || exit 1; \
+		sh -c 'echo "Waiting for TPM simulator to be ready..."; n=0; \
+		while ! nc -z -w 1 tpm-simulator 2421; do n=$$((n + 1)); \
+		[ "$$n" -lt $(ACME_TPM_SIMULATOR_WAIT_TRIES) ] || { echo "TPM simulator: no connection to tpm-simulator:2421 after $$n tries, the refusal checks did not run" >&2; exit 1; }; sleep 1; done; \
+		echo "TPM simulator is ready, running tests..."; \
+		go run ./test/integration/acme-tpm/certgen -cert /tmp/acme.crt -key /tmp/acme.key -ca-cert /tmp/ek-root/swtpm-test-ek-root.crt -ca-key /tmp/ek-root/swtpm-test-ek-root.key || exit 1; \
 		rc=0; go test -v -count=1 -tags="$(call go_tags,integration tpm2 codec_cbor codec_json codec_msgpack gms_pure_go)" -timeout 15m \
 		-run "^($(subst $(eval ) ,|,$(strip $(ACME_TPM_SIMULATOR_TESTS))))\$$" ./test/integration/acme-tpm/ >/tmp/acme-tpm.log 2>&1 || rc=$$?; \
 		cat /tmp/acme-tpm.log; [ "$$rc" -eq 0 ] || exit "$$rc"; \
