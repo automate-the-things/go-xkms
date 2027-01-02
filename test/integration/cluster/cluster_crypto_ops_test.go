@@ -79,8 +79,10 @@ func TestCluster_AsymEncryptDecrypt_AcrossNodes(t *testing.T) {
 }
 
 // TestCluster_FollowerWriteReachesTheLeader proves a write sent to a follower
-// over REST names the leader's API address, and that the Go client, pointed at
-// the follower, completes the write: the key exists on every node.
+// over REST is done on the leader or refused with the leader's API address (the
+// follower's store passes an ordinary write on, so either may happen), and that
+// the Go client, pointed at the follower, completes the write: the key exists
+// on every node.
 func TestCluster_FollowerWriteReachesTheLeader(t *testing.T) {
 	nodes := nodeURLs(t)
 	ctx := context.Background()
@@ -90,17 +92,28 @@ func TestCluster_FollowerWriteReachesTheLeader(t *testing.T) {
 
 	rawID := fmt.Sprintf("cluster-redirect-raw-%d", time.Now().UnixNano())
 	code, body, err := genKey(ctx, follower, cryptoKeySpecs[0], rawID)
-	if err != nil || code != http.StatusMisdirectedRequest {
-		t.Fatalf("gen key on follower %s: status=%d err=%v body=%s", follower, code, err, body)
+	if err != nil {
+		t.Fatalf("gen key on follower %s: %v", follower, err)
 	}
-	var refusal struct {
-		LeaderAPIAddress string `json:"leader_api_address"`
-	}
-	if err := json.Unmarshal(body, &refusal); err != nil {
-		t.Fatalf("decode the follower's refusal: %v body=%s", err, body)
-	}
-	if want := strings.TrimPrefix(leader, "https://"); refusal.LeaderAPIAddress != want {
-		t.Fatalf("follower named leader API address %q, want %q", refusal.LeaderAPIAddress, want)
+	switch code {
+	case http.StatusOK, http.StatusCreated:
+		// The follower's store passed the write on: the leader holds the key.
+		poll(t, 20*time.Second, 400*time.Millisecond, func() (bool, string) {
+			return keyExists(ctx, leader, rawID),
+				fmt.Sprintf("key %q written on follower %s is not on leader %s", rawID, follower, leader)
+		})
+	case http.StatusMisdirectedRequest:
+		var refusal struct {
+			LeaderAPIAddress string `json:"leader_api_address"`
+		}
+		if err := json.Unmarshal(body, &refusal); err != nil {
+			t.Fatalf("decode the follower's refusal: %v body=%s", err, body)
+		}
+		if want := strings.TrimPrefix(leader, "https://"); refusal.LeaderAPIAddress != want {
+			t.Fatalf("follower named leader API address %q, want %q", refusal.LeaderAPIAddress, want)
+		}
+	default:
+		t.Fatalf("gen key on follower %s: status=%d body=%s", follower, code, body)
 	}
 
 	httpTransport, ok := clientFor(follower).Transport.(*http.Transport)
@@ -116,13 +129,17 @@ func TestCluster_FollowerWriteReachesTheLeader(t *testing.T) {
 		t.Fatalf("new REST client: %v", err)
 	}
 	defer func() { _ = client.Close() }()
-	if err := client.Connect(ctx); err != nil {
+	connectCtx, cancelConnect := context.WithTimeout(ctx, requestTimeout)
+	defer cancelConnect()
+	if err := client.Connect(connectCtx); err != nil {
 		t.Fatalf("connect to follower %s: %v", follower, err)
 	}
 
 	keyID := fmt.Sprintf("cluster-redirect-%d", time.Now().UnixNano())
 	spec := cryptoKeySpecs[0]
-	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{
+	generateCtx, cancelGenerate := context.WithTimeout(ctx, requestTimeout)
+	defer cancelGenerate()
+	if _, err := client.GenerateKey(generateCtx, &transport.GenerateKeyRequest{
 		KeyID: keyID, Backend: backendName, KeyType: spec.purpose, Algorithm: spec.algorithm, Curve: spec.curve,
 	}); err != nil {
 		t.Fatalf("generate key through follower %s: %v", follower, err)

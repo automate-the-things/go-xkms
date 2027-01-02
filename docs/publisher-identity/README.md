@@ -42,10 +42,11 @@ An image verifier (`image.NewVerifier`, SDK `NewImageVerifier`) needs a revocati
 - **The second of the revocation counts as revoked**, because a timestamp usually has whole seconds. When the timestamp states an accuracy, its time plus that accuracy must be before that second.
 - **A source that cannot be read refuses the package.** It is never taken as "not revoked".
 - **`(*ca.CA).RevokedAt` is such a source** for the certificates that CA issued. It returns the time `Revoke` recorded on any node of the cluster. It looks certificates up by serial and reports one of another CA as not revoked, so the verifier's roots must be that CA's.
+- **A verifier outside the CA's process** uses the SDK's `NewImageRevocationSource(client)`. It asks the server's `IsRevoked`, which answers over REST, QUIC, gRPC, the Unix socket, MCP and embedded, and needs the `certs:read` permission. The response carries the recorded time in `revoked_at` (`revokedAt` in protobuf JSON), and no time for a certificate that is not revoked. The same limit holds: the server knows only its own CA's certificates, so the verifier's roots must be that CA's.
+- **An unusable answer refuses the package**: an unreachable server, a revocation store that cannot be read (an error on every transport, never "not revoked"), a revocation without its time (a server older than the field) and a time without a revocation.
 
 Not yet in place (later slices of this row):
 
 - the residency evidence in the finalize request: the reference of a KMS backend key, or a hardware-token attestation, never a key file;
 - the ACME issuance path that consumes the `dns-01` authorization and calls `SignPublisherCSR`; then the directory offers the profile;
-- verification before delivery that the certificate chains to its issuer for codeSigning and is unrevoked;
-- the revocation time over the transports, so that a verifier outside the CA's process can use it as its revocation source.
+- verification before delivery that the certificate chains to its issuer for codeSigning and is unrevoked.

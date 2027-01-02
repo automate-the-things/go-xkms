@@ -102,7 +102,7 @@ unsubscribe := svc.Subscribe(func(ev credential.Event) { ... })
 `oidc_credentials:{create,get,list,update,delete,token}` — xkms-owned,
 ScopeSelf (`pkg/apimodule/module_scopes.go`). Admin and Owner hold all;
 the built-in User role holds `get`, `list` and `token` (consumers of the
-tenant's shared credentials). `update` covers import, refresh and the device
+credentials of scope `tenant`). `update` covers import, refresh and the device
 login. `token` is the only verb that returns a secret.
 
 ## Composition

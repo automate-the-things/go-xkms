@@ -21,6 +21,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func init() {
+	FactoryConfigs[BackendPKCS11] = func(c map[string]interface{}) (interface{}, error) { return pkcs11FactoryConfig(c) }
+}
+
 // A config pkcs11.NewBackend rejects yields a nil interface, not one holding
 // a nil pointer.
 func TestNewPKCS11KeyProvider_InvalidConfigReturnsNil(t *testing.T) {

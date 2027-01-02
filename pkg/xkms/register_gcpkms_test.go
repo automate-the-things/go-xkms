@@ -22,9 +22,10 @@ import (
 )
 
 func init() {
+	FactoryConfigs[BackendGCPKMS] = func(c map[string]interface{}) (interface{}, error) { return gcpKMSFactoryConfig(c) }
 	cloudFactoryCases = append(cloudFactoryCases, cloudFactoryCase{
 		backend:  BackendGCPKMS,
-		settings: map[string]interface{}{"project_id": "p", "location_id": "global", "key_ring_id": "r"},
+		settings: map[string]interface{}{"project_id": "p", "location": "global", "key_ring": "r"},
 		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
 			cfg, err := gcpKMSFactoryConfig(settings)
 			if err != nil {

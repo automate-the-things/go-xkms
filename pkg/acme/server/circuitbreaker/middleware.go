@@ -22,7 +22,7 @@ import (
 )
 
 // ErrHandlerFailed is the sentinel Middleware settles a breaker with when the
-// wrapped handler responds with a 5xx status. It never reaches the client;
+// wrapped handler responds with a 5xx status or panics. It never reaches the client;
 // Middleware itself writes the response for an open breaker, and a
 // successful (non-5xx) request settles with a nil error.
 var ErrHandlerFailed = errors.New("circuit breaker: handler responded with a server error")
@@ -33,6 +33,11 @@ var ErrHandlerFailed = errors.New("circuit breaker: handler responded with a ser
 // settles cb with the response's outcome -- a 5xx status counts as a
 // failure, anything else as a success -- exactly like Execute would for a
 // plain function call.
+//
+// A handler that does not return -- it panics, http.ErrAbortHandler included
+// -- counts as a failure whatever status it wrote before, and the panic goes
+// on to the server. Without that settlement a half-open probe would keep its
+// slot, and cb would refuse every later request.
 //
 // Middleware uses Allow/Complete rather than Execute: next writes directly to
 // the ResponseWriter, and Execute's goroutine-plus-timeout would let next
@@ -48,12 +53,13 @@ func Middleware(cb *CircuitBreaker) func(http.Handler) http.Handler {
 			}
 
 			wrapped := &statusCapturingWriter{ResponseWriter: w, statusCode: http.StatusOK}
+			outcome := ErrHandlerFailed
+			defer func() { cb.Complete(adm, outcome) }()
+
 			next.ServeHTTP(wrapped, r)
 
-			if wrapped.statusCode >= http.StatusInternalServerError {
-				cb.Complete(adm, ErrHandlerFailed)
-			} else {
-				cb.Complete(adm, nil)
+			if wrapped.statusCode < http.StatusInternalServerError {
+				outcome = nil
 			}
 		})
 	}
