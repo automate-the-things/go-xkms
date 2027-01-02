@@ -487,15 +487,18 @@ func TestImportToken_UsedUpTokenNamesNoLeader(t *testing.T) {
 		"unwrap": {ctx.UnwrapKeyHandler, `"wrapping_public_key_pem": ` + string(wrappingKey)},
 	} {
 		t.Run(name, func(t *testing.T) {
+			post := func(body string) *httptest.ResponseRecorder {
+				return serveOnFollower(tc.handler, systemCallerRequest(http.MethodPost, "/", strings.NewReader(body)))
+			}
 			body := `{"backend": "test-backend", "wrapped_key": "dGVzdA==", "algorithm": "RSAES_OAEP_SHA_256", ` + tc.fields
 			refusal = &importtoken.SpentError{Err: errNotLeaderTest()}
-			assertStartAgain(t, postToFollower(tc.handler, "/", body+`, "import_token": "dG9rZW4="}`))
+			assertStartAgain(t, post(body+`, "import_token": "dG9rZW4="}`))
 
 			// The token of a PKCS#11 import names a wrapping key that outlives
 			// the failure, so the leader can serve the same request.
 			refusal = errNotLeaderTest()
 			for _, token := range []string{`, "import_token": "dG9rZW4="}`, "}"} {
-				rec := postToFollower(tc.handler, "/", body+token)
+				rec := post(body + token)
 				assert.Equal(t, http.StatusMisdirectedRequest, rec.Code, rec.Body.String())
 				assert.Equal(t, "10.0.0.2:8443", rec.Header().Get(leaderAPIHeader))
 			}
