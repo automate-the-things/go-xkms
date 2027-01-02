@@ -7,13 +7,17 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	awstypes "github.com/aws/aws-sdk-go-v2/service/kms/types"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 )
@@ -106,6 +110,52 @@ func TestDeleteKeyByID(t *testing.T) {
 		assert.Empty(t, fake.pending)
 		assert.True(t, recorded(t, b))
 	})
+}
+
+// refusedLeases runs refused when a lease is asked for that another node holds.
+type refusedLeases struct {
+	*leaselocktest.Leases
+	refused func()
+}
+
+func (l refusedLeases) AcquireLease(ctx context.Context, key string, ttl time.Duration) (qrdbsdk.Lease, error) {
+	lease, err := l.Leases.AcquireLease(ctx, key, ttl)
+	if err != nil {
+		l.refused()
+	}
+	return lease, err
+}
+
+// A deletion whose caller lost its hold on the tenant while it waited for the
+// lifecycle lock does not go on once the lock is free.
+func TestDeleteKeyByID_CancelledWhileWaiting(t *testing.T) {
+	fake := newAliasKMS(t)
+	describeByARN(fake)
+	keys, leases := storage.New(), leaselocktest.New()
+	b := newNodeBackend(t, keys, leases, fake)
+	attrs := adoptAttrs("inspection-ca")
+	keyID, err := b.CreateKey(attrs)
+	require.NoError(t, err)
+
+	other, err := leases.AcquireLease(context.Background(), b.locks.Key(attrs.CN), time.Hour)
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waited := false
+	b.locks = leaselock.New(refusedLeases{leases, func() {
+		waited = true
+		cancel()
+		_ = other.Release(context.Background())
+	}}, lifecycleLockPrefix, testLifecycleTTL)
+
+	require.ErrorIs(t, b.DeleteKeyByID(ctx, attrs, testKeyARN+keyID), context.Canceled)
+	assert.True(t, waited)
+	assert.Empty(t, fake.pending)
+	assert.Contains(t, fake.aliases, "alias/inspection-ca")
+	_, err = storage.GetKey(context.Background(), keys, attrs.CN)
+	require.NoError(t, err)
+	require.NoError(t, b.DeleteKeyByID(context.Background(), attrs, testKeyARN+keyID), "the lock was not kept")
+	assert.True(t, fake.pending[keyID])
 }
 
 // The deletion takes the alias and the local record along; the key is still

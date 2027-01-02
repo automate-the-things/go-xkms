@@ -74,11 +74,12 @@ func (b *Backend) KeyDestroyed(ctx context.Context, id string) (bool, error) {
 // DeleteKeyByID schedules the deletion of the KMS key with the ARN id, as
 // KeyDestructionID returned it for attrs. The alias of attrs may lead to
 // another key by now: that key, its alias and its metadata record are kept.
+// Nothing more is done once ctx ends; a call that ended part way can be repeated.
 func (b *Backend) DeleteKeyByID(ctx context.Context, attrs *types.KeyAttributes, id string) error {
 	if id == "" {
 		return &errs.Detail{Err: ErrInvalidKeyID, Detail: "no key ARN"}
 	}
-	return b.deleteKey(context.WithoutCancel(ctx), attrs, id)
+	return b.deleteKey(ctx, attrs, id)
 }
 
 // describeKey returns what KMS says of the key keyID, or nil when KMS answers

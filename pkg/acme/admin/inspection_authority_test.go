@@ -298,6 +298,8 @@ type faultyKeys struct {
 	signs                     atomic.Int32
 	// notMade are the algorithms the device behind the backend refuses.
 	notMade []string
+	// beforeDelete runs with the context an authority's key is deleted under.
+	beforeDelete func(context.Context)
 	// deletes counts the deletions of an authority's key, deletesCA those
 	// of any other CA of the tenant.
 	deletes, deletesCA atomic.Int32
@@ -335,6 +337,9 @@ func (k *faultyKeys) CreateNonExportableCAKey(ctx context.Context, tenantID, caI
 
 func (k *faultyKeys) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm, providerKeyID string) error {
 	k.deletes.Add(1)
+	if k.beforeDelete != nil {
+		k.beforeDelete(ctx)
+	}
 	if k.deleteErr != nil {
 		return k.deleteErr
 	}
@@ -378,13 +383,18 @@ func TestInspectionCA_FailedCreationLeavesNothing(t *testing.T) {
 	// The request is cancelled too: the clean-up still runs.
 	cancelled, cancel := context.WithCancel(ctx)
 	keys.afterCreate = cancel
+	keys.beforeDelete = func(ctx context.Context) {
+		assert.NoError(t, ctx.Err())
+		_, bounded := ctx.Deadline()
+		assert.True(t, bounded, "a clean-up of its own ends by itself")
+	}
 	_, err := svc.CreateInspectionCA(cancelled, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 	require.ErrorIs(t, err, errCertStoreDown)
 	assert.Zero(t, f.keyCount(t))
 	assert.Nil(t, tenantRecord(t, svc, inspectedTenant).InspectionCA)
 
 	// A key that cannot be deleted stays named, and a destroy removes it.
-	keys.afterCreate, keys.deleteErr = nil, errDeleteDown
+	keys.afterCreate, keys.beforeDelete, keys.deleteErr = nil, nil, errDeleteDown
 	_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
 	require.ErrorIs(t, err, errCertStoreDown)
 	require.ErrorIs(t, err, errDeleteDown)

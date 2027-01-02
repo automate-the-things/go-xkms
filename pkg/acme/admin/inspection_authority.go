@@ -619,7 +619,11 @@ func (s *TenantAwareAdminService) abandonInspectionCA(ctx context.Context, keys 
 	if err := s.endCreation(ctx, tenantID, reserved.ID); err != nil {
 		return fmt.Errorf("admin: note the end of the failed inspection authority; destroy the authority to remove it: %w", err)
 	}
-	keyErr := keys.DeleteNonExportableCAKey(ctx, tenantID, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm, reserved.ProviderKeyID)
+	// The deletion is this clean-up's own and ends by itself; the record is
+	// written whatever time it took.
+	keyCtx, cancel := context.WithTimeout(ctx, inspectionKeyTimeout)
+	defer cancel()
+	keyErr := keys.DeleteNonExportableCAKey(keyCtx, tenantID, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm, reserved.ProviderKeyID)
 	if keyErr != nil {
 		s.logger.Error("failed to delete the key of an inspection authority whose creation failed",
 			slog.String("tenant_id", tenantID),
