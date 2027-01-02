@@ -16,7 +16,10 @@ package admission
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -104,9 +107,7 @@ type ValidatedChallenge struct {
 }
 
 // Request is the order a hook is asked about. Each hook gets its own copy, so
-// what a hook changes reaches neither the server nor the next hook. The one
-// value the copies share is Account.ExternalAccountBinding, which a hook must
-// not change.
+// what a hook changes reaches neither the server nor the next hook.
 type Request struct {
 	// Point is where the hook is asked.
 	Point Point
@@ -141,19 +142,24 @@ type Hook interface {
 	Admit(ctx context.Context, req Request) (Decision, error)
 }
 
-// clone returns a copy of r for one hook.
-func (r Request) clone() Request {
+// clone returns a copy of r for one hook. The error wraps ErrInvalidRequest.
+func (r Request) clone() (Request, error) {
+	binding, err := cloneBinding(r.Account.ExternalAccountBinding)
+	if err != nil {
+		return Request{}, err
+	}
 	r.Order = cloneOrder(r.Order)
 
 	account := *r.Account
 	account.Contact = slices.Clone(account.Contact)
+	account.ExternalAccountBinding = binding
 	r.Account = &account
 
 	r.ValidatedChallenges = slices.Clone(r.ValidatedChallenges)
 	for i := range r.ValidatedChallenges {
 		r.ValidatedChallenges[i].Device = cloneDevice(r.ValidatedChallenges[i].Device)
 	}
-	return r
+	return r, nil
 }
 
 // cloneOrder returns a deep copy of order.
@@ -212,4 +218,118 @@ func cloneDevice(device *entities.DeviceAttestation) *entities.DeviceAttestation
 	c.AttestedSPKI = bytes.Clone(device.AttestedSPKI)
 	c.SecurityEventDigest = bytes.Clone(device.SecurityEventDigest)
 	return &c
+}
+
+// cloneBinding returns a deep copy of an account's external account binding.
+// The field has no type of its own, so the types it can hold are listed here:
+// decoded JSON, which the server stores, raw JSON, the JWS a client sends and
+// the binding an administrator created. Any other is refused, because a copy
+// could share data the server still uses.
+func cloneBinding(binding any) (any, error) {
+	switch b := binding.(type) {
+	case json.RawMessage:
+		return slices.Clone(b), nil
+	case *entities.ExternalAccountBindingJWS:
+		return clonePointer(b), nil
+	case entities.ExternalAccountBinding:
+		return cloneStoredBinding(b), nil
+	case *entities.ExternalAccountBinding:
+		if b == nil {
+			return binding, nil
+		}
+		c := cloneStoredBinding(*b)
+		return &c, nil
+	default:
+		return jsonCloner{}.clone(b)
+	}
+}
+
+// cloneStoredBinding returns a deep copy of b.
+func cloneStoredBinding(b entities.ExternalAccountBinding) entities.ExternalAccountBinding {
+	b.Contact = slices.Clone(b.Contact)
+	b.UsedAt = clonePointer(b.UsedAt)
+	b.ExpiresAt = clonePointer(b.ExpiresAt)
+	b.Metadata = maps.Clone(b.Metadata)
+	b.DeviceInfo = clonePointer(b.DeviceInfo)
+	if b.DeviceInfo != nil {
+		b.DeviceInfo.Metadata = maps.Clone(b.DeviceInfo.Metadata)
+	}
+	return b
+}
+
+// clonePointer returns a pointer to a copy of *p, or nil.
+func clonePointer[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
+}
+
+// jsonContainer identifies an object or a list: where its data is and, for a
+// list, how long it is. An object has the length -1.
+type jsonContainer struct {
+	data   uintptr
+	length int
+}
+
+// jsonCloner copies decoded JSON. It holds the containers around the value
+// being copied, so that one that contains itself is found.
+type jsonCloner map[jsonContainer]struct{}
+
+// enter adds c to the containers around the next value. It returns an error
+// when c is one of them already.
+func (j jsonCloner) enter(c jsonContainer) error {
+	if _, inside := j[c]; inside {
+		return fmt.Errorf("%w: external account binding contains itself", ErrInvalidRequest)
+	}
+	j[c] = struct{}{}
+	return nil
+}
+
+// clone returns a deep copy of value, which holds only what encoding/json
+// decodes into an any.
+func (j jsonCloner) clone(value any) (any, error) {
+	switch v := value.(type) {
+	case nil, bool, float64, string, json.Number:
+		return v, nil
+	case map[string]any:
+		if v == nil {
+			return value, nil
+		}
+		self := jsonContainer{data: reflect.ValueOf(v).Pointer(), length: -1}
+		if err := j.enter(self); err != nil {
+			return nil, err
+		}
+		defer delete(j, self)
+		c := make(map[string]any, len(v))
+		for key, member := range v {
+			copied, err := j.clone(member)
+			if err != nil {
+				return nil, err
+			}
+			c[key] = copied
+		}
+		return c, nil
+	case []any:
+		if len(v) == 0 {
+			return slices.Clone(v), nil
+		}
+		self := jsonContainer{data: reflect.ValueOf(v).Pointer(), length: len(v)}
+		if err := j.enter(self); err != nil {
+			return nil, err
+		}
+		defer delete(j, self)
+		c := make([]any, len(v))
+		for i, element := range v {
+			copied, err := j.clone(element)
+			if err != nil {
+				return nil, err
+			}
+			c[i] = copied
+		}
+		return c, nil
+	default:
+		return nil, fmt.Errorf("%w: external account binding holds a %T", ErrInvalidRequest, v)
+	}
 }

@@ -22,14 +22,21 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"testing"
 	"time"
 
 	jwtgo "github.com/golang-jwt/jwt/v5"
 	"github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// signingAttrs are key attributes that name sigAlg
+func signingAttrs(sigAlg x509.SignatureAlgorithm) *types.KeyAttributes {
+	return &types.KeyAttributes{SignatureAlgorithm: sigAlg}
+}
 
 // TestJWTIntegration_BasicSigningVerification tests basic JWT signing and verification
 // with different key types and algorithms
@@ -48,7 +55,7 @@ func TestJWTIntegration_BasicSigningVerification(t *testing.T) {
 		}
 
 		// Sign token
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA256WithRSA))
 		require.NoError(t, err)
 		assert.NotEmpty(t, tokenString)
 
@@ -73,7 +80,7 @@ func TestJWTIntegration_BasicSigningVerification(t *testing.T) {
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
 		// Sign with RS384
-		tokenString, err := signer.SignWithAlgorithm(privateKey, claims, jwt.RS384)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA384WithRSA))
 		require.NoError(t, err)
 
 		// Verify
@@ -92,7 +99,7 @@ func TestJWTIntegration_BasicSigningVerification(t *testing.T) {
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
 		// Sign with RS512
-		tokenString, err := signer.SignWithAlgorithm(privateKey, claims, jwt.RS512)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA512WithRSA))
 		require.NoError(t, err)
 
 		// Verify
@@ -111,7 +118,7 @@ func TestJWTIntegration_BasicSigningVerification(t *testing.T) {
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
 		// Sign with PS256 (RSA-PSS)
-		tokenString, err := signer.SignWithAlgorithm(privateKey, claims, jwt.PS256)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA256WithRSAPSS))
 		require.NoError(t, err)
 
 		// Verify
@@ -130,7 +137,7 @@ func TestJWTIntegration_BasicSigningVerification(t *testing.T) {
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
 		// Sign
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.ECDSAWithSHA256))
 		require.NoError(t, err)
 
 		// Verify
@@ -149,7 +156,7 @@ func TestJWTIntegration_BasicSigningVerification(t *testing.T) {
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
 		// Sign
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.ECDSAWithSHA384))
 		require.NoError(t, err)
 
 		// Verify
@@ -168,7 +175,7 @@ func TestJWTIntegration_BasicSigningVerification(t *testing.T) {
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
 		// Sign
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.ECDSAWithSHA512))
 		require.NoError(t, err)
 
 		// Verify
@@ -187,7 +194,7 @@ func TestJWTIntegration_BasicSigningVerification(t *testing.T) {
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
 		// Sign
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.PureEd25519))
 		require.NoError(t, err)
 
 		// Verify
@@ -342,7 +349,7 @@ func TestJWTIntegration_ClaimsValidation(t *testing.T) {
 			"jti": "unique-token-id",
 		}
 
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA256WithRSA))
 		require.NoError(t, err)
 
 		token, err := verifier.Verify(tokenString, privateKey.Public())
@@ -368,7 +375,7 @@ func TestJWTIntegration_ClaimsValidation(t *testing.T) {
 			"sub": "user123",
 		}
 
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA256WithRSA))
 		require.NoError(t, err)
 
 		// Valid issuer
@@ -399,7 +406,7 @@ func TestJWTIntegration_ClaimsValidation(t *testing.T) {
 			"sub": "user123",
 		}
 
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA256WithRSA))
 		require.NoError(t, err)
 
 		// Valid audience
@@ -430,7 +437,7 @@ func TestJWTIntegration_ClaimsValidation(t *testing.T) {
 			"sub": "user123",
 		}
 
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA256WithRSA))
 		require.NoError(t, err)
 
 		// Valid audience in list
@@ -463,7 +470,7 @@ func TestJWTIntegration_ClaimsValidation(t *testing.T) {
 			"permissions": []string{"read", "write", "delete"},
 		}
 
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA256WithRSA))
 		require.NoError(t, err)
 
 		token, err := verifier.Verify(tokenString, privateKey.Public())
@@ -490,7 +497,7 @@ func TestJWTIntegration_ErrorHandling(t *testing.T) {
 		verifier := jwt.NewVerifier()
 
 		claims := jwtgo.MapClaims{"sub": "user123"}
-		tokenString, err := signer.Sign(privateKey, claims)
+		tokenString, err := signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA256WithRSA))
 		require.NoError(t, err)
 
 		// Tamper with the token
@@ -512,7 +519,7 @@ func TestJWTIntegration_ErrorHandling(t *testing.T) {
 		verifier := jwt.NewVerifier()
 
 		claims := jwtgo.MapClaims{"sub": "user123"}
-		tokenString, err := signer.Sign(privateKey1, claims)
+		tokenString, err := signer.SignWithSigner(privateKey1, claims, signingAttrs(x509.SHA256WithRSA))
 		require.NoError(t, err)
 
 		// Try to verify with different public key
@@ -547,9 +554,8 @@ func TestJWTIntegration_ErrorHandling(t *testing.T) {
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
 		// Try to use unsupported algorithm
-		_, err = signer.SignWithAlgorithm(privateKey, claims, jwt.Algorithm("INVALID"))
-		assert.Error(t, err)
-		assert.Contains(t, err.Error(), "unsupported algorithm")
+		_, err = signer.SignWithSigner(privateKey, claims, signingAttrs(x509.SHA1WithRSA))
+		assert.ErrorIs(t, err, jwt.ErrInvalidSignatureAlgorithm)
 	})
 
 	t.Run("XKMSKeyNotFound", func(t *testing.T) {
@@ -574,12 +580,12 @@ func TestJWTIntegration_ErrorHandling(t *testing.T) {
 		require.NoError(t, err)
 
 		// Sign without kid
-		key, err := setup.GetKeyByID(keyID)
+		key, err := setup.GetSignerByID(keyID)
 		require.NoError(t, err)
 
 		signer := jwt.NewSigner()
 		claims := jwtgo.MapClaims{"sub": "user123"}
-		tokenString, err := signer.Sign(key, claims)
+		tokenString, err := signer.SignWithSigner(key, claims, signingAttrs(x509.SHA256WithRSA))
 		require.NoError(t, err)
 
 		// Try to verify with auto kid (should fail - no kid in header)
@@ -651,7 +657,7 @@ func TestJWTIntegration_KIDHeader(t *testing.T) {
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
 		// Sign with kid
-		tokenString, err := signer.SignWithKID(privateKey, claims, "my-key-id")
+		tokenString, err := signer.SignWithSignerAndKID(privateKey, claims, signingAttrs(x509.SHA256WithRSA), "my-key-id")
 		require.NoError(t, err)
 
 		// Parse and check kid
@@ -667,7 +673,7 @@ func TestJWTIntegration_KIDHeader(t *testing.T) {
 		signer := jwt.NewSigner()
 		claims := jwtgo.MapClaims{"sub": "user123"}
 
-		tokenString, err := signer.SignWithKID(privateKey, claims, "test-key-123")
+		tokenString, err := signer.SignWithSignerAndKID(privateKey, claims, signingAttrs(x509.SHA256WithRSA), "test-key-123")
 		require.NoError(t, err)
 
 		// Extract kid
