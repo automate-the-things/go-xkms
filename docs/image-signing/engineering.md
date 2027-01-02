@@ -417,15 +417,13 @@ The detail behind the `image-signing` row of [SPEC.md](../SPEC.md).
   their tests come from go-trusted-platform's `pkg/image`. cosign's
   verify-attestation reads both the referrer and the `.att` tag.
 - `pkg/signing.Verify` is go-trusted-platform's manifest RSA check as the
-  verify half of `pkg/signing`: RSA keys only, through the one existing RSA
+  verify half of `pkg/signing`: RSA and ML-DSA keys, through the one existing
   verify, `types.SimpleVerifier`; its five tests move with it. The manifest
   format and its attestation-key extraction stay in go-trusted-platform and
   call this verify through go-quicbaas.
 
 Open:
 
-- The transparency-log append, on go-qrdb's `pkg/vlog` appender (go-qrdb
-  #722).
 - go-quicbaas replacing its Tier 0 `ImageSignature` with `VerifyImage` and
   re-exporting the `pkg/signing` verify.
 - go-trusted-platform dropping its `pkg/image`.
