@@ -104,11 +104,11 @@ DataLoss answer the JSON-RPC internal-error code with the message).
   (`OIDCCredentialCreate`, ...). `CodexAuthFile(token, now)` renders the codex
   `auth.json` for an `OIDCAccessToken`; `ParseCodexAuth` reads one for import;
   `BuildOIDCCredentialService` and `OIDCCredentialService` serve an
-  embedding host. `NewOIDCCredentialService` builds the service over an
-  `OIDCCredentialBarriers` (`OIDCCredentialRegistryBarriers` adapts a tenant
-  barrier registry) without starting its refresh scheduler.
+  embedding host.
 - **Go, embedded** (`sdk/go/oidc/credential`): `New` builds the credential
-  service in process; `RegistryBarriers` supplies the tenant barriers.
+  service in process; `RegistryBarriers` supplies the tenant barriers, as the
+  `OIDCCredentialBarriers` of `sdk/go`. `New` does not start the refresh
+  scheduler.
 
 - **TypeScript** (`sdk/ts`): `client.oidcCredentials.{list, create, get,
   delete, importTokens, refresh, getAccessToken, startDeviceLogin,

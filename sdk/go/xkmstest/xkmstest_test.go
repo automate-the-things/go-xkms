@@ -33,6 +33,7 @@ import (
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2/authenticator"
+	"github.com/jeremyhahn/go-xkms/sdk/go/oidc/credential"
 	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
 )
 
@@ -52,7 +53,7 @@ func TestOIDCCredentialServiceOverABarrierRegistry(t *testing.T) {
 	registry := xkmstest.NewBarrierRegistry(t)
 	require.NotNil(t, registry)
 
-	svc, err := xkms.NewOIDCCredentialService(xkms.OIDCCredentialRegistryBarriers(registry))
+	svc, err := credential.New(credential.RegistryBarriers(registry))
 	require.NoError(t, err)
 	require.NotNil(t, svc)
 	require.NoError(t, svc.Close())
