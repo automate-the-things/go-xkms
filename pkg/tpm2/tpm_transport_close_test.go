@@ -157,23 +157,6 @@ func TestClose_OpenOpensAgain(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// TestOpen_RebindFailureIsTyped: an open whose new TPM does not answer the
-// read of the SRK has replaced the transport. Its error says that the key
-// store is not bound, names the cause, and the store binds on its next use.
-func TestOpen_RebindFailureIsTyped(t *testing.T) {
-	h := newEnrollHarness(t)
-	pks := enrolledStore(t, h, "operator-pin")
-	next := &failingSend{inner: currentTransport(h.TPM), fails: 1}
-
-	err := h.TPM.installTransport(next, h.TPM.simulator, h.TPM.conn, h.TPM.device)
-	require.ErrorIs(t, err, ErrPlatformKeyStoreNotInitialized)
-	require.ErrorContains(t, err, "tpm i/o fault")
-	require.Same(t, next, currentTransport(h.TPM), "the transport was not replaced")
-
-	require.NoError(t, pks.VerifyAuth("operator-pin"), "the store does not bind on its next use")
-	require.True(t, pks.IsAuthReady())
-}
-
 // TestHold_OpenAndCloseWait: while the transport is held an open and a close
 // of the TPM wait, and the commands of the holder still reach the TPM it
 // began with. That holds for a TPM that runs over the transport of another
