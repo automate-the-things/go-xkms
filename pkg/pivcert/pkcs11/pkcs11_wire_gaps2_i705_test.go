@@ -177,7 +177,7 @@ func TestNew_RequireSO_DestroyedUserPIN(t *testing.T) {
 // TestAcquireModule_AlreadyInitializedByAnotherConsumer proves acquireModule
 // treats CKR_CRYPTOKI_ALREADY_INITIALIZED as success rather than an error
 // when some other consumer in the process already called C_Initialize on
-// the same library -- the scenario the moduleRef.ownsInit field exists for
+// the same library -- a library this package must not finalize
 // (go-xkms#705): every other acquireModule test in this package is this
 // package's own first (and only) initializer of its library path, so this
 // branch had never run. It's driven here by initializing the library

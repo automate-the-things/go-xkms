@@ -16,6 +16,7 @@ package ca
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -35,6 +36,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
+	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -327,7 +329,12 @@ func (k *statedKeyStore) Signer(ctx context.Context, attrs *types.KeyAttributes)
 	if k.signErr != nil {
 		return nil, k.signErr
 	}
-	signer, err := k.Backend.Signer(ctx, attrs)
+	// The wrapped software backend opens the entries ListKeys relabels.
+	opened := *attrs
+	if opened.StoreType == types.StorePKCS11 {
+		opened.StoreType = types.StoreSoftware
+	}
+	signer, err := k.Backend.Signer(ctx, &opened)
 	if err != nil {
 		return nil, err
 	}
@@ -428,6 +435,66 @@ func TestSignPublisherCSR_KeyOwnerIsTheBackends(t *testing.T) {
 // publisher certificate may already name a server's certificate, or the
 // issuer itself. Both stay stored, and the publisher certificate, which is
 // never stored by name, is revoked by its serial number alone.
+// slotKeyStore is a statedKeyStore that opens slotKey for attributes that name
+// a PIV slot, whatever name they carry, as the pkcs11 backend does. listErr,
+// when set, fails the opening of a listed entry, which names no slot.
+type slotKeyStore struct {
+	*statedKeyStore
+	slotKey crypto.Signer
+	listErr error
+}
+
+func (k *slotKeyStore) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if attrs.PIVSlot != "" {
+		return k.state(k.slotKey), nil
+	}
+	if k.listErr != nil {
+		return nil, k.listErr
+	}
+	return k.statedKeyStore.Signer(ctx, attrs)
+}
+
+// TestSignPublisherCSR_ListedKeyIsTheSigner: a listing entry whose name, store,
+// algorithm and tenant fit is no evidence for another key that the caller's
+// attributes open.
+func TestSignPublisherCSR_ListedKeyIsTheSigner(t *testing.T) {
+	c := setupTestCA(t)
+	software := c.keyStore
+	attrs, listed := tenantSoftwareKey(t, c, "publisher-listed")
+	other := newECKey(t, elliptic.P256())
+	errOpen := errors.New("listed key does not open")
+
+	for _, tt := range []struct {
+		name    string
+		slotKey crypto.Signer
+		listErr error
+		want    error
+	}{
+		{name: "the slot holds the listed key", slotKey: listed},
+		{name: "the slot holds another key", slotKey: other, want: ErrPublisherKeyResidency},
+		{name: "the listed key is gone", slotKey: listed, listErr: backendpkg.ErrKeyNotFound, want: ErrPublisherKeyResidency},
+		{name: "the listed key does not open", slotKey: listed, listErr: errOpen, want: errOpen},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c.keyStore = &slotKeyStore{
+				statedKeyStore: &statedKeyStore{Backend: software, state: statedIn(types.StorePKCS11)},
+				slotKey:        tt.slotKey, listErr: tt.listErr,
+			}
+			bound := *attrs
+			bound.PIVSlot = "9c"
+			csr := codeSigningCSR(t, tt.slotKey, &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}})
+			cert, err := c.SignPublisherCSR(context.Background(), csr, &SignOptions{TenantID: testTenant, BoundKey: &bound})
+			if tt.want != nil {
+				require.ErrorIs(t, err, tt.want)
+				assert.Nil(t, cert)
+				return
+			}
+			require.NoError(t, err)
+			assert.True(t, listed.Public().(*ecdsa.PublicKey).Equal(cert.PublicKey))
+		})
+	}
+}
+
 func TestSignPublisherCSR_ReplacesNoCertificateOfTheName(t *testing.T) {
 	ctx := context.Background()
 	const issuerName = "ca.example.com"
@@ -519,10 +586,24 @@ func TestSignPublisherCSR_CloudKey(t *testing.T) {
 		assert.Equal(t, publisherName, cert.Subject.CommonName)
 	})
 
-	t.Run("replaced after the first check", func(t *testing.T) {
+	t.Run("replaced before the listed key is opened", func(t *testing.T) {
 		c, cloud, csr, opts, replace := setup(t)
 		cloud.opened = func(calls int) {
 			if calls == 1 {
+				replace()
+			}
+		}
+		cert, err := c.SignPublisherCSR(ctx, csr, opts)
+		require.ErrorIs(t, err, ErrPublisherKeyResidency)
+		assert.Nil(t, cert)
+	})
+
+	// The first check opens the key twice: as the caller names it and as its
+	// owner lists it.
+	t.Run("replaced after the first check", func(t *testing.T) {
+		c, cloud, csr, opts, replace := setup(t)
+		cloud.opened = func(calls int) {
+			if calls == 2 {
 				replace()
 			}
 		}
@@ -542,6 +623,98 @@ func TestSignPublisherCSR_CloudKey(t *testing.T) {
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.Zero(t, cloud.calls, "the key is checked only under its lock")
 	})
+}
+
+// signingHook is an issuer's signer that runs signing once a signature is
+// made, before it is handed over.
+type signingHook struct {
+	crypto.Signer
+	signing func()
+}
+
+func (s signingHook) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	signature, err := s.Signer.Sign(random, digest, opts)
+	s.signing()
+	return signature, err
+}
+
+// TestBoundKeyReplacedWhileSigning: a bound key that is replaced or deleted
+// while the issuer signs gets no certificate, and nothing records one.
+func TestBoundKeyReplacedWhileSigning(t *testing.T) {
+	ctx := context.Background()
+	issue := map[string]func(*CA, []byte, *SignOptions) (*x509.Certificate, error){
+		"publisher certificate": func(c *CA, csr []byte, opts *SignOptions) (*x509.Certificate, error) {
+			return c.SignPublisherCSR(ctx, csr, opts)
+		},
+		"any other certificate": func(c *CA, csr []byte, opts *SignOptions) (*x509.Certificate, error) {
+			return c.SignCSR(ctx, csr, opts)
+		},
+	}
+	changes := map[string]struct {
+		change func(t *testing.T, keys xkms.Backend, attrs *types.KeyAttributes)
+		want   error
+	}{
+		"untouched": {change: func(*testing.T, xkms.Backend, *types.KeyAttributes) {}},
+		"replaced": {
+			change: func(t *testing.T, keys xkms.Backend, attrs *types.KeyAttributes) {
+				assert.NoError(t, keys.DeleteKey(ctx, attrs))
+				_, err := keys.GenerateECDSA(ctx, attrs)
+				assert.NoError(t, err)
+			},
+			want: ErrBoundKeyMismatch,
+		},
+		"deleted": {
+			change: func(t *testing.T, keys xkms.Backend, attrs *types.KeyAttributes) {
+				assert.NoError(t, keys.DeleteKey(ctx, attrs))
+			},
+			want: ErrBoundKeyNotFound,
+		},
+	}
+	for path, sign := range issue {
+		for name, tc := range changes {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				c := setupTestCA(t)
+				keys := c.keyStore
+				attrs, key := tenantSoftwareKey(t, c, "publisher-signing")
+				csr := codeSigningCSR(t, key, &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}})
+				c.keyStore = &statedKeyStore{Backend: keys, state: statedIn(types.StorePKCS11)}
+				signatures := 0
+				for store, backend := range c.keystoreMap {
+					c.keystoreMap[store] = &statedKeyStore{Backend: backend, state: func(signer crypto.Signer) crypto.Signer {
+						return signingHook{Signer: signer, signing: func() {
+							signatures++
+							tc.change(t, keys, attrs)
+						}}
+					}}
+				}
+				log := &tlogRecorder{}
+				c.transparencyLog = log
+				records, err := c.revocationStore.List(ctx, "")
+				require.NoError(t, err)
+				certs, err := c.certStore.ListCertificates()
+				require.NoError(t, err)
+
+				cert, err := sign(c, csr, &SignOptions{TenantID: testTenant, BoundKey: attrs})
+				assert.Equal(t, 1, signatures, "the issuer signs once")
+				recordsAfter, listErr := c.revocationStore.List(ctx, "")
+				require.NoError(t, listErr)
+				if tc.want == nil {
+					require.NoError(t, err)
+					require.NotNil(t, cert)
+					assert.Len(t, log.entries, 1)
+					assert.Greater(t, len(recordsAfter), len(records))
+					return
+				}
+				require.ErrorIs(t, err, tc.want)
+				assert.Nil(t, cert)
+				assert.Empty(t, log.entries, "no log names the certificate")
+				assert.ElementsMatch(t, records, recordsAfter, "no tenant or key record is written")
+				certsAfter, err := c.certStore.ListCertificates()
+				require.NoError(t, err)
+				assert.Len(t, certsAfter, len(certs), "no certificate is stored")
+			})
+		}
+	}
 }
 
 // pssOnlySigner is a signer of a key bound to RSA-PSS: it refuses to sign with

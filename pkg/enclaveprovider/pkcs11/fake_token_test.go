@@ -35,6 +35,8 @@ type fakeModule struct {
 
 	// answers has a function fail with a value.
 	answers map[function]ulong
+	// once has the next call of a function fail with a value.
+	once map[function]ulong
 	// before runs before a function does, without the lock.
 	before func(function)
 }
@@ -66,6 +68,7 @@ func newFake() *fakeModule {
 		tokens:   []*fakeToken{newFakeToken(7, fakeLabel, fakeSerial)},
 		sessions: map[ulong]*fakeSession{},
 		answers:  map[function]ulong{},
+		once:     map[function]ulong{},
 	}
 }
 
@@ -126,6 +129,10 @@ func (m *fakeModule) call(f function, args ...uintptr) ulong {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls[f]++
+	if rv, ok := m.once[f]; ok {
+		delete(m.once, f)
+		return rv
+	}
 	if rv, ok := m.answers[f]; ok {
 		return rv
 	}

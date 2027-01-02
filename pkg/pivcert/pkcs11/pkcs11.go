@@ -33,6 +33,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
@@ -103,17 +104,17 @@ func CKAIDToPIVSlot(id byte) (pivcert.PIVSlot, bool) {
 }
 
 // moduleRef tracks process-wide use of a PKCS#11 library so that concurrent
-// storages created via New share a single C_Initialize and only the last
-// Close finalizes the library. PKCS#11 does not reference-count
+// storages created via New share one context, and only the last Close gives
+// the library back. PKCS#11 does not reference-count
 // C_Initialize/C_Finalize itself, so finalizing while another storage holds
 // sessions would invalidate them.
 type moduleRef struct {
 	ctx  *p11.Ctx
 	refs int
-	// ownsInit records whether this package performed C_Initialize. When
-	// another consumer initialized the library first
-	// (CKR_CRYPTOKI_ALREADY_INITIALIZED), the registry never finalizes it.
-	ownsInit bool
+	// hold is this package's one hold on the library among all its users in
+	// the program: the last of them finalizes it, and nobody here does when
+	// another consumer had initialized it first.
+	hold *pkcs11module.Hold
 }
 
 var (
@@ -138,23 +139,27 @@ func acquireModule(libPath string) (*moduleRef, error) {
 			&errs.Message{Msg: fmt.Sprintf("pkcs11: failed to load library: %s", libPath)})
 	}
 
-	ownsInit := true
-	if err := ctx.Initialize(); err != nil {
-		if !isPKCS11Error(err, p11.CKR_CRYPTOKI_ALREADY_INITIALIZED) {
-			ctx.Destroy()
-			return nil, pivcert.NewStorageTypeError("New", pivcert.StorageTypePKCS11,
-				&errs.Wrapped{Msg: "pkcs11: Initialize", Err: err})
+	hold, err := pkcs11module.Acquire(libPath, func() (bool, error) {
+		err := ctx.Initialize()
+		if isPKCS11Error(err, p11.CKR_CRYPTOKI_ALREADY_INITIALIZED) {
+			return false, nil
 		}
-		ownsInit = false
+		return err == nil, err
+	}, ctx.Finalize)
+	if err != nil {
+		ctx.Destroy()
+		return nil, pivcert.NewStorageTypeError("New", pivcert.StorageTypePKCS11,
+			&errs.Wrapped{Msg: "pkcs11: Initialize", Err: err})
 	}
 
-	ref := &moduleRef{ctx: ctx, refs: 1, ownsInit: ownsInit}
+	ref := &moduleRef{ctx: ctx, refs: 1, hold: hold}
 	modules[libPath] = ref
 	return ref, nil
 }
 
-// releaseModule drops one reference to the library at libPath, finalizing
-// and unloading it when the last reference is released.
+// releaseModule drops one reference to the library at libPath. The last one
+// gives the library back, which finalizes it if no other part of the program
+// uses it, and unloads this package's context.
 func releaseModule(libPath string) error {
 	modulesMu.Lock()
 	defer modulesMu.Unlock()
@@ -170,11 +175,9 @@ func releaseModule(libPath string) error {
 	delete(modules, libPath)
 
 	var err error
-	if ref.ownsInit {
-		if ferr := ref.ctx.Finalize(); ferr != nil {
-			err = pivcert.NewStorageTypeError("Close", pivcert.StorageTypePKCS11,
-				&errs.Wrapped{Msg: "pkcs11: Finalize", Err: ferr})
-		}
+	if ferr := ref.hold.Release(); ferr != nil {
+		err = pivcert.NewStorageTypeError("Close", pivcert.StorageTypePKCS11,
+			&errs.Wrapped{Msg: "pkcs11: Finalize", Err: ferr})
 	}
 	ref.ctx.Destroy()
 	return err
@@ -184,8 +187,8 @@ func releaseModule(libPath string) error {
 // hardware.PKCS11CertStorage with PIV slot-to-CKA_ID byte mapping.
 //
 // When created via New, the storage holds a reference on the process-wide
-// module registry and releases it (closing the session pool, and finalizing
-// the library on last release) in Close. When created via NewFromPool,
+// module registry and releases it in Close, after closing the session pool;
+// the program's last user of the library finalizes it. When created via NewFromPool,
 // NewFromSession, or NewFromSessionWithSO, the caller retains ownership of
 // the context/session and Close releases only the storage itself.
 type PKCS11CertStorage struct {
@@ -217,8 +220,7 @@ func New(config *pivcert.PKCS11StorageConfig) (*PKCS11CertStorage, error) {
 	}
 	ctx := ref.ctx
 
-	// teardown releases this call's module reference on error paths,
-	// finalizing the library when this was the last reference.
+	// teardown releases this call's module reference on error paths.
 	teardown := func() {
 		if rerr := releaseModule(config.LibraryPath); rerr != nil {
 			slog.Warn("pivcert: pkcs11 module release failed", "error", rerr)

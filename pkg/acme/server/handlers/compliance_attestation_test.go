@@ -801,18 +801,22 @@ func TestValidateEventLogAgainstPCRs_ReplaysSHA256Log(t *testing.T) {
 		require.NoError(t, validate(t, want[0], want[7]))
 	})
 
-	t.Run("refuses one changed value", func(t *testing.T) {
-		changed := bytes.Clone(want[7])
-		changed[0] ^= 0x01
+	for _, pcr := range []uint32{0, 7} {
+		t.Run(fmt.Sprintf("refuses a changed value of PCR %d", pcr), func(t *testing.T) {
+			changed := bytes.Clone(want[pcr])
+			changed[0] ^= 0x01
+			actual := map[uint32][]byte{0: want[0], 7: want[7]}
+			actual[pcr] = changed
 
-		err := validate(t, want[0], changed)
-		require.ErrorIs(t, err, ErrEventLogPCRMismatch)
-		var mismatch *EventLogPCRMismatchError
-		require.ErrorAs(t, err, &mismatch)
-		assert.Equal(t, 7, mismatch.PCRIndex)
-		assert.Equal(t, want[7], mismatch.ExpectedValue)
-		assert.Equal(t, changed, mismatch.ActualValue)
-	})
+			err := validate(t, actual[0], actual[7])
+			require.ErrorIs(t, err, ErrEventLogPCRMismatch)
+			var mismatch *EventLogPCRMismatchError
+			require.ErrorAs(t, err, &mismatch)
+			assert.Equal(t, int(pcr), mismatch.PCRIndex)
+			assert.Equal(t, want[pcr], mismatch.ExpectedValue)
+			assert.Equal(t, changed, mismatch.ActualValue)
+		})
+	}
 }
 
 // =============================================================================
