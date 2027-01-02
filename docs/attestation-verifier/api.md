@@ -34,7 +34,12 @@ because they live on the shared request struct, not a REST-only body:
 | `AttestationSig` | `attestation_sig` | signature over `AttestationData` (likewise carried through, not read here) |
 | `AttestationNonce` | `attestation_nonce` | the challenge `enforceAttestationInvariants` compares against the format's attested challenge |
 
-A request with `AttestationChain` empty is `ErrAttestationVerificationFailed`
+Evidence always names its format, because the format says how the rest is read: a
+request that carries a chain, data, a signature or a nonce and no
+`attestation_format` is refused with the typed error
+`ErrAttestationFormatMissing`, and no certificate is issued (#4836).
+
+A request that names a format and has an empty `AttestationChain` is `ErrAttestationVerificationFailed`
 ("empty attestation chain"); a request with `AttestationFormat` set to a
 format with no configured verifier is `ErrAttestationFormatNotConfigured` if
 *some* formats are configured, or `ErrAttestationNotConfigured` if *none*
