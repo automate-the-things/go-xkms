@@ -6990,7 +6990,7 @@ jobs:
   reproducible:
     name: Reproducible release assets
     needs: preflight
-    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
+    if: ${{ !cancelled() && needs.preflight.result == 'success' && needs.preflight.outputs.verdict == 'run' && needs.preflight.outputs.docs_push != 'true' && !github.event.pull_request.draft && (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:full')) }}
     permissions:
       contents: read
     uses: ./.github/workflows/reproducible.yml
@@ -7155,7 +7155,7 @@ jobs:
           queue_runs() {
             case "$1" in
               coverage|coverage-total|lint-gates|static-analysis) return 0;;
-              integration-images|integration|nested-module-test|build-raft|hsm-device) return 0;;
+              integration-images|integration|nested-module-test|build-raft|hsm-device|reproducible) return 0;;
             esac
             return 1
           }
