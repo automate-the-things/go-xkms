@@ -60,6 +60,8 @@ type splitStep struct {
 	ID   string `yaml:"id"`
 	If   string `yaml:"if"`
 	Run  string `yaml:"run"`
+	// TimeoutMinutes is 0 on a step without a limit of its own.
+	TimeoutMinutes int `yaml:"timeout-minutes"`
 }
 
 func readSplitJobs(t *testing.T) map[string]splitJob {
@@ -407,10 +409,44 @@ func TestCIImageSplitTimeouts(t *testing.T) {
 	if cov <= 0 {
 		t.Fatalf("%s has no timeout-minutes", splitCoverageJob)
 	}
-	for _, name := range []string{splitLintJob, splitBuildJob} {
-		tm := jobs[name].TimeoutMinutes
+	bounded := func(what string, tm int) {
 		if tm <= 0 || tm > 120 || tm >= cov {
-			t.Errorf("%s timeout-minutes = %d, want 1-120 and below %s's %d", name, tm, splitCoverageJob, cov)
+			t.Errorf("%s timeout-minutes = %d, want 1-120 and below %s's %d", what, tm, splitCoverageJob, cov)
+		}
+	}
+	bounded(splitLintJob, jobs[splitLintJob].TimeoutMinutes)
+
+	// #3841: the image job's bound is the build's, as above, plus the limit
+	// of the unit test step that only a short pull request run has. The
+	// sdk/ts test step of such a run fits in the build's share. The build
+	// step has a limit of its own, so a hung build ends as early in every
+	// other run as it did before that step came.
+	image := jobs[splitBuildJob]
+	i := stepRunning(image, "make test-affected")
+	if i < 0 {
+		t.Fatalf("%s has no step running make test-affected", splitBuildJob)
+	}
+	unit := image.Steps[i]
+	for _, term := range []string{
+		"github.event_name == 'pull_request'",
+		"vars.CI_MERGE_QUEUE == 'true'",
+		"!contains(github.event.pull_request.labels.*.name, 'ci:full')",
+	} {
+		if !slices.Contains(andTerms(condition(unit.If)), term) {
+			t.Errorf("%s step %q if: lacks %s, so its time would count in every run", splitBuildJob, unit.Name, term)
+		}
+	}
+	if unit.TimeoutMinutes <= 0 {
+		t.Errorf("%s step %q has no timeout-minutes", splitBuildJob, unit.Name)
+	}
+	bounded(splitBuildJob+" without its unit test step", image.TimeoutMinutes-unit.TimeoutMinutes)
+	const hostedLimit = 360 // a hosted runner ends every job after six hours
+	if image.TimeoutMinutes >= hostedLimit {
+		t.Errorf("%s timeout-minutes = %d, want below the hosted runners' %d", splitBuildJob, image.TimeoutMinutes, hostedLimit)
+	}
+	for _, s := range image.Steps {
+		if s.ID == buildStepID {
+			bounded(splitBuildJob+" step "+s.Name, s.TimeoutMinutes)
 		}
 	}
 }
@@ -472,6 +508,12 @@ printf 200
 // request's run; ubuntu-latest for everything else. No other job may carry it.
 const preflightRunsOn = `${{ github.server_url == 'https://github.com' && vars.CI_RUNNER_POOL == 'balanced' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || 'ubuntu-latest' }}`
 
+// gateQueueRunsOn is CI Gate's runner since ci-template v1.97.0: for the first
+// attempt of a merge_group run, a self-hosted unit with the pool label in
+// CI_LIGHT_RUNNER and pr-tier, under every CI_RUNNER_POOL; else preflight's
+// pick (v1.48). No other job may carry it.
+const gateQueueRunsOn = `${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}`
+
 // TestCIPreflightPlacement pins where preflight runs: on ubuntu-latest for
 // every event with the variables unset, and on a pull request unit only when
 // each condition of preflightRunsOn holds.
@@ -485,8 +527,8 @@ func TestCIPreflightPlacement(t *testing.T) {
 		t.Errorf("%s runs-on = %q, want %q", preflightJob, j.RunsOn, preflightRunsOn)
 	}
 	for name, job := range wf.Jobs {
-		if name != preflightJob && strings.Contains(job.RunsOn, "CI_LIGHT_RUNNER") {
-			t.Errorf("%s runs-on reads CI_LIGHT_RUNNER: only %s may (v1.95.0)", name, preflightJob)
+		if name != preflightJob && name != gateJob && strings.Contains(job.RunsOn, "CI_LIGHT_RUNNER") {
+			t.Errorf("%s runs-on reads CI_LIGHT_RUNNER: only %s (v1.95.0) and %s (v1.97.0) may", name, preflightJob, gateJob)
 		}
 	}
 	const gh, repo = "https://github.com", "o/r"
@@ -541,6 +583,76 @@ func TestCIPreflightPlacement(t *testing.T) {
 	for _, bad := range []string{"CI_PREFLIGHT_RUNS_ON", "CI_QUEUE_RUNNER_LABEL"} {
 		if strings.Contains(j.RunsOn, bad) {
 			t.Errorf("%s runs-on names %q, withdrawn by v1.76 and v1.94.0", preflightJob, bad)
+		}
+	}
+}
+
+// TestCIGatePlacement pins where CI Gate runs: on the unit CI_LIGHT_RUNNER
+// names for the first attempt of a merge_group run, whatever CI_RUNNER_POOL
+// holds, and on preflight's pick for everything else. The job may use that unit
+// because it reads its needs' results alone, so a step that uses an action, or
+// that reads a secret, fails here.
+func TestCIGatePlacement(t *testing.T) {
+	j, ok := readDigestWorkflow(t).Jobs[gateJob]
+	if !ok {
+		t.Fatalf("ci.yml has no %s job", gateJob)
+	}
+	if j.RunsOn != gateQueueRunsOn {
+		t.Errorf("%s runs-on = %q, want %q", gateJob, j.RunsOn, gateQueueRunsOn)
+	}
+	const gh, hostedPick = "https://github.com", `"ubuntu-latest"`
+	place := func(server, event, pool, light string, attempt float64) string {
+		return runsOnValue(t, j.RunsOn, map[string]any{
+			"github.server_url":              server,
+			"github.event_name":              event,
+			"github.run_attempt":             attempt,
+			"vars.CI_RUNNER_POOL":            pool,
+			"vars.CI_LIGHT_RUNNER":           light,
+			"needs.preflight.outputs.runner": hostedPick,
+		})
+	}
+	for _, pool := range []string{"", "hosted", "self-hosted", "balanced"} {
+		for _, light := range []string{"light", "bigdisk", "bigdisk-docker"} {
+			want := `["self-hosted","linux","x64","` + light + `","pr-tier"]`
+			if got := place(gh, "merge_group", pool, light, 1); got != want {
+				t.Errorf("merge_group, pool %q, CI_LIGHT_RUNNER=%s: runs on %q, want %q", pool, light, got, want)
+			}
+		}
+	}
+	for _, event := range append(slices.Clone(ciEvents), "pull_request_target") {
+		if event == "merge_group" {
+			continue
+		}
+		if got := place(gh, event, "balanced", "bigdisk", 1); got != hostedPick {
+			t.Errorf("%s runs on %q, want preflight's pick %q", event, got, hostedPick)
+		}
+	}
+	for _, tc := range []struct {
+		name, light string
+		attempt     float64
+	}{
+		{"a re-run", "bigdisk", 2},
+		{"CI_LIGHT_RUNNER unset", "", 1},
+		{"CI_LIGHT_RUNNER of another pool", "release", 1},
+		{"part of an allowed label", "big", 1},
+	} {
+		if got := place(gh, "merge_group", "balanced", tc.light, tc.attempt); got != hostedPick {
+			t.Errorf("merge_group, %s: runs on %q, want %q", tc.name, got, hostedPick)
+		}
+	}
+	if got := place("https://git.example", "merge_group", "balanced", "bigdisk", 1); got != "ci-gate" {
+		t.Errorf("another server: runs on %q, want ci-gate", got)
+	}
+	for i, s := range j.Steps {
+		if s.Run == "" {
+			t.Errorf("%s step %d runs no script of its own: an action or a checkout may not run there", gateJob, i)
+		}
+		text := s.Run
+		for _, v := range s.Env {
+			text += "\n" + v
+		}
+		if strings.Contains(text, "secrets.") || strings.Contains(text, "github.token") {
+			t.Errorf("%s step %d reads a secret or the run's token", gateJob, i)
 		}
 	}
 }

@@ -401,7 +401,9 @@ func (ca *CA) DefaultKeyAlgorithm() x509.PublicKeyAlgorithm {
 }
 
 // DefaultSignatureAlgorithm returns the signature algorithm associated with
-// the CA's issuing identity.
+// the CA's issuing identity: the configured one, or the default of the
+// configured key when none is configured or the configured one is
+// DefaultKeyConfig's and the key cannot sign with it.
 //
 // Thread-safe: Yes
 func (ca *CA) DefaultSignatureAlgorithm() x509.SignatureAlgorithm {
@@ -411,6 +413,16 @@ func (ca *CA) DefaultSignatureAlgorithm() x509.SignatureAlgorithm {
 	}
 	algo, err := issuing.GetSignatureAlgorithm()
 	if err != nil {
+		return x509.UnknownSignatureAlgorithm
+	}
+	keyAlgorithm, err := types.ParseKeyAlgorithm(string(issuing.Keys[0].KeyAlgorithm))
+	if err != nil || !inheritedMisfit(algo, keyAlgorithm) {
+		return algo
+	}
+	key := *issuing.Keys[0]
+	key.SignatureAlgorithm = ""
+	unnamed := Identity{Keys: []*types.KeyConfig{&key}}
+	if algo, err = unnamed.GetSignatureAlgorithm(); err != nil {
 		return x509.UnknownSignatureAlgorithm
 	}
 	return algo

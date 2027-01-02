@@ -33,7 +33,7 @@ var (
 	ErrInvalidStatement = errors.New("dsse: invalid in-toto statement")
 
 	// ErrUnsupportedKey indicates a key that is not RSA, ECDSA on a NIST
-	// curve or Ed25519.
+	// curve, Ed25519 or ML-DSA, or a public key that is nil or malformed.
 	ErrUnsupportedKey = errors.New("dsse: unsupported key type")
 
 	// ErrAlgorithm indicates a signature algorithm that is not named where

@@ -24,7 +24,9 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
+	"math"
 	"os"
+	"strconv"
 	"testing"
 	"time"
 
@@ -40,6 +42,75 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// cloudRunRefusal returns why the live test must not run, or "" when it may.
+//
+// The test creates keys on a real account, so found credentials are not enough:
+// the operator states that the account is a free-tier account
+// (XKMS_CLOUD_TEST_FREE_TIER) and which spending ceiling is configured on it
+// (XKMS_CLOUD_TEST_SPENDING_CEILING_USD). Both are the operator's statement;
+// the provider enforces the ceiling, the test does not measure what it spends.
+// The project to use (GCP_PROJECT_ID) has no default and must be named too.
+// An empty or malformed value refuses.
+func cloudRunRefusal(getenv func(string) string) string {
+	freeTier, err := strconv.ParseBool(getenv("XKMS_CLOUD_TEST_FREE_TIER"))
+	if err != nil || !freeTier {
+		return "XKMS_CLOUD_TEST_FREE_TIER is not true: the live test runs only on a free-tier account"
+	}
+	ceiling, err := strconv.ParseFloat(getenv("XKMS_CLOUD_TEST_SPENDING_CEILING_USD"), 64)
+	if err != nil || !(ceiling > 0) || math.IsInf(ceiling, 0) {
+		return "XKMS_CLOUD_TEST_SPENDING_CEILING_USD is not a positive amount: the live test runs only on an account with a configured spending ceiling"
+	}
+	if getenv("GCP_PROJECT_ID") == "" {
+		return "GCP_PROJECT_ID is not set: the live test needs the project that holds the key ring"
+	}
+	return ""
+}
+
+// TestCloudRunRefusal proves the live test runs only when both statements are
+// well formed and the project is named, and that every refusal names the
+// variable to set.
+func TestCloudRunRefusal(t *testing.T) {
+	const (
+		freeTier = "XKMS_CLOUD_TEST_FREE_TIER"
+		ceiling  = "XKMS_CLOUD_TEST_SPENDING_CEILING_USD"
+		project  = "GCP_PROJECT_ID"
+	)
+	tests := []struct {
+		name     string
+		freeTier string
+		ceiling  string
+		project  string
+		names    string
+	}{
+		{"allowed", "true", "5", "a-project", ""},
+		{"allowed-fraction", "1", "0.50", "a-project", ""},
+		{"unset", "", "", "", freeTier},
+		{"only-project-set", "", "", "a-project", freeTier},
+		{"opt-in-unset", "", "5", "a-project", freeTier},
+		{"opt-in-false", "false", "5", "a-project", freeTier},
+		{"opt-in-malformed", "yes please", "5", "a-project", freeTier},
+		{"ceiling-unset", "true", "", "a-project", ceiling},
+		{"ceiling-zero", "true", "0", "a-project", ceiling},
+		{"ceiling-negative", "true", "-5", "a-project", ceiling},
+		{"ceiling-malformed", "true", "$5", "a-project", ceiling},
+		{"ceiling-nan", "true", "NaN", "a-project", ceiling},
+		{"ceiling-infinite", "true", "Inf", "a-project", ceiling},
+		{"project-unset", "true", "5", "", project},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			env := map[string]string{freeTier: tt.freeTier, ceiling: tt.ceiling, project: tt.project}
+			refusal := cloudRunRefusal(func(name string) string { return env[name] })
+			if tt.names == "" {
+				assert.Empty(t, refusal)
+				return
+			}
+			assert.Contains(t, refusal, tt.names+" is not")
+		})
+	}
+}
+
 // TestGCPKMSCloudIntegration tests GCP KMS backend against REAL GCP cloud service
 // This requires valid GCP credentials and will create REAL resources that cost money.
 //
@@ -47,25 +118,31 @@ import (
 //   - gcloud CLI configured with valid credentials
 //   - Application default credentials configured: gcloud auth application-default login
 //   - Environment variables:
+//   - XKMS_CLOUD_TEST_FREE_TIER=true (required: the account is a free-tier account)
+//   - XKMS_CLOUD_TEST_SPENDING_CEILING_USD (required: the ceiling configured on the account)
 //   - GCP_PROJECT_ID (required)
 //   - GCP_LOCATION (optional, defaults to us-central1)
 //   - GCP_KEYRING (optional, defaults to test-keyring)
 //   - GOOGLE_APPLICATION_CREDENTIALS (optional, path to service account JSON)
 //   - A KMS keyring must exist: gcloud kms keyrings create test-keyring --location=us-central1
 //
+// Without the required variables the test fails before it loads a credential,
+// and the message names the variable to set.
+//
 // Run with:
 //
+//	export XKMS_CLOUD_TEST_FREE_TIER=true
+//	export XKMS_CLOUD_TEST_SPENDING_CEILING_USD=5
 //	export GCP_PROJECT_ID="your-project-id"
 //	export GCP_LOCATION="us-central1"
 //	export GCP_KEYRING="test-keyring"
 //	go test -tags="cloud_integration gcpkms" -v ./test/integration/gcpkms/...
 func TestGCPKMSCloudIntegration(t *testing.T) {
-	// Check required environment variables
-	projectID := os.Getenv("GCP_PROJECT_ID")
-	if projectID == "" {
-		t.Fatal("GCP_PROJECT_ID not set - skipping real GCP KMS tests")
+	if refusal := cloudRunRefusal(os.Getenv); refusal != "" {
+		t.Fatal("the live GCP KMS test did not run: " + refusal)
 	}
 
+	projectID := os.Getenv("GCP_PROJECT_ID")
 	location := os.Getenv("GCP_LOCATION")
 	if location == "" {
 		location = "us-central1"
