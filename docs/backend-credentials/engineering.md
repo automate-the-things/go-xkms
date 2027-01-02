@@ -75,6 +75,19 @@ value, see [`architecture.md`](architecture.md) §"What `xkmsd` actually
 builds". The PKCS#11 backend PIN has its own section, `backend_pin`: see
 [`user.md`](user.md#backend-pin-strategy).
 
+## secrets-backends (planned)
+
+The `secrets-backends` row of [SPEC.md](../SPEC.md) states the requirement and its acceptance in full. It is planned, not built.
+
+go-xkms is to provide AWS Secrets Manager, GCP Secret Manager and Azure Key Vault secrets as backends of go-qrdb's credential store, each behind its own build tag. A value is encrypted before it leaves the node, under a data key wrapped first under a key in the tenant's own store and then by the provider's KMS key.
+
+## provider-identity
+
+The `provider-identity` row of [SPEC.md](../SPEC.md) states the requirement in full. The row is `planned`; parts of it are built, in `pkg/cloudidentity`:
+
+- `NewFederationSource` exchanges the X.509 certificate of a cloud account for a short-lived credential of AWS, GCP or Azure. go-xkms issues no OIDC token for it.
+- A cloud seal takes its credential only from the source that `credential_source` names: `instance`, the identity the provider gives the machine, or `preseal`, a credential in the TPM-sealed store that opens before the barrier.
+
 ## Tests
 
 | What | Where |

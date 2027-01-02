@@ -50,7 +50,7 @@ Unexported but load-bearing, all in `pkg/config/load.go`:
 Before go-xkms#666, `config.Load` called `Validate`, but `server.New` did not
 call it itself — a caller that built `*config.Config` by hand (an embedder,
 or a test) could reach `New` with a configuration `Load` would have refused,
-including an empty `storage.path` that a PIN-manager or TPM2-backend code
+including an empty `datastore.path` that a PIN-manager or TPM2-backend code
 path then resolved directly against the filesystem (`Storage.Path + "/pin"`,
 pre-#666), reaching the filesystem root when the path was empty. `New` now
 calls `cfg.Validate()` unconditionally as its first action, so `config.Load`
@@ -177,15 +177,13 @@ viper reads the YAML into a map before mapstructure decodes it with
   including a value built directly in Go (e.g. via
   `types.NewLiteralSecretValue`) and only later placed somewhere the walker
   reaches. There is no config-file, environment, or CLI-flag way to give one
-  of these fields a literal secret any more; every one must be a
+  of these fields a literal secret; every one must be a
   `credential://<name>` reference resolved through the qrdb credential
   store. `types.SecretValueBytes` mirrors this: it is a thin borrow over an
   *already-resolved* enclave, and refuses (with
   `*types.SecretReferenceUnresolvedError`) a configured field whose enclave
   is still empty — including a bare literal — rather than falling back to
-  `Raw`, which was go-xkms#654's original divergence from the contract
-  above. The former `types.SecretValueSet` helper is deleted for the same
-  reason it is dispensable: in the pointer-based field model, "is this
+  `Raw`. "Is this
   configured" is answered by the field itself (`field != nil`), not a
   resolution-dependent wrapper.
 
@@ -327,6 +325,10 @@ init` provisions is asked for its certificate; the shipped
 (`config.go:435`, `:438`) but read by nothing: certificates are not reloaded
 when the files change.
 
+The unified API server's TLS configuration (`pkg/server/unified_tls.go`) sets
+a TLS 1.3 minimum and does not read `tls.min_version`, `tls.max_version` or
+`tls.cipher_suites`.
+
 ## Errors
 
 `Load` wraps with `errs.Wrapped`. `pkg/api/grpc.Start` wraps the listen error
@@ -357,3 +359,47 @@ with `errs.Wrapped{Msg: "failed to listen on <addr>"}`.
 | `pkg/server/loopback` `TestDesktopConfig_ForcesLoopbackRESTOnly`, `TestLaunch_BindsLoopbackOnly` | `desktopConfig` sets `LoopbackDesktop`, and a real loopback launch still succeeds through `New`'s `Validate` call |
 
 Run: `make test-config`, `make test-server`, `go test ./cmd/xkmsd/ ./pkg/api/grpc/`.
+
+
+## Configuration on go-qrdb's system (planned)
+
+SPEC row `product-configuration`, not built yet: the sections above describe the
+loader that runs today. The slices, the key inventory and the reasons are in
+[plans/3605.md](../plans/3605.md).
+
+**Declaring a key.** A key is a field of go-xkms's configuration struct, with the
+tags go-qrdb's registry reads: the name (`yaml`, snake case), the default, the
+scope (`node` or `cluster`) and when a change applies (`restart` or `live`). The
+struct is registered beside go-qrdb's. A field with no scope fails a test, and so
+does a name that go-qrdb also declares.
+
+**Names.** The file says `seal` and `raft`, not `barrier`, `cluster` and
+`datastore.path`, and the environment follows (`XKMS_SEAL_STRATEGY`). A go-xkms
+section that is the same thing as a go-qrdb one (`server`, `tls`, `logging`) is
+removed. A setting that is go-xkms's own has its own name. The first slice is the
+inventory of every go-xkms key that is a go-qrdb key under another name.
+
+**Cluster keys.** They are read, set, cleared and rolled back through go-qrdb's
+settings service. The deployment-wide default of a per-tenant value is a cluster
+key.
+
+**Tools.** `xkmsctl` and `acme-client` use the same registry and loader with node
+keys only and no store. The PKCS#11 module uses the loader with the environment as
+its only source. The daemon moves first, the tools second.
+
+**Replaced, each when its slice lands:**
+
+- the loader in `pkg/config/load.go`;
+- the code that copies go-xkms keys onto go-qrdb's configuration, in
+  `pkg/server/qrdb_node.go` and `pkg/embeddednode`;
+- the loaders of `acme-client` and `xkmsctl`;
+- the PKCS#11 module's environment block.
+
+**Acceptance:**
+
+- xkmsd starts from a file that uses go-qrdb's key names, and refuses a file that
+  uses a removed name, naming the key.
+- A cluster key set through the API is the value on every node after a restart
+  with a different file.
+- No package in go-xkms constructs a configuration loader.
+- A host test registers its own struct and prefix through `sdk/go` alone.

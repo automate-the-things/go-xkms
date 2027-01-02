@@ -96,7 +96,7 @@ sudo systemctl status xkmsd
 # View logs
 sudo journalctl -u xkmsd -f
 
-# Reload configuration (sends HUP signal)
+# Reload the logging and auth sections (sends HUP signal)
 sudo systemctl reload xkmsd
 
 # Stop the service
@@ -156,7 +156,7 @@ sudo rc-service xkms status
 # View logs
 sudo tail -f /var/log/xkms/xkms.log
 
-# Reload configuration
+# Reload the logging and auth sections
 sudo rc-service xkms reload
 
 # Stop the service

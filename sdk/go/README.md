@@ -273,6 +273,10 @@ One interface a launch is measured into, whatever the platform. Backends are reg
 - `ExportPIVCertificate()` - Export certificate from a PIV slot
 - `GeneratePIVCSR()` - Generate a CSR for a PIV slot key
 
+### Barrier
+The client has no barrier methods. The barrier belongs to the embedded go-qrdb
+node: see [docs/sealing-and-barrier/api.md](../../docs/sealing-and-barrier/api.md).
+
 ### PIN Management
 - `SetSOPIN()` - Set the Security Officer PIN
 - `SetUserPIN()` - Set the user PIN (requires SO PIN)

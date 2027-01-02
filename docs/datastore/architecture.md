@@ -295,9 +295,8 @@ backend name anymore — there is nothing left to switch on. An invalid
   datastore to be hosted in this process.** The Unix socket, REST, gRPC, QUIC and MCP require
   `datastore.mode == "standalone"` (`pkg/config/config.go` `Validate`, via
   `NodeServing`) because the embedded qrdb node is the unified API
-  server; RBAC's authorizer is now always buildable, in either mode, because
-  every deployment is qrdb-backed (`config.ComplianceGaps` no longer reports
-  the old "RBAC without an identity plane" gap — see engineering.md).
+  server. RBAC's authorizer is buildable in either mode, because every
+  deployment is qrdb-backed.
   `Cluster.Enabled` requires `datastore.mode == "standalone"` for the same
   reason — see [`../clustering/architecture.md`](../clustering/architecture.md).
 - **xkms's own calls run as a named, least-privilege principal, never as
@@ -340,8 +339,8 @@ backend name anymore — there is nothing left to switch on. An invalid
   engineering.md's "Genuinely pre-datastore material" section.
 - **It does not absorb secrets whose job is to leave the server as a file**
   (`--output` exports, ACME client cert/key deploy to a web-server path, the
-  first-boot admin credential's generate-and-distribute copy) — go-xkms#1323,
-  2026-09-30 ruling. See engineering.md's "Secrets that intentionally leave
+  first-boot admin credential's generate-and-distribute copy) — go-xkms#1323.
+  See engineering.md's "Secrets that intentionally leave
   the server" section.
 - **The SDK/library composition path (`pkg/xkms/register_*.go`,
   `pkg/xkms/auto.go`) is unified onto the same shared datastore as of

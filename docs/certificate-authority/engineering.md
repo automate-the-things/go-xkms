@@ -643,6 +643,12 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   - the PIV slot self-signed certificate (`GeneratePIVKey` and
     `SelfSignExistingPIVKey`) the caller's tenant, or the system tenant without
     an identity (`buildAndStoreSelfSigned`, `pkg/xkms/piv_manager.go:932`);
+  - the PIV login factor's enrollment certificate the enrolling tenant (`Enroll`,
+    `pkg/factor/piv/factor.go`), and the decoy certificates answered for an
+    unknown user the tenant of the holder they imitate
+    (`pkg/factor/piv/decoy.go`);
+  - a tenant's go-qrdb login CA certificate its own tenant
+    (`pkg/server/tenant_ca_keyprovider.go`, which sets the OU itself);
   - the xkmsd bootstrap listener certificate the system tenant, and a persisted
     one without it is regenerated (`ensureBootstrapCert`,
     `pkg/server/unified_tls.go:323`);
@@ -812,11 +818,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
 - **TCG TPM attributes are subjectAltName directoryName entries, never
   standalone extensions.** tcg-at-tpmManufacturer, tpmModel and tpmVersion
   are attribute types, not extension identifiers; an extension under one of
-  those OIDs is read by nothing. An EK certificate once recorded its
-  manufacturer that way, and every IDevID enrollment of a TPM endorsed here was
-  refused with `ErrTCGEKManufacturerUnknown`. The standalone encoders
-  (`CreateTPMManufacturerExtension`, `CreateTPMModelExtension`,
-  `CreateTPMVersionExtension`) were removed with it.
+  those OIDs is read by nothing.
 - **The device serial number lives in the subject, the device model under
   tcg-at-platformModel.** Neither belongs under tcg-at-tpmModel or
   tcg-at-tpmVersion, which name the TPM's own model and firmware version.
@@ -1411,3 +1413,35 @@ Issuance and revocation emit audit records through `pkg/audit`
 (see [`../audit-log/`](../audit-log/engineering.md)); every request carries a
 correlation ID. Issuance, revocation and CRL generation are counted as the
 operations `issue_cert`, `revoke_cert` and `generate_crl` in `pkg/metrics`.
+
+## authz-tenant-ou
+
+The detail behind the `authz-tenant-ou` row of [SPEC.md](../SPEC.md). The
+issuing paths that stamp the tenant, and the certificates that are not
+stamped, stand under [Invariants](#invariants). They also include caller-named
+CSRs (`pkg/ca/subordinate.go`) and SPIFFE SVIDs (`pkg/ca/service_adapter.go`),
+both through `issueSignedSpec`.
+
+- `Issuer.Template` refuses, before signing, a tenant issuance whose finished
+  subject, or raw subject, lacks the tenant OU (`CheckOwnerOU`,
+  `ErrOwnerOUMissing`). The tests stand in `pkg/ca/owner_ou_issuer_test.go`.
+- The ACME admin tenant root and intermediate CAs carry the tenant OU in both
+  the certificate subject and the request subject
+  (`pkg/acme/admin/tenant_service.go`), so the check admits them with no
+  exemption. The test stands in `pkg/acme/admin/tenant_ca_owner_ou_test.go`.
+- The exemptions follow the certificate kind (`OwnerOUKindFor` and `Exempt` in
+  `pkg/ca/owner_ou.go`): the FIDO2 attestation profile, the TCG LAK
+  certificate, and the system root, intermediate and subordinate CA
+  certificates. The virtual-authenticator attestation CSR keeps the OU
+  `Authenticator Attestation`, fixed by WebAuthn Level 2 §8.2.1.
+
+Open: confirmation of these exemptions in the row.
+
+Parent: `authz-tenant-iam`.
+
+## ca-ek-anchors (planned)
+
+The `ca-ek-anchors` row of [SPEC.md](../SPEC.md) is planned, not built. Today the trust anchors of `TCGConfig` are a store of their own, built from the configured PEM paths (`pkg/ca/tcg_ek_trust.go`).
+
+- The PEM paths of `TCGConfig` are to seed the trust store at start and be no separate pool.
+- A CA built with no persisted store is to build the in-memory store from the same configuration.

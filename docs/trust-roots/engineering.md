@@ -133,3 +133,12 @@ go-qrdb's built-in Admin role with the other module permissions
   replacing a purpose's roots, the held list position surviving the restart,
   older, unsigned and foreign-authority lists refused without change, and an
   appraisal naming the list position it judged the attestation key's root by.
+
+## Use from xkey
+
+xkey reaches the trust store only through `sdk/go`:
+
+- **Standalone.** The embedded transport runs over xkey's local store. That store is a `FileStore` from `sdk/go/truststore`, or a `BackendStore` (`truststore.NewBackendStore`) on the barrier.
+- **Against a server.** The remote transport uses the server's store through the `TrustRootService` verbs (`sdk/go/transport/client.go`).
+
+No xkey file imports the raw `pkg/attestation/truststore`. The test `TestXkeyDoesNotImportRawTrustStore` in go-xkey (`pkg/attestation/import_boundary_test.go`) holds that boundary.

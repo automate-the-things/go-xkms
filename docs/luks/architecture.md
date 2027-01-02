@@ -169,13 +169,11 @@ is not FIPS-approved (go-xkms#21).
 `TPMSealer` (`pkg/luks/tpm.go`) seals a freshly generated 32-byte passphrase
 as a TPM keyed-hash object and returns a `*luks2.Token` (go-luks2's own
 LUKS2 token type, with the `tpm2-*` members set by this package) to persist
-in the volume's LUKS2 header. Unlike the pre-#917 sealer, `TPMSealer` drives
+in the volume's LUKS2 header. `TPMSealer` drives
 no TPM command of its own except the PolicyPCR trial session the SSRK path
 needs (see below) — every actual seal/unseal is delegated to a
 `TPMSealUnsealer` (satisfied by `*pkg/tpm2.TPM2`), the same `Seal`/`Unseal`
-every other go-xkms TPM secret goes through. This closes go-xkms#917's
-second finding: `pkg/luks` is no longer "a second TPM sealing implementation
-beside `pkg/tpm2.(*TPM2).Seal`" — it has none.
+every other go-xkms TPM secret goes through.
 
 ### Configurable storage parent: `SealParent`
 
@@ -234,10 +232,7 @@ policy's PolicyPCR branch for `SealParentPSRK`, the caller's PolicyPCR
 digest (`types.SealOptions.AuthPolicy`) for `SealParentSSRK` — is created
 with `ObjectAttributes.UserWithAuth` clear. Its USER role then answers only a
 policy session reaching that `authPolicy`; a plain empty-password
-`TPM2_Unseal` is refused with `TPM_RC_AUTH_UNAVAILABLE`. An earlier version
-of this package closed the bypass itself with a random, discarded guard
-password on the sealed object; with the attribute cleared at the source the
-guard was redundant and was removed.
+`TPM2_Unseal` is refused with `TPM_RC_AUTH_UNAVAILABLE`.
 `TestTPMSealer_SSRK_SealedObjectEnforcesPCRPolicy`
 (`pkg/luks/tpm_simulator_test.go`) proves both halves on the simulator: the
 empty-password `TPM2_Unseal` is refused, and the PolicyPCR session
@@ -251,8 +246,7 @@ member is carried as raw JSON in `Members`. This package writes and reads the
 members `tpm2-blob`, `tpm2-pcr-bank`, `tpm2-pcrs`, `tpm2-key-handle` and
 `tpm2-policy-hash`, which are `systemd-cryptenroll`'s names. `tpm2-blob` packs the sealed object's public
 and private areas as `base64(uint32BE(len(public)) | public | private)`
-(`EncodeTPMSealBlobs`/`DecodeTPMSealBlobs`, unchanged wire format from the
-pre-#917 sealer). Persisting the token into a volume's LUKS2 header (via
+(`EncodeTPMSealBlobs`/`DecodeTPMSealBlobs`). Persisting the token into a volume's LUKS2 header (via
 `luks2.Volume.AddToken`) and adding the corresponding keyslot (via
 `luks2.Volume.AddKeyslot`) is the caller's responsibility — `TPMSealer` only seals
 and unseals; it does not touch a LUKS2 header.
@@ -292,17 +286,17 @@ persisted (e.g. handed to `luks2.Volume.AddKeyslot`) or otherwise consumed.
   `VolumeOperator` interface and fails closed (`ErrVolumeLocked`) until a
   volume is unlocked. It does **not** import `pkg/luks` — its
   `VolumeOperator` interface exists specifically to prevent an import cycle
-  between the root module and `xkey`, whose `luks.Volume` satisfies this
+  between this repository and go-xkey, whose `luks.Volume` satisfies this
   contract. This is the fail-closed storage gate described in detail in
   [`go-xkey/docs/luks/architecture.md`](https://github.com/automate-the-things/go-xkey/blob/main/docs/luks/architecture.md)
   §"The gate: `pkg/storage/luks.Backend`" — read that document for its
   design, not this one.
 - **`go-xkey/pkg/luks`** — xKey's desktop/CLI-facing LUKS glue
   (`xkey luks2 create|unseal|lock|migrate|wipe`,
-  `pkg/gui/services.StorageService`). As of go-xkms#917 it no longer drives
+  `pkg/gui/services.StorageService`). It does not drive
   `go-luks2` itself: `xkey.Volume` is a thin wrapper around `sdk/go/luks`'s
-  `Executor` (`sdkluks.NewLibExecutor()`), and only the genuinely
-  xkey-specific behavior remains local — privilege-drop chown after mount
+  `Executor` (`sdkluks.NewLibExecutor()`), and only the
+  xkey-specific behavior is local — privilege-drop chown after mount
   (`resolveCallingUser`/`chownTreeToCallingUser`, driven by `SUDO_UID`/
   `PKEXEC_UID`) and secure container wipe (`Wipe`, DoD/NIST pattern
   sequences). Documented in full in
@@ -313,8 +307,7 @@ persisted (e.g. handed to `luks2.Volume.AddKeyslot`) or otherwise consumed.
 `sdk/go/luks/luks.go` is the only importer of `pkg/luks` in this repository
 outside its tests, by design — its own package comment states the intent: downstream consumers
 reach LUKS + TPM sealing through this package instead of importing
-`go-xkms/pkg/luks` directly. As of go-xkms#917, `go-xkey/pkg/luks` is the first
-in-tree consumer of that re-export (previously `pkg/luks` had no in-tree
-caller at all). Consumers outside this repository (go-quicbaas SDK shims,
+`go-xkms/pkg/luks` directly. As of go-xkms#917, `go-xkey/pkg/luks` consumes that
+re-export from its own repository; nothing in this one calls it. Consumers outside this repository (go-quicbaas SDK shims,
 go-trusted-platform's LUKS backend) are out of scope here under the
 cross-project boundary.

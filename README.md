@@ -305,7 +305,7 @@ See [deploy/README.md](deploy/README.md) for systemd and OpenRC service installa
 ## Server Quick Start
 
 **xkmsd refuses to start with an insecure configuration.** Before serving, it
-checks `config.ComplianceGaps()` and exits if encryption-at-rest, TLS,
+checks `Config.ComplianceGaps()` and exits if encryption-at-rest, TLS,
 authentication or a CA is missing, or if CORS allows every origin — there is
 no override flag. The config below satisfies all of them. Nothing needs
 provisioning up front: the embedded CA mints the daemon's own TLS certificate
@@ -419,7 +419,8 @@ pass `--admin-factor` to enroll something else, such as a FIDO2 security key
 
 The canonical `XKMS_*` environment variables (`XKMS_SO_PIN`,
 `XKMS_BARRIER_STRATEGY`, `XKMS_HOSTNAME`, `XKMS_SANS`) are equivalent to the
-flags. Run `xkmsd init --help` for the full list.
+flags. `XKMS_PASSKEY_PIN` supplies the FIDO2 authenticator PIN, but prefer
+`--passkey-pin-stdin`. Run `xkmsd init --help` for the full list.
 
 ### 3. Start the Server
 
@@ -440,7 +441,8 @@ exact configuration key to turn on.
 
 With the `passphrase` strategy the server starts sealed. `/health` answers 503
 and the key API is not served until an operator unseals it. The passphrase is
-the Security Officer PIN given to `xkmsd init`:
+the Security Officer PIN given to `xkmsd init`. The daemon exits if nobody
+unseals it within 15 minutes (`barrier.sealed_window_timeout`):
 
 ```bash
 curl --cacert xkms-data/storage/unified-tls/cert.pem \
@@ -921,7 +923,7 @@ go-xkms/
 │   ├── tpm2/              # TPM2 implementation
 │   ├── ca/                # Certificate authority
 │   ├── acme/              # ACME
-│   ├── api/               # REST, gRPC, QUIC, MCP transports
+│   ├── api/               # REST (with HTTP/3), gRPC, MCP and unix transports
 │   │
 │   ├── encoding/          # PKCS#8 & PEM encoding
 │   ├── signing/           # Enhanced signer

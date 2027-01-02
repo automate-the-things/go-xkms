@@ -275,8 +275,8 @@ sudo -u xkms stat /var/lib/xkms/xkms-data/xkms.sock
 1. **File Permissions** - Ensure proper permissions on config files and data directories
 2. **Unix Socket** - The socket should be readable/writable by the xkms group only
 3. **TLS Certificates** - Use proper TLS certificates for network protocols
-4. **Authentication** - Enable authentication for network-exposed protocols
-5. **Rate Limiting** - Enable rate limiting to prevent abuse
+4. **Authentication** - `xkmsd` does not start with authentication off; choose `jwt`, `mtls` or `composite`
+5. **Rate Limiting** - Limit general request rates in front of `xkmsd`; it limits only logins and ACME
 6. **Systemd Hardening** - The provided service file includes security hardening options
 
 ## See Also

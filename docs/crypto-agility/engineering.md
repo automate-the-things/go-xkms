@@ -165,3 +165,38 @@ One suite (**new**) runs every contract that cites this page over every algorith
 ## 8. Not parameters
 
 Interfaces that are not cryptographic choices stay fixed and are not negotiated: the workload identity directory and file names, the default-deny rule of network policy, the SPIFFE name form, the envelope a standard fixes for its own use.
+
+## pq-x509 (planned)
+
+The `pq-x509` row of [SPEC.md](../SPEC.md) states the requirement and its acceptance in full. The row is `planned`.
+
+Certificates of the internal PKI are to be hybrid by default: a classical certificate with a related ML-DSA certificate (RFC 9763), and a composite certificate (RFC 10073) once the CA issues those (#3946). The alternative-signature form (`pkg/ca/hybrid.go`) is kept for verification only.
+
+## pq-envelopes (planned)
+
+The `pq-envelopes` row of [SPEC.md](../SPEC.md) states the requirement and its acceptance in full. The row is `planned`.
+
+An envelope with room for one signature (a compact JWS or JWT, COSE_Sign1) is to carry a hybrid pair as a composite signature; DSSE carries it as two signatures.
+
+## pq-tls-auth (planned)
+
+The `pq-tls-auth` row of [SPEC.md](../SPEC.md) states the requirement and its acceptance in full. The row is `planned`.
+
+Policy is to choose the class of a channel's authentication; the default is hybrid, a classical certificate in the handshake and an ML-DSA certificate proven with an exported authenticator (RFC 9261).
+
+## crypto-agility
+
+The detail behind the `crypto-agility` row of [SPEC.md](../SPEC.md).
+
+- Retiring an algorithm is a policy change; existing material is rewrapped or re-signed through `key-management`, `kms-dek-lifecycle`, `image-key-wrap`, `luks-key-release` and certificate renewal, with a report of what still depends on it.
+- The operator policy may require a class per use (classical, post-quantum, hybrid); "post-quantum required" refuses a classical-only peer, key or document for that use.
+- A classical-only deployment exists only by explicit operator policy, and a classical-only tenant only by that tenant's own explicit policy where the operator policy requires no class for the use. Neither is ever a default, and the manifest says so.
+- The attestation manifest's properties layer states, per signature, the algorithm, the class, the key backend and whether the key is hardware-rooted, and per transport the negotiated group, hardware-rooted classical evidence included.
+
+## device-policy-document
+
+The detail behind the `device-policy-document` row of [SPEC.md](../SPEC.md).
+
+- The statement carries the tenant, a serial that only rises, the issue time, the policy and the signature algorithm's name, all inside the signature, and is returned as the exact bytes that were signed.
+- Its key is created in the tenant's configured key backend on the first write, has that one use and is never exported; `DeviceSharePolicyKey` returns the public key, which a host pins.
+- The statement is signed with Ed25519 today, named and limited per `crypto-agility`. The required default is the hybrid pair `Ed25519+ML-DSA-65`.

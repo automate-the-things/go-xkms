@@ -43,6 +43,12 @@ Domain clients: `health`, `capabilities`, `auth`, `backends`, `keys`, `certs`,
 `credentials`, `users`, `ssh`. Every request/response type mirrors the Go
 DTO json tags exactly; Go `[]byte` members are standard-base64 strings.
 
+`keys.versions` lists, enables, disables, retires and rotates key versions
+(`list`, `enable`, `disable`, `retire`, `enableAll`, `disableAll`, `rotateAll`).
+
+Failed calls throw `XkmsApiError` (the server answered with an error) or
+`XkmsNetworkError` (no answer).
+
 Named TPM policies (PCR-bank capture, approval lifecycle, auto-unseal, and
 the keys/sealed objects bound to them) are `tpmPolicies` — see
 `docs/tpm-policies/api.md`. A tenant's TPM mode and its vTPM are system-scope
@@ -96,6 +102,20 @@ refreshed), `google`, `microsoft`, `okta`, `auth0`, `keycloak`.
   `parseRequestOptions`, `encodeAttestationResponse`,
   `encodeAssertionResponse` bridging the browser credential API.
 
+### Password vault in the browser
+
+- **Passkeys.** `enrollVaultPasskey({ status, label, userName })` creates a
+  passkey and returns the credential for `passwords.vaultEnroll`;
+  `unlockVaultPasskey(factors)` returns the unlock credential. Both need the
+  WebAuthn PRF extension and user verification, and work only on a page the
+  vault's relying party serves (`relyingPartyServes`). They throw
+  `VaultPasskeyPrfUnsupportedError` or `VaultPasskeyUnavailableError`.
+- **Browser extension.** `detectXkeyExtension()` reports whether the xKey
+  extension answers on this page. `unlockWithXkey(keyFactorFingerprints(factors))`
+  asks it to unlock the vault with a PIV, certificate or TPM factor; the page
+  learns only whether that worked. It throws `XkeyExtensionUnavailableError` or
+  `XkeyBridgeError`.
+
 ## SSH console
 
 The console is a **client-side** terminal, and it lives on its own subpath so
@@ -147,7 +167,7 @@ running in the client-side host app:
 | **text** `{"type":"error","message":"..."}` | server→client | error |
 | **text** `{"type":"exit"}` | server→client | session ended |
 
-The pure helpers `parseControl` / `encodeResize` / `encodeHostKeyResponse` implement the text-frame
+The pure helpers `parseControl`, `encodeResize` and `encodeHostKeyResponse` implement the text-frame
 encoding and are tested independently of the DOM.
 
 ## Build & test

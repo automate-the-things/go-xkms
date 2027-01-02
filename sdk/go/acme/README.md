@@ -59,6 +59,9 @@ client, err := trustedca.NewClient("/var/run/trusted-ca.sock",
 
 ### HTTPS with mTLS
 
+An `https://` address selects REST. An address with no scheme and no transport
+option selects gRPC, which `NewClient` refuses.
+
 ```go
 client, err := trustedca.NewClient("https://acme.example.com:443",
     trustedca.WithTLS(trustedca.TLSConfig{

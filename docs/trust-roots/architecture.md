@@ -41,7 +41,8 @@ The store is xkey's truststore, moved with its history to
   brought back by the config import on the next start.
 - **Config roots are tracked.** A root the node's configuration imports is
   recorded `config_seeded` (`entity.go`); the seed commits all its records in
-  one guarded batch against the records it read (`SeedConfig`), retried a
+  one guarded batch against the records it read (`SeedConfig`,
+  `dao_store.go:345`; `commitSeed`, `:401`), retried a
   bounded number of times, ending with `ErrConfigSeedConflict` instead of
   spinning. Both fields are
   `omitempty`, so a record written before they existed still matches.
@@ -197,6 +198,10 @@ The end-to-end suite is `test/integration/trust-roots`
 (`make integration-test-trust-roots`): import, list and get for every
 purpose, quarantine stopping a chain from verifying, removal holding across a
 restart (config roots included), and tenant refusal for every verb.
+Signed lists have their own suite, `test/integration/trust-root-list-sync`
+(`make integration-test-trust-root-list-sync`): a newer list replaces a
+purpose's roots across a restart, refused lists change nothing, and an
+appraisal names the list position it used.
 
 ## Signed trust-root lists
 

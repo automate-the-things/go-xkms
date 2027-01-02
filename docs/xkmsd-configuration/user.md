@@ -27,7 +27,8 @@ prefix `XKMS_`:
 | `server.grpc_port` | `XKMS_SERVER_GRPC_PORT` |
 | `logging.level` | `XKMS_LOGGING_LEVEL` |
 
-This works for every key in the file, whether or not your file mentions it;
+This works for every single-valued key, whether or not your file mentions it
+(the [key reference](../configuration/api.md) lists them);
 a hyphen in a key becomes an underscore (`trust.server-url` →
 `XKMS_TRUST_SERVER_URL`). An optional section such as `acme` or
 `backends.awskms` comes into being when either the file or the environment

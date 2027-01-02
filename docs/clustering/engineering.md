@@ -392,6 +392,56 @@ Cluster CA key protection at rest, before the datastore exists
 | `"passphrase"` | PBES2 with `ca_key_passphrase` (supports `credential://`) |
 | `"none"` | plaintext PKCS#8 — reported by `Config.ComplianceGaps`, so `cmd/xkmsd` refuses to start with it; reachable only by a program embedding `pkg/server` directly |
 
+## qrdb-crypto-provider-seam
+
+The detail behind the `qrdb-crypto-provider-seam` row of
+[SPEC.md](../SPEC.md).
+
+The providers:
+
+- The cluster-CA `crypto.Signer` that `clusterca.KeyProvider`
+  (`pkg/trust/clusterca/keyprovider.go`) exposes as go-qrdb's `cakey.Provider`
+  (`qrdbsdk.CAKeyProvider`).
+- The backend key providers, `types.KeyProvider` (`pkg/types/types.go`),
+  tenant-scoped by `TenantScopedBackend.Signer`
+  (`pkg/xkms/backend_tenant.go`).
+
+They are passed in at node construction, `initEmbeddedQRDBNode` and
+`newQRDBNode` in `pkg/server/qrdb_node.go`. The options wired against the
+pinned go-qrdb v0.59.82-alpha:
+
+- `node.WithClusterCAKeyProvider` (`pkg/server/cluster_ca_keyprovider.go`).
+- `node.WithCertKeyProviderFactory`, whenever the trusted CA is the cluster
+  CA, with the tenant login CA key factory
+  (`pkg/server/tenant_ca_keyprovider.go`). It provisions each tenant's login
+  CA key in the go-xkms backend under one go-qrdb lease per tenant. It
+  replaces the login CAs go-qrdb stored in software before, so login
+  certificates they issued must be re-issued.
+- `node.WithSealStrategy` (`pkg/embeddednode/embedded_node.go`).
+- `node.WithHeadSignerProvider`, the verifiable-log head signer, over the CA's
+  key (`tlogHeadSignerOptions` in `pkg/server/qrdb_node.go`). Without a
+  configured CA no provider is passed. The release builds carry the
+  `qrdb_vlog` tag that compiles head signing in.
+- `node.WithKeyDeliveryDecrypter`, on a clustered node: an `hpke.PrivateKey`
+  whose DHKEM(P-256) key agreement runs in the backend that holds the Raft
+  certificate key, as raw ECDH (`types.KeyAgreementProvider.DeriveKeyECDH`
+  with `KDFAlgorithmRaw`). `qrdbKeyDeliveryDecrypter`
+  (`pkg/server/qrdb_key_delivery.go`) builds it over the node key that cluster
+  ACME provisioning names in `clusterca.Result.NodeKey`, passed as
+  `embeddednode.KeyDeliveryResolver`.
+
+Operator PEM files and the signing-only IDevID key pass no decrypter. A node
+key its backend refuses key agreement on is logged and passes none. go-qrdb
+then derives the decrypter from the PEM key or turns its cluster key plane
+off; a software key never takes the hardware key's place.
+
+Owed by go-qrdb: an `sdk/go` alias for `dek.Provider`, which
+`node.WithDEKProvider` takes from `go-qrdb/pkg/dek`, and a seam for every
+operation go-qrdb still performs in software.
+
+Seams: provides go-qrdb (hardware providers into its seams); go-quicbaas's
+SPEC carries the consumer side.
+
 ## Persistence
 
 Every node's data is the same replicated `qrdb` datastore described in

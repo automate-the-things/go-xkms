@@ -739,7 +739,7 @@ tlsConfig := &tls.Config{
 
 ## Additional Resources
 
-- [Docker Quick Start Guide](../docs/deployment/docker-quickstart.md)
+- [Docker Quick Start Guide](../docs/deployment/user.md#docker-quick-start)
 - [Backend Documentation](../docs/crypto-backends/)
 - [Testing Guide](../docs/testing/)
 

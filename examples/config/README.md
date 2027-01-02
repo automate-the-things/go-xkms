@@ -229,8 +229,9 @@ tls:
   client_auth: require_and_verify  # every client needs a certificate
   client_cas:
     - /var/lib/xkms/ca-bundle.pem
-  min_version: TLS1.2
 ```
+
+The API listener accepts TLS 1.3 only; `min_version` does not change that.
 
 To serve a certificate of your own, remove `server_cn` and set `cert_file` and
 `key_file`.
@@ -347,7 +348,6 @@ With Docker, pass the variable with `-e`, for example
    ```yaml
    tls:
      enabled: true
-     min_version: TLS1.2
    ```
 
 2. **Enable mTLS for client authentication**:
@@ -362,12 +362,8 @@ With Docker, pass the variable with `-e`, for example
    - Don't commit credentials to config files
    - Use `credential://<name>` references (see [Secrets](#secrets))
 
-4. **Enable rate limiting**:
-   ```yaml
-   ratelimit:
-     enabled: true
-     requests_per_min: 1000
-   ```
+4. **Limit request rates in front of the server**: `xkmsd` limits login
+   attempts and ACME requests only. The `ratelimit` section has no effect.
 
 5. **Mount configs as read-only**:
    ```bash
@@ -412,7 +408,7 @@ ls -la configs/*.crt configs/*.key
 ## Additional Resources
 
 - [Main Documentation](../../README.md)
-- [Docker Guide](../../docs/deployment/docker.md)
+- [Docker Guide](../../docs/deployment/engineering.md)
 - [Sealing and Barrier](../../docs/sealing-and-barrier/user.md)
 - [Server Configuration (TLS)](../../docs/xkmsd-configuration/user.md)
 - [Backend Configuration](../../docs/crypto-backends/user.md)

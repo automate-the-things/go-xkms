@@ -3,10 +3,6 @@
 > **Status: REFERENCE** · Feature: `testing` · Repo: `go-xkms` · Last verified: 2026-12-27
 > Scope: the test tiers and top-level test Make targets, the integration suites under `test/integration/`, the Docker Compose layout and CI images, the dev server for live tests, and the map of `xkmsctl` commands to REST routes.
 
-This file merges the former `docs/testing/README.md`, `integration-tests.md`,
-`docker-testing.md`, `live-e2e.md` and `parity-matrix.md`. Each former guide is
-one section below and keeps its own Last verified date.
-
 ## Test Types
 
 ### Unit Tests
@@ -402,14 +398,6 @@ login (404) and the cross-origin CORS path
 make integration-test-webauthn           # alias of the target below (Makefile:3017)
 make integration-test-webauthn-browser   # runs on the host; needs Node + Chromium (Makefile:3021)
 ```
-
-A second Go/chromedp suite used to live in `test/integration/webauthn`. It was
-deleted: its `TestVirtualAuthenticator_*` tests exercised Chrome's own CDP
-virtual authenticator and asserted nothing about our Relying Party, and its
-`TestE2E_*` tests navigated to `/webauthn/test` -- a path the server does not
-serve -- while logging every failure instead of failing, so they passed whether
-or not the RP worked.
-
 
 ### TPM2 Integration Tests
 

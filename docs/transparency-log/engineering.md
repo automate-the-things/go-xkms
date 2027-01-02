@@ -2,9 +2,9 @@
 
 > **Status: NORMATIVE** · Feature: `transparency-log` · Repo: `go-xkms` · Last verified: 2026-12-26
 
-This page covers the checkpoint format of the `transparency-log` SPEC row
-(owner ruling 122): `pkg/ca/checkpoint`. go-qrdb's verifiable-log type (go-qrdb #722) is in the
-go-qrdb release go-xkms pins (v0.58.7-alpha): `VlogClient`,
+This page covers the checkpoint format of the `transparency-log` SPEC row:
+`pkg/ca/checkpoint`. go-qrdb's verifiable-log type (go-qrdb #722) is in the
+go-qrdb release go-xkms pins (v0.59.82-alpha): `VlogClient`,
 `vlog.HeadSignerProvider` and `node.WithHeadSignerProvider`. The CA key signs
 the log's heads, and the node CA's issuances and revocations are logged (see
 [CA issuance log](#ca-issuance-log) and

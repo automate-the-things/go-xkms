@@ -1,13 +1,7 @@
 # go-xkms Documentation
 
 > **Status: REFERENCE** · Last verified: 2026-10-12
-> Index of the documentation tree and the record of the feature-docs migration.
-
-Comprehensive documentation for the go-xkms cryptographic key management library.
-
-## Overview
-
-go-xkms is a unified cryptographic key management library for Go that provides a consistent interface across multiple storage backends, from software-based file storage to hardware security modules and cloud key management services.
+> Index of the documentation tree for go-xkms, the key management library and daemon built on go-qrdb. [SPEC.md](SPEC.md) is the contract.
 
 ## Feature documentation
 
@@ -24,7 +18,7 @@ code, and change the folder in the same commit that changes the behavior.
 | [audit-log](audit-log/) | Tamper-evident audit records and their signing chain |
 | [auth-factors](auth-factors/) | Factor composition, adapters, and the identity/key-domain split |
 | [backend-credentials](backend-credentials/) | Backend secrets (PKCS#11 User PIN, cloud KMS and Vault secrets) under `credentials.seal_strategy`: the `pkg/server/credentials` service, `credential://` resolution at startup, and the `xkmsctl credential` / `/api/v1/credentials` / MCP `credentials.*` surface |
-| [certificate-authority](certificate-authority/) | `TrustedCA` — cross-signed root pool, AIA import, DANE TLSA publishing |
+| [certificate-authority](certificate-authority/) | `TrustedCA` — cross-signed root pool, AIA import, DANE TLSA record building |
 | [clustering](clustering/) | Embedding a go-qrdb clustered node behind the `raft` build tag: Raft config mapping, inter-node mTLS provisioning, not-leader redirects, the `xkmsctl cluster`/`rebalance` control plane, cluster CA key custody, and the enroll-01 join that names a configured member with its node URI |
 | [crypto-backends](crypto-backends/) | The `Backend` contract, every software, hardware and cloud implementation, and the `WITH_*` toggles that compile each one in |
 | [datastore](datastore/) | The single global, qrdb-backed datastore every xkms subsystem stores through: the `storage.Backend` interface, `datastore.engine` (memory/file/pebble) and `datastore.mode` (standalone/remote) configuration, and why there is no per-subsystem storage choice left |
@@ -86,6 +80,19 @@ feature page that describes the current behaviour.
   `tpm policy update <name>` with `--branch` and `--reference-values`, and
   `UpdatePolicy` with `UpdateBranch` or `ReapprovePolicy`. See
   [tpm-policies/user.md](tpm-policies/user.md#migrating-from-live-re-capture).
+- **crypto: SP 800-108 labels on the ECDH path** run the SP 800-108
+  construction, not HKDF. Before the upgrade, re-derive each key obtained from
+  `DeriveKeyECDH` with `KDFAlgorithm` `SP800-108-COUNTER` or
+  `SP800-108-FEEDBACK`, and re-wrap the data encrypted under it. xkms keeps no
+  copy of these keys. See
+  [crypto/engineering.md](crypto/engineering.md#sp-800-108-labels).
+- **fido2-ctap2: one `hmac-secret` derivation.** `--legacy-hmac-derivation` is
+  gone. Re-enrol each volume keyed with it. See
+  [fido2-ctap2/user.md](fido2-ctap2/user.md).
+- **webauthn: the login key is `email`.** Rename the `username` key to `email`
+  in the bodies of `BeginRegistrationRequest`, `BeginAuthenticationRequest` and
+  `FinishAuthenticationRequest`; `username` is ignored. See
+  [webauthn/api.md](webauthn/api.md).
 
 Everything below this section predates the feature-folder convention. It is
 **unconverted debt, not a precedent**.
@@ -283,13 +290,6 @@ build, operational and contributor documentation, not features.
 **Roadmaps stay out of feature folders.** Feature folders document what *is*.
 The one roadmap is the repository-root [ROADMAP.md](../ROADMAP.md).
 
-**Operator checklists.** `pkcs11/module/security.md` became
-[`pkcs11-provider-module/user.md`](pkcs11-provider-module/user.md#hardening)
-§"Hardening" (go-xkms#1433). The ACME checklists (`acme/deployment/security.md`,
-`acme/deployment/operations.md`, `acme/admin/configuration.md`) were
-re-verified by go-xkms#1433; they named config keys, images and procedures the
-code does not have, and were deleted rather than absorbed.
-
 ## Documentation Structure
 
 ### [Architecture](architecture/)
@@ -306,6 +306,7 @@ The `Backend` contract, the capability matrix and each backend's configuration:
 
 ### [Configuration](configuration/)
 Configuration guides for various components:
+- [Server configuration keys](configuration/api.md) - Types, defaults, limits and environment variables
 - [Build toggles](crypto-backends/engineering.md#build-toggles) - Build tags and compilation options
 - [TPM2 Session Encryption](tpm2/engineering.md#bus-protection) - TPM session security
 
@@ -314,8 +315,8 @@ Converted to a feature folder — see [Feature documentation](#feature-documenta
 - [Engineering](trust-bootstrap/engineering.md) - `pkg/trust/bootstrap` modes and `Fetch`, the `pkg/trust/resolver` scope chain, the Noise bootstrap listener's configuration
 
 ### [Init](init-ceremony/)
-First-boot server initialization ceremony. Backend credential seal strategies
-are now [backend-credentials](backend-credentials/).
+First-boot server initialization ceremony.
+Backend credential seal strategies: [backend-credentials](backend-credentials/).
 
 ### [Auth factors](auth-factors/)
 Converted to a feature folder — see [Feature documentation](#feature-documentation) above.
@@ -333,7 +334,7 @@ Converted to a feature folder — see [Feature documentation](#feature-documenta
 - [Architecture](sealing-and-barrier/architecture.md) - qrdb owns the barrier and StrategyRegistry; xkms owns every hardware/cloud strategy
 
 ### [Usage](https://github.com/automate-the-things/go-xkey/tree/main/docs/usage)
-CLI usage guides and tutorials have moved to [go-xkey/docs/usage/](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/README.md).
+CLI usage guides and tutorials are in [go-xkey/docs/usage/](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/README.md).
 
 ### [xKey Application](https://github.com/automate-the-things/go-xkey/tree/main/docs)
 xKey is the desktop GUI and CLI application built on go-xkms. All xKey documentation (setup wizard, auto-unseal, FIDO2 daemon, enterprise mode, password management, etc.) lives in [go-xkey/docs/](https://github.com/automate-the-things/go-xkey/blob/main/docs/README.md).
@@ -345,8 +346,9 @@ Testing documentation and best practices:
 
 ### [Deployment](deployment/)
 Deployment guides and production configurations:
-- [Docker Deployment](deployment/docker.md) - Complete Docker deployment guide
-- [Docker Quick Start](deployment/docker-quickstart.md) - 5-minute Docker setup
+- [Backup and upgrade](backup-and-upgrade/user.md) - What exists today, and where a node keeps its state
+- [Docker Deployment](deployment/engineering.md) - Complete Docker deployment guide
+- [Docker Quick Start](deployment/user.md#docker-quick-start) - Build, provision, start and unseal the server image
 
 ### Sealed storage and credentials
 Encrypted-at-rest storage and credential management:
@@ -367,6 +369,7 @@ The simplest way to get started is with `AutoInitialize`, which discovers all co
 
 ```go
 import (
+    "context"
     "crypto/elliptic"
     "crypto/x509"
     "fmt"
@@ -377,6 +380,8 @@ import (
 )
 
 func main() {
+    ctx := context.Background()
+
     // See what backends are compiled in
     fmt.Println("Available backends:", xkms.SupportedBackends())
 
@@ -387,7 +392,7 @@ func main() {
     defer xkms.Close()
 
     // Generate a key using the service API
-    key, err := xkms.GenerateKey(&types.KeyAttributes{
+    key, err := xkms.GenerateKey(ctx, &types.KeyAttributes{
         CN:           "my-signing-key",
         StoreType:    types.BackendType("software"),
         KeyAlgorithm: x509.ECDSA,
@@ -398,7 +403,7 @@ func main() {
     }
 
     // Sign data
-    sig, err := xkms.Sign("software:::my-signing-key", []byte("hello"), nil)
+    sig, err := xkms.Sign(ctx, "software:::my-signing-key", []byte("hello"), nil)
     if err != nil {
         log.Fatal(err)
     }
