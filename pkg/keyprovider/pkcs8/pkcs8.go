@@ -244,11 +244,48 @@ func (b *PKCS8Backend) loadKeyMetadata(ctx context.Context, keyID, path string) 
 		// passes over it and counts it gone. The listing fails instead.
 		return nil, &errs.Wrapped{Msg: "failed to read key metadata " + path, Err: err}
 	}
+	return parseKeyMetadata(keyID, path, data), nil
+}
+
+// scanKeyMetadata reads the store's metadata records in one call, keyed by
+// storage path, for a listing that needs the record of every key. Reading
+// them one by one costs one authorized, audited read per key on the qrdb
+// store, each of them waiting for a disk sync, so resolving one key in a
+// store of a few hundred took longer than an API response may (#4159).
+//
+// It reports no error: a scan that fails returns the records it reached, and
+// the caller reads a record missing here on its own, which reports the error
+// of that key's record.
+func (b *PKCS8Backend) scanKeyMetadata(ctx context.Context) map[string][]byte {
+	records := make(map[string][]byte)
+	if err := b.storage.Scan(ctx, metadataPath(""), func(path string, data []byte) error {
+		records[path] = data
+		return nil
+	}); err != nil {
+		slog.Debug("pkcs8: key metadata scan incomplete; missing records are read one by one", "error", err)
+	}
+	return records
+}
+
+// listedKeyMetadata returns the metadata of keyID from records, the result of
+// scanKeyMetadata, or reads it when records does not hold it.
+func (b *PKCS8Backend) listedKeyMetadata(ctx context.Context, keyID string, records map[string][]byte) (*keyMetadata, error) {
+	path := metadataPath(keyID)
+	if data, ok := records[path]; ok {
+		return parseKeyMetadata(keyID, path, data), nil
+	}
+	return b.loadKeyMetadata(ctx, keyID, path)
+}
+
+// parseKeyMetadata decodes the metadata record of keyID read from path, or
+// returns nil for a record that is corrupt or of another schema version (see
+// loadKeyMetadata).
+func parseKeyMetadata(keyID, path string, data []byte) *keyMetadata {
 	var metadata keyMetadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		slog.Debug("pkcs8: failed to parse key metadata",
 			"keyID", keyID, "metaKey", path, "error", err)
-		return nil, nil
+		return nil
 	}
 	if metadata.SchemaVersion != keyMetadataSchemaVersion {
 		// There is a single supported schema, so a record stamped with any
@@ -260,9 +297,9 @@ func (b *PKCS8Backend) loadKeyMetadata(ctx context.Context, keyID, path string) 
 		slog.Debug("pkcs8: key metadata record uses an unsupported schema version",
 			"keyID", keyID, "metaKey", path,
 			"schemaVersion", metadata.SchemaVersion, "want", keyMetadataSchemaVersion)
-		return nil, nil
+		return nil
 	}
-	return &metadata, nil
+	return &metadata
 }
 
 // readOptional returns the value stored at key, or nil when there is none.
@@ -951,16 +988,9 @@ func (b *PKCS8Backend) deletionRemnants(ctx context.Context) ([]string, error) {
 		}
 		for _, path := range listed {
 			id := strings.TrimPrefix(path, prefix)
-			if !isPKCS8StorageKeyID(id) {
-				continue
+			if isPKCS8StorageKeyID(id) {
+				candidates = append(candidates, path)
 			}
-			if prefix == metadataPath("") {
-				// A record this package did not write is none of its own.
-				if md, err := b.loadKeyMetadata(ctx, id, path); err != nil || md == nil {
-					continue
-				}
-			}
-			candidates = append(candidates, id)
 		}
 	}
 	keyIDs, err := storage.ListKeys(ctx, b.storage)
@@ -972,9 +1002,21 @@ func (b *PKCS8Backend) deletionRemnants(ctx context.Context) ([]string, error) {
 		seen[id] = true
 	}
 	var remnants []string
-	for _, id := range candidates {
+	for _, path := range candidates {
+		id, isRecord := strings.CutPrefix(path, metadataPath(""))
+		if !isRecord {
+			id = strings.TrimPrefix(path, deleteIntentPath(""))
+		}
 		if seen[id] {
 			continue
+		}
+		if isRecord {
+			// A record this package did not write is none of its own. Only
+			// the record of a key without a blob is read here, so a sweep
+			// that finds nothing to finish reads none (#4159).
+			if md, err := b.loadKeyMetadata(ctx, id, path); err != nil || md == nil {
+				continue
+			}
 		}
 		seen[id] = true
 		remnants = append(remnants, id)
@@ -1058,6 +1100,7 @@ func (b *PKCS8Backend) finishInterruptedDeletes(ctx context.Context) {
 // copy a delete-intent marker holds. Symmetric and quantum keys are left out.
 func (b *PKCS8Backend) listAttributes(ctx context.Context, keyIDs []string) ([]*types.KeyAttributes, error) {
 	attrs := make([]*types.KeyAttributes, 0, len(keyIDs))
+	var records map[string][]byte
 	for _, id := range keyIDs {
 		parsed := parseStorageKeyID(id)
 
@@ -1123,7 +1166,10 @@ func (b *PKCS8Backend) listAttributes(ctx context.Context, keyIDs []string) ([]*
 		// the partition, which the identifier's own parse cannot distinguish
 		// from each other; a key with no readable record keeps whatever the
 		// identifier parse produced.
-		metadata, err := b.loadKeyMetadata(ctx, id, metadataPath(id))
+		if records == nil {
+			records = b.scanKeyMetadata(ctx)
+		}
+		metadata, err := b.listedKeyMetadata(ctx, id, records)
 		if err != nil {
 			return nil, err
 		}

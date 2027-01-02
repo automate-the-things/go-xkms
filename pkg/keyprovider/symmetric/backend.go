@@ -258,6 +258,7 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 	// listing, so it could be generated but never found again (go-xkms#1634).
 	// The tenant and the partition come from the metadata record below.
 	attrs := make([]*types.KeyAttributes, 0, len(keyIDs))
+	var records map[string][]byte
 	for _, id := range keyIDs {
 		parts := strings.Split(id, ":")
 		// Every key this package stores has an ID of at least four segments.
@@ -286,7 +287,10 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 		// has no room to encode. Every key this package creates has one, so
 		// a key with no readable record fails ListKeys outright rather than
 		// silently misreporting Exportable or Sensitive.
-		metadata, err := b.loadKeyMetadata(ctx, id)
+		if records == nil {
+			records = b.scanKeyMetadata(ctx)
+		}
+		metadata, err := b.listedKeyMetadata(ctx, id, records)
 		if err != nil {
 			return nil, err
 		}
