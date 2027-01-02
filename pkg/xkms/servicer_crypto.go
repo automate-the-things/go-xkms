@@ -1077,8 +1077,9 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 				// The policy default an omitted hash also tries
 				// (verifyHashes) answers only when it verifies: a signature
 				// it does not verify keeps the answer of the request's own
-				// hash, a refusal included.
-				if first == nil && hash == req.Hash {
+				// hash, a refusal included. A phone key signs under its own
+				// hash only, so the verdict under that hash stands.
+				if first == nil && (hash == req.Hash || hash == phoneKeyHash(k.backend, v.attrs)) {
 					first = result
 				}
 			}

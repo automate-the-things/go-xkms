@@ -1,1 +1,2 @@
 - The package-level Verify records a denial when the crypto policy refuses every version of the key: one key-use event with the outcome `deny` and the reason `policy_denied`. The refusal was returned to the caller and left no event (#2405).
+- Verify with a phone key answers that a signature is invalid when the request names no hash, the crypto policy refuses SHA-256 and the signature does not verify under the key's own hash, which the policy permits. It returned the policy refusal of the SHA-256 check instead (#2405).
