@@ -1,6 +1,6 @@
 # Attestation Verifier — Writing a stage table
 
-> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-11-12
+> **Status: NORMATIVE** · Feature: `attestation-verifier` · Module: `go-xkms` · Last verified: 2026-12-27
 
 A stage table lets the Verifier report a device's boot one stage at a time
 instead of as one verdict for the whole event log. It is a signed reference

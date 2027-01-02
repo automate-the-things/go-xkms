@@ -110,6 +110,11 @@ type EABDeviceInfo struct {
 	// Used for device identity verification in endorse-01 challenges.
 	EKPublicKeyHash string `json:"ekPublicKeyHash,omitempty" yaml:"ekPublicKeyHash,omitempty"`
 
+	// HardwareID is the device identity the factory recorded, as a
+	// hardware-root evidence format names it. When endorse-01 evidence is
+	// presented, the device the evidence proves must equal it.
+	HardwareID string `json:"hardwareId,omitempty" yaml:"hardwareId,omitempty"`
+
 	// TPMManufacturer is the TPM manufacturer identifier.
 	TPMManufacturer string `json:"tpmManufacturer,omitempty" yaml:"tpmManufacturer,omitempty"`
 
@@ -211,13 +216,6 @@ func (eab *ExternalAccountBinding) IsExpired() bool {
 // CanBeUsed returns true if the binding can be used for account registration.
 func (eab *ExternalAccountBinding) CanBeUsed() bool {
 	return eab.IsActive() && !eab.IsExpired()
-}
-
-// IsPendingClaimOf reports whether the binding is marked used by accountID
-// and has not expired: the claim that account's key made, which a retry of
-// the same registration resumes when the account itself was never saved.
-func (eab *ExternalAccountBinding) IsPendingClaimOf(accountID uint64) bool {
-	return accountID != 0 && eab.Status == EABStatusUsed && eab.AccountID == accountID && !eab.IsExpired()
 }
 
 // MarkUsed marks the binding as used and records the bound account ID.

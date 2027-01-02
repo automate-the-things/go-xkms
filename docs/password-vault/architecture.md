@@ -1,6 +1,6 @@
 # Password Vault — Architecture
 
-> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-10-24
+> **Status: NORMATIVE** · Feature: `password-vault` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -27,6 +27,8 @@ The core is a set of small, composable stores rather than one type:
 | Access control | `access.go` |
 | Expiry | `expiry.go` |
 | Generation | `generator.go` |
+| Personal vault, personal names | `vault.go`, `names.go` |
+| Records in go-qrdb | `records.go` |
 | Validation, errors | `validation.go`, `errors.go` |
 
 `store.go`'s `DAOStore` is the only concrete `Store`: every record lives in
@@ -38,7 +40,7 @@ every record body with the owner's own data key before it reaches the
 barrier (see "The personal vault" below).
 
 The design decision that shapes everything else is **access mode**
-(`access.go:23`):
+(`access.go:29`):
 
 ```go
 type AccessMode string
@@ -312,9 +314,9 @@ one.
 1. **Method names.** `PasswordVaultStatus`, `PasswordVaultEnroll`,
    `PasswordVaultRotate`, `PasswordVaultRemoveFactor` and
    `PasswordVaultRecover`. These are the `transport.Client` verbs
-   (`pkg/api/transport/client.go:490`-`506`), sent verbatim as the USB
+   (`pkg/api/transport/client.go:512`-`528`), sent verbatim as the USB
    transport sends its other password methods
-   (`pkg/api/transport/usb/transport.go:87`-`95`).
+   (`pkg/api/transport/usb/transport.go:89`-`97`).
 2. **USB vault traffic is in the product.** The desktop caller is the xkey
    CLI. Its vault commands already take a `PasswordStoreClientService`
    (`go-xkey/cmd/xkey/cmd/password.go:105`-`117`), which the USB transport
@@ -324,7 +326,7 @@ one.
    `sdk/go/transport/usb`. Without that scheme the methods would have no
    caller, which is the gap #15 reported.
 3. **A real vault on the phone, not a gate.** The USB transport proxies to
-   the phone's embedded xkmsd (`pkg/api/transport/usb/transport.go:80`).
+   the phone's embedded xkmsd (`pkg/api/transport/usb/transport.go:81`-`83`).
    That xkmsd runs `pkg/staticpw`'s personal vault unchanged: a random
    32-byte DEK (`pkg/staticpw/vault.go:108`) seals the user's entries. The
    DEK is wrapped once per factor with AES-256-GCM under a KEK derived from
@@ -334,7 +336,7 @@ one.
    the reason a barrier-only wrap is rejected above: the device key alone
    would then open every entry.
 4. **"Per-user" is the paired desktop identity.** The JSON-RPC envelope
-   carries no identity (`pkg/pairingproto/protocol.go:157`-`163`). The only
+   carries no identity (`pkg/pairingproto/protocol.go:266`-`278`). The only
    authenticated peer identity on the channel is the desktop's Noise static
    public key, pinned at pairing
    (`pkg/trust/bootstrap/noise_session.go:133`). The phone's xkmsd keys the
@@ -364,11 +366,12 @@ one.
    unknown factor or malformed secret gets `ErrVaultInvalidCredential`.
 7. **The recovery code is `pkg/staticpw`'s.** It is 20 random bytes
    (160 bits, `vault.go:110`), base32 without padding, in groups of four
-   joined by `-` (`vault.go:598`-`613`). It is read case-insensitively,
-   with `-` and spaces ignored (`vault.go:617`-`626`). It is one-time,
+   joined by `-` (`vault.go:598`-`618`). It is read case-insensitively,
+   with `-` and spaces ignored (`vault.go:622`-`631`). It is one-time,
    and the KEK is `HKDF-SHA256(code, salt, "xkms/staticpw/vault/v1/recovery")`
    (`vault.go:116`). A code minted on a server and one minted on the phone
-   have the same format.
+   have the same format, which the desktop checks on the code of an
+   enrollment or a recovery (`staticpw.ParseRecoveryCode`).
 
 ### JSON-RPC error code ranges
 
@@ -437,11 +440,9 @@ read:    xkmsctl password get ID
              `password unlock`)
              → store.Get → entry returned exactly as stored
 
-           `--decrypt`/`--user-pin` on this call always fail with
-           ErrPasswordDecryptNotSupported (servicer_password.go:188): there
-           is no field-level decrypt step to opt into — a plain `get`
-           already returns the entry as stored, because `pkg/staticpw` does
-           not encrypt the `Password` field itself.
+           There is no decrypt or PIN option on this call: a plain `get`
+           already returns the entry as stored
+           (servicer_password.go:226).
 
 autofill: browser extension → native-messaging host → xkey IPC → the same store
 ```
@@ -456,11 +457,9 @@ session gate are enforced once.
 
 ## Trust boundaries
 
-- **There is no field-level decrypt boundary.** `PasswordGet` refuses
-  `--decrypt`/`--user-pin` outright (`ErrPasswordDecryptNotSupported`,
-  `pkg/xkms/servicer_password.go:188`): a plain `get` already returns the
-  entry exactly as stored, because `pkg/staticpw` never encrypted the
-  `Password` field on its own. The real boundaries are the scope (a user's
+- **There is no field-level decrypt boundary.** `PasswordGet` has no
+  decrypt or PIN parameter (`pkg/xkms/servicer_password.go:226`): a plain
+  `get` already returns the entry exactly as stored. The real boundaries are the scope (a user's
   personal entries live under that user's own keyspace and no other caller's
   store contains them) and the per-user session lock: personal
   `list`/`get` fail with `ErrStoreLocked` until that user's `password
@@ -492,7 +491,7 @@ session gate are enforced once.
   barrier key and the wrapped DEK; a passkey's hmac-secret output and the
   recovery code are 256 and 160 bits and cannot.
 - **Scope and sharing are access control, not organisation.** `--shared` shares
-  an entry with the tenant; `--scope own|shared|all` chooses what a listing
+  an entry with the tenant; `--scope personal|shared|all` chooses what a listing
   reveals. There is no team-scoped sharing: a user-group model belongs to
   go-qrdb and does not exist yet, so the old unwired team-scoped store, team
   REST handlers and per-tenant DAO factory were deleted.
@@ -500,8 +499,8 @@ session gate are enforced once.
   `--expires-at`; treat an expired entry as a signal to rotate, not as a
   guarantee that the credential stopped working. xkey's GUI does delete
   expired entries hourly through `ExpiryChecker`; xkmsd does not.
-- **Tenant isolation applies.** Entries carry `--tenant-id` and the store is
-  tenant-scoped — see [`../multi-tenancy/`](../multi-tenancy/architecture.md).
+- **Tenant isolation applies.** The store is the one of the caller's own
+  tenant, taken from its identity; a `tenant_id` in a request is ignored — see [`../multi-tenancy/`](../multi-tenancy/architecture.md).
 - **Generated passwords are only as good as the generator.** `generator.go` is
   the single source; do not add a second one at a call site.
 

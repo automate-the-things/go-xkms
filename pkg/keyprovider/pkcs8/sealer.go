@@ -78,10 +78,11 @@ func (b *PKCS8Backend) Seal(ctx context.Context, data []byte, opts *types.SealOp
 		return nil, &errs.Message{Msg: "seal options with KeyAttributes required"}
 	}
 
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
-	if b.closed {
+	// Checked and released, not held: GetKey takes the read lock for its
+	// storage read, and a read lock taken again by its holder waits for good
+	// once a writer has asked for the lock in between. Nothing after GetKey
+	// reads the backend's state.
+	if b.isClosed() {
 		return nil, ErrStorageClosed
 	}
 
@@ -195,10 +196,11 @@ func (b *PKCS8Backend) Unseal(ctx context.Context, sealed *types.SealedData, opt
 		return nil, &errs.Message{Msg: "unseal options with KeyAttributes required"}
 	}
 
-	b.mu.RLock()
-	defer b.mu.RUnlock()
-
-	if b.closed {
+	// Checked and released, not held: GetKey takes the read lock for its
+	// storage read, and a read lock taken again by its holder waits for good
+	// once a writer has asked for the lock in between. Nothing after GetKey
+	// reads the backend's state.
+	if b.isClosed() {
 		return nil, ErrStorageClosed
 	}
 

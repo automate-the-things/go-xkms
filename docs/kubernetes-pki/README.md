@@ -1,6 +1,6 @@
 # Kubernetes PKI
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-16
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -10,6 +10,19 @@ A tenant that runs the Kubernetes API on the trusted platform gets its cluster's
 ## Acceptance
 
 Behind the `kubernetes` build tag, off by default in go-xkms. Per tenant cluster, `TrustedCA` issues a cluster intermediate and a front-proxy CA under the tenant CA, each confined to the `kubernetes-client` and `kubernetes-serving` profiles instead of name constraints. `kubernetes-client` takes the user and its groups from the issuer, never the CSR, and writes them as CN and a multi-valued O with the tenant in OU[0] and no SAN; `kubernetes-serving` takes DNS and IP names from the issuer and asserts server authentication. Key types follow each profile's key policy. Algorithms are negotiated per the cryptographic agility contract ([crypto-agility/engineering.md](../crypto-agility/engineering.md)); default: `ECDSA` on `P-256`. Both are ACME order profiles and renew through ARI. A group in the reserved set (`system:masters`) needs its own permission. Acceptance: an unmodified API server authenticates a client certificate as the user and groups named, and a CSR that names its own groups is refused.
+
+## Planned, and what is on main
+
+The feature is planned: the Acceptance section above is the target. On main today, `pkg/ca` built with the `kubernetes` tag has the two profiles with the checks of the sections above and below. `KubernetesClientSubject` encodes the subject of a client certificate for `SignOptions.RawSubject`.
+
+| Profile | Keys | Default lifetime | Longest lifetime |
+|---|---|---|---|
+| `kubernetes-client` | ECDSA P-256 or P-384, or RSA of at least 2048 bits | 24 hours | 30 days; 24 hours for a reserved identity or under a front-proxy CA |
+| `kubernetes-serving` | the same | 30 days | 90 days |
+
+A Kubernetes CA issues through these two profiles only: any other profile under it is refused (`ErrKubernetesIssuer`), also in a build without the tag.
+
+Not built yet: the ACME orders for the two profiles, an API, CLI or SDK call that issues through them, and the acceptance test against an unmodified API server.
 
 ## Trust boundaries
 

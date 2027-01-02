@@ -1,6 +1,6 @@
 # OP-TEE TA sealed blob — format specification
 
-> **Status: NORMATIVE** · Feature: `optee-sealed-blob` · Repo: `go-xkms` · Last verified: 2026-10-31
+> **Status: NORMATIVE** · Feature: `optee-sealed-blob` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 trusted-firmware's OP-TEE trusted application (TA) seals data under a key rooted in the device's hardware unique key (HUK): OP-TEE derives the TA's unique key from the HUK, and the TA derives the sealing key from that (§1). Its `SEAL` command (`0x00000003`) returns the blob defined here and its `UNSEAL` command (`0x00000004`) accepts it. go-xkms owns the format, the key derivation and the reference codec (owner ruling 251, item 177 (a)); the TA, trusted-firmware #253 slice 5 and #288, is the producer, and go-enclave's arm-trustzone backend is the consumer.
 

@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/oidc"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
 )
@@ -37,6 +38,7 @@ var errInjected = errors.New("injected barrier fault")
 type faultyBackend struct {
 	Backend
 	failWrites atomic.Bool
+	notLeader  atomic.Bool // the node lost the shard leadership
 	loseCAS    atomic.Bool
 	failList   atomic.Bool
 	sealed     atomic.Bool // the tenant this backend serves refuses its barrier
@@ -52,6 +54,9 @@ func (f *faultyBackend) PutIfAbsent(ctx context.Context, key string, value []byt
 func (f *faultyBackend) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	if f.failWrites.Load() {
 		return false, errInjected
+	}
+	if f.notLeader.Load() {
+		return false, &qrdbtransport.NotLeaderError{ShardID: 1, LeaderID: 2, LeaderAddress: "10.0.0.2:63001"}
 	}
 	if f.loseCAS.Load() {
 		return false, nil
@@ -356,6 +361,42 @@ func TestBarrierFaults(t *testing.T) {
 	assert.ErrorIs(t, e.svc.Delete(ctx, alice, shared("missing")), ErrNotFound)
 	_, err = e.svc.Refresh(ctx, alice, shared("missing"))
 	assert.ErrorIs(t, err, ErrNotFound)
+}
+
+// TestTokensLostOnAFollower checks that tokens the provider has issued against
+// a one-time value, and that a node which is not the leader cannot store, are
+// reported as a login to repeat and not as a write to repeat on the leader:
+// the provider would refuse the value there.
+func TestTokensLostOnAFollower(t *testing.T) {
+	ctx := context.Background()
+	alice := user(tenantA, 7)
+	assertRelogin := func(t *testing.T, err error) {
+		t.Helper()
+		require.ErrorIs(t, err, ErrReloginRequired)
+		var notLeader *qrdbtransport.NotLeaderError
+		assert.False(t, errors.As(err, &notLeader))
+		assert.NotContains(t, err.Error(), "10.0.0.2", "the text goes to the client")
+	}
+
+	t.Run("refresh", func(t *testing.T) {
+		e, back := newFaultyEnv(t)
+		e.importDue(t, alice, shared("x"))
+		back.notLeader.Store(true)
+		_, err := e.svc.Refresh(ctx, alice, shared("x"))
+		assertRelogin(t, err)
+	})
+
+	t.Run("device login", func(t *testing.T) {
+		e, back := newFaultyEnv(t)
+		_, err := e.svc.Create(ctx, alice, shared("x"), e.customConfig(), nil)
+		require.NoError(t, err)
+		_, err = e.svc.StartDeviceLogin(ctx, alice, shared("x"))
+		require.NoError(t, err)
+		e.idp.set(func(f *fakeIdP) { f.deviceGranted = true })
+		back.notLeader.Store(true)
+		_, err = e.svc.PollDeviceLogin(ctx, alice, shared("x"))
+		assertRelogin(t, err)
+	})
 }
 
 // TestDeviceLoginRefusals checks that a device login the caller, the store
