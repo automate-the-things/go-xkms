@@ -16,6 +16,7 @@ package server
 import (
 	"context"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -66,11 +67,10 @@ func (r *recordingLeaderSource) LeaderEndpoint(_ context.Context, shardID uint64
 }
 
 // TestClusterClientAdapter_LeaderEndpoint_Protocol proves each API resolves to
-// the endpoint xkmsd serves it on: QUIC is HTTP/3 on the REST port.
+// the endpoint xkmsd serves it on.
 func TestClusterClientAdapter_LeaderEndpoint_Protocol(t *testing.T) {
 	for protocol, want := range map[string]qrdbsdk.APIProtocol{
 		transport.APIProtocolREST: qrdbsdk.APIProtocolREST,
-		transport.APIProtocolQUIC: qrdbsdk.APIProtocolREST,
 		transport.APIProtocolGRPC: qrdbsdk.APIProtocolGRPC,
 	} {
 		t.Run(protocol, func(t *testing.T) {
@@ -84,6 +84,33 @@ func TestClusterClientAdapter_LeaderEndpoint_Protocol(t *testing.T) {
 			require.Equal(t, "10.0.0.2:8443", addr)
 			require.Equal(t, uint64(7), source.shardID)
 			require.Equal(t, want, source.protocol)
+		})
+	}
+}
+
+// TestClusterClientAdapter_LeaderEndpoint_HTTP3 proves a QUIC caller is not
+// sent to a leader that may not serve HTTP/3. A leader with rest.http3 on and
+// one with it off publish the same endpoints, so a follower cannot tell them
+// apart: neither is named to a QUIC caller, and both are to a REST caller.
+func TestClusterClientAdapter_LeaderEndpoint_HTTP3(t *testing.T) {
+	for name, http3 := range map[string]bool{"on": true, "off": false} {
+		t.Run(name, func(t *testing.T) {
+			member := startOneMemberCluster(t, http3)
+			adapter := &clusterClientAdapter{
+				cluster:     member.node.Client().Cluster(),
+				callContext: member.node.ServiceContext,
+			}
+			var rest string
+			require.Eventually(t, func() bool {
+				var err error
+				rest, err = adapter.LeaderEndpoint(context.Background(), member.shardID, transport.APIProtocolREST)
+				return err == nil
+			}, 30*time.Second, 50*time.Millisecond, "the member published no REST endpoint")
+			require.Equal(t, member.rest, rest)
+
+			quic, err := adapter.LeaderEndpoint(context.Background(), member.shardID, transport.APIProtocolQUIC)
+			require.NoError(t, err)
+			require.Empty(t, quic)
 		})
 	}
 }

@@ -61,7 +61,7 @@ type SealMetadataSaver interface {
 }
 
 // SealOperatorKeyProvider is implemented by cloud-KMS backends (AWS KMS)
-// that can resolve the seal key from an existing, operator-managed key
+// that can resolve the barrier's seal key (SealKeyCN) from an existing, operator-managed key
 // configured out-of-band -- for AWS KMS, Config.KeyID -- instead of one
 // EnsureSealKey creates itself. OperatorSealKeyID returns that key's ID,
 // ARN, or alias verbatim, or "" when the operator configured none; it must
@@ -144,15 +144,17 @@ func IsCloudSealStrategy(id StrategyID) bool {
 //   - PKCS#11 opens no session until Login(); this seeds it first.
 //   - AWS KMS keeps its key identifier in an in-process metadata store that
 //     starts empty each boot. When the backend reports an operator-configured
-//     CMK (SealOperatorKeyProvider, backed by Config.KeyID), that key's real
-//     ID/ARN/alias -- never the seal key's CN -- seeds the store so
-//     GetSymmetricKey resolves it below. Without one, nothing is seeded and
-//     the check-and-skip creates a new CMK through GenerateSymmetricKey,
-//     which calls AWS KMS's CreateKey and persists the ID AWS assigns it.
+//     CMK (SealOperatorKeyProvider, backed by Config.KeyID) and keyAttrs names
+//     the barrier's key (SealKeyCN), that key's real ID/ARN/alias -- never the
+//     seal key's CN -- seeds the store so GetSymmetricKey resolves it below.
+//     Otherwise nothing is seeded and the check-and-skip creates a new CMK
+//     through GenerateSymmetricKey, which calls AWS KMS's CreateKey and
+//     persists the ID AWS assigns it. A key of any other name, such as the one
+//     FROST shares are sealed under, thus never becomes the operator's.
 //   - Every backend then check-and-skips: GetSymmetricKey reuses an existing
 //     key, and only a genuine not-found triggers GenerateSymmetricKey (first
-//     init) -- UNLESS the operator configured a specific key: a not-found for
-//     an operator-named key is never papered over by silently provisioning a
+//     init) -- UNLESS the operator configured a specific key for the barrier: a
+//     not-found for an operator-named key is never papered over by silently provisioning a
 //     different one, so it fails closed with ErrOperatorSealKeyNotFound.
 //
 // The operation is idempotent: an existing key is detected and reused
@@ -180,9 +182,11 @@ func EnsureSealKey(
 	// must be seeded with the operator's real CMK identifier before
 	// GetSymmetricKey can resolve it. A backend with no operator-configured
 	// key seeds nothing here, so the check-and-skip below falls through to
-	// GenerateSymmetricKey and creates one.
+	// GenerateSymmetricKey and creates one. So does a key under another name:
+	// the operator's key is the barrier's, and seeding it would replace the
+	// identifier that other key was created with.
 	var operatorKeyID string
-	if id == StrategyAWSKMS {
+	if id == StrategyAWSKMS && keyAttrs.CN == SealKeyCN {
 		if opProvider, ok := provider.(SealOperatorKeyProvider); ok {
 			if operatorKeyID = opProvider.OperatorSealKeyID(); operatorKeyID != "" {
 				saver, ok := provider.(SealMetadataSaver)
