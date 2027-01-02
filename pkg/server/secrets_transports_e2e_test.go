@@ -286,11 +286,15 @@ var secretsBefore = map[string]func(ctx context.Context, n *secretsTransportNode
 		return n.keepOldCopy(ctx, secretsConflict(name), "of this node")
 	},
 	"gc expired": func(ctx context.Context, _ *secretsTransportNode, c secretsBothClients, name string) error {
-		got, err := c.CredentialRotate(ctx, &xkmssdk.SecretsRotateRequest{Name: name, NewValue: []byte("three"), GracePeriodSeconds: 1})
+		// Version 2 expires, and version 3 stays in its grace period.
+		expiring, err := c.CredentialRotate(ctx, &xkmssdk.SecretsRotateRequest{Name: name, NewValue: []byte("three"), GracePeriodSeconds: 1})
 		if err != nil {
 			return err
 		}
-		time.Sleep(time.Until(time.Unix(got.GraceUntilUnix+1, 0)))
+		if _, err := c.CredentialRotate(ctx, &xkmssdk.SecretsRotateRequest{Name: name, NewValue: []byte("four"), GracePeriodSeconds: 3600}); err != nil {
+			return err
+		}
+		time.Sleep(time.Until(time.Unix(expiring.GraceUntilUnix+1, 0)))
 		return nil
 	},
 }
@@ -450,7 +454,22 @@ var secretsAfter = map[string]func(ctx context.Context, c secretsBothClients, na
 		if err != nil {
 			return err
 		}
-		return secretsWant(len(got.Versions) == 1 && got.Versions[0].Version == 3 && got.Versions[0].IsCurrent, got)
+		current := map[uint64]bool{}
+		for _, v := range got.Versions {
+			current[v.Version] = v.IsCurrent
+		}
+		if err := secretsWant(assert.ObjectsAreEqual(map[uint64]bool{3: false, 4: true}, current), got); err != nil {
+			return err
+		}
+		if value, err := c.CredentialRetrieveVersionBuffer(ctx, &xkmssdk.SecretsRetrieveVersionRequest{Name: name, Version: 2}); err == nil {
+			value.Destroy()
+			return errors.New("the expired version is still read")
+		}
+		value, err := c.CredentialRetrieveVersionBuffer(ctx, &xkmssdk.SecretsRetrieveVersionRequest{Name: name, Version: 3})
+		if err := secretIs(value, err, "three"); err != nil {
+			return fmt.Errorf("the version in its grace period: %w", err)
+		}
+		return nil
 	},
 	"submit": func(ctx context.Context, c secretsBothClients, name string) error {
 		value, err := c.CredentialRetrieveBuffer(ctx, name)
