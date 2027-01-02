@@ -457,8 +457,28 @@ The detail behind the `attestation-verifier` row of [SPEC.md](../SPEC.md).
 
 - `VerifyAndroidDeviceKey` verifies a hardware-held Android device key: it must anchor in the trusted roots, be generated in at least a TEE with SIGN purpose, sit on a locked device with verified boot, and be held by an allow-listed application.
 - Reference-value replay applies TCG extend arithmetic in any bank (sha256, sha384): it replays an event log up to a replaced component event and extends the component digest from a signed CoRIM.
-- The appraisal library and its tenant-scoped DAO store are `pkg/attestation/appraisal` (`verifier.go:712`, `store.go:87`), served by the `XKMSService` verbs in `pkg/xkms/servicer_attestation.go` under the `attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` permissions, and re-exported by `sdk/go/attestation_appraisal.go`; the 8 verbs are served over REST (the `/attestation/endorsements`, `/attestation/reference-values` and `/attestation/appraise` routes in `pkg/api/rest/routes.go`), the embedded transport, MCP (the `attestation.endorsement.*`, `attestation.reference_values.*` and `attestation.appraise` tools in `pkg/api/mcp/server.go`), QUIC, gRPC (`AppraiseAttestationQuote` and the store methods in `pkg/api/grpc/service_attestation_appraisal.go`) and the Unix socket, and the USB transport returns `ErrNotSupported` (`pkg/api/transport/usb/transport_attestation_appraisal.go`).
+- The appraisal library and its tenant-scoped DAO store are `pkg/attestation/appraisal` (`verifier.go:729`, `store.go:87`), served by the `XKMSService` verbs in `pkg/xkms/servicer_attestation.go` under the `attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` permissions, and re-exported by `sdk/go/attestation_appraisal.go`; the 8 verbs are served over REST (the `/attestation/endorsements`, `/attestation/reference-values` and `/attestation/appraise` routes in `pkg/api/rest/routes.go`), the embedded transport, MCP (the `attestation.endorsement.*`, `attestation.reference_values.*` and `attestation.appraise` tools in `pkg/api/mcp/server.go`), QUIC, gRPC (`AppraiseAttestationQuote` and the store methods in `pkg/api/grpc/service_attestation_appraisal.go`) and the Unix socket, and the USB transport returns `ErrNotSupported` (`pkg/api/transport/usb/transport_attestation_appraisal.go`).
 - `transport.Client` embeds `AttestationAppraisalService` (`pkg/api/transport/client.go`, aliased in `sdk/go/transport/client.go`), and xkmsctl carries the endorsement, reference-values and appraise verbs (`cmd/xkmsctl/attestation_endorsement.go`, `attestation_reference_values.go`, `attestationAppraiseCmd` in `attestation_appraise.go`); `NewAttestationVerifier` stays in-process (`sdk/go/attestation_verifier.go:60`), which xkey calls today (`go-xkey/cmd/xkey/cmd/device_attest.go:261`, `tpm_ek.go:402`).
+
+## provider-placement-claims
+
+What the Appraiser does with a cloud provider's identity document (SPEC row `provider-placement-claims`, [plan 3497](../plans/3497.md)). The design is in [architecture.md](architecture.md#placement-from-a-provider-document).
+
+| Symbol (`pkg/attestation/appraisal`) | Role |
+|---|---|
+| `AppraiseQuoteRequest.ProviderDocument` | The document: provider, bytes, detached signature. With it the attester quotes over `placement.Binding(hash, nonce, document)`, where `hash` is the quoted bank's (`SHA-256`, `SHA-384` or `SHA-512`) |
+| `AttestationResult.Placement` (`Placement`) | Outcome, detail and the claims `infrastructure_provider`, `region`, `zone` and `instance_family`; nil when no document was sent |
+| `WithPlacementKeys(*placement.Keys)` | The cached provider keys. `Keys.Put` replaces a provider's set; the Appraiser never fetches one |
+
+| Outcome | When |
+|---|---|
+| `pass` | The document verified; the claims it states passed the registry as `endorsed` |
+| `forged` | `placement.ErrForged`, `ErrNonceMismatch`, `ErrExpired` or `ErrMalformed` |
+| `absent` | No verified quote, `placement.ErrKeysUnavailable`, `ErrUnknownProvider`, or a claim the registry refuses |
+
+`AppraiseQuote` returns no error for a refused document. The detail carries the error's text, cut at 256 bytes. An empty document, or one over 64 KiB, has no binding, so the `quote` check is `absent`; it never falls back to the plain nonce.
+
+Tests: `pkg/attestation/appraisal/placement_test.go`.
 
 ## boot-evidence
 

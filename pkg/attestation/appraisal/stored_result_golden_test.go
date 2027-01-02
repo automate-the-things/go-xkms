@@ -98,6 +98,10 @@ func storedResultFixture() *appraisal.AttestationResult {
 			Violations: 1, ViolationPathsListed: []string{"/var/log/violated"}, Omitted: 1, UnsupportedTemplate: "ima-buf",
 		},
 		IMAPolicyExceptions: []string{"/var/lib/data/"},
+		Placement: &appraisal.Placement{
+			Outcome: appraisal.AppraisalPass, Detail: "golden detail",
+			InfrastructureProvider: "gcp", Region: "us-west1", Zone: "us-west1-a", InstanceFamily: "n2",
+		},
 	}
 }
 
