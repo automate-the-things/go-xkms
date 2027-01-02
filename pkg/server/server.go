@@ -112,6 +112,11 @@ const webAuthnSystemTenant = "system"
 // rather than freed.
 const noiseBootstrapStopTimeout = 10 * time.Second
 
+// moduleBuildStopTimeout bounds how long a stop waits for the first build of
+// the module's REST or MCP surface. A build that outlasts it still reads the
+// embedded node, so the node references stay in place (stopQRDBNode).
+const moduleBuildStopTimeout = 10 * time.Second
+
 // noiseStopDrained reports whether stopping the Noise bootstrap server can be
 // read as a completed drain — the only state in which the protected pages
 // behind its static key are provably unreferenced.
@@ -202,11 +207,22 @@ type Server struct {
 	xkmsService *xkms.XKMSService
 
 	// Protocol servers
-	restServer           *rest.Server
-	moduleREST           *rest.Server
-	moduleRESTMu         sync.Mutex
-	moduleMCP            *mcp.Server
-	moduleMCPOnce        sync.Once
+	restServer    *rest.Server
+	moduleREST    *rest.Server
+	moduleRESTMu  sync.Mutex
+	moduleMCP     *mcp.Server
+	moduleMCPOnce sync.Once
+	// moduleBuilds counts the builds of moduleREST and moduleMCP in progress.
+	// moduleBuildsEnded is nil until closeModuleSurfaces refuses new builds,
+	// and is closed once the last one has ended. mu guards both.
+	moduleBuilds      int
+	moduleBuildsEnded chan struct{}
+	// moduleBuildsAbandoned is set once a stop gave up waiting for a build:
+	// a surface that is ready only then is discarded. mu guards it.
+	moduleBuildsAbandoned bool
+	// moduleBuildWait bounds a stop's wait for those builds; zero uses
+	// moduleBuildStopTimeout.
+	moduleBuildWait      time.Duration
 	unifiedTLS           *unifiedTLSProvider
 	noiseBootstrapServer *noiseboot.Server
 
@@ -3868,18 +3884,12 @@ func (s *Server) XKMSService() *xkms.XKMSService {
 // legacy REST server so both surfaces share one handler state; when the
 // legacy REST transport is disabled it lazily constructs a non-listening
 // rest.Server from the identical configuration. Returns nil while the
-// XKMSService is still composing — module routes answer 503 until then.
+// XKMSService is still composing — module routes answer 503 until then — and
+// once the server stops, unless the surface was built before the stop gave up
+// waiting for it.
 func (s *Server) ModuleRESTServer() *rest.Server {
-	s.mu.Lock()
-	if s.restServer != nil {
-		srv := s.restServer
-		s.mu.Unlock()
+	if srv, final := s.resolvedModuleREST(); final {
 		return srv
-	}
-	composing := s.xkmsService == nil
-	s.mu.Unlock()
-	if composing {
-		return nil
 	}
 
 	// A failed build is retried on the next request rather than spent once:
@@ -3887,31 +3897,151 @@ func (s *Server) ModuleRESTServer() *rest.Server {
 	// for the life of the daemon (#3426).
 	s.moduleRESTMu.Lock()
 	defer s.moduleRESTMu.Unlock()
-	s.mu.Lock()
-	built := s.moduleREST != nil
-	s.mu.Unlock()
-	if !built {
-		cfg, err := s.buildRESTConfigTLS(false)
-		if err != nil {
-			s.logger.Error("module REST binding: config build failed; retrying on the next request", slog.Any("error", err))
-			return nil
-		}
-		srv, err := rest.NewServer(cfg)
-		if err != nil {
-			s.logger.Error("module REST binding: server construction failed; retrying on the next request", slog.Any("error", err))
-			return nil
-		}
-		s.mu.Lock()
-		s.moduleREST = srv
-		s.mu.Unlock()
+	if srv, final := s.resolvedModuleREST(); final {
+		return srv
 	}
+	if !s.beginModuleBuild() {
+		return nil
+	}
+	defer s.endModuleBuild()
 
+	cfg, err := s.buildRESTConfigTLS(false)
+	if err != nil {
+		s.logger.Error("module REST binding: config build failed; retrying on the next request", slog.Any("error", err))
+		return nil
+	}
+	srv, err := rest.NewServer(cfg)
+	if err != nil {
+		s.logger.Error("module REST binding: server construction failed; retrying on the next request", slog.Any("error", err))
+		return nil
+	}
+	if !s.publishModuleSurface(func() { s.moduleREST = srv }) {
+		// The limiter runs a cleanup goroutine nothing else would end.
+		if cfg.AuthRateLimiter != nil {
+			cfg.AuthRateLimiter.Stop()
+		}
+		return nil
+	}
+	return srv
+}
+
+// resolvedModuleREST returns the REST surface when no build is needed: the
+// legacy server or the surface already built, or nil while the XKMSService is
+// composing or after closeModuleSurfaces. final is false when the caller has
+// to build it.
+func (s *Server) resolvedModuleREST() (srv *rest.Server, final bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	switch {
+	case s.restServer != nil:
+		return s.restServer, true
+	case s.moduleREST != nil:
+		return s.moduleREST, true
+	}
+	return nil, s.xkmsService == nil || s.moduleBuildsEnded != nil
+}
+
+// beginModuleBuild registers a build of a module surface, so a stop waits for
+// it before it clears the node references the build reads. It reports false
+// once closeModuleSurfaces has run: the caller must not build. Each true is
+// followed by one endModuleBuild.
+func (s *Server) beginModuleBuild() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.moduleREST != nil {
-		return s.moduleREST
+	if s.moduleBuildsEnded != nil {
+		return false
 	}
-	return s.restServer
+	s.moduleBuilds++
+	return true
+}
+
+// publishModuleSurface runs store, which sets the field of a surface just
+// built, under mu. It reports false, without running store, once a stop gave
+// up waiting for the build: the caller then discards the surface, whose
+// backends and node are closed or about to be.
+func (s *Server) publishModuleSurface(store func()) bool {
+	s.mu.Lock()
+	abandoned := s.moduleBuildsAbandoned
+	if !abandoned {
+		store()
+	}
+	s.mu.Unlock()
+	if abandoned {
+		s.logger.Warn("a module surface was built after the stop gave up waiting for it; discarding it")
+	}
+	return !abandoned
+}
+
+// endModuleBuild ends a build beginModuleBuild registered.
+func (s *Server) endModuleBuild() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.moduleBuilds--
+	if s.moduleBuilds == 0 && s.moduleBuildsEnded != nil {
+		close(s.moduleBuildsEnded)
+	}
+}
+
+// closeModuleSurfaces refuses every later build of a module surface; a surface
+// already built stays available while the node drains. It reports whether this
+// call was the first.
+func (s *Server) closeModuleSurfaces() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.moduleBuildsEnded != nil {
+		return false
+	}
+	s.moduleBuildsEnded = make(chan struct{})
+	if s.moduleBuilds == 0 {
+		close(s.moduleBuildsEnded)
+	}
+	return true
+}
+
+// awaitModuleBuilds waits, after closeModuleSurfaces, for the builds in
+// progress and reports whether they ended before ctx and moduleBuildWait did.
+// When it reports false, the builds still in progress publish no surface.
+// The caller holds none of the server's locks: a build takes mu.
+func (s *Server) awaitModuleBuilds(ctx context.Context) bool {
+	s.mu.RLock()
+	ended := s.moduleBuildsEnded
+	s.mu.RUnlock()
+	select {
+	case <-ended:
+		return true
+	default:
+	}
+
+	s.logger.Info("Waiting for the module surface builds in progress...")
+	wait := s.moduleBuildWait
+	if wait == 0 {
+		wait = moduleBuildStopTimeout
+	}
+	ctx, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	select {
+	case <-ended:
+		return true
+	case <-ctx.Done():
+		if !s.abandonModuleBuilds() {
+			return true
+		}
+		s.logger.Warn("a module surface build did not end; keeping the qrdb node references it reads")
+		return false
+	}
+}
+
+// abandonModuleBuilds makes the builds still in progress discard their
+// surfaces. It reports false, and changes nothing, when the last one has ended
+// meanwhile.
+func (s *Server) abandonModuleBuilds() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.moduleBuilds == 0 {
+		return false
+	}
+	s.moduleBuildsAbandoned = true
+	return true
 }
 
 // buildRESTConfig assembles the full REST server configuration from the
@@ -4385,16 +4515,23 @@ func (e *MCPConfigError) Error() string { return "server: mcp config: " + e.Reas
 // module's real MCP tools (pkg/apimodule RegisterMCP). It prefers the
 // running legacy MCP server; when the legacy MCP transport is disabled it
 // lazily constructs a non-listening mcp.Server from the identical
-// configuration. Returns nil while the XKMSService is still composing.
+// configuration. Returns nil while the XKMSService is still composing, and
+// once the server stops, unless the surface was built before the stop gave up
+// waiting for it.
 func (s *Server) ModuleMCPServer() *mcp.Server {
-	s.mu.Lock()
-	composing := s.xkmsService == nil
-	s.mu.Unlock()
-	if composing {
-		return nil
+	s.mu.RLock()
+	srv := s.moduleMCP
+	unavailable := s.xkmsService == nil || s.moduleBuildsEnded != nil
+	s.mu.RUnlock()
+	if srv != nil || unavailable {
+		return srv
 	}
 
 	s.moduleMCPOnce.Do(func() {
+		if !s.beginModuleBuild() {
+			return
+		}
+		defer s.endModuleBuild()
 		cfg, err := s.buildMCPConfig()
 		if err != nil {
 			s.logger.Error("module MCP binding: config build failed", slog.Any("error", err))
@@ -4405,9 +4542,7 @@ func (s *Server) ModuleMCPServer() *mcp.Server {
 			s.logger.Error("module MCP binding: server construction failed", slog.Any("error", err))
 			return
 		}
-		s.mu.Lock()
-		s.moduleMCP = srv
-		s.mu.Unlock()
+		s.publishModuleSurface(func() { s.moduleMCP = srv })
 	})
 
 	s.mu.Lock()
@@ -4817,6 +4952,9 @@ func (s *Server) shutdown() error {
 	// drain tells a caller holding a borrowed key that freeing it is safe.
 	var incomplete []string
 
+	// From here on a request builds no module surface.
+	s.closeModuleSurfaces()
+
 	// Stop metrics collector if running
 	if s.metricsCollector != nil {
 		s.logger.Info("Stopping metrics collector...")
@@ -4914,6 +5052,11 @@ func (s *Server) shutdown() error {
 		incomplete = append(incomplete, "server goroutines")
 	}
 
+	// A build in progress reads the backends and the node closed below.
+	if !s.awaitModuleBuilds(shutdownCtx) {
+		incomplete = append(incomplete, "module surface build")
+	}
+
 	// Close the audit sink this server opened; the node's own sink is closed
 	// with the node.
 	s.closeOwnedAuditLogger()
@@ -4978,6 +5121,11 @@ func (s *Server) shutdown() error {
 // The PKCS#11 provider closes after the node (closeFailedStart), every
 // other one before it.
 func (s *Server) closeBackends() {
+	// The node of a New that fails late serves already, so a request can be
+	// building a module surface. shutdown has waited for it by now.
+	if s.closeModuleSurfaces() {
+		s.awaitModuleBuilds(context.Background())
+	}
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
 	// Zeroize the held backend PIN first (#2262). Under manual this also

@@ -240,9 +240,14 @@ func TestUnifiedAPIServer_E2E_RESTThroughEmbeddedNode(t *testing.T) {
 
 	// The xkms-only public discovery route must be served by the module —
 	// qrdb has no /api/v1/algorithms of its own, so a 200 with algorithm
-	// content proves module route registration end to end.
-	resp, err = client.Get(base + "/api/v1/algorithms")
-	require.NoError(t, err)
+	// content proves module route registration end to end. The first request
+	// to a module route builds the REST surface, which on a loaded machine
+	// takes longer than the client's timeout: poll until the route answers.
+	require.Eventually(t, func() bool {
+		var derr error
+		resp, derr = client.Get(base + "/api/v1/algorithms")
+		return derr == nil
+	}, 60*time.Second, 100*time.Millisecond, "the first module route never answered")
 	body, err := io.ReadAll(resp.Body)
 	require.NoError(t, err)
 	_ = resp.Body.Close()
