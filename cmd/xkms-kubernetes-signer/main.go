@@ -46,6 +46,7 @@ import (
 	externaljwtv1 "k8s.io/externaljwt/apis/v1"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/socket"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
 	sdk "github.com/jeremyhahn/go-xkms/sdk/go"
@@ -140,6 +141,11 @@ func run(ctx context.Context, args []string, logOut io.Writer) error {
 	tenant, err := loadPolicy("tenant_policy", tenantPath)
 	if err != nil {
 		return err
+	}
+	// A tenant policy may only narrow the operator's. This is checked before
+	// the client exists, so nothing is connected when it does not.
+	if err := policystore.Within(tenant, operator); err != nil {
+		return fmt.Errorf("config: tenant_policy %s against operator_policy %s: %w", tenantPath, operatorPath, err)
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, nil))
 
@@ -264,7 +270,8 @@ func loadPolicy(key, path string) (*cryptoagility.Policy, error) {
 }
 
 // loadConfig reads and checks the configuration file; unknown keys are
-// refused so a misspelt key never falls back to a default.
+// refused so a misspelt key never falls back to a default. A second YAML
+// document is refused too: its settings would otherwise be ignored.
 func loadConfig(path string) (*Config, error) {
 	b, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
@@ -275,6 +282,13 @@ func loadConfig(path string) (*Config, error) {
 	var cfg Config
 	if err := dec.Decode(&cfg); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	var next yaml.Node
+	switch err := dec.Decode(&next); {
+	case err == nil:
+		return nil, fmt.Errorf("config %s: more than one YAML document", path)
+	case !errors.Is(err, io.EOF):
+		return nil, fmt.Errorf("config %s: after the first YAML document: %w", path, err)
 	}
 	required := []struct{ name, value string }{
 		{"server", cfg.Server},

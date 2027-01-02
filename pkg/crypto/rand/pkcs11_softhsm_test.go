@@ -162,8 +162,7 @@ func TestPKCS11Resolver_FullLifecycleWithoutPIN(t *testing.T) {
 }
 
 // TestPKCS11Resolver_LoginWithCorrectPIN verifies the PIN login branch
-// succeeds end-to-end against a real token and that Close logs out rather
-// than leaving the session authenticated.
+// succeeds end-to-end against a real token and that the resolver closes.
 func TestPKCS11Resolver_LoginWithCorrectPIN(t *testing.T) {
 	lib, slot, tok := provisionedSlot(t, "rand-good-pin")
 
@@ -183,12 +182,12 @@ func TestPKCS11Resolver_LoginWithCorrectPIN(t *testing.T) {
 	assert.False(t, r.Available())
 }
 
-// TestPKCS11Resolver_CloseReportsUnderlyingFailures proves that a Logout or
-// CloseSession failure inside Close is reported to the caller instead of
-// being discarded (go-xkms#1347). Closing the session out from under the
-// resolver, from the same package's test, guarantees Close's own Logout and
-// CloseSession calls fail with CKR_SESSION_HANDLE_INVALID rather than racing
-// against the resolver's own concurrent use of the session.
+// TestPKCS11Resolver_CloseReportsUnderlyingFailures proves that a CloseSession
+// failure inside Close is reported to the caller instead of being discarded
+// (go-xkms#1347). Closing the session out from under the resolver, from the
+// same package's test, guarantees Close's own CloseSession call fails with
+// CKR_SESSION_HANDLE_INVALID rather than racing against the resolver's own
+// concurrent use of the session.
 func TestPKCS11Resolver_CloseReportsUnderlyingFailures(t *testing.T) {
 	lib, slot, tok := provisionedSlot(t, "rand-close-err")
 
@@ -207,5 +206,5 @@ func TestPKCS11Resolver_CloseReportsUnderlyingFailures(t *testing.T) {
 		"closing the session directly must itself succeed to set up the failure")
 
 	err = r.Close()
-	require.Error(t, err, "Close must surface the Logout/CloseSession failures instead of discarding them")
+	require.Error(t, err, "Close must surface the CloseSession failure instead of discarding it")
 }

@@ -247,6 +247,48 @@ func TestAppraiser_AppraiseHost(t *testing.T) {
 	})
 }
 
+// The attestation key of a virtual TPM does not pass as the host's, whether
+// its own certificate or the EK certificate it names carries the virtual TPM
+// policy. The same evidence under a platform TPM's key verifies.
+func TestAppraiser_AppraiseHostVirtualAK(t *testing.T) {
+	for name, tc := range map[string]struct {
+		virtualAK, virtualEK, verified bool
+	}{
+		"PlatformAKNamingAPlatformEK": {verified: true},
+		"VirtualAK":                   {virtualAK: true},
+		"PlatformAKNamingAVirtualEK":  {virtualEK: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newRootClassWorld(t)
+			w.endorse(t)
+			ek := issueEK(t, w.intermediate, tc.virtualEK)
+			w.akNamingEK(t, ek, tc.virtualAK)
+			ev := w.hostEvidence(t, w.pcrs, "golden")
+			ev.EKCertificate = ek
+			appraisal, err := w.app.AppraiseHost(w.ctx, w.tenant, ev)
+			if err != nil {
+				t.Fatalf("AppraiseHost: %v", err)
+			}
+			if tc.verified {
+				if !appraisal.Verified || len(appraisal.Failures) != 0 {
+					t.Fatalf("appraisal = %+v, want verified with no failures", appraisal)
+				}
+				return
+			}
+			if appraisal.Verified || appraisal.CryptographicFailure {
+				t.Fatalf("appraisal = %+v, want unverified without a cryptographic failure", appraisal)
+			}
+			failure := failureOf(appraisal, AppraisalCheckAKCertificate)
+			if failure == nil || failure.Outcome != string(AppraisalAbsent) {
+				t.Fatalf("failures = %+v, want an absent AK certificate check", appraisal.Failures)
+			}
+			if failureOf(appraisal, AppraisalCheckQuote) == nil {
+				t.Fatalf("failures = %+v, want the quote not verified", appraisal.Failures)
+			}
+		})
+	}
+}
+
 // failureOf returns the failure of check in appraisal, or nil.
 func failureOf(appraisal *HostAppraisal, check string) *HostAppraisalFailure {
 	for i := range appraisal.Failures {

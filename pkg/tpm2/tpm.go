@@ -12,6 +12,7 @@ import (
 
 	// #nosec G505 -- SHA-1 required for TPM 2.0 specification compatibility
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/asn1"
@@ -346,8 +347,13 @@ type TPM2 struct {
 	// reported by any capability property, so they are learned by offering each
 	// defined size to TPM2_TestParms.
 	rsaKeyBits atomic.Pointer[cachedRSAKeyBits]
-	// transportGen counts the transports Open installed; the capability
-	// caches are bound to it.
+	// fillMu lets one caller at a time read the TPM into the caches above; a
+	// caller that waited for it looks at the cache again. It is taken after
+	// the transport is pinned, and nothing that holds it replaces or closes
+	// the transport.
+	fillMu sync.Mutex
+	// transportGen counts the transports Open installed and Close ended; the
+	// capability caches are bound to it.
 	transportGen atomic.Uint64
 	device       *os.File
 	// conn is the network transport (TCP, Unix socket) the TPM opened,
@@ -1348,6 +1354,12 @@ func (tpm *TPM2) Close() error {
 		}
 		tpm.simulator = nil
 	}
+	// What was read from the TPM ends with its connection. The generation
+	// moves too, so that a query still running on the closed transport
+	// cannot publish an answer that is served later.
+	tpm.transportGen.Add(1)
+	tpm.deviceCaps.Store(nil)
+	tpm.rsaKeyBits.Store(nil)
 	if tpm.storageCloser != nil {
 		closer := tpm.storageCloser
 		tpm.storageCloser = nil
@@ -2790,8 +2802,12 @@ func CalculateName(algID tpm2.TPMAlgID, publicArea []byte) ([]byte, error) {
 		h := sha256.New()
 		h.Write(publicArea)
 		hash = h.Sum(nil)
-	case tpm2.TPMAlgSHA3384:
+	case tpm2.TPMAlgSHA384:
 		h := sha512.New384()
+		h.Write(publicArea)
+		hash = h.Sum(nil)
+	case tpm2.TPMAlgSHA3384:
+		h := sha3.New384()
 		h.Write(publicArea)
 		hash = h.Sum(nil)
 	case tpm2.TPMAlgSHA512:
