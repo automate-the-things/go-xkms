@@ -379,6 +379,38 @@ func occupyHandle(t *testing.T, tpm transport.TPM, handle tpm2.TPMHandle) []byte
 	return key.Name.Buffer
 }
 
+// replaceByOwnKey stores at handle, in place of the key there, a primary key
+// of the same public template but for a random unique field. The TPM derives
+// the same primary key from the same template each time, so a key the program
+// makes again has its old name; this one has a name no program run gives.
+func replaceByOwnKey(t *testing.T, tpm transport.TPM, hierarchy, handle tpm2.TPMHandle) {
+	t.Helper()
+	read, err := tpm2.ReadPublic{ObjectHandle: handle}.Execute(tpm)
+	require.NoError(t, err)
+	template, err := read.OutPublic.Contents()
+	require.NoError(t, err)
+	require.Equal(t, tpm2.TPMAlgRSA, template.Type, "the key at 0x%x", uint32(handle))
+	rsa, err := template.Parameters.RSADetail()
+	require.NoError(t, err)
+	unique := make([]byte, rsa.KeyBits/8)
+	_, err = rand.Read(unique)
+	require.NoError(t, err)
+	template.Unique = tpm2.NewTPMUPublicID(tpm2.TPMAlgRSA, &tpm2.TPM2BPublicKeyRSA{Buffer: unique})
+
+	key, err := tpm2.CreatePrimary{PrimaryHandle: hierarchy, InPublic: tpm2.New2B(*template)}.Execute(tpm)
+	require.NoError(t, err)
+	require.NotEqual(t, read.Name.Buffer, key.Name.Buffer)
+	freeHandle(t, tpm, handle)
+	_, err = tpm2.EvictControl{
+		Auth:             tpm2.TPMRHOwner,
+		ObjectHandle:     &tpm2.NamedHandle{Handle: key.ObjectHandle, Name: key.Name},
+		PersistentHandle: handle,
+	}.Execute(tpm)
+	require.NoError(t, err)
+	_, err = tpm2.FlushContext{FlushHandle: key.ObjectHandle}.Execute(tpm)
+	require.NoError(t, err)
+}
+
 // startWithoutDeviceKeys frees the IAK and IDevID handles, which other tests
 // of the suite fill with keys of their own, now and when the test ends.
 func startWithoutDeviceKeys(t *testing.T) {
@@ -445,7 +477,8 @@ func TestAttestedEnrolProgram_RefusesAnotherKeysHandle(t *testing.T) {
 
 // TestAttestedEnrolProgram_CreatesOnlyMissingKeys verifies that each of the
 // EK, SRK and IAK is looked for on its own: the one that is gone comes back,
-// and the others are the keys they were.
+// and the others are the keys they were. Those are keys the program cannot
+// derive (replaceByOwnKey), so one it makes again has another name.
 func TestAttestedEnrolProgram_CreatesOnlyMissingKeys(t *testing.T) {
 	RequireSwtpm(t)
 	bin := buildAttestedEnrol(t)
@@ -461,11 +494,29 @@ func TestAttestedEnrolProgram_CreatesOnlyMissingKeys(t *testing.T) {
 	}
 	out, err := runWithoutServer(t, bin, t.TempDir(), "request")
 	require.NoError(t, err, out)
-	before := names()
-	for i, name := range before {
+	first := names()
+	for i, name := range first {
 		require.NotNil(t, name, "the first run made no key at 0x%x", uint32(handles[i]))
 	}
+	t.Cleanup(func() {
+		// Other tests use the TPM too: it gets the program's keys back.
+		onSwtpm(t, func(tpm transport.TPM) {
+			for _, handle := range handles {
+				freeHandle(t, tpm, handle)
+			}
+		})
+		out, err := runWithoutServer(t, bin, t.TempDir(), "request")
+		require.NoError(t, err, out)
+		require.Equal(t, first, names(), "the TPM must hold the keys it began with")
+	})
+	hierarchies := []tpm2.TPMHandle{tpm2.TPMRHEndorsement, tpm2.TPMRHOwner, tpm2.TPMRHEndorsement}
+	onSwtpm(t, func(tpm transport.TPM) {
+		for i, handle := range handles {
+			replaceByOwnKey(t, tpm, hierarchies[i], handle)
+		}
+	})
 	for i, missing := range handles {
+		before := names()
 		onSwtpm(t, func(tpm transport.TPM) { freeHandle(t, tpm, missing) })
 		out, err := runWithoutServer(t, bin, t.TempDir(), "request")
 		require.NoError(t, err, "without the key at 0x%x: %s", uint32(missing), out)
@@ -473,10 +524,10 @@ func TestAttestedEnrolProgram_CreatesOnlyMissingKeys(t *testing.T) {
 		require.NotNil(t, after[i], "the key at 0x%x was not made again", uint32(missing))
 		for j := range handles {
 			if j != i {
-				require.Equal(t, before[j], after[j], "the key at 0x%x changed", uint32(handles[j]))
+				require.Equal(t, before[j], after[j], "the key at 0x%x was made again", uint32(handles[j]))
 			}
 		}
-		before = after
+		onSwtpm(t, func(tpm transport.TPM) { replaceByOwnKey(t, tpm, hierarchies[i], missing) })
 	}
 }
 
