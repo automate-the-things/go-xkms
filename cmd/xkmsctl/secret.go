@@ -140,6 +140,20 @@ func secretPrinter() *Printer {
 	return NewPrinter(getConfig().OutputFormat, os.Stdout)
 }
 
+// checkSecretPath refuses an empty path in flag. A shell variable that is not
+// set leaves one behind, and it must not pass for an omitted flag.
+func checkSecretPath(cmd *cobra.Command, flag string) error {
+	fr := newFlagReader(cmd)
+	path := fr.String(flag)
+	if err := fr.Err(); err != nil {
+		return err
+	}
+	if path == "" && cmd.Flags().Changed(flag) {
+		return &WrappedDetailError{Sentinel: errSecretPathEmpty, Detail: "--" + flag}
+	}
+	return nil
+}
+
 // readSecretValue reads a value from path, from standard input when path is
 // "-" or when standard input is not a terminal, and otherwise from a prompt
 // that does not echo. The bytes are not changed. The caller wipes them.
@@ -312,7 +326,9 @@ var secretPutCmd = &cobra.Command{
 
 ` + secretValueHelp,
 	Args: cobra.ExactArgs(1),
-	Run: runSecret("credentials:store", nil, func(ctx context.Context, cmd *cobra.Command, args []string, c secretsClient) error {
+	Run: runSecret("credentials:store", func(cmd *cobra.Command, _ []string) error {
+		return checkSecretPath(cmd, "file")
+	}, func(ctx context.Context, cmd *cobra.Command, args []string, c secretsClient) error {
 		fr := newFlagReader(cmd)
 		file := fr.String("file")
 		if err := fr.Err(); err != nil {
@@ -330,7 +346,8 @@ var secretPutCmd = &cobra.Command{
 	}),
 }
 
-// checkSecretGet refuses a version number the service does not have.
+// checkSecretGet refuses a version number the service does not have and an
+// empty path, which would send the value to standard output.
 func checkSecretGet(cmd *cobra.Command, _ []string) error {
 	fr := newFlagReader(cmd)
 	version := fr.Uint("version")
@@ -340,7 +357,7 @@ func checkSecretGet(cmd *cobra.Command, _ []string) error {
 	if version == 0 && cmd.Flags().Changed("version") {
 		return &WrappedDetailError{Sentinel: ErrSecretInvalidVersion, Detail: "0"}
 	}
-	return nil
+	return checkSecretPath(cmd, "out-file")
 }
 
 var secretGetCmd = &cobra.Command{
@@ -668,8 +685,10 @@ when there is none.
 ` + secretValueHelp,
 	Args: cobra.ExactArgs(1),
 	Run: runSecret("credentials:rotate", func(cmd *cobra.Command, _ []string) error {
-		_, err := secretGrace(cmd)
-		return err
+		if _, err := secretGrace(cmd); err != nil {
+			return err
+		}
+		return checkSecretPath(cmd, "file")
 	}, func(ctx context.Context, cmd *cobra.Command, args []string, c secretsClient) error {
 		fr := newFlagReader(cmd)
 		file := fr.String("file")

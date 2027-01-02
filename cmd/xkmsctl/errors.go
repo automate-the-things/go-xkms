@@ -1648,6 +1648,9 @@ var (
 	// ErrSecretMetadataPair answers a --set that is not key=value.
 	ErrSecretMetadataPair = errors.New("--set must be key=value")
 
+	// errSecretPathEmpty answers a path flag that was given without a path.
+	errSecretPathEmpty = errors.New("the path is empty; name a file or leave the flag out")
+
 	// errSecretAborted ends a command the operator did not confirm.
 	errSecretAborted = errors.New("aborted")
 )
