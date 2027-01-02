@@ -588,12 +588,13 @@ func listenOnDefaultPort(t *testing.T, port string) net.Listener {
 	}
 }
 
-// secretsHandshakes accepts every connection on listener as a TLS server until
-// the test ends, closes it after the handshake and sends the result.
-func secretsHandshakes(t *testing.T, listener net.Listener, serverTLS *tls.Config) <-chan error {
+// secretsHandshakes accepts every connection on listener as a TLS server and
+// closes it after the handshake. The function it returns waits for the first
+// handshake, stops the server and returns the result of each.
+func secretsHandshakes(t *testing.T, listener net.Listener, serverTLS *tls.Config) func() []error {
 	t.Helper()
-	results := make(chan error, 1024)
-	done := make(chan struct{})
+	var results []error
+	first, done := make(chan struct{}), make(chan struct{})
 	go func() {
 		defer close(done)
 		for {
@@ -602,48 +603,74 @@ func secretsHandshakes(t *testing.T, listener net.Listener, serverTLS *tls.Confi
 				return
 			}
 			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
-			results <- tls.Server(conn, serverTLS).Handshake()
+			results = append(results, tls.Server(conn, serverTLS).Handshake())
 			_ = conn.Close()
+			if len(results) == 1 {
+				close(first)
+			}
 		}
 	}()
-	t.Cleanup(func() {
+	stop := func() []error {
 		_ = listener.Close()
 		<-done
-	})
-	return results
+		return results
+	}
+	t.Cleanup(func() { _ = stop() })
+	return func() []error {
+		select {
+		case <-first:
+		case <-time.After(10 * time.Second):
+		}
+		return stop()
+	}
 }
 
 // xkmsd serves secrets over TLS alone, so an address nobody configured is the
 // default host and port with TLS on every network protocol. The client always
 // authenticates the server: with the trust the caller names, or else with the
-// system's roots, which do not know the certificate of this test.
+// system's roots, which do not know the certificate of this test. The port is
+// the same in every subtest, so each has a certificate of its own: a late
+// connection of an earlier client does not pass for one of its client.
 func TestOpenSecrets_EmptyAddressMeansTLS(t *testing.T) {
-	certFile, keyFile, serverTLS := secretsTLSPair(t)
-	serverTLS.ClientAuth = tls.VerifyClientCertIfGiven
 	for protocol, port := range map[Protocol]string{
 		ProtocolREST: "8443",
 		ProtocolGRPC: "9443",
 		ProtocolMCP:  "9444",
 	} {
 		for _, tc := range []struct {
-			name        string
-			cfg         BackendConfig
-			certificate bool
+			name                   string
+			certificate, ca, roots bool
 		}{
-			{"client_certificate_and_ca", BackendConfig{TLSCertFile: certFile, TLSKeyFile: keyFile, TLSCAFile: certFile}, true},
-			{"ca_file", BackendConfig{TLSCAFile: certFile}, false},
-			{"tls_config_with_roots", BackendConfig{TLSConfig: &tls.Config{RootCAs: serverTLS.ClientCAs, MinVersion: tls.VersionTLS13}}, false},
+			{"client_certificate_and_ca", true, true, false},
+			{"ca_file", false, true, false},
+			{"tls_config_with_roots", false, false, true},
+			{"client_certificate", true, false, false},
+			{"neither", false, false, false},
 		} {
 			t.Run(string(protocol)+"_"+tc.name, func(t *testing.T) {
+				certFile, keyFile, serverTLS := secretsTLSPair(t)
+				serverTLS.ClientAuth = tls.VerifyClientCertIfGiven
+				cfg := BackendConfig{Protocol: protocol}
+				if tc.certificate {
+					cfg.TLSCertFile, cfg.TLSKeyFile = certFile, keyFile
+				}
+				if tc.ca {
+					cfg.TLSCAFile = certFile
+				}
+				if tc.roots {
+					cfg.TLSConfig = &tls.Config{RootCAs: serverTLS.ClientCAs, MinVersion: tls.VersionTLS13}
+				}
+				if !tc.ca && !tc.roots {
+					secretsServerRefused(t, &cfg, listenOnDefaultPort(t, port), serverTLS)
+					return
+				}
+
 				var certificates atomic.Int64
-				listenerTLS := serverTLS.Clone()
-				listenerTLS.VerifyConnection = func(state tls.ConnectionState) error {
+				serverTLS.VerifyConnection = func(state tls.ConnectionState) error {
 					certificates.Add(int64(len(state.PeerCertificates)))
 					return nil
 				}
-				fake := serveSecretsFake(t, protocol, listenerTLS, listenOnDefaultPort(t, port))
-				cfg := tc.cfg
-				cfg.Protocol = protocol
+				fake := serveSecretsFake(t, protocol, serverTLS, listenOnDefaultPort(t, port))
 				client, err := OpenSecrets(secretsTestContext(t), &cfg)
 				if err != nil {
 					t.Fatalf("OpenSecrets: %v", err)
@@ -661,38 +688,34 @@ func TestOpenSecrets_EmptyAddressMeansTLS(t *testing.T) {
 				}
 			})
 		}
+	}
+}
 
-		for name, cfg := range map[string]BackendConfig{
-			"client_certificate": {TLSCertFile: certFile, TLSKeyFile: keyFile},
-			"neither":            {},
-		} {
-			t.Run(string(protocol)+"_"+name, func(t *testing.T) {
-				handshakes := secretsHandshakes(t, listenOnDefaultPort(t, port), serverTLS)
-				// The gRPC client dials again until its context ends.
-				ctx, cancel := context.WithTimeout(secretsTestContext(t), 5*time.Second)
-				defer cancel()
-				cfg.Protocol = protocol
-				if client, err := OpenSecrets(ctx, &cfg); err == nil || client != nil {
-					t.Errorf("OpenSecrets = %v, %v; want an error and no client", client, err)
-				}
-				refused := 0
-				for len(handshakes) > 0 {
-					err := <-handshakes
-					var plaintext tls.RecordHeaderError
-					switch {
-					case err == nil:
-						t.Error("the client accepted a server the system does not trust")
-					case errors.As(err, &plaintext):
-						t.Errorf("the empty address is dialled without TLS: %v", err)
-					case strings.Contains(err.Error(), "remote error: tls:") && strings.Contains(err.Error(), "certificate"):
-						refused++ // the client's alert about the server's certificate
-					}
-				}
-				if refused == 0 {
-					t.Error("the client never refused the server's certificate")
-				}
-			})
+// secretsServerRefused fails the test unless OpenSecrets dials listener with
+// TLS alone and refuses the certificate of serverTLS.
+func secretsServerRefused(t *testing.T, cfg *BackendConfig, listener net.Listener, serverTLS *tls.Config) {
+	t.Helper()
+	handshakes := secretsHandshakes(t, listener, serverTLS)
+	// The gRPC client dials again until its context ends.
+	ctx, cancel := context.WithTimeout(secretsTestContext(t), 5*time.Second)
+	defer cancel()
+	if client, err := OpenSecrets(ctx, cfg); err == nil || client != nil {
+		t.Errorf("OpenSecrets = %v, %v; want an error and no client", client, err)
+	}
+	refused := 0
+	for _, err := range handshakes() {
+		var plaintext tls.RecordHeaderError
+		switch {
+		case err == nil:
+			t.Error("the client accepted a server the system does not trust")
+		case errors.As(err, &plaintext):
+			t.Errorf("the empty address is dialled without TLS: %v", err)
+		case strings.Contains(err.Error(), "remote error: tls:") && strings.Contains(err.Error(), "certificate"):
+			refused++ // the client's alert about the server's certificate
 		}
+	}
+	if refused == 0 {
+		t.Error("the client never refused the server's certificate")
 	}
 }
 
