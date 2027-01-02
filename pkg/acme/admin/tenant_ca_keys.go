@@ -21,6 +21,7 @@ import (
 	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 )
 
@@ -88,8 +89,9 @@ func (s *TenantAwareAdminService) discardCAKey(ctx context.Context, tenantID, ca
 // tenantCAKeyInventory names every CA of tenantID whose key the backend may
 // hold: the root, each intermediate its record or the cache names, and its
 // inspection authority. It is read before the tenant's deletion, while its
-// record still exists.
-func (s *TenantAwareAdminService) tenantCAKeyInventory(ctx context.Context, tenantID string) []string {
+// record still exists. A record that cannot be read is an error: it may name
+// CAs that nothing else does.
+func (s *TenantAwareAdminService) tenantCAKeyInventory(ctx context.Context, tenantID string) ([]string, error) {
 	caIDs := map[string]struct{}{kms.TenantRootCAID: {}}
 	s.mu.RLock()
 	if entry, ok := s.tenantCAs[tenantID]; ok {
@@ -105,9 +107,7 @@ func (s *TenantAwareAdminService) tenantCAKeyInventory(ctx context.Context, tena
 		tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
 		switch {
 		case err != nil && !isNotFoundError(err):
-			s.logger.Error("failed to read tenant record for its CA keys; the CAs the record alone names keep their keys",
-				slog.String("tenant_id", tenantID),
-				slog.String("error", err.Error()))
+			return nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to read the tenant record for its CA keys: %s", err)
 		case tenant != nil:
 			for _, ica := range tenant.IntermediateCAs {
 				if ica != nil && ica.ID != "" {
@@ -123,7 +123,7 @@ func (s *TenantAwareAdminService) tenantCAKeyInventory(ctx context.Context, tena
 	for id := range caIDs {
 		ids = append(ids, id)
 	}
-	return ids
+	return ids, nil
 }
 
 // releaseTenantCAKeys removes the key and certificate of each CA in caIDs,

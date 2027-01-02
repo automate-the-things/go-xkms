@@ -39,9 +39,11 @@ import (
 )
 
 func init() {
+	FactoryConfigs[BackendVault] = func(c map[string]interface{}) (interface{}, error) { return vaultFactoryConfig(c) }
 	cloudFactoryCases = append(cloudFactoryCases, cloudFactoryCase{
 		backend:  BackendVault,
-		settings: map[string]interface{}{"address": "https://vault.example.com:8200", "token": "test-token"},
+		settings: map[string]interface{}{"address": "https://vault.example.com:8200"},
+		secrets:  []string{"token"},
 		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
 			cfg, err := vaultFactoryConfig(settings)
 			if err != nil {
@@ -118,7 +120,7 @@ func TestAutoInitialize_VaultGeneratesAndSigns(t *testing.T) {
 		Datastore:      storage.New(),
 		DefaultBackend: string(BackendVault),
 		BackendConfigs: map[BackendType]map[string]interface{}{
-			BackendVault: {"address": newTransitP256(t, "autoinit"), "token": "test-token", "transit_path": "transit"},
+			BackendVault: {"address": newTransitP256(t, "autoinit"), "token": testSecret(t, "test-token"), "mount_path": "transit"},
 		},
 	}))
 
