@@ -1,6 +1,6 @@
 # Kubernetes token signer
 
-> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2026-12-27
+> **Status: NORMATIVE** · Scope: go-xkms · Last verified: 2027-01-02
 > Conflicts with this document are defects. Fix them here first.
 
 ## Scope
@@ -20,8 +20,7 @@ The feature is planned: the Acceptance section above is the target. On main toda
   - `Sign` checks the key's algorithm against the operator and tenant policies before it signs. It refuses a signature that does not verify under the published key.
   - `FetchKeys` leaves out an enabled version whose algorithm those policies no longer let anyone verify.
   - A disabled key signs nothing, but its enabled versions stay published, so tokens it already signed still verify.
-
-Not built yet: the separate binary that serves the Unix socket, and the acceptance test against an unmodified API server.
+- `cmd/xkms-kubernetes-signer` (tag `kubernetes`) is the separate binary that serves the Unix socket.
 
 ## Documents
 
