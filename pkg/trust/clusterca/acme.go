@@ -292,8 +292,8 @@ func (p *Provisioner) provisionFirstNode(ctx context.Context) (*Result, error) {
 // per-identity issuance), else the issuer's default issuing identity. The
 // certificate carries the SPIFFE node SAN and the key-provenance OID. It
 // returns the leaf and the issuer certificates known beside anchorPEM, the
-// issuer's CA bundle: the named identity's whole path, read before the leaf is
-// signed, or the default identity's own certificate.
+// issuer's CA bundle: the named identity's issuerCertificates, read before the
+// leaf is signed, or the default identity's own certificate.
 func (p *Provisioner) issueNodeLeaf(ctx context.Context, issuer CAIssuer, anchorPEM []byte, signer crypto.Signer) (*x509.Certificate, []*x509.Certificate, error) {
 	nodeURI := p.expectedNodeURI()
 	uri, err := url.Parse(nodeURI)
@@ -335,7 +335,7 @@ func (p *Provisioner) issueNodeLeaf(ctx context.Context, issuer CAIssuer, anchor
 		}
 		opts.Signer = clusterSigner
 		opts.IssuerCert = clusterCert
-		issuers, err = issuerPath(ctx, issuer, clusterCert, anchorPEM)
+		issuers, err = issuerCertificates(ctx, issuer, clusterCert, anchorPEM, uri)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -356,53 +356,150 @@ type certificateReader interface {
 	Certificate(ctx context.Context, attrs *types.KeyAttributes) (*x509.Certificate, error)
 }
 
-// issuerPath returns the path of a CA identity: cert, then its parents up to
-// the self-signed root. anchorPEM is the default issuer's chain, so it lists
-// neither a sibling of that issuer nor the sibling's own parents; those are
-// read from the CA. It fails when a parent cannot be read, before a leaf is
-// signed that this node could not present with a whole path.
-func issuerPath(ctx context.Context, issuer CAIssuer, cert *x509.Certificate, anchorPEM []byte) ([]*x509.Certificate, error) {
+// certificateStorer is implemented by a CA that gives access to its certificate
+// store, as the pkg/ca CA does. Its Certificate answers from the certificates it
+// loaded at start, so a renewal imported since then is only in the store.
+type certificateStorer interface {
+	CertStore() certstore.CertStore
+}
+
+// issuerCertificates returns the certificates a node certificate signed by cert
+// can chain through: cert, its other certificates in anchorPEM, and all their
+// parents up to the self-signed roots. anchorPEM is the default issuer's chain,
+// so it can lack a sibling of that issuer and the sibling's own parents, or
+// hold only an expired certificate of a renewed parent; the CA's stored
+// certificates are candidates as well. It fails when no path through them
+// reaches a root of anchorPEM for both sides of mutual TLS and for a node named
+// nodeURI, before a leaf is signed that this node could not present. The error
+// then names each parent the store did not supply; with a usable path, such a
+// parent is not needed.
+func issuerCertificates(ctx context.Context, issuer CAIssuer, cert *x509.Certificate, anchorPEM []byte, nodeURI *url.URL) ([]*x509.Certificate, error) {
 	bundled, err := ca.ParsePEMCertificateChain(anchorPEM)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "clusterca: trust anchor bundle", Err: err}
 	}
-	path := []*x509.Certificate{cert}
-	for cur := cert; !selfSigned(cur); {
-		parent, err := parentCertificate(ctx, issuer, cur, bundled)
-		if err == nil && slices.ContainsFunc(path, parent.Equal) {
-			err = &errs.Message{Msg: "its issuers form a loop"}
+	known := []*x509.Certificate{cert}
+	for _, other := range bundled {
+		if !other.Equal(cert) && bytes.Equal(other.RawSubject, cert.RawSubject) && publicKeysEqual(other.PublicKey, cert.PublicKey) {
+			known = append(known, other)
 		}
-		if err != nil {
-			return nil, &errs.Wrapped{Msg: fmt.Sprintf("clusterca: cluster CA %q has no readable path to its root: issuer %q of certificate %q",
-				cert.Subject.CommonName, cur.Issuer.CommonName, cur.Subject.CommonName), Err: err}
-		}
-		path = append(path, parent)
-		cur = parent
 	}
-	return path, nil
+
+	var failures []error
+	for i := 0; i < len(known); i++ {
+		if selfSigned(known[i]) {
+			continue
+		}
+		parents, err := parentCertificates(ctx, issuer, known[i], bundled)
+		if err != nil {
+			failures = append(failures, &errs.Wrapped{Msg: fmt.Sprintf("issuer %q of certificate %q",
+				known[i].Issuer.CommonName, known[i].Subject.CommonName), Err: err})
+		}
+		for _, parent := range parents {
+			if !slices.ContainsFunc(known, parent.Equal) {
+				known = append(known, parent)
+			}
+		}
+	}
+
+	if err := verifyNodePath(cert, known, bundled, nodeURI); err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("clusterca: cluster CA %q has no usable path to its root", cert.Subject.CommonName),
+			Err: errors.Join(append(failures, err)...)}
+	}
+	return known, nil
 }
 
-// parentCertificate returns the certificate whose key signed cert, from
-// bundled or else from the certificates the CA stores.
-func parentCertificate(ctx context.Context, issuer CAIssuer, cert *x509.Certificate, bundled []*x509.Certificate) (*x509.Certificate, error) {
+// verifyNodePath checks that a node certificate for nodeURI signed by the key of
+// cert has a path through known to a root of bundled for both sides of mutual
+// TLS. Certificate verification applies name constraints to the names of a leaf,
+// so it runs on a stand-in for the node certificate. A temporary key signs the
+// stand-in and takes the place of the key of cert in copies of its certificates:
+// the CA key signs nothing. The copies keep their signed bytes, so their own
+// signatures verify as before.
+func verifyNodePath(cert *x509.Certificate, known, bundled []*x509.Certificate, nodeURI *url.URL) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	rekeyed := func(c *x509.Certificate) *x509.Certificate {
+		if !bytes.Equal(c.RawSubject, cert.RawSubject) || !publicKeysEqual(c.PublicKey, cert.PublicKey) {
+			return c
+		}
+		standIn := *c
+		standIn.PublicKeyAlgorithm, standIn.PublicKey = x509.ECDSA, key.Public()
+		return &standIn
+	}
+
+	now := time.Now()
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		URIs:      []*url.URL{nodeURI},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Minute),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+	}, rekeyed(cert), key.Public(), key)
+	if err != nil {
+		return err
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return err
+	}
+
+	opts := x509.VerifyOptions{Roots: x509.NewCertPool(), Intermediates: x509.NewCertPool(), CurrentTime: now}
+	for _, c := range bundled {
+		if selfSigned(c) {
+			opts.Roots.AddCert(rekeyed(c))
+		}
+	}
+	for _, c := range known {
+		opts.Intermediates.AddCert(rekeyed(c))
+	}
+	_, err = mutualTLSPaths(leaf, opts)
+	return err
+}
+
+// parentCertificates returns the certificates whose key signed cert: all of
+// bundled, and those the CA has under the issuer's name, the one it loaded and
+// the one in its certificate store. The error says why one of these is missing;
+// the parents found are returned with it.
+func parentCertificates(ctx context.Context, issuer CAIssuer, cert *x509.Certificate, bundled []*x509.Certificate) ([]*x509.Certificate, error) {
 	signed := func(candidate *x509.Certificate) bool {
 		return bytes.Equal(candidate.RawSubject, cert.RawIssuer) && cert.CheckSignatureFrom(candidate) == nil
 	}
-	if i := slices.IndexFunc(bundled, signed); i >= 0 {
-		return bundled[i], nil
+	var parents []*x509.Certificate
+	for _, candidate := range bundled {
+		if signed(candidate) {
+			parents = append(parents, candidate)
+		}
 	}
 	reader, ok := issuer.(certificateReader)
 	if !ok {
-		return nil, &errs.Message{Msg: "not in the CA bundle, and the CA does not read stored certificates"}
+		return parents, &errs.Message{Msg: "the CA does not read stored certificates"}
 	}
-	stored, err := reader.Certificate(ctx, &types.KeyAttributes{CN: cert.Issuer.CommonName})
+	loaded, err := reader.Certificate(ctx, &types.KeyAttributes{CN: cert.Issuer.CommonName})
 	if err != nil {
-		return nil, err
+		return parents, err
 	}
-	if stored == nil || !signed(stored) {
-		return nil, &errs.Message{Msg: "the stored certificate of that name did not sign it"}
+	candidates := []*x509.Certificate{loaded}
+	var unread error
+	if storer, ok := issuer.(certificateStorer); ok && storer.CertStore() != nil {
+		stored, err := storer.CertStore().GetCertificate(cert.Issuer.CommonName)
+		if err != nil {
+			unread = &errs.Wrapped{Msg: "read the certificate store", Err: err}
+		}
+		candidates = append(candidates, stored)
 	}
-	return stored, nil
+	found := false
+	for _, candidate := range candidates {
+		if candidate != nil && signed(candidate) {
+			parents = append(parents, candidate)
+			found = true
+		}
+	}
+	if !found {
+		return parents, errors.Join(&errs.Message{Msg: "the stored certificate of that name did not sign it"}, unread)
+	}
+	return parents, unread
 }
 
 // selfSigned reports whether cert is a root: its names match and its own key
@@ -622,7 +719,7 @@ func bundleRoot(issuer CAIssuer, cn string) (*x509.Certificate, error) {
 		if err != nil {
 			continue
 		}
-		if cert.Subject.CommonName == cn && cert.CheckSignatureFrom(cert) == nil {
+		if cert.Subject.CommonName == cn && selfSigned(cert) {
 			return cert, nil
 		}
 	}
