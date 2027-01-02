@@ -22,7 +22,6 @@
 package xkms
 
 import (
-	"context"
 	"fmt"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -43,23 +42,54 @@ func init() {
 // Supported configuration keys:
 //   - "library" (string): Path to PKCS#11 library (required)
 //   - "config" (string): Path to library configuration file (optional)
-//   - "pin" (string): User PIN for token access (optional)
-//   - "so_pin" (string): Security Officer PIN (optional)
-//   - "label" (string): Token label for identification (optional)
-//   - "slot" (int): Token slot number (optional, alternative to label)
+//   - "pin" (*types.SecretValue): User PIN for token access (optional)
+//   - "so_pin" (*types.SecretValue): Security Officer PIN (optional)
+//   - "token" (string): Token label for identification (required)
+//   - "slot" (int): Token slot number (optional, used instead of matching "token")
+//   - "key_dir" (string): directory of the key and certificate metadata, for a
+//     storage that is not given below (optional; absent, empty or "memory"
+//     keeps the metadata in memory)
+//   - "key_storage", "cert_storage" (storage.Backend): where key and
+//     certificate metadata is kept (optional)
+//
+// A value of another type fails with ErrInvalidBackendConfigValue. A PIN given
+// as a plain string does too: the host owns the secret value, and keeps it
+// until it has closed the backend.
 func newPKCS11KeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	p11Config := &pkcs11.Config{}
-
-	// Accept pre-built storage backends from callers (e.g., dynamic registration).
-	if ks, ok := config["key_storage"].(storage.Backend); ok {
-		p11Config.KeyStorage = ks
+	cfg, err := pkcs11FactoryConfig(config)
+	if err != nil {
+		return nil, err
 	}
-	if cs, ok := config["cert_storage"].(storage.Backend); ok {
-		p11Config.CertStorage = cs
+	return keyProvider(pkcs11.NewBackend(cfg))
+}
+
+// pkcs11FactoryConfig builds the PKCS#11 backend's configuration from the
+// settings map newPKCS11KeyProvider receives.
+func pkcs11FactoryConfig(config map[string]interface{}) (*pkcs11.Config, error) {
+	r := readSettings(config, BackendPKCS11)
+	keyDir := r.text("key_dir")
+	keyStorage, _ := hostObject[storage.Backend](r, "key_storage")
+	certStorage, _ := hostObject[storage.Backend](r, "cert_storage")
+	p11Config := &pkcs11.Config{
+		CN:            "pkcs11-backend",
+		Library:       r.text("library"),
+		LibraryConfig: r.text("config"),
+		PIN:           r.secret("pin"),
+		SOPIN:         r.secret("so_pin"),
+		TokenLabel:    r.text("token"),
+		KeyStorage:    keyStorage,
+		CertStorage:   certStorage,
+	}
+	if config["slot"] != nil {
+		slot := r.count("slot")
+		p11Config.Slot = &slot
+	}
+	if r.err != nil {
+		return nil, r.err
 	}
 
 	// Create file-based storage from key_dir when no pre-built backends provided.
-	if keyDir, ok := config["key_dir"].(string); ok && keyDir != "" && keyDir != "memory" {
+	if keyDir != "" && keyDir != "memory" {
 		if p11Config.KeyStorage == nil {
 			fs, err := file.New(keyDir)
 			if err != nil {
@@ -85,32 +115,5 @@ func newPKCS11KeyProvider(config map[string]interface{}) (types.KeyProvider, err
 		p11Config.CertStorage = storage.New()
 	}
 
-	if library, ok := config["library"].(string); ok {
-		p11Config.Library = library
-	}
-	if libConfig, ok := config["config"].(string); ok {
-		p11Config.LibraryConfig = libConfig
-	}
-	if pin, ok := config["pin"].(string); ok {
-		secret, err := types.NewLiteralSecretValue(context.Background(), []byte(pin))
-		if err != nil {
-			return nil, err
-		}
-		p11Config.PIN = secret
-	}
-	if sopin, ok := config["so_pin"].(string); ok {
-		secret, err := types.NewLiteralSecretValue(context.Background(), []byte(sopin))
-		if err != nil {
-			return nil, err
-		}
-		p11Config.SOPIN = secret
-	}
-	if label, ok := config["label"].(string); ok {
-		p11Config.TokenLabel = label
-	}
-	if slot, ok := config["slot"].(int); ok {
-		p11Config.Slot = &slot
-	}
-
-	return keyProvider(pkcs11.NewBackend(p11Config))
+	return p11Config, nil
 }
