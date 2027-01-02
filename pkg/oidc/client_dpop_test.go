@@ -294,7 +294,7 @@ func TestClient_DPoPRefresh(t *testing.T) {
 	// Verify SetDPoPKey / GetDPoPKey round-trip returns the same key
 	retrievedKey := client.GetDPoPKey()
 	require.NotNil(t, retrievedKey)
-	assert.True(t, dpopKey.PrivateKey.Equal(retrievedKey.PrivateKey),
+	assert.True(t, dpopPrivateKey(t, dpopKey).Equal(dpopPrivateKey(t, retrievedKey)),
 		"GetDPoPKey must return the same key that was set")
 
 	ctx := context.Background()
@@ -520,9 +520,9 @@ func TestTokenResponse_DPoPKeyRoundTrip(t *testing.T) {
 		assert.Equal(t, "https://example.com/token", payload["htu"])
 
 		// Verify the key material matches the original
-		assert.True(t, dpopKey.PrivateKey.Equal(restored.PrivateKey),
+		assert.True(t, dpopPrivateKey(t, dpopKey).Equal(dpopPrivateKey(t, restored)),
 			"restored private key must match original")
-		assert.True(t, dpopKey.PrivateKey.PublicKey.Equal(&restored.PrivateKey.PublicKey),
+		assert.True(t, dpopKey.public.Equal(restored.public),
 			"restored public key must match original")
 	})
 

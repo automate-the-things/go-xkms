@@ -39,6 +39,14 @@ func NewDeployer(logger *slog.Logger) *Deployer {
 // Deploy writes the certificate and private key PEM data to the paths specified
 // in the DeployConfig, then executes the post-deployment hook if configured.
 func (d *Deployer) Deploy(ctx context.Context, certPEM []byte, keyPEM []byte, cfg *DeployConfig) error {
+	return d.deploy(ctx, certPEM, keyPEM, cfg, func(write func() error) error { return write() })
+}
+
+// deploy is Deploy with a guard. Each file is replaced by a call that guarded
+// makes, or not at all when guarded refuses, and then the deployment ends there.
+// The hook runs after guarded has let an empty call pass, and never inside it: a
+// hook may take long, and guarded may hold a lock.
+func (d *Deployer) deploy(ctx context.Context, certPEM []byte, keyPEM []byte, cfg *DeployConfig, guarded func(write func() error) error) error {
 	if cfg == nil {
 		return ErrDeployFailed{
 			CertName: "unknown",
@@ -84,19 +92,31 @@ func (d *Deployer) Deploy(ctx context.Context, certPEM []byte, keyPEM []byte, cf
 	}
 
 	// Write certificate PEM (public data, world-readable)
-	if err := fsutil.WriteFileAtomic(cfg.CertPath, certPEM, 0644); err != nil { // #nosec G306 - certificate PEM is public data, world-readable
+	if err := guarded(func() error {
+		return fsutil.WriteFileAtomic(cfg.CertPath, certPEM, 0644) // #nosec G306 - certificate PEM is public data, world-readable
+	}); err != nil {
 		return ErrDeployFailed{CertName: cfg.CertPath, Err: err}
 	}
 	d.logger.Info("certificate deployed", slog.String("path", cfg.CertPath))
 
 	// Write private key PEM (restricted permissions)
-	if err := fsutil.WriteFileAtomic(cfg.KeyPath, keyPEM, 0600); err != nil {
+	if err := guarded(func() error {
+		return fsutil.WriteFileAtomic(cfg.KeyPath, keyPEM, 0600)
+	}); err != nil {
 		return ErrDeployFailed{CertName: cfg.KeyPath, Err: err}
 	}
 	d.logger.Info("private key deployed", slog.String("path", cfg.KeyPath))
 
-	// Execute post-deployment hook if configured
+	return d.runHook(ctx, cfg, guarded)
+}
+
+// runHook executes the post-deployment hook if configured, unless guarded refuses
+// an empty call.
+func (d *Deployer) runHook(ctx context.Context, cfg *DeployConfig, guarded func(write func() error) error) error {
 	if cfg.PostHook != "" {
+		if err := guarded(func() error { return nil }); err != nil {
+			return ErrDeployFailed{CertName: cfg.CertPath, Err: err}
+		}
 		cmd := exec.CommandContext(ctx, "sh", "-c", cfg.PostHook) // #nosec G204 -- PostHook is user-configured, not tainted input
 		output, err := cmd.CombinedOutput()
 		if err != nil {
