@@ -14,7 +14,13 @@ package xkms
 
 import (
 	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
+	"fmt"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,14 +28,37 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
+	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // phoneTypedBackend reports itself as a phone whose RSA keys sign with
-// scheme.
+// scheme. When resolved is set, Signer returns it, whatever key is listed.
 type phoneTypedBackend struct {
 	Backend
-	scheme x509.SignatureAlgorithm
+	scheme   x509.SignatureAlgorithm
+	resolved crypto.Signer
+}
+
+func (b *phoneTypedBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if b.resolved != nil {
+		return b.resolved, nil
+	}
+	return b.Backend.Signer(ctx, attrs)
+}
+
+// es384Signer refuses every hash but SHA-384, as the phone's signer does for
+// an ES384 key.
+type es384Signer struct{ crypto.Signer }
+
+func (s es384Signer) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	if h := opts.HashFunc(); h != crypto.SHA384 {
+		return nil, fmt.Errorf("test: an ES384 key cannot sign with %s: %w", h, backend.ErrInvalidAlgorithm)
+	}
+	return s.Signer.Sign(random, digest, opts)
 }
 
 type phoneTypedProvider struct{ types.KeyProvider }
@@ -88,4 +117,41 @@ func TestSign_PhoneSchemeChangeBeforeAdmissionSpendsNoUse(t *testing.T) {
 
 	require.NoError(t, signWithPadding("pss"), "the refused request spent the key's one use")
 	require.Error(t, signWithPadding("pss"), "the one use is spent")
+}
+
+// TestSign_PhoneSignerOfAnotherCurveSpendsNoUse checks that the options are
+// checked on the key the signer holds: a key listed on P-256 whose signer
+// holds a P-384 key refuses a SHA-256 request before its one use is counted,
+// under a policy that allows the signer's scheme alone.
+func TestSign_PhoneSignerOfAnotherCurveSpendsNoUse(t *testing.T) {
+	svc, _ := policyKVService(t)
+	ctx := ctxFor("")
+	genKey(t, svc, "", "signer", "ecdsa", 256)
+	replaced, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	phone := &phoneTypedBackend{Backend: svc.backends["software"], resolved: es384Signer{replaced}}
+	svc.backends["software"] = phone
+	_, err = svc.SetKeyPolicy(ctx, &transport.SetKeyPolicyRequest{Backend: "software", KeyID: "signer", Policy: &transport.KeyPolicy{MaxUsageCount: 1}})
+	require.NoError(t, err)
+	allow := func(name types.SignatureAlgorithmName) {
+		store, err := policystore.New(testutil.NewMemoryDAOFactory())
+		require.NoError(t, err)
+		_, err = store.PutOperator(ctx, 0, &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{
+			{Use: cryptoagility.UseKeyServiceSignature, Allowed: []cryptoagility.Name{cryptoagility.Name(name)}},
+		}})
+		require.NoError(t, err)
+		svc.SetCryptoPolicyStore(store)
+	}
+	signSHA256 := func() error {
+		_, err := svc.Sign(ctx, &transport.SignRequest{Backend: "software", KeyID: "signer", Data: []byte("message"), Hash: "SHA-256"})
+		return err
+	}
+	allow(types.SigECDSAWithSHA384)
+	require.ErrorIs(t, signSHA256(), backend.ErrInvalidAlgorithm)
+
+	phone.resolved = nil
+	allow(types.SigECDSAWithSHA256)
+	require.NoError(t, signSHA256(), "the refused request spent the key's one use")
+	var denied *keypolicy.PolicyDeniedError
+	require.ErrorAs(t, signSHA256(), &denied, "the key's use limit does not apply")
 }
