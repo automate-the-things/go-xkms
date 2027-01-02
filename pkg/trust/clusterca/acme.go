@@ -356,6 +356,13 @@ type certificateReader interface {
 	Certificate(ctx context.Context, attrs *types.KeyAttributes) (*x509.Certificate, error)
 }
 
+// certificateStorer is implemented by a CA that gives access to its certificate
+// store, as the pkg/ca CA does. Its Certificate answers from the certificates it
+// loaded at start, so a renewal imported since then is only in the store.
+type certificateStorer interface {
+	CertStore() certstore.CertStore
+}
+
 // issuerCertificates returns the certificates a node certificate signed by cert
 // can chain through: cert, its other certificates in anchorPEM, and all their
 // parents up to the self-signed roots. anchorPEM is the default issuer's chain,
@@ -412,8 +419,9 @@ func issuerCertificates(ctx context.Context, issuer CAIssuer, cert *x509.Certifi
 }
 
 // parentCertificates returns the certificates whose key signed cert: all of
-// bundled, and the one the CA stores under the issuer's name. The error says
-// why the store supplied none; the bundled parents are returned with it.
+// bundled, and those the CA has under the issuer's name, the one it loaded and
+// the one in its certificate store. The error says why one of these is missing;
+// the parents found are returned with it.
 func parentCertificates(ctx context.Context, issuer CAIssuer, cert *x509.Certificate, bundled []*x509.Certificate) ([]*x509.Certificate, error) {
 	signed := func(candidate *x509.Certificate) bool {
 		return bytes.Equal(candidate.RawSubject, cert.RawIssuer) && cert.CheckSignatureFrom(candidate) == nil
@@ -428,14 +436,30 @@ func parentCertificates(ctx context.Context, issuer CAIssuer, cert *x509.Certifi
 	if !ok {
 		return parents, &errs.Message{Msg: "the CA does not read stored certificates"}
 	}
-	stored, err := reader.Certificate(ctx, &types.KeyAttributes{CN: cert.Issuer.CommonName})
+	loaded, err := reader.Certificate(ctx, &types.KeyAttributes{CN: cert.Issuer.CommonName})
 	if err != nil {
 		return parents, err
 	}
-	if stored == nil || !signed(stored) {
-		return parents, &errs.Message{Msg: "the stored certificate of that name did not sign it"}
+	candidates := []*x509.Certificate{loaded}
+	var unread error
+	if storer, ok := issuer.(certificateStorer); ok && storer.CertStore() != nil {
+		stored, err := storer.CertStore().GetCertificate(cert.Issuer.CommonName)
+		if err != nil {
+			unread = &errs.Wrapped{Msg: "read the certificate store", Err: err}
+		}
+		candidates = append(candidates, stored)
 	}
-	return append(parents, stored), nil
+	found := false
+	for _, candidate := range candidates {
+		if candidate != nil && signed(candidate) {
+			parents = append(parents, candidate)
+			found = true
+		}
+	}
+	if !found {
+		return parents, errors.Join(&errs.Message{Msg: "the stored certificate of that name did not sign it"}, unread)
+	}
+	return parents, unread
 }
 
 // selfSigned reports whether cert is a root: its names match and its own key
