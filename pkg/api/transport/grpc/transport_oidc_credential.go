@@ -26,10 +26,11 @@ import (
 // oidcCredentials returns the shared OIDC credential client over this
 // transport's connection, or ErrNotConnected before it holds one.
 func (t *Transport) oidcCredentials() (pbconv.OIDCCredentialClient, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return pbconv.OIDCCredentialClient{}, ErrNotConnected
 	}
-	return pbconv.OIDCCredentialClient{Client: t.client}, nil
+	return pbconv.OIDCCredentialClient{Client: client}, nil
 }
 
 // OIDCCredentialCreate creates an OIDC credential.

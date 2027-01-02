@@ -27,10 +27,11 @@ import (
 // signingKeys returns the shared signing-key client over this transport's
 // connection, or ErrNotConnected before it holds one.
 func (t *Transport) signingKeys() (pbconv.SigningKeyClient, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return pbconv.SigningKeyClient{}, ErrNotConnected
 	}
-	return pbconv.SigningKeyClient{Client: t.client}, nil
+	return pbconv.SigningKeyClient{Client: client}, nil
 }
 
 // SetSigningKeyBinding names the key that signs a repository.
