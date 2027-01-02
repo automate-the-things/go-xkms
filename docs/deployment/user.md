@@ -198,7 +198,8 @@ docker rm xkms
 
 Start from the configuration above and change what your deployment needs:
 
-- `protocols`: turn on `grpc`, `quic` and `mcp` as required.
+- `protocols`: turn on `grpc` and `mcp` as required. HTTP/3 comes with `rest`;
+  `protocols.quic` opens no listener.
 - `tls.server_cn`: the host name clients use. The daemon serves a certificate
   its own CA issues for this name; `tls.cert_file` and `tls.key_file` are only
   a fallback.
@@ -206,8 +207,8 @@ Start from the configuration above and change what your deployment needs:
 - `barrier.strategy`: a hardware strategy if the server must restart
   unattended.
 
-The files in `examples/config/` show further options. None of them has a
-`barrier` or a `ca` section, so `xkmsd` refuses them until you add both.
+The files in `examples/config/` are complete samples and show further
+options.
 
 #### 2. Provision and Run with Docker Compose
 
