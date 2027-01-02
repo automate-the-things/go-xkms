@@ -54,6 +54,7 @@ import (
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -145,21 +146,33 @@ var nodeSealResolvers = map[string]nodeSealResolver{
 // fails closed.
 //
 // A cloud seal with credential_source "preseal" reads its credential for as
-// long as the node runs. Each read opens the TPM, which fails while another
-// part of the process has it open: a caller whose process holds a TPM
-// connection passes readSecret, which releases a named secret over it. Only
-// the first readSecret is used.
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error) {
+// long as the node runs, and each read opens the TPM, which fails while
+// another part of the process has it open. A process that holds a TPM
+// connection calls ResolveNodeSealWithReader.
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error) {
+	return resolveNodeSeal(cfg, logger, ownPresealRead(cfg, logger))
+}
+
+// ResolveNodeSealWithReader is ResolveNodeSeal for a process that holds a TPM
+// connection: a cloud seal with credential_source "preseal" reads its
+// credential through reader, for as long as the node runs. No other seal uses
+// reader. A nil reader is refused.
+func ResolveNodeSealWithReader(cfg *config.Config, logger *slog.Logger, reader cloudidentity.CredentialReader) (ResolvedNodeSeal, error) {
+	if reader == nil {
+		return ResolvedNodeSeal{}, &NodeSealError{Reason: "no reader given for the cloud seal credential"}
+	}
+	return resolveNodeSeal(cfg, logger, reader.RetrieveCredentialBuffer)
+}
+
+// resolveNodeSeal resolves the node seal; a cloud seal reads the pre-barrier
+// store through read.
+func resolveNodeSeal(cfg *config.Config, logger *slog.Logger, read presealRead) (ResolvedNodeSeal, error) {
 	if !datastoreModeIsStandalone(cfg) || !cfg.Barrier.Enabled {
 		return ResolvedNodeSeal{}, nil
 	}
 	strategy := cfg.Barrier.SealStrategy()
 	if resolve, ok := nodeSealResolvers[strategy]; ok {
 		return resolve(cfg, logger)
-	}
-	read := ownPresealRead(cfg, logger)
-	if len(readSecret) > 0 {
-		read = readSecret[0]
 	}
 	res, err := resolveCloudNodeSeal(context.Background(), cfg, strategy, logger, read)
 	if err != nil {

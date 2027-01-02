@@ -28,7 +28,8 @@ import (
 var errRecordingSealerRefused = errors.New("recording sealer: refused")
 
 // recordingSealer records the options each call received and either echoes
-// the data back or refuses.
+// the data back or refuses. Like the TPM library, it leaves a copy of the data
+// in the key attributes of a seal.
 type recordingSealer struct {
 	refuse     bool
 	sealOpts   *types.SealOptions
@@ -39,6 +40,7 @@ func (r *recordingSealer) CanSeal() bool { return !r.refuse }
 
 func (r *recordingSealer) Seal(_ context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
 	r.sealOpts = opts
+	opts.KeyAttributes.SealData = types.NewSealData(data)
 	if r.refuse {
 		return nil, errRecordingSealerRefused
 	}
@@ -100,4 +102,18 @@ func TestPlatformPolicySealer_PropagatesFailures(t *testing.T) {
 
 	_, err = sealer.Unseal(context.Background(), &types.SealedData{}, nil)
 	require.ErrorIs(t, err, errRecordingSealerRefused)
+}
+
+// TestPlatformPolicySealer_KeepsTheCallersSealData proves the plaintext copy of
+// the call itself is cleared, and only that one: SealData the caller preset
+// stays.
+func TestPlatformPolicySealer_KeepsTheCallersSealData(t *testing.T) {
+	preset := types.NewSealData([]byte("the caller's own"))
+	inner := &recordingSealer{}
+	sealer := NewPlatformPolicySealer(inner, "cn", &types.KeyAttributes{CN: "psrk"})
+	_, err := sealer.Seal(context.Background(), []byte("data"),
+		&types.SealOptions{KeyAttributes: &types.KeyAttributes{SealData: preset}})
+	require.NoError(t, err)
+	require.Equal(t, make([]byte, len("data")), inner.sealOpts.KeyAttributes.SealData.Bytes())
+	require.Equal(t, []byte("the caller's own"), preset.Bytes())
 }

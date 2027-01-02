@@ -599,6 +599,15 @@ No `xkmsd` verb stores these. A program does, through `OpenPreseal` and `Put`
 (`sdk/go/preseal.go`), on the machine that will boot and while `xkmsd` is
 stopped.
 
+A running server reads `preseal` through one reader (`pkg/server/held_tpm.go`),
+which it hands to the node seal with `embeddednode.ResolveNodeSealWithReader`.
+The reader keeps the configuration of the boot, so another `datastore.path`
+takes effect at the next start and not on a reload. It shares the TPM connection
+of the `tpm2` backend but takes the key records from the pre-barrier key
+directory, so it works while the barrier is sealed. On a shutdown or a failed
+start the TPM closes after the node; a read after that is refused and does not
+open the TPM again.
+
 Limits of `instance`:
 
 - A Google token has the access scopes the VM was created with; they must

@@ -25,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tpmblobtest"
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // simulatorPlatformPCR is a boot PCR in the default sealing set the
@@ -73,6 +74,45 @@ func TestStore_SimulatorRoundTripsUnderThePlatformPolicy(t *testing.T) {
 	pin, err = reopened.Get(ctx, PKCS11PIN)
 	require.NoError(t, err)
 	require.Equal(t, []byte("87654321"), pin, "resealing must replace the PIN")
+}
+
+// attributesTPM is a TPM that keeps the key attributes of every seal, which the
+// TPM library writes the plaintext to.
+type attributesTPM struct {
+	TPM
+	cancelled bool
+	attrs     []*types.KeyAttributes
+}
+
+func (a *attributesTPM) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	a.attrs = append(a.attrs, opts.KeyAttributes)
+	if a.cancelled {
+		cancelled, cancel := context.WithCancel(ctx)
+		cancel()
+		ctx = cancelled
+	}
+	return a.TPM.Seal(ctx, data, opts)
+}
+
+// TestStore_SimulatorKeepsNoCopyOfTheWrappingKey proves the copy of the
+// wrapping key the TPM library makes is cleared when Put returns, whether the
+// TPM sealed the key or failed.
+func TestStore_SimulatorKeepsNoCopyOfTheWrappingKey(t *testing.T) {
+	ctx := context.Background()
+	tpm := &attributesTPM{TPM: openSimulator(t).TPM()}
+	store, err := New(tpm, storage.NewMemory(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+
+	require.NoError(t, store.Put(ctx, "sealed", []byte("a secret")))
+	tpm.cancelled = true
+	require.ErrorIs(t, store.Put(ctx, "failed", []byte("a secret")), context.Canceled)
+
+	require.Len(t, tpm.attrs, 2)
+	for _, attrs := range tpm.attrs {
+		require.NotNil(t, attrs.SealData, "the TPM library copies the key into the attributes")
+		require.Equal(t, make([]byte, 32), attrs.SealData.Bytes())
+	}
 }
 
 // TestStore_SimulatorKeepsTheCloudCredentialDocuments proves the credential
