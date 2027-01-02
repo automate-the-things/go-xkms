@@ -18,13 +18,20 @@ package module
 
 import (
 	"bufio"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net"
+	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -226,7 +233,7 @@ func (c *Config) Validate() error {
 		// gRPC transport falls back to insecure.NewCredentials()). Refuse it
 		// unless the operator has deliberately opted out via
 		// AllowInsecureTransport.
-		return &errs.Detail{Err: ErrInsecureRemoteTarget, Detail: c.Target}
+		return &errs.Detail{Err: ErrInsecureRemoteTarget, Detail: safeTarget(c.Target)}
 	}
 
 	// Validate timeout
@@ -253,6 +260,300 @@ func (c *Config) Validate() error {
 func isLocalTarget(target string) bool {
 	return strings.HasPrefix(target, "unix://")
 }
+
+// hiddenText stands in an error for the part of a target that is not shown.
+const hiddenText = "(hidden)"
+
+// hiddenErrorText replaces the whole text of an error that may repeat a hidden
+// part: one too short to be told from a piece of another word, or one in a
+// spelling that is not known.
+const hiddenErrorText = "the error is not shown, because a hidden part of the target may be in it"
+
+// minHiddenLength is the number of characters from which a hidden part is
+// replaced where it stands. A shorter one, such as the user name "a", also
+// matches inside other words, and the mangled word would then reveal it.
+const minHiddenLength = 3
+
+// cutScheme splits target after "://". Without a valid scheme all of it is the
+// address.
+func cutScheme(target string) (scheme, address string) {
+	name, address, found := strings.Cut(target, "://")
+	if !found || name == "" || strings.ContainsFunc(name, func(r rune) bool {
+		return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && !strings.ContainsRune("+-.", r)
+	}) {
+		return "", target
+	}
+	return name + "://", address
+}
+
+// safeTarget returns target without its user information, query and fragment,
+// for an error, a log line or String. A unix:// target is a URI like the
+// others. Only a target that is itself a file path, "/run/xkms.sock", has none
+// of the three and is returned as it is; one that starts with "//" is not a
+// path. When it is not clear where the credentials end, for example because a
+// password holds a "/" or the path of a unix:// target an "@", only the scheme
+// is returned.
+//
+// It does not use net/url, which refuses a target without a scheme and reads
+// the user information of dns:///user@host:port as part of the path.
+func safeTarget(target string) string {
+	if strings.HasPrefix(target, "/") && !strings.HasPrefix(target, "//") {
+		return target
+	}
+	scheme, address := cutScheme(target)
+	unclear := scheme
+	if unclear == "" {
+		unclear = hiddenText
+	}
+
+	trimmed := strings.TrimLeft(address, "/")
+	slashes := address[:len(address)-len(trimmed)]
+	host, rest := trimmed, ""
+	if end := strings.IndexAny(trimmed, "/?#"); end >= 0 {
+		host, rest = trimmed[:end], trimmed[end:]
+	}
+	if strings.Contains(rest, "@") {
+		return unclear
+	}
+	host = host[strings.LastIndex(host, "@")+1:]
+	if !isPlainHost(host) {
+		return unclear
+	}
+	if end := strings.IndexAny(rest, "?#"); end >= 0 {
+		rest = rest[:end]
+	}
+	return scheme + slashes + host + rest
+}
+
+// isPlainHost reports whether host is a host name or address with an optional
+// numeric port, and so not a user name and password.
+func isPlainHost(host string) bool {
+	bracketed := strings.HasPrefix(host, "[")
+	if host == "" || (!bracketed && strings.ContainsAny(host, `%\ `)) {
+		return false
+	}
+	if !strings.Contains(host, ":") || (bracketed && strings.HasSuffix(host, "]")) {
+		return true
+	}
+	_, port, err := net.SplitHostPort(host)
+	if err != nil {
+		return false
+	}
+	_, err = strconv.ParseUint(port, 10, 16)
+	return err == nil
+}
+
+// hideTarget returns err with the credentials of target removed from its text.
+// A transport reports the address it dialed, whole or in part. The cause stays
+// reachable for errors.Is and errors.As.
+func hideTarget(target string, err error) error {
+	safe := safeTarget(target)
+	if safe == target {
+		return err
+	}
+	_, address := cutScheme(target)
+	address = strings.TrimLeft(address, "/")
+	if address == "" {
+		return err // nothing to hide, and an empty key would match everywhere
+	}
+	_, safeAddress := cutScheme(safe)
+	safeAddress = strings.TrimLeft(safeAddress, "/")
+	unclear := safeAddress == "" || safeAddress == hiddenText
+	if unclear {
+		safeAddress = hiddenText
+	}
+
+	// Go quotes the URL in the text of a url.Error, so each form is also
+	// replaced as strconv.Quote writes it.
+	quoted := func(form string) string {
+		text := strconv.Quote(form)
+		return text[1 : len(text)-1]
+	}
+	hidden := map[string]string{
+		quoted(target):  quoted(safe),
+		quoted(address): quoted(safeAddress),
+		target:          safe,
+		address:         safeAddress,
+	}
+	// A url.Error names the URL it dialed, in the spelling of net/url, so that
+	// URL is replaced as a whole.
+	var dialed *url.Error
+	for chain := err; errors.As(chain, &dialed); chain = dialed.Err {
+		if _, known := hidden[dialed.URL]; known || dialed.URL == "" {
+			continue
+		}
+		scheme, _ := cutScheme(dialed.URL)
+		shown := scheme + hiddenText
+		_, reached := cutScheme(safeTarget(dialed.URL))
+		if !unclear && (reached == safeAddress || strings.HasPrefix(reached, safeAddress+"/")) {
+			shown = scheme + reached
+		}
+		hidden[dialed.URL], hidden[quoted(dialed.URL)] = shown, quoted(shown)
+	}
+
+	var secrets []string // each hidden part, spelled as plainSpelling does
+	hideDecoded := func(part string, unescape func(string) (string, error)) {
+		plain, unescapeErr := unescape(part)
+		if unescapeErr != nil {
+			plain = part
+		}
+		if secret := plainSpelling(part); strings.TrimSpace(secret) != "" {
+			secrets = append(secrets, secret)
+		}
+		forms := []string{
+			part, plain, url.User(plain).String(), url.QueryEscape(plain),
+			(&url.URL{Fragment: plain}).EscapedFragment(),
+		}
+		// net/url reports an invalid escape as the "%" and up to two more bytes.
+		for i := range len(part) {
+			if part[i] == '%' {
+				forms = append(forms, part[i:min(i+3, len(part))])
+			}
+		}
+		for _, form := range forms {
+			for _, text := range []string{form, quoted(form)} {
+				if _, known := hidden[text]; !known && text != "" {
+					hidden[text] = hiddenText
+				}
+			}
+		}
+	}
+	hide := func(part string) { hideDecoded(part, url.PathUnescape) }
+	// In a query "+" stands for a space, or for itself when the reader decodes
+	// it like a path.
+	hideQuery := func(part string) {
+		hide(part)
+		hideDecoded(part, url.QueryUnescape)
+	}
+	isSeparator := func(r rune) bool { return strings.ContainsRune(":@/?#&", r) }
+
+	// No part of an unclear address is shown, so none may stay in the text.
+	if unclear {
+		hide(address)
+		for _, part := range strings.FieldsFunc(address, isSeparator) {
+			hide(part)
+		}
+	}
+	if user := strings.LastIndex(address, "@"); user >= 0 {
+		info := address[:user]
+		hide(info)
+		_, password, _ := strings.Cut(info, ":")
+		hide(password)
+		for _, part := range strings.FieldsFunc(info, isSeparator) {
+			hide(part)
+		}
+	}
+	if query := strings.IndexAny(address, "?#"); query >= 0 {
+		hideQuery(address[query+1:])
+		for _, part := range strings.FieldsFunc(address[query+1:], isSeparator) {
+			hideQuery(part)
+			_, value, _ := strings.Cut(part, "=")
+			hideQuery(value)
+		}
+	}
+
+	text, clean := replaceHidden(err.Error(), hidden, secrets)
+	if !clean {
+		text = hiddenErrorText
+		if cause := fixedCause(err); cause != "" {
+			text += ": " + cause
+		}
+	}
+	if text == err.Error() {
+		return err
+	}
+	return &hiddenTargetError{text: text, err: err}
+}
+
+// fixedCause returns the text of a cause of err that is the same for every
+// target and so repeats no part of one, or "" when err has none.
+func fixedCause(err error) string {
+	for _, cause := range []error{context.DeadlineExceeded, context.Canceled, os.ErrDeadlineExceeded} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) {
+		return errno.Error()
+	}
+	return ""
+}
+
+// plainSpelling returns text without the escapes of a URL and of a quoted
+// string, however often they were applied, so that two spellings of the same
+// text compare equal. What is not an escape is kept.
+func plainSpelling(text string) string {
+	text = strings.NewReplacer(`\`, "", "+", " ").Replace(text)
+	for {
+		var plain strings.Builder
+		for i := 0; i < len(text); i++ {
+			if text[i] == '%' && i+2 < len(text) {
+				if value, err := strconv.ParseUint(text[i+1:i+3], 16, 8); err == nil {
+					plain.WriteByte(byte(value))
+					i += 2
+					continue
+				}
+			}
+			plain.WriteByte(text[i])
+		}
+		if plain.Len() == len(text) {
+			break
+		}
+		text = plain.String()
+	}
+	// An escape may stand for a character that a quoted string escapes.
+	quoted := strconv.Quote(strings.NewReplacer(`\`, "", "+", " ").Replace(text))
+	return strings.ReplaceAll(quoted[1:len(quoted)-1], `\`, "")
+}
+
+// replaceHidden returns text with each key of hidden replaced by its value.
+// clean is false when the rest of text may still hold a hidden part: a key
+// shorter than minHiddenLength, which cannot be told from a piece of another
+// word, or one of secrets in a spelling that is no key of hidden.
+func replaceHidden(text string, hidden map[string]string, secrets []string) (replaced string, clean bool) {
+	// Longest first: strings.NewReplacer takes the first match in this order.
+	parts := slices.SortedFunc(maps.Keys(hidden), func(a, b string) int { return len(b) - len(a) })
+	var short, pairs, cuts []string
+	for _, part := range parts {
+		if utf8.RuneCountInString(part) < minHiddenLength {
+			short = append(short, part)
+			continue
+		}
+		pairs = append(pairs, part, hidden[part])
+		cuts = append(cuts, part, "\x00") // keeps the text on both sides apart
+	}
+	rest := strings.NewReplacer(cuts...).Replace(text)
+	// Only the forms that hold the whole secret are cut before the search for it:
+	// one that holds a piece would tear another spelling of the secret apart.
+	remains := func(secret string) bool {
+		var forms []string
+		for _, form := range parts {
+			if utf8.RuneCountInString(form) >= minHiddenLength && strings.Contains(plainSpelling(form), secret) {
+				forms = append(forms, form, "\x00")
+			}
+		}
+		return strings.Contains(plainSpelling(strings.NewReplacer(forms...).Replace(text)), secret)
+	}
+	if slices.ContainsFunc(short, func(part string) bool { return strings.Contains(rest, part) }) ||
+		slices.ContainsFunc(secrets, remains) {
+		return "", false
+	}
+	return strings.NewReplacer(pairs...).Replace(text), true
+}
+
+// hiddenTargetError is an error whose text no longer holds the credentials of
+// the target.
+type hiddenTargetError struct {
+	text string
+	err  error
+}
+
+// Error implements the error interface.
+func (e *hiddenTargetError) Error() string { return e.text }
+
+// Unwrap returns the original error, whose own text still holds them.
+func (e *hiddenTargetError) Unwrap() error { return e.err }
 
 // validateBackends checks that DefaultBackend and every entry of PIVBackends
 // names something. It deliberately does not decide whether the named backend
@@ -403,7 +704,7 @@ func validateTarget(target string) error {
 	// MCP is an AI/LLM-oriented transport, not a cryptographic data plane, so a
 	// target that names it is refused rather than dialed.
 	if strings.HasPrefix(target, "mcp://") {
-		return &errs.Detail{Err: ErrMCPTargetNotSupported, Detail: target}
+		return &errs.Detail{Err: ErrMCPTargetNotSupported, Detail: safeTarget(target)}
 	}
 
 	// Direct host:port format, including bracketed IPv6 literals such as
@@ -621,7 +922,8 @@ func (c *Config) setField(key, value string) error {
 	case "piv_backends":
 		c.PIVBackends = parsePIVBackends(value)
 	default:
-		return &errs.Message{Msg: fmt.Sprintf("unknown configuration key: %s", key)}
+		// The key is not repeated: in "user_pin: a=b" it holds part of the value.
+		return &errs.Message{Msg: "unknown configuration key"}
 	}
 	return nil
 }
@@ -739,7 +1041,7 @@ func (c *Config) String() string {
 	}
 
 	return fmt.Sprintf("PKCS11ModuleConfig{Target: %s, TLS: %s, Timeout: %s, DefaultBackend: %s}",
-		c.Target, tlsStatus, c.Timeout, c.DefaultBackend)
+		safeTarget(c.Target), tlsStatus, c.Timeout, c.DefaultBackend)
 }
 
 // parseBool parses a boolean value from a string.
