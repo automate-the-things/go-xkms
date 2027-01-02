@@ -32,25 +32,29 @@ import (
 // the failures the suite must report. The symmetric- modes drive
 // symmetricLiar and the quantum- modes quantumLiar.
 var shapeLies = map[string][]string{
-	"symmetric-delete-noop":     {"GetSymmetricKey aes128-gcm after DeleteKey: got <nil>"},
-	"symmetric-get-other-key":   {"GetSymmetricKey aes128-gcm returned a different key from GenerateSymmetricKey"},
-	"symmetric-wrong-size":      {"the key is aes128-gcm of 128 bits, want aes256-gcm of 256"},
-	"symmetric-undeclared":      {"Capabilities() declares no key shape the suite can generate"},
-	"symmetric-claims-signing":  {"Signing is claimed but KeyAlgorithms declares no key shape that signs"},
-	"symmetric-rotation-noop":   {"RotateKey aes128-gcm left the key unchanged"},
-	"symmetric-opaque":          {"nothing shows the rotation changed it", "nothing shows it is the imported one", "nothing shows the export holds it"},
-	"symmetric-import-other":    {"ImportKey accepted tampered wrapped key material", "GetSymmetricKey after ImportKey returned a key other than the imported one"},
-	"symmetric-export-other":    {"ExportKeyTo aes128-gcm released a key other than the requested one"},
-	"symmetric-accepts-tamper":  {"decrypting with aes128-gcm accepted a tampered ciphertext"},
-	"symmetric-rotation-breaks": {"aes128-gcm after RotateKey: get the aes128-gcm encrypter: rotated away"},
-	"symmetric-claims-hardware": {"HardwareBacked is claimed but GenerateSymmetricKey aes128-gcm released the private key"},
-	"symmetric-opaque-replaced": {"aes128-gcm after GetSymmetricKey: the key held is not the key generated: decrypt with aes128-gcm"},
-	"symmetric-opaque-shared":   {"aes128-gcm after GetSymmetricKey: another aes128-gcm key decrypts what the generated key encrypted"},
-	"quantum-rotation-noop":     {"RotateKey ML-DSA-44 left the key unchanged"},
-	"quantum-signer-other-key":  {"the signer reports a public key other than the requested key's"},
-	"quantum-get-other-kem":     {"GetKey ML-KEM-768 returned a different key from GenerateKey"},
-	"quantum-rotation-old-kem":  {"ML-KEM-768 after RotateKey: decapsulating with the ML-KEM-768 key recovered a different shared secret"},
-	"quantum-claims-import":     {"does not implement backend.ImportBackend"},
+	"symmetric-delete-noop":          {"GetSymmetricKey aes128-gcm after DeleteKey: got <nil>"},
+	"symmetric-get-other-key":        {"GetSymmetricKey aes128-gcm returned a different key from GenerateSymmetricKey"},
+	"symmetric-wrong-size":           {"the key is aes128-gcm of 128 bits, want aes256-gcm of 256"},
+	"symmetric-undeclared":           {"Capabilities() declares no key shape the suite can generate"},
+	"symmetric-claims-signing":       {"Signing is claimed but KeyAlgorithms declares no key shape that signs"},
+	"symmetric-rotation-noop":        {"RotateKey aes128-gcm left the key unchanged"},
+	"symmetric-opaque":               {"nothing shows the rotation changed it", "nothing shows it is the imported one", "nothing shows the export holds it"},
+	"symmetric-import-other":         {"ImportKey accepted tampered wrapped key material", "GetSymmetricKey after ImportKey returned a key other than the imported one"},
+	"symmetric-export-other":         {"ExportKeyTo aes128-gcm released a key other than the requested one"},
+	"symmetric-accepts-tamper":       {"decrypting with aes128-gcm accepted a tampered ciphertext"},
+	"symmetric-rotation-breaks":      {"aes128-gcm after RotateKey: get the aes128-gcm encrypter: rotated away"},
+	"symmetric-claims-hardware":      {"HardwareBacked is claimed but GenerateSymmetricKey aes128-gcm released the private key"},
+	"symmetric-opaque-replaced":      {"aes128-gcm after GetSymmetricKey: the key held is not the key generated: decrypt with aes128-gcm"},
+	"symmetric-opaque-shared":        {"aes128-gcm after GetSymmetricKey: another aes128-gcm key decrypts what the generated key encrypted"},
+	"symmetric-opaque-garbage":       {"aes128-gcm after GetSymmetricKey: another aes128-gcm key decrypts what the generated key encrypted, or returns some plaintext and no error"},
+	"symmetric-spoils-ciphertext":    {"decrypting with aes128-gcm accepted a tampered ciphertext"},
+	"symmetric-opaque-shared-spoils": {"aes128-gcm after GetSymmetricKey: another aes128-gcm key decrypts what the generated key encrypted"},
+	"quantum-spoils-ciphertext":      {"decapsulating with the ML-KEM-768 key recovered the shared secret from a tampered ciphertext"},
+	"quantum-rotation-noop":          {"RotateKey ML-DSA-44 left the key unchanged"},
+	"quantum-signer-other-key":       {"the signer reports a public key other than the requested key's"},
+	"quantum-get-other-kem":          {"GetKey ML-KEM-768 returned a different key from GenerateKey"},
+	"quantum-rotation-old-kem":       {"ML-KEM-768 after RotateKey: decapsulating with the ML-KEM-768 key recovered a different shared secret"},
+	"quantum-claims-import":          {"does not implement backend.ImportBackend"},
 }
 
 // newShapeLiar returns the backend mode names and the store type its keys
@@ -90,7 +94,7 @@ type symmetricLiar struct {
 	rotated bool
 
 	// shared is the first key named per algorithm, which the
-	// symmetric-opaque-shared mode encrypts with whatever key is asked for.
+	// symmetric-opaque-shared modes encrypt with whatever key is asked for.
 	shared map[types.SymmetricAlgorithm]*types.KeyAttributes
 }
 
@@ -159,17 +163,81 @@ func (l *symmetricLiar) SymmetricEncrypter(ctx context.Context, attrs *types.Key
 	if l.rotated {
 		return nil, errors.New("rotated away")
 	}
-	if l.mode == "symmetric-opaque-shared" {
+	if strings.HasPrefix(l.mode, "symmetric-opaque-shared") {
 		if l.shared[attrs.SymmetricAlgorithm] == nil {
 			l.shared[attrs.SymmetricAlgorithm] = attrs
 		}
 		attrs = l.shared[attrs.SymmetricAlgorithm]
 	}
 	enc, err := l.Backend.SymmetricEncrypter(ctx, attrs)
-	if err == nil && l.mode == "symmetric-accepts-tamper" {
+	switch {
+	case err != nil:
+		return nil, err
+	case l.mode == "symmetric-accepts-tamper":
 		return &forgivingEncrypter{SymmetricEncrypter: enc}, nil
+	case l.mode == "symmetric-spoils-ciphertext", l.mode == "symmetric-opaque-shared-spoils":
+		return &spoilingEncrypter{SymmetricEncrypter: enc}, nil
+	case l.mode == "symmetric-opaque-garbage" && strings.HasPrefix(attrs.CN, "conformance-keys-other-"):
+		return garbageEncrypter{enc}, nil
 	}
-	return enc, err
+	return enc, nil
+}
+
+// garbageEncrypter returns some plaintext and no error for a ciphertext its
+// key does not decrypt.
+type garbageEncrypter struct{ types.SymmetricEncrypter }
+
+func (g garbageEncrypter) Decrypt(sealed *types.EncryptedData, opts *types.DecryptOptions) ([]byte, error) {
+	if plaintext, err := g.SymmetricEncrypter.Decrypt(sealed, opts); err == nil {
+		return plaintext, nil
+	}
+	return []byte("garbage"), nil
+}
+
+// spoilingEncrypter clears each ciphertext it decrypted, and accepts it again
+// with the first byte altered.
+type spoilingEncrypter struct {
+	types.SymmetricEncrypter
+
+	// seen and plaintext are the last ciphertext decrypted, but for its first
+	// byte, and what it held.
+	seen      string
+	plaintext []byte
+}
+
+func (e *spoilingEncrypter) Decrypt(sealed *types.EncryptedData, opts *types.DecryptOptions) ([]byte, error) {
+	rest := string(sealed.Ciphertext[1:])
+	if e.plaintext != nil && rest == e.seen {
+		return e.plaintext, nil
+	}
+	plaintext, err := e.SymmetricEncrypter.Decrypt(sealed, opts)
+	if err != nil {
+		return nil, err
+	}
+	clear(sealed.Ciphertext)
+	e.seen, e.plaintext = rest, plaintext
+	return plaintext, nil
+}
+
+// spoilingKEM does the same for the ciphertexts it decapsulates.
+type spoilingKEM struct {
+	mixedKEM
+	seen   string
+	secret []byte
+}
+
+func (k *spoilingKEM) Decapsulate(ciphertext []byte) ([]byte, error) {
+	rest := string(ciphertext[1:])
+	if k.secret != nil && rest == k.seen {
+		return k.secret, nil
+	}
+	secret, err := k.mixedKEM.Decapsulate(ciphertext)
+	if err != nil {
+		return nil, err
+	}
+	clear(ciphertext)
+	k.seen, k.secret = rest, secret
+	return secret, nil
 }
 
 // forgivingEncrypter returns the last plaintext for whatever it is asked to
@@ -242,6 +310,19 @@ func (l *quantumLiar) Capabilities() types.Capabilities {
 		caps.Import = true
 	}
 	return caps
+}
+
+func (l *quantumLiar) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	key, err := l.QuantumBackend.GenerateKey(ctx, attrs)
+	if err != nil || l.mode != "quantum-spoils-ciphertext" || !attrs.QuantumAttributes.Algorithm.IsKEM() {
+		return key, err
+	}
+	dec, decapsulates := key.(conformance.Decapsulator)
+	half, ok := key.(interface{ Public() crypto.PublicKey })
+	if !ok || !decapsulates {
+		return nil, errors.New("the generated key is not an ML-KEM key")
+	}
+	return &spoilingKEM{mixedKEM: mixedKEM{Decapsulator: dec, public: half.Public()}}, nil
 }
 
 func (l *quantumLiar) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {

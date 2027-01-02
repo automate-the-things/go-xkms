@@ -65,6 +65,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -586,7 +587,8 @@ func (s *suite) signing(t *testing.T) {
 // signAndVerify signs a fixed message with signer, of a key of shape sh, and
 // verifies the signature under want, the identity of the key the caller asked
 // to sign with: a signer of some other key fails, whatever public key it
-// reports. An ECDSA digest uses the hash its curve's size pairs with (SHA-256
+// reports. The signer gets a copy of the message or digest, so that it cannot
+// change what its signature is checked over. An ECDSA digest uses the hash its curve's size pairs with (SHA-256
 // for P-256, SHA-384 for P-384, SHA-512 for P-521), which a key service that
 // fixes the hash per curve requires.
 func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error {
@@ -600,7 +602,7 @@ func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error 
 	msg := []byte("go-xkms backend conformance")
 	switch pub := want.(type) {
 	case ed25519.PublicKey:
-		sig, err := signer.Sign(rand.Reader, msg, crypto.Hash(0))
+		sig, err := signer.Sign(rand.Reader, bytes.Clone(msg), crypto.Hash(0))
 		if err != nil {
 			return fmt.Errorf("sign: %w", err)
 		}
@@ -608,7 +610,7 @@ func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error 
 			return errors.New("the Ed25519 signature does not verify under the requested key")
 		}
 	case *mldsa.PublicKey:
-		sig, err := signer.Sign(rand.Reader, msg, crypto.Hash(0))
+		sig, err := signer.Sign(rand.Reader, bytes.Clone(msg), crypto.Hash(0))
 		if err != nil {
 			return fmt.Errorf("sign: %w", err)
 		}
@@ -621,7 +623,7 @@ func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error 
 	case *ecdsa.PublicKey:
 		hash := ecdsaHash(pub)
 		digest := digestOf(hash, msg)
-		sig, err := signer.Sign(rand.Reader, digest, hash)
+		sig, err := signer.Sign(rand.Reader, bytes.Clone(digest), hash)
 		if err != nil {
 			return fmt.Errorf("sign with %s: %w", hash, err)
 		}
@@ -630,7 +632,7 @@ func signAndVerify(sh shape, signer crypto.Signer, want crypto.PublicKey) error 
 		}
 	case *rsa.PublicKey:
 		digest := digestOf(crypto.SHA256, msg)
-		sig, err := signer.Sign(rand.Reader, digest, crypto.SHA256)
+		sig, err := signer.Sign(rand.Reader, bytes.Clone(digest), crypto.SHA256)
 		if err != nil {
 			return fmt.Errorf("sign: %w", err)
 		}
@@ -854,14 +856,16 @@ func (s *suite) sealing(t *testing.T) {
 	}
 	attrs := s.sealKeyAttrs(t)
 	msg := []byte("go-xkms backend conformance")
-	sealed, err := sealer.Seal(s.ctx(t), msg, &types.SealOptions{KeyAttributes: attrs})
+	// Seal and Unseal each get a copy: the plaintext and the sealed data are
+	// read again below.
+	sealed, err := sealer.Seal(s.ctx(t), bytes.Clone(msg), &types.SealOptions{KeyAttributes: attrs})
 	if err != nil {
 		t.Fatalf("conformance: Seal: %v", err)
 	}
 	if sealed == nil {
 		t.Fatal("conformance: Seal returned nil sealed data and no error")
 	}
-	got, err := sealer.Unseal(s.ctx(t), sealed, &types.UnsealOptions{KeyAttributes: attrs})
+	got, err := sealer.Unseal(s.ctx(t), cloneSealed(sealed), &types.UnsealOptions{KeyAttributes: attrs})
 	if err != nil {
 		t.Fatalf("conformance: Unseal: %v", err)
 	}
@@ -935,30 +939,48 @@ func sealedPayload(sealed *types.SealedData) []sealedField {
 	return fields
 }
 
+// cloneSealed returns a copy of sealed that shares no byte with it.
+func cloneSealed(sealed *types.SealedData) *types.SealedData {
+	c := *sealed
+	c.Ciphertext = bytes.Clone(sealed.Ciphertext)
+	c.Nonce = bytes.Clone(sealed.Nonce)
+	c.Tag = bytes.Clone(sealed.Tag)
+	c.WrappedDEK = bytes.Clone(sealed.WrappedDEK)
+	c.TPMPublic = bytes.Clone(sealed.TPMPublic)
+	c.TPMPrivate = bytes.Clone(sealed.TPMPrivate)
+	c.Metadata = cloneMetadata(sealed.Metadata)
+	return &c
+}
+
+// cloneMetadata returns a copy of metadata that shares no byte with it.
+func cloneMetadata(metadata map[string][]byte) map[string][]byte {
+	c := maps.Clone(metadata)
+	for name, value := range c {
+		c[name] = bytes.Clone(value)
+	}
+	return c
+}
+
 // tamperSealed returns a copy of sealed with the last byte of its field
 // named flipped.
 func tamperSealed(sealed *types.SealedData, field string) *types.SealedData {
-	c := *sealed
-	flip := func(b []byte) []byte {
-		b = append([]byte(nil), b...)
-		b[len(b)-1] ^= 0x01
-		return b
-	}
+	c := cloneSealed(sealed)
+	flip := func(b []byte) { b[len(b)-1] ^= 0x01 }
 	switch field {
 	case "Ciphertext":
-		c.Ciphertext = flip(c.Ciphertext)
+		flip(c.Ciphertext)
 	case "Nonce":
-		c.Nonce = flip(c.Nonce)
+		flip(c.Nonce)
 	case "Tag":
-		c.Tag = flip(c.Tag)
+		flip(c.Tag)
 	case "WrappedDEK":
-		c.WrappedDEK = flip(c.WrappedDEK)
+		flip(c.WrappedDEK)
 	case "TPMPublic":
-		c.TPMPublic = flip(c.TPMPublic)
+		flip(c.TPMPublic)
 	case "TPMPrivate":
-		c.TPMPrivate = flip(c.TPMPrivate)
+		flip(c.TPMPrivate)
 	}
-	return &c
+	return c
 }
 
 // Decapsulator is the private half of an ML-KEM key a backend returns from
@@ -1021,12 +1043,14 @@ func mldsaParameters(alg types.QuantumAlgorithm) (mldsa.Parameters, error) {
 func checkMLDSAOptions(t *testing.T, alg types.QuantumAlgorithm, signer crypto.Signer, pub *mldsa.PublicKey) {
 	t.Helper()
 	msg := []byte("go-xkms backend conformance")
-	inContext := &mldsa.Options{Context: "go-xkms conformance"}
-	sig, err := signer.Sign(rand.Reader, msg, inContext)
+	const inContext = "go-xkms conformance"
+	// The signer gets a message and options of its own: one that changed them
+	// would otherwise choose what its signature is checked over and under.
+	sig, err := signer.Sign(rand.Reader, bytes.Clone(msg), &mldsa.Options{Context: inContext})
 	if err != nil {
 		t.Fatalf("conformance: Sign %s with a context: %v", alg, err)
 	}
-	if err := mldsa.Verify(pub, msg, sig, inContext); err != nil {
+	if err := mldsa.Verify(pub, msg, sig, &mldsa.Options{Context: inContext}); err != nil {
 		t.Fatalf("conformance: the %s signature does not verify under its context: %v", alg, err)
 	}
 	for _, other := range []*mldsa.Options{nil, {Context: "another context"}} {
@@ -1129,7 +1153,8 @@ func checkDecapsulation(alg types.QuantumAlgorithm, pub crypto.PublicKey, dec De
 	if err != nil {
 		return fmt.Errorf("encapsulate under the %s public key: %w", alg, err)
 	}
-	got, err := dec.Decapsulate(ct)
+	// The tampered ciphertext is made from ct after this call.
+	got, err := dec.Decapsulate(bytes.Clone(ct))
 	if err != nil {
 		return fmt.Errorf("decapsulate with the %s key: %w", alg, err)
 	}
@@ -1204,21 +1229,13 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 	t.Run("RSAKeySizes", func(t *testing.T) {
 		checkField(t, "RSAKeySizes", rsaShapes, algs.RSAKeySizes, func(t *testing.T, size int) (string, error) {
 			sh := s.rsaKeyShape(size)
-			err := s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING)
-			if err == nil {
-				return sh.name, nil
-			}
-			// A backend may keep RSA keys for decryption only.
-			if decErr := s.oaepRoundTrip(t, sh); decErr != nil {
-				return sh.name, errors.Join(err, decErr)
-			}
-			return sh.name, nil
+			return sh.name, s.rsaRoundTrip(t, sh, slices.Contains(algs.RSAKeySizes, size))
 		})
 	})
 	t.Run("ECDSACurves", func(t *testing.T) {
 		checkField(t, "ECDSACurves", ecdsaShapes, algs.ECDSACurves, func(t *testing.T, curve string) (string, error) {
 			sh := s.ecdsaKeyShape(curve)
-			return sh.name, s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING)
+			return sh.name, s.curveRoundTrip(t, sh, slices.Contains(algs.ECDSACurves, curve))
 		})
 	})
 	t.Run("Ed25519", func(t *testing.T) {
@@ -1301,6 +1318,70 @@ func (s *suite) signRoundTrip(t *testing.T, sh shape, keyType types.KeyType) err
 		return fmt.Errorf("signer %s: %w", sh.name, err)
 	}
 	return signAndVerify(sh, signer, id)
+}
+
+// rsaRoundTrip proves an RSA key size by the operations a key of it is for. A
+// declared size runs each of Signing and Decryption the backend claims and
+// fails when one of them fails, or when neither is claimed. An undeclared size
+// attempts both and works when one of them does.
+func (s *suite) rsaRoundTrip(t *testing.T, sh shape, declared bool) error {
+	t.Helper()
+	sign := func() error { return s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING) }
+	decrypt := func() error { return s.oaepRoundTrip(t, sh) }
+	if !declared {
+		signErr := sign()
+		if signErr == nil {
+			return nil
+		}
+		decryptErr := decrypt()
+		if decryptErr == nil {
+			return nil
+		}
+		return errors.Join(signErr, decryptErr)
+	}
+	if !s.caps.Signing && !s.caps.Decryption {
+		return errors.New("neither Signing nor Decryption is claimed, so no operation uses it")
+	}
+	var errs []error
+	if s.caps.Signing {
+		errs = append(errs, sign())
+	}
+	if s.caps.Decryption {
+		errs = append(errs, decrypt())
+	}
+	return errors.Join(errs...)
+}
+
+// curveRoundTrip proves an ECDSA curve by the operations a key on it is for. A
+// declared curve is proved by the one the backend claims: a backend that claims
+// Signing signs on it, and key agreement does not stand in for a signature that
+// fails; one that denies Signing agrees a secret with an encryption key. An
+// undeclared curve attempts both and works when one of them does.
+func (s *suite) curveRoundTrip(t *testing.T, sh shape, declared bool) error {
+	t.Helper()
+	sign := func() error { return s.signRoundTrip(t, sh, backend.KEY_TYPE_SIGNING) }
+	agree := func() error {
+		attrs, _, id, err := s.tryGenerate(t, sh, "shape", backend.KEY_TYPE_ENCRYPTION)
+		if err != nil {
+			return err
+		}
+		return s.agree(t, sh, attrs, id)
+	}
+	if !declared {
+		signErr := sign()
+		if signErr == nil {
+			return nil
+		}
+		agreeErr := agree()
+		if agreeErr == nil {
+			return nil
+		}
+		return errors.Join(signErr, agreeErr)
+	}
+	if s.caps.Signing {
+		return sign()
+	}
+	return agree()
 }
 
 // x25519RoundTrip runs x25519BothWays, then derives with a key made outside

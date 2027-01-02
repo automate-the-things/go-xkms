@@ -459,9 +459,21 @@ func encrypt(alg types.SymmetricAlgorithm, enc types.SymmetricEncrypter) (*types
 	return sealed, nil
 }
 
-// decrypt decrypts with enc what encrypt returned, and checks the message.
+// cloneEncrypted returns a copy of sealed that shares no byte with it.
+func cloneEncrypted(sealed *types.EncryptedData) *types.EncryptedData {
+	c := *sealed
+	c.Ciphertext = bytes.Clone(sealed.Ciphertext)
+	c.Nonce = bytes.Clone(sealed.Nonce)
+	c.Tag = bytes.Clone(sealed.Tag)
+	c.IV = bytes.Clone(sealed.IV)
+	c.Metadata = cloneMetadata(sealed.Metadata)
+	return &c
+}
+
+// decrypt decrypts with enc what encrypt returned, and checks the message. The
+// backend gets a copy, because the callers use sealed again.
 func decrypt(alg types.SymmetricAlgorithm, enc types.SymmetricEncrypter, sealed *types.EncryptedData) error {
-	got, err := enc.Decrypt(sealed, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)})
+	got, err := enc.Decrypt(cloneEncrypted(sealed), &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)})
 	if err != nil {
 		return fmt.Errorf("decrypt with %s: %w", alg, err)
 	}
@@ -487,10 +499,9 @@ func (s *suite) roundTrip(t *testing.T, attrs *types.KeyAttributes) error {
 	if err := decrypt(alg, enc, sealed); err != nil {
 		return err
 	}
-	tampered := *sealed
-	tampered.Ciphertext = bytes.Clone(sealed.Ciphertext)
+	tampered := cloneEncrypted(sealed)
 	tampered.Ciphertext[0] ^= 0x01
-	if _, err := enc.Decrypt(&tampered, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)}); err == nil {
+	if _, err := enc.Decrypt(tampered, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)}); err == nil {
 		return fmt.Errorf("decrypting with %s accepted a tampered ciphertext", alg)
 	}
 	return nil
@@ -498,7 +509,7 @@ func (s *suite) roundTrip(t *testing.T, attrs *types.KeyAttributes) error {
 
 // sameKeyByUse proves that the opaque symmetric key now held under attrs is
 // the one generated encrypts with: each decrypts what the other encrypted,
-// and a second key of the shape decrypts neither. A types.SymmetricKey has
+// and a second key of the shape refuses both. A types.SymmetricKey has
 // no operation of its own, so the encrypters stand for the keys.
 func (s *suite) sameKeyByUse(t *testing.T, sh shape, attrs *types.KeyAttributes, generated types.SymmetricEncrypter) error {
 	t.Helper()
@@ -520,8 +531,11 @@ func (s *suite) sameKeyByUse(t *testing.T, sh shape, attrs *types.KeyAttributes,
 		if err := decrypt(alg, pair.to, sealed); err != nil {
 			return fmt.Errorf("the key held is not the key generated: %w", err)
 		}
-		if decrypt(alg, other, sealed) == nil {
-			return fmt.Errorf("another %s key decrypts what the generated key encrypted", alg)
+		// Every types.SymmetricAlgorithm authenticates its ciphertext, so a
+		// wrong key is an error: another plaintext and no error is not a
+		// refusal.
+		if _, err := other.Decrypt(sealed, &types.DecryptOptions{AdditionalData: []byte(symmetricAAD)}); err == nil {
+			return fmt.Errorf("another %s key decrypts what the generated key encrypted, or returns some plaintext and no error", alg)
 		}
 	}
 	return nil

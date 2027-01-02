@@ -16,6 +16,7 @@ package conformance
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/x25519"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -39,36 +41,50 @@ import (
 const attestationNonceSize = 32
 
 // hardwareBacked proves the HardwareBacked capability: a backend that claims
-// it never hands out the private key itself, only a handle that uses it.
+// it never hands out a key itself, only a handle that uses it, whichever of
+// its declared shapes the key has and whether it was generated or fetched.
 func (s *suite) hardwareBacked(t *testing.T) {
 	if !s.caps.HardwareBacked {
 		return
 	}
-	sh, ok := s.anyShape()
-	if !ok {
+	shapes := s.shapes()
+	if len(shapes) == 0 {
 		t.Fatal("conformance: no declared key shape to drive HardwareBacked")
 	}
-	attrs, key, _ := s.generateKey(t, sh, "hardware", backend.KEY_TYPE_SIGNING)
-	if releasesKey(key) {
-		t.Fatalf("conformance: HardwareBacked is claimed but %s %s released the private key (%T)", sh.op("GenerateKey"), sh.name, key)
-	}
-	got, err := s.fetch(s.ctx(t), sh, attrs)
-	if err != nil {
-		t.Fatalf("conformance: %s %s: %v", sh.op("GetKey"), sh.name, err)
-	}
-	if releasesKey(got) {
-		t.Fatalf("conformance: HardwareBacked is claimed but %s %s released the private key (%T)", sh.op("GetKey"), sh.name, got)
+	for _, sh := range shapes {
+		t.Run(sh.name, func(t *testing.T) {
+			if !s.runsHere(t, sh) {
+				return
+			}
+			attrs, key, _ := s.generateKey(t, sh, "hardware", backend.KEY_TYPE_SIGNING)
+			if releasesKey(key) {
+				t.Errorf("conformance: HardwareBacked is claimed but %s %s released the private key (%T)", sh.op("GenerateKey"), sh.name, key)
+			}
+			got, err := s.fetch(s.ctx(t), sh, attrs)
+			if err != nil {
+				t.Fatalf("conformance: %s %s: %v", sh.op("GetKey"), sh.name, err)
+			}
+			if releasesKey(got) {
+				t.Errorf("conformance: HardwareBacked is claimed but %s %s released the private key (%T)", sh.op("GetKey"), sh.name, got)
+			}
+		})
 	}
 }
 
 // releasesKey reports whether key holds private or symmetric key material in
 // the clear rather than a handle to it. It knows the standard library's
-// private keys and a types.SymmetricKey whose Raw returns the key.
+// private keys, the X25519 key of this module, a post-quantum key that
+// exports its secret, and a types.SymmetricKey whose Raw returns the key.
 func releasesKey(key any) bool {
 	switch k := key.(type) {
 	case *rsa.PrivateKey, *ecdsa.PrivateKey, ed25519.PrivateKey, *ed25519.PrivateKey,
+		*ecdh.PrivateKey, *x25519.PrivateKeyStorage,
 		*mldsa.PrivateKey, *mlkem.DecapsulationKey768, *mlkem.DecapsulationKey1024:
 		return true
+	case interface{ ExportSecretKey() []byte }:
+		secret := k.ExportSecretKey()
+		defer secure.Wipe(secret)
+		return len(secret) > 0
 	case types.SymmetricKey:
 		raw, err := k.Raw()
 		defer secure.Wipe(raw)
@@ -106,6 +122,8 @@ func (s *suite) attestation(t *testing.T) {
 		}
 		return
 	}
+	// Each call and the check get a copy of their own: a backend that writes
+	// to the slice it is given does not change the nonce the check expects.
 	nonce := make([]byte, attestationNonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		t.Fatalf("conformance: attestation nonce: %v", err)
@@ -117,7 +135,7 @@ func (s *suite) attestation(t *testing.T) {
 			t.Fatal("conformance: no declared key shape to drive the Attestation denial")
 		}
 		attrs, _ := s.generate(t, sh, "noattest", backend.KEY_TYPE_SIGNING)
-		if _, err := attester.AttestKey(s.ctx(t), attrs, nonce); !IsUnsupported(err) {
+		if _, err := attester.AttestKey(s.ctx(t), attrs, bytes.Clone(nonce)); !IsUnsupported(err) {
 			t.Fatalf("conformance: Attestation is denied but AttestKey returned %v, want the typed unsupported error", err)
 		}
 		return
@@ -135,7 +153,7 @@ func (s *suite) attestation(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = attester.AttestKey(s.ctx(t), attrs, nonce)
+		_, err = attester.AttestKey(s.ctx(t), attrs, bytes.Clone(nonce))
 		if err == nil {
 			t.Fatal("conformance: AttestKey attested a key never created")
 		}
@@ -151,11 +169,11 @@ func (s *suite) attestation(t *testing.T) {
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
 			attrs, pub := s.generate(t, sh, "attest", backend.KEY_TYPE_SIGNING)
-			statement, err := attester.AttestKey(s.ctx(t), attrs, nonce)
+			statement, err := attester.AttestKey(s.ctx(t), attrs, bytes.Clone(nonce))
 			if err != nil {
 				t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
 			}
-			if err := check(statement, pub, nonce); err != nil {
+			if err := check(statement, pub, bytes.Clone(nonce)); err != nil {
 				t.Fatalf("conformance: AttestKey %s: %v", sh.name, err)
 			}
 		})
@@ -207,8 +225,10 @@ func CheckAttestationStatement(statement any, key crypto.PublicKey, nonce []byte
 
 // ecies proves the ECIES capability: for every declared ECDSA curve, what the
 // backend encrypts to a public key only the key named decrypts, and only under
-// the same additional data and with its first, middle and last byte unaltered. A denying backend either has
-// no ECIES methods or refuses each with the typed unsupported error.
+// the same additional data and with its first, middle and last byte unaltered.
+// Each call gets copies of the plaintext, the additional data and the
+// ciphertext, because each is used again. A denying backend either has no ECIES
+// methods or refuses each with the typed unsupported error.
 func (s *suite) ecies(t *testing.T) {
 	encrypter, encrypts := s.kp.(types.ECIESEncrypter)
 	decrypter, decrypts := s.kp.(types.ECIESDecrypter)
@@ -256,14 +276,14 @@ func (s *suite) ecies(t *testing.T) {
 		t.Run(sh.name, func(t *testing.T) {
 			attrs, pub := s.generate(t, sh, "ecies", backend.KEY_TYPE_ENCRYPTION)
 			other, _ := s.generate(t, sh, "ecies-other", backend.KEY_TYPE_ENCRYPTION)
-			ciphertext, err := encrypter.EncryptECIES(pub, plaintext, aad)
+			ciphertext, err := encrypter.EncryptECIES(pub, bytes.Clone(plaintext), bytes.Clone(aad))
 			if err != nil {
 				t.Fatalf("conformance: EncryptECIES %s: %v", sh.name, err)
 			}
 			if len(ciphertext) == 0 || bytes.Contains(ciphertext, plaintext) {
 				t.Fatalf("conformance: EncryptECIES %s left the plaintext in the clear or returned nothing", sh.name)
 			}
-			got, err := decrypter.DecryptECIES(attrs, ciphertext, aad)
+			got, err := decrypter.DecryptECIES(attrs, bytes.Clone(ciphertext), bytes.Clone(aad))
 			if err != nil {
 				t.Fatalf("conformance: DecryptECIES %s: %v", sh.name, err)
 			}
@@ -277,14 +297,14 @@ func (s *suite) ecies(t *testing.T) {
 			}{{"first", 0}, {"middle", len(ciphertext) / 2}, {"last", len(ciphertext) - 1}} {
 				tampered := bytes.Clone(ciphertext)
 				tampered[damage.at] ^= 0x01
-				if _, err := decrypter.DecryptECIES(attrs, tampered, aad); err == nil {
+				if _, err := decrypter.DecryptECIES(attrs, tampered, bytes.Clone(aad)); err == nil {
 					t.Errorf("conformance: DecryptECIES %s accepted a tampered ciphertext: its %s byte was changed", sh.name, damage.name)
 				}
 			}
-			if _, err := decrypter.DecryptECIES(attrs, ciphertext, []byte("other aad")); err == nil {
+			if _, err := decrypter.DecryptECIES(attrs, bytes.Clone(ciphertext), []byte("other aad")); err == nil {
 				t.Errorf("conformance: DecryptECIES %s accepted other additional data", sh.name)
 			}
-			if _, err := decrypter.DecryptECIES(other, ciphertext, aad); err == nil {
+			if _, err := decrypter.DecryptECIES(other, bytes.Clone(ciphertext), bytes.Clone(aad)); err == nil {
 				t.Errorf("conformance: DecryptECIES %s decrypted under a key the data was not encrypted to", sh.name)
 			}
 		})

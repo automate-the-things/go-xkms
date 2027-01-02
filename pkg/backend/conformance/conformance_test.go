@@ -68,6 +68,10 @@ func TestConformance_Software(t *testing.T) {
 type lyingBackend struct {
 	types.SymmetricKeyProvider
 	mode string
+
+	// opened is what the sealing-spoils-sealed mode unsealed, by all but the
+	// last byte of the ciphertext.
+	opened map[string][]byte
 }
 
 // withoutExchange denies the capabilities whose methods a wrapper embedding
@@ -104,8 +108,17 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65}
 	case "mlkem-undeclared-but-works":
 		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
-	case "ecdsa-undeclared-but-works":
+	case "ecdsa-undeclared-but-works", "undeclared-curve-agrees-only":
 		caps.KeyAlgorithms.ECDSACurves = []string{"P-256", "P-384"}
+	case "signing-denied-undeclared-curve-signs":
+		caps.Signing = false
+		caps.KeyAlgorithms.ECDSACurves = []string{"P-256", "P-384"}
+	case "signing-denied-curve-does-not-agree":
+		caps.Signing = false
+	case "rsa-undeclared-but-decrypts":
+		caps.KeyAlgorithms.RSAKeySizes = []int{types.RSAKeySize2048}
+	case "rsa-declared-without-operation":
+		caps.Signing, caps.Decryption = false, false
 	case "quantum-signing-claimed-no-set":
 		caps.KeyAlgorithms.MLDSA = nil
 	case "kem-claimed-no-set":
@@ -192,13 +205,23 @@ func (l *lyingBackend) GenerateSymmetricKey(ctx context.Context, attrs *types.Ke
 	return l.SymmetricKeyProvider.GenerateSymmetricKey(ctx, attrs)
 }
 
-// SymmetricEncrypter answers, in the fips-chacha modes under
-// GODEBUG=fips140=only, for a ChaCha20-Poly1305 key with an encrypter that
-// does not meet the module's refusal.
+// SymmetricEncrypter returns, in the encrypt-returns- modes, an encrypter that
+// encrypts nothing and reports no error. In the fips-chacha modes under
+// GODEBUG=fips140=only it answers for a ChaCha20-Poly1305 key with an encrypter
+// that does not meet the module's refusal.
 func (l *lyingBackend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
 	enc, err := l.SymmetricKeyProvider.SymmetricEncrypter(ctx, attrs)
-	if err != nil || !fips140.Enforced() || !strings.Contains(string(attrs.SymmetricAlgorithm), "chacha20") {
-		return enc, err
+	if err != nil {
+		return nil, err
+	}
+	switch l.mode {
+	case "encrypt-returns-nil":
+		return emptyEncrypter{SymmetricEncrypter: enc}, nil
+	case "encrypt-returns-no-ciphertext":
+		return emptyEncrypter{SymmetricEncrypter: enc, sealed: &types.EncryptedData{}}, nil
+	}
+	if !fips140.Enforced() || !strings.Contains(string(attrs.SymmetricAlgorithm), "chacha20") {
+		return enc, nil
 	}
 	switch l.mode {
 	case "fips-chacha-other-refusal":
@@ -249,6 +272,22 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 	switch l.mode {
 	case "signing-denied-other-error":
 		return nil, errors.New("some other failure")
+	case "curve-agrees-but-does-not-sign":
+		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve == elliptic.P384() {
+			return nil, errors.New("no signature on this curve")
+		}
+	case "undeclared-curve-agrees-only":
+		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve == elliptic.P521() {
+			return nil, errors.New("no signature on this curve")
+		}
+	case "signing-denied-undeclared-curve-signs":
+		if attrs.ECCAttributes == nil || attrs.ECCAttributes.Curve != elliptic.P521() {
+			return nil, backend.ErrOperationNotSupported
+		}
+	case "rsa-signs-smallest-only", "rsa-undeclared-but-decrypts":
+		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize > types.RSAKeySize2048 {
+			return nil, errors.New("no signature with this key size")
+		}
 	case "signer-wrong-key", "signer-wrong-key-honest-public":
 		own, err := l.SymmetricKeyProvider.Signer(ctx, attrs)
 		if err != nil {
@@ -264,14 +303,32 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 		return &reportsOther{Signer: other, public: own.Public()}, nil
 	}
 	signer, err := l.SymmetricKeyProvider.Signer(ctx, l.remap(attrs))
-	if err != nil || (l.mode != "mldsa-context-dropped" && l.mode != "mldsa-hash-accepted") {
-		return signer, err
+	if err != nil {
+		return nil, err
 	}
-	return &dropsOptions{Signer: signer, mode: l.mode}, nil
+	switch l.mode {
+	case "signer-rewrites-message":
+		return rewritesMessage{signer}, nil
+	case "mldsa-context-dropped", "mldsa-hash-accepted", "mldsa-context-replaced", "mldsa-context-rewrites-message":
+		return &dropsOptions{Signer: signer, mode: l.mode}, nil
+	}
+	return signer, nil
+}
+
+// rewritesMessage alters the message or digest it is given, in the slice of
+// the caller, and signs that.
+type rewritesMessage struct{ crypto.Signer }
+
+func (s rewritesMessage) Sign(r io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
+	invert(message)
+	return s.Signer.Sign(r, message, opts)
 }
 
 // dropsOptions signs with the backend's key but drops what the options of an
-// ML-DSA signature say: the context, or that the input is a digest.
+// ML-DSA signature say: the context, or that the input is a digest. In the
+// mldsa-context-replaced mode it writes another context into the options it is
+// given and signs under that one; in the mldsa-context-rewrites-message mode it
+// alters the message that comes with a context.
 type dropsOptions struct {
 	crypto.Signer
 	mode string
@@ -283,7 +340,19 @@ func (d *dropsOptions) Sign(r io.Reader, message []byte, opts crypto.SignerOpts)
 	}); !ok {
 		return d.Signer.Sign(r, message, opts)
 	}
-	_, hasContext := opts.(*mldsa.Options)
+	inContext, hasContext := opts.(*mldsa.Options)
+	switch d.mode {
+	case "mldsa-context-replaced":
+		if hasContext {
+			inContext.Context = "replaced context"
+		}
+		return d.Signer.Sign(r, message, opts)
+	case "mldsa-context-rewrites-message":
+		if hasContext {
+			invert(message)
+		}
+		return d.Signer.Sign(r, message, opts)
+	}
 	if hasContext == (d.mode == "mldsa-context-dropped") {
 		return d.Signer.Sign(r, message, nil)
 	}
@@ -299,10 +368,25 @@ type reportsOther struct {
 func (r *reportsOther) Public() crypto.PublicKey { return r.public }
 
 func (l *lyingBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypter, error) {
-	if l.mode == "decrypter-wrong-key" {
+	switch l.mode {
+	case "decrypter-wrong-key":
 		return rsa.GenerateKey(rand.Reader, 2048)
+	case "rsa-decrypts-smallest-only":
+		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize > types.RSAKeySize2048 {
+			return nil, errors.New("no decryption with this key size")
+		}
 	}
 	return l.SymmetricKeyProvider.Decrypter(ctx, attrs)
+}
+
+// emptyEncrypter returns sealed, which holds no ciphertext, for every message.
+type emptyEncrypter struct {
+	types.SymmetricEncrypter
+	sealed *types.EncryptedData
+}
+
+func (e emptyEncrypter) Encrypt([]byte, *types.EncryptOptions) (*types.EncryptedData, error) {
+	return e.sealed, nil
 }
 
 func (l *lyingBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
@@ -327,11 +411,21 @@ func (l *lyingBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (
 }
 
 // DeriveSharedSecret is the software backend's, or in the x25519-constant
-// mode a fixed secret that agrees with itself in both directions. For the keys
-// of remoteX25519 it is such a secret too, or fails.
+// mode a fixed secret that agrees with itself in both directions. In the
+// signing-denied-undeclared-curve-signs mode it refuses P-521, the curve that
+// only signs, and in the signing-denied-curve-does-not-agree mode P-384. For
+// the keys of remoteX25519 it is a fixed secret too, or fails.
 func (l *lyingBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey) ([]byte, error) {
 	if l.mode == "x25519-constant" {
 		return make([]byte, 32), nil
+	}
+	if l.mode == "signing-denied-undeclared-curve-signs" && attrs.ECCAttributes != nil &&
+		attrs.ECCAttributes.Curve == elliptic.P521() {
+		return nil, errors.New("no agreement on this curve")
+	}
+	if l.mode == "signing-denied-curve-does-not-agree" && attrs.ECCAttributes != nil &&
+		attrs.ECCAttributes.Curve == elliptic.P384() {
+		return nil, errors.New("no agreement on this curve")
 	}
 	if attrs.X25519Attributes != nil && fips140.Enforced() {
 		switch l.mode {
@@ -414,11 +508,30 @@ func (n *noExchange) GenerateKey(ctx context.Context, attrs *types.KeyAttributes
 func (l *lyingBackend) sealer() types.Sealer { return l.SymmetricKeyProvider.(types.Sealer) }
 
 func (l *lyingBackend) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	if l.mode == "sealing-rewrites-plaintext" {
+		invert(data)
+	}
 	return l.sealer().Seal(ctx, data, opts)
 }
 
+// Unseal is the software backend's. In the sealing-spoils-sealed mode it also
+// accepts what it unsealed before with the last byte altered, and clears the
+// ciphertext it is given.
 func (l *lyingBackend) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
-	return l.sealer().Unseal(ctx, sealed, opts)
+	if l.mode != "sealing-spoils-sealed" {
+		return l.sealer().Unseal(ctx, sealed, opts)
+	}
+	seen := string(sealed.Ciphertext[:len(sealed.Ciphertext)-1])
+	if plaintext, ok := l.opened[seen]; ok {
+		return plaintext, nil
+	}
+	plaintext, err := l.sealer().Unseal(ctx, sealed, opts)
+	if err != nil {
+		return nil, err
+	}
+	clear(sealed.Ciphertext)
+	l.opened = map[string][]byte{seen: plaintext}
+	return plaintext, nil
 }
 
 func (l *lyingBackend) CanSeal() bool {
@@ -478,6 +591,90 @@ func (d *deniedSigning) Capabilities() types.Capabilities {
 	return caps
 }
 
+// sectionLie is a fault of lyingBackend that the sections run names, a
+// -test.run filter below the helper test, must report as each of want.
+type sectionLie struct {
+	run  string
+	want []string
+}
+
+// sectionLies maps each such mode to its fault. Only these sections run,
+// because another one could fail the same backend and hide that this one does
+// not, and because most of the others generate RSA keys.
+var sectionLies = map[string]sectionLie{
+	"curve-agrees-but-does-not-sign": {
+		run:  "/^KeyAlgorithms$/^ECDSACurves$",
+		want: []string{"KeyAlgorithms.ECDSACurves declares ECDSA-P-384 but its round trip fails: signer ECDSA-P-384"},
+	},
+	"undeclared-curve-agrees-only": {
+		run:  "/^KeyAlgorithms$/^ECDSACurves$",
+		want: []string{"ECDSA-P-521 generates and round-trips but KeyAlgorithms.ECDSACurves does not declare it"},
+	},
+	"signing-denied-undeclared-curve-signs": {
+		run:  "/^KeyAlgorithms$/^ECDSACurves$",
+		want: []string{"ECDSA-P-521 generates and round-trips but KeyAlgorithms.ECDSACurves does not declare it"},
+	},
+	"signing-denied-curve-does-not-agree": {
+		run:  "/^KeyAlgorithms$/^ECDSACurves$",
+		want: []string{"KeyAlgorithms.ECDSACurves declares ECDSA-P-384 but its round trip fails: DeriveSharedSecret ECDSA-P-384"},
+	},
+	"signer-rewrites-message": {
+		run: "/^(Signing|QuantumSigning)$",
+		want: []string{
+			"the RSA signature does not verify under the requested key",
+			"the ECDSA signature does not verify under the requested key",
+			"the Ed25519 signature does not verify under the requested key",
+			"the ML-DSA signature does not verify under the requested key",
+		},
+	},
+	"encrypt-returns-nil": {
+		run:  "/^SymmetricEncryption$",
+		want: []string{"encrypting with aes128-gcm returned no ciphertext and no error"},
+	},
+	"encrypt-returns-no-ciphertext": {
+		run:  "/^SymmetricEncryption$",
+		want: []string{"encrypting with aes128-gcm returned no ciphertext and no error"},
+	},
+	"sealing-rewrites-plaintext": {
+		run:  "/^Sealing$",
+		want: []string{"Unseal returned"},
+	},
+	"sealing-spoils-sealed": {
+		run:  "/^Sealing$",
+		want: []string{"Unseal accepted sealed data with its Ciphertext tampered"},
+	},
+	"mldsa-context-rewrites-message": {
+		run:  "/^QuantumSigning$",
+		want: []string{"the ML-DSA-65 signature does not verify under its context"},
+	},
+	"mldsa-context-replaced": {
+		run:  "/^QuantumSigning$",
+		want: []string{"the ML-DSA-65 signature does not verify under its context"},
+	},
+	"rsa-decrypts-smallest-only": {
+		run: "/^KeyAlgorithms$/^RSAKeySizes$",
+		want: []string{
+			"KeyAlgorithms.RSAKeySizes declares RSA-3072 but its round trip fails: decrypter RSA-3072",
+			"KeyAlgorithms.RSAKeySizes declares RSA-4096 but its round trip fails: decrypter RSA-4096",
+		},
+	},
+	"rsa-declared-without-operation": {
+		run:  "/^KeyAlgorithms$/^RSAKeySizes$",
+		want: []string{"KeyAlgorithms.RSAKeySizes declares RSA-2048 but its round trip fails: neither Signing nor Decryption is claimed"},
+	},
+	"rsa-undeclared-but-decrypts": {
+		run:  "/^KeyAlgorithms$/^RSAKeySizes$",
+		want: []string{"RSA-3072 generates and round-trips but KeyAlgorithms.RSAKeySizes does not declare it"},
+	},
+	"rsa-signs-smallest-only": {
+		run: "/^KeyAlgorithms$/^RSAKeySizes$",
+		want: []string{
+			"KeyAlgorithms.RSAKeySizes declares RSA-3072 but its round trip fails: signer RSA-3072",
+			"KeyAlgorithms.RSAKeySizes declares RSA-4096 but its round trip fails: signer RSA-4096",
+		},
+	},
+}
+
 // TestConformance_FailsBrokenBackend proves the suite fails a backend whose
 // claim fails, whose denial is not the typed unsupported error, or whose
 // working capability is denied, and that it deletes a key it generated even
@@ -532,6 +729,12 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 			}{mode, want})
 		}
 	}
+	for mode, lie := range sectionLies {
+		cases = append(cases, struct {
+			mode string
+			want []string
+		}{mode, lie.want})
+	}
 	// Each case is a process of its own that generates RSA keys, so run a few
 	// at a time.
 	slots := make(chan struct{}, 6)
@@ -544,21 +747,22 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 			if tc.mode == "mlkem512-undeclared-but-works" && !mlkem512Works(t) {
 				return
 			}
-			run := "^TestConformance_LyingHelper$"
+			run := "^TestConformance_LyingHelper$" + sectionLies[tc.mode].run
 			if _, ok := exchangeLies[tc.mode]; ok {
 				// Only these sections see the lie; the others generate RSA keys.
 				run += "/^(Import|Export|KeyAgreement)$"
 			}
-			requireSuiteFails(t, run, tc.mode, tc.want...)
+			requireSuiteFails(t, run, lyingModeEnv, tc.mode, tc.want...)
 		})
 	}
 }
 
-// runSuite runs the tests the -test.run filter run matches against the lying
-// backend of mode, in a child process with env added to its environment.
-func runSuite(run, mode string, env ...string) ([]byte, error) {
+// runSuite runs the tests the -test.run filter run matches, in a child process
+// against the backend its helper test builds for mode, the value of the
+// environment variable env, with extra added to its environment.
+func runSuite(run, env, mode string, extra ...string) ([]byte, error) {
 	cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
-	cmd.Env = append(append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, mode)), env...)
+	cmd.Env = append(append(os.Environ(), env+"="+mode), extra...)
 	return cmd.CombinedOutput()
 }
 
@@ -622,7 +826,7 @@ func TestConformance_FIPSOnly(t *testing.T) {
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			t.Parallel()
-			out, err := runSuite("^"+helper+"$/^("+tc.sections+")$", tc.mode, "GODEBUG=fips140=only")
+			out, err := runSuite("^"+helper+"$/^("+tc.sections+")$", lyingModeEnv, tc.mode, "GODEBUG=fips140=only")
 			var exitErr *exec.ExitError
 			if len(tc.want) == 0 && err != nil {
 				t.Fatalf("suite against the %s backend: %v\n%s", tc.mode, err, out)
@@ -653,18 +857,23 @@ func TestConformance_FIPSOnly(t *testing.T) {
 }
 
 // requireSuiteFails runs the suite, limited to the tests the -test.run filter
-// run matches, against the lying backend of mode in a child process and
-// requires that it fails with each of want in its output.
-func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
+// run matches, in a child process against the backend its helper test builds
+// for mode, the value of the environment variable env. It requires that the
+// suite fails without a panic and with each of want in its output.
+func requireSuiteFails(t *testing.T, run, env, mode string, want ...string) {
 	t.Helper()
-	out, err := runSuite(run, mode)
+	out, err := runSuite(run, env, mode)
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
 		t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", mode, err, out)
 	}
+	// A panic stops the whole test binary, the sections after it included.
+	if strings.Contains(string(out), "panic: ") {
+		t.Fatalf("suite against the %s backend: panicked instead of failing a check:\n%s", mode, out)
+	}
 	for _, w := range want {
 		if !strings.Contains(string(out), w) {
-			t.Fatalf("suite against the %s backend: output lacks %q:\n%s", mode, w, out)
+			t.Errorf("suite against the %s backend: output lacks %q:\n%s", mode, w, out)
 		}
 	}
 }
@@ -672,7 +881,7 @@ func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
 // TestConformance_FailsContextDroppingBackend proves the suite fails a
 // backend whose ML-DSA signer ignores the context its options carry.
 func TestConformance_FailsContextDroppingBackend(t *testing.T) {
-	requireSuiteFails(t, "^TestConformance_LyingHelper$", "mldsa-context-dropped", "the ML-DSA-65 signature does not verify under its context")
+	requireSuiteFails(t, "^TestConformance_LyingHelper$", lyingModeEnv, "mldsa-context-dropped", "the ML-DSA-65 signature does not verify under its context")
 }
 
 // strictBackend wraps the software backend with the stricter rules other

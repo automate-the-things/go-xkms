@@ -14,6 +14,7 @@
 package conformance_test
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/elliptic"
@@ -40,6 +41,7 @@ var exchangeLies = map[string][]string{
 	"import-refused-but-stored":  {"GetKey after a refused import: got <nil>", "lying backend: deleted conformance-import-tampered-"},
 	"import-denied-but-stored":   {"Import is denied but ImportKey returned " + errStoredThenFailed.Error(), "lying backend: deleted conformance-import-"},
 	"import-stored-then-fails":   {"ImportKey: " + errStoredThenFailed.Error(), "lying backend: deleted conformance-import-"},
+	"import-wrap-leaks":          {"WrapKey returned the key material in the clear"},
 	"export-denied-but-works":    {"Export is denied but ExportKey returned <nil>"},
 	"export-denied-wrong-error":  {"Export is denied but ExportKey returned " + backend.ErrExportToUnsupported.Error()},
 	"export-ignores-policy":      {"ExportKey of a key not marked exportable: got <nil>"},
@@ -60,6 +62,9 @@ var exchangeLies = map[string][]string{
 type exchangeBackend struct {
 	*software.SoftwareBackend
 	mode string
+
+	// leaked is the key material the import-wrap-leaks mode was given.
+	leaked []byte
 }
 
 func newExchange(t *testing.T, mode string) *exchangeBackend {
@@ -116,6 +121,24 @@ func (b *exchangeBackend) GetImportParameters(ctx context.Context, attrs *types.
 	return b.SoftwareBackend.GetImportParameters(ctx, attrs, alg)
 }
 
+// WrapKey puts, in the import-wrap-leaks mode, the key material in front of the
+// wrapped key and clears the slice the caller gave it in.
+func (b *exchangeBackend) WrapKey(ctx context.Context, material []byte, params *backend.ImportParameters) (*backend.WrappedKeyMaterial, error) {
+	if b.mode != "import-wrap-leaks" {
+		return b.SoftwareBackend.WrapKey(ctx, material, params)
+	}
+	if b.leaked == nil {
+		b.leaked = bytes.Clone(material)
+	}
+	clear(material)
+	wrapped, err := b.SoftwareBackend.WrapKey(ctx, b.leaked, params)
+	if err != nil {
+		return nil, err
+	}
+	wrapped.WrappedKey = append(bytes.Clone(b.leaked), wrapped.WrappedKey...)
+	return wrapped, nil
+}
+
 func (b *exchangeBackend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial) error {
 	switch b.mode {
 	case "refuses", "export-garbage-key":
@@ -131,6 +154,10 @@ func (b *exchangeBackend) ImportKey(ctx context.Context, attrs *types.KeyAttribu
 			return err
 		}
 		return errStoredThenFailed
+	case "import-wrap-leaks":
+		stripped := *wrapped
+		stripped.WrappedKey = bytes.TrimPrefix(wrapped.WrappedKey, b.leaked)
+		wrapped = &stripped
 	case "import-refused-but-stored":
 		if err := b.SoftwareBackend.ImportKey(ctx, attrs, wrapped); err != nil {
 			_, genErr := b.GenerateKey(ctx, attrs)
@@ -200,6 +227,45 @@ func (b *exchangeBackend) DeriveSharedSecret(ctx context.Context, attrs *types.K
 		secret[0] ^= 0x01
 	}
 	return secret, err
+}
+
+// agreementOnly is the software backend cut down to its key-agreement keys:
+// it holds ECDSA curves and X25519, and neither signs nor decrypts.
+type agreementOnly struct{ *software.SoftwareBackend }
+
+func (b agreementOnly) Capabilities() types.Capabilities {
+	caps := b.SoftwareBackend.Capabilities()
+	caps.Signing, caps.Decryption = false, false
+	caps.QuantumSigning, caps.KeyEncapsulation = false, false
+	caps.KeyAlgorithms.RSAKeySizes = nil
+	caps.KeyAlgorithms.Ed25519 = false
+	caps.KeyAlgorithms.MLDSA, caps.KeyAlgorithms.MLKEM = nil, nil
+	return caps
+}
+
+func (b agreementOnly) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if attrs.ECCAttributes == nil && attrs.X25519Attributes == nil {
+		return nil, backend.ErrOperationNotSupported
+	}
+	return b.SoftwareBackend.GenerateKey(ctx, attrs)
+}
+
+func (agreementOnly) Signer(context.Context, *types.KeyAttributes) (crypto.Signer, error) {
+	return nil, backend.ErrOperationNotSupported
+}
+
+func (agreementOnly) Decrypter(context.Context, *types.KeyAttributes) (crypto.Decrypter, error) {
+	return nil, backend.ErrOperationNotSupported
+}
+
+// TestConformance_AgreementOnly passes a backend whose ECDSA keys only agree
+// secrets: its declared curves are proved by that and not by a signature.
+func TestConformance_AgreementOnly(t *testing.T) {
+	conformance.Run(t, conformance.Target{
+		New: func(t *testing.T) types.KeyProvider {
+			return agreementOnly{newExchange(t, "honest").SoftwareBackend}
+		},
+	})
 }
 
 // TestConformance_Exchange passes a backend that denies import, export and
