@@ -125,17 +125,17 @@ func (failingLog) ClusterLeaderEndpoint(_ context.Context, protocol string) (str
 }
 
 // TestTransparencyLogHandlers_ServerFaults proves an unclassified failure is a
-// 500 without its text, and a follower names the leader's endpoint for the
-// protocol of the request.
+// 500 without its text, and a follower names the leader's REST endpoint, but
+// none to a request over HTTP/3.
 func TestTransparencyLogHandlers_ServerFaults(t *testing.T) {
 	rec := serveTransparencyLog(failingLog{err: errors.New("disk path detail")}, 1, "GET", "/external/head", "")
 	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.NotContains(t, rec.Body.String(), "disk path detail")
 
 	follower := failingLog{err: &qrdbtransport.NotLeaderError{ShardID: 1, LeaderID: 2, LeaderAddress: "10.0.0.2:63001"}}
-	for proto, name := range map[int]string{1: transport.APIProtocolREST, 3: transport.APIProtocolQUIC} {
+	for proto, want := range map[int]string{1: "leader-" + transport.APIProtocolREST, 3: ""} {
 		rec = serveTransparencyLog(follower, proto, "GET", "/external/head", "")
 		assert.Equal(t, http.StatusMisdirectedRequest, rec.Code)
-		assert.Equal(t, "leader-"+name, rec.Header().Get("X-XKMS-Leader-API-Address"))
+		assert.Equal(t, want, rec.Header().Get("X-XKMS-Leader-API-Address"))
 	}
 }
