@@ -29,7 +29,6 @@ import (
 	"log/slog"
 	"math/big"
 	"net"
-	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -41,6 +40,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"golang.org/x/crypto/acme"
 
+	"github.com/jeremyhahn/go-xkms/internal/dirlock"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client/internal/chainreq"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -166,14 +166,21 @@ func (cm *certificateManager) claimDeployment(ctx context.Context, name string) 
 			case <-time.After(claimPause(rand.Reader, deploymentClaimPause)):
 			}
 		}
-		// The work ends a third of the lease early, which leaves room for a
-		// write that is slow and for clocks that differ.
-		ends := time.Now().Add(cm.lease - cm.lease/3)
+		var ends time.Time
 		held := false
-		if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) (err error) {
-			held, err = takeClaim(ctx, claims, claim, cm.lease)
-			return err
-		}); err != nil {
+		err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+			return cm.exclusively(ctx, func() (err error) {
+				// The work ends a third of the lease early, which leaves room for
+				// a write that is slow and for clocks that differ.
+				ends = time.Now().Add(cm.lease - cm.lease/3)
+				held, err = takeClaim(ctx, claims, claim, cm.lease)
+				return err
+			})
+		})
+		if errors.Is(err, errStateLocked) {
+			return nil, nil, deploymentClaimedError{Name: name}
+		}
+		if err != nil {
 			return nil, nil, certificateRecordError{Op: "claim", Name: name, Err: err}
 		}
 		if held {
@@ -209,22 +216,26 @@ func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentCl
 				return
 			case <-ticker.C:
 			}
-			renewed, held := time.Now(), false
-			if err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) (err error) {
-				held, err = renewClaim(storeCtx, claims, claim, cm.lease)
-				return err
-			}); err != nil {
+			var renewed time.Time
+			err := withDeploymentClaims(cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) error {
+				return cm.exclusively(storeCtx, func() error {
+					renewed = time.Now()
+					return renewClaim(storeCtx, claims, claim, cm.lease)
+				})
+			})
+			var lost deploymentClaimLostError
+			if errors.As(err, &lost) {
+				cm.logger.ErrorContext(storeCtx, "the deployment claim is lost, stopping the deployment",
+					slog.String("name", claim.Name), slog.String("error", err.Error()),
+				)
+				cancel()
+				return
+			}
+			if err != nil {
 				cm.logger.WarnContext(storeCtx, "renewing the deployment claim failed",
 					slog.String("name", claim.Name), slog.String("error", err.Error()),
 				)
 				continue
-			}
-			if !held {
-				cm.logger.ErrorContext(storeCtx, "the deployment claim is lost, stopping the deployment",
-					slog.String("name", claim.Name),
-				)
-				cancel()
-				return
 			}
 			expiry.Reset(time.Until(renewed.Add(cm.lease - cm.lease/3)))
 		}
@@ -247,9 +258,9 @@ func (cm *certificateManager) keepClaim(ctx context.Context, claim *deploymentCl
 
 // checkClaim returns nil when the work under ctx still holds the claim of the
 // spec name, and a deploymentClaimLostError when it does not. Each write asks it
-// first: a write must not follow after another process took over, also when it
-// ignores that ctx has ended. As in claimDeployment, a third of the lease has to
-// be left, for a write that is slow.
+// first, through whileClaimed: a write must not follow after another process took
+// over, also when it ignores that ctx has ended. As in claimDeployment, a third
+// of the lease has to be left, for a write that is slow.
 func (cm *certificateManager) checkClaim(ctx context.Context, name string) error {
 	holder, ok := ctx.Value(claimKey{manager: cm, name: name}).(string)
 	if !ok {
@@ -266,6 +277,52 @@ func (cm *certificateManager) checkClaim(ctx context.Context, name string) error
 		return deploymentClaimLostError{Name: name}
 	}
 	return nil
+}
+
+// whileClaimed runs write if the work under ctx still holds the claim of the
+// spec name, and returns a deploymentClaimLostError if it does not. No other
+// process takes the claim over between that check and the end of write. A write
+// that is made of several steps is one step for the others. write must be short:
+// it does not run a hook and does not wait for a server.
+func (cm *certificateManager) whileClaimed(ctx context.Context, name string, write func() error) error {
+	return cm.exclusively(context.WithoutCancel(ctx), func() error {
+		if err := cm.checkClaim(ctx, name); err != nil {
+			return err
+		}
+		return write()
+	})
+}
+
+// exclusively runs fn while no other process that keeps its state in the same
+// local directory runs one. It waits a third of the lease at most, since a
+// process that was stopped inside fn keeps the lock, and then returns
+// errStateLocked. fn must not call exclusively again: the lock belongs to the
+// open handle, so it would wait for itself.
+//
+// The lock is on the directory of the store. The engine behind the storage block
+// takes no lock there, unlike pkg/storage/file, whose writes would wait for this
+// one. A store in a cloud has no directory: there the claim alone keeps others
+// out, with the third of its lease that checkClaim leaves for a slow write.
+func (cm *certificateManager) exclusively(ctx context.Context, fn func() error) error {
+	dir, ok := localStateDir(cm.config.Storage)
+	if !ok {
+		return fn()
+	}
+	lock, err := dirlock.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = lock.Close() }()
+
+	wait, cancel := context.WithTimeout(ctx, cm.lease/3)
+	defer cancel()
+	if err := lock.Lock(wait); err != nil {
+		if ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded) {
+			return errStateLocked
+		}
+		return err
+	}
+	return fn()
 }
 
 // Request obtains a new certificate from the ACME server for the named spec.
@@ -333,6 +390,11 @@ func (cm *certificateManager) Request(ctx context.Context, name string) (*CertRe
 		return nil, err
 	}
 	if err := cm.settleRevocation(ctx, previous); err != nil {
+		return nil, err
+	}
+	// The server may have taken long over the revocation. A process that has taken
+	// over since orders the replacement itself.
+	if err := cm.checkClaim(ctx, name); err != nil {
 		return nil, err
 	}
 	chain, err := chainreq.Request(ctx, acmeClient, certReq)
@@ -436,10 +498,7 @@ func (cm *certificateManager) readIssued(ctx context.Context, name string) (*iss
 func (cm *certificateManager) updateIssued(ctx context.Context, op, name string, update func(*issuedCertificateStore) error) error {
 	records, err := openIssuedCertificates(cm.config)
 	if err == nil {
-		if err = cm.checkClaim(ctx, name); err == nil {
-			err = update(records)
-		}
-		err = errors.Join(err, records.close())
+		err = errors.Join(cm.whileClaimed(ctx, name, func() error { return update(records) }), records.close())
 	}
 	if err != nil {
 		return certificateRecordError{Op: op, Name: name, Err: err}
@@ -584,7 +643,8 @@ func (cm *certificateManager) Renew(ctx context.Context, name string) (*CertResu
 // record and asks no server. A record that could not be marked either still says
 // that a revocation was asked for, and is revoked again: the ACME client takes a
 // server's alreadyRevoked answer for success, and any other refusal leaves the
-// record. The mark is part of the record of the revoked certificate. When a
+// record. The server then gets the reason of the first request, and not the one
+// given now. The mark is part of the record of the revoked certificate. When a
 // replacement was issued since, Revoke acts on that.
 func (cm *certificateManager) Revoke(ctx context.Context, name string, reason int) error {
 	// A name without a record needs no claim.
@@ -616,7 +676,10 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 	// Stored before the server is asked: when the process ends or the store
 	// fails after the answer, the record still says not to deploy.
 	asked := current.record.PendingRevocation != nil
-	if !asked {
+	if asked {
+		// The server may have revoked the certificate for that reason already.
+		reason = current.record.PendingRevocation.Reason
+	} else {
 		if err := cm.updateIssued(ctx, "note the revocation in", name, func(records *issuedCertificateStore) error {
 			return records.setPending(ctx, current.record, &pendingRevocation{Reason: reason, RequestedAt: time.Now().UTC()})
 		}); err != nil {
@@ -643,26 +706,41 @@ func (cm *certificateManager) Revoke(ctx context.Context, name string, reason in
 	return cm.forgetRevoked(ctx, current)
 }
 
-// isRefusal reports whether err is the server's answer that it does not revoke
-// the certificate, and no failure on the way or in the server. A server that
-// limits the rate has not decided.
+// isRefusal reports whether err is the server's decision not to revoke this
+// certificate. Two problem types of RFC 8555, section 6.7, are one:
+//
+//   - unauthorized: the account may not revoke the certificate (section 7.6).
+//   - badRevocationReason: the server does not revoke for the reason given. A
+//     later request gives the same reason, so its answer would be the same.
+//
+// Every other answer leaves open whether the certificate is revoked or will be.
+// badNonce, rateLimited and userActionRequired ask for another try,
+// accountDoesNotExist and malformed are about the request and not about the
+// certificate, and an answer without a type may come from a proxy. alreadyRevoked
+// does not get here, since the ACME client takes it for success.
 func isRefusal(err error) bool {
 	var answer *acme.Error
-	return errors.As(err, &answer) && answer.StatusCode >= 400 && answer.StatusCode < 500 &&
-		answer.StatusCode != http.StatusTooManyRequests
+	if !errors.As(err, &answer) || answer.StatusCode < 400 || answer.StatusCode >= 500 {
+		return false
+	}
+	return answer.ProblemType == client.ErrTypeUnauthorized || answer.ProblemType == client.ErrTypeBadRevocationReason
 }
 
 // settleRevocation finishes a revocation of the certificate of name that was
 // asked for and has no recorded outcome. An order comes after it, because the new
 // record replaces the one that knows of the revocation. A server that refuses the
-// revocation has answered, and does not hold up the replacement.
+// revocation has answered, and does not hold up the replacement. A claim that was
+// lost meanwhile does: the error is then that one.
 func (cm *certificateManager) settleRevocation(ctx context.Context, record *issuedCertificateRecord) error {
 	if record == nil || record.PendingRevocation == nil || record.RevokedAt != nil {
 		return nil
 	}
 	err := cm.Revoke(ctx, record.Name, record.PendingRevocation.Reason)
+	var lost deploymentClaimLostError
 	var kept revokedCertificateRecordError
 	switch {
+	case errors.As(err, &lost):
+		return err
 	case err == nil, errors.As(err, &kept):
 		return nil
 	case isRefusal(err):
@@ -677,7 +755,8 @@ func (cm *certificateManager) settleRevocation(ctx context.Context, record *issu
 // forgetRevoked drops the key of the certificate of current, which the server
 // has revoked, and deletes its record. A record that cannot be deleted is marked
 // as revoked. When that fails too, the pending revocation still keeps every
-// process from deploying its certificate.
+// process from deploying its certificate. When the claim is lost, the record is
+// left to the process that has it, and the error is the deploymentClaimLostError.
 func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued) error {
 	// A caller that gives up now must not leave the record behind.
 	ctx = context.WithoutCancel(ctx)
@@ -687,13 +766,17 @@ func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued
 	err := cm.updateIssued(ctx, "delete", name, func(records *issuedCertificateStore) error {
 		return records.remove(ctx, current.record)
 	})
-	if err == nil {
-		return nil
+	var lost deploymentClaimLostError
+	if err == nil || errors.As(err, &lost) {
+		return err
 	}
 	if current.record.RevokedAt == nil {
 		err = errors.Join(err, cm.updateIssued(ctx, "mark", name, func(records *issuedCertificateStore) error {
 			return records.markRevoked(ctx, current.record, time.Now())
 		}))
+		if errors.As(err, &lost) {
+			return err
+		}
 	}
 	return revokedCertificateRecordError{Name: name, Serial: cert.SerialNumber.Text(16), Err: err}
 }
@@ -703,7 +786,8 @@ func (cm *certificateManager) forgetRevoked(ctx context.Context, current *issued
 // certificate, and ErrNoIssuedCertificate when the spec exists but no
 // certificate has been issued yet. Returns ErrDeployFailed, before anything is
 // written, when the spec has no deploy section, when the certificate is revoked
-// and when another process requested it, because the key ended with that process.
+// or its revocation is pending, and when another process requested it, because the
+// key ended with that process. It sends nothing to the ACME server.
 // It fails as well while another process orders or deploys a certificate for the
 // spec.
 func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
@@ -728,13 +812,16 @@ func (cm *certificateManager) Deploy(ctx context.Context, name string) error {
 			Err:      ErrNothingToDeploy{Name: name},
 		}
 	}
-	if current.isRevoked() {
-		if err := cm.settleRevocation(ctx, current.record); err != nil {
-			return ErrDeployFailed{CertName: name, Err: err}
-		}
+	if current.record.RevokedAt != nil {
 		return ErrDeployFailed{
 			CertName: name,
 			Err:      revokedCertificateError{Name: name, Serial: current.chain[0].SerialNumber.Text(16)},
+		}
+	}
+	if current.record.PendingRevocation != nil {
+		return ErrDeployFailed{
+			CertName: name,
+			Err:      pendingRevocationError{Name: name, Err: errRevocationUnsettled},
 		}
 	}
 	keyPEM := cm.keyFor(name, current.chain[0])
@@ -754,8 +841,8 @@ func (cm *certificateManager) deployIssued(ctx context.Context, current *issued,
 	name := current.record.Name
 	// The deployed PEM carries the intermediates after the leaf, so a
 	// relying party that trusts only the root can still build the path.
-	if err := cm.deployer.deploy(ctx, encodeChainPEM(current.chain), keyPEM, deploy, func() error {
-		return cm.checkClaim(ctx, name)
+	if err := cm.deployer.deploy(ctx, encodeChainPEM(current.chain), keyPEM, deploy, func(write func() error) error {
+		return cm.whileClaimed(ctx, name, write)
 	}); err != nil {
 		return err
 	}
@@ -791,8 +878,9 @@ func (cm *certificateManager) recordDeployed(ctx context.Context, current *issue
 // was cut off, when the key ended with its process. It writes neither file: once
 // they are found to be the recorded certificate and its key, it runs the post
 // hook and records the deploy time. It reports false, and does nothing, when the
-// files are missing, are not that pair or are not safe to use. Files that could
-// not be inspected are an error, since they may well be the pair.
+// files are missing, are not that pair or hold a key that must be replaced. Files
+// that could not be inspected are an error, since they may well be the pair, and so
+// are paths that are not safe to deploy to, since a replacement would fail there.
 func (cm *certificateManager) deployFromDisk(ctx context.Context, name string) (bool, error) {
 	ctx, release, err := cm.claimDeployment(ctx, name)
 	if err != nil {
@@ -824,8 +912,8 @@ func (cm *certificateManager) deployFromDisk(ctx context.Context, name string) (
 	cm.logger.InfoContext(ctx, "certificate is on disk already, finishing its deployment",
 		slog.String("name", name),
 	)
-	if err := cm.deployer.runHook(ctx, spec.Deploy, func() error {
-		return cm.checkClaim(ctx, name)
+	if err := cm.deployer.runHook(ctx, spec.Deploy, func(write func() error) error {
+		return cm.whileClaimed(ctx, name, write)
 	}); err != nil {
 		return true, err
 	}
@@ -837,8 +925,17 @@ const maxDeployedFile = 1 << 20
 
 // isDeployed reports whether the certificate file of deploy holds chain and the
 // key file holds the key of its first certificate. A file that is missing is no
-// error. One that must not be used is an unusableDeployedFileError.
+// error. One that a new certificate would replace is an unusableDeployedFileError,
+// and a path that is not safe to deploy to is an unsafeDeployedFileError.
 func isDeployed(deploy *DeployConfig, chain []*x509.Certificate) (bool, error) {
+	// Both paths come first: a certificate that is not the right one must not
+	// lead to an order when its key could not be deployed.
+	if _, err := inspectDeployedFile(deploy.CertPath, false); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if _, err := inspectDeployedFile(deploy.KeyPath, true); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
 	certPEM, err := readDeployedFile(deploy.CertPath, false)
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -857,19 +954,38 @@ func isDeployed(deploy *DeployConfig, chain []*x509.Certificate) (bool, error) {
 	return isKeyOf(keyPEM, chain[0]), nil
 }
 
-// readDeployedFile reads a regular file of a bounded size. A private file must
-// give no access to group and others: a key that others could read is replaced
-// and not deployed again. Windows does not show in the mode who has access, so a
-// private file is not used there.
+// inspectDeployedFile looks at path itself, not at what a symbolic link there
+// names, and returns an unsafeDeployedFileError for anything but a regular file.
+// A public file must not be open to writes of group or others, who could change
+// it after it was compared. A new certificate mends none of that: the deployment
+// refuses to replace such a link or device, and the operator has to look at a file
+// that others could write. readDeployedFile checks the access to a private file.
+// Windows does not show in the mode who has access.
+func inspectDeployedFile(path string, private bool) (fs.FileInfo, error) {
+	info, err := os.Lstat(path)
+	switch {
+	case err != nil:
+		return nil, err
+	case info.Mode()&fs.ModeSymlink != 0:
+		return nil, unsafeDeployedFileError{Path: path, Reason: "it is a symbolic link"}
+	case !info.Mode().IsRegular():
+		return nil, unsafeDeployedFileError{Path: path, Reason: "it is not a regular file"}
+	case !private && runtime.GOOS != "windows" && info.Mode().Perm()&0o022 != 0:
+		return nil, unsafeDeployedFileError{Path: path, Reason: "group or others can write it"}
+	}
+	return info, nil
+}
+
+// readDeployedFile reads a regular file of a bounded size that
+// inspectDeployedFile accepts. A private file must give no access to group and
+// others: a key that others could read is replaced and not deployed again. On
+// Windows, where that cannot be checked, a private file is not used.
 func readDeployedFile(path string, private bool) ([]byte, error) {
 	path = filepath.Clean(path)
 	// Opening a named pipe would wait for a writer, so the type comes first.
-	info, err := os.Stat(path)
+	inspected, err := inspectDeployedFile(path, private)
 	if err != nil {
 		return nil, err
-	}
-	if !info.Mode().IsRegular() {
-		return nil, unusableDeployedFileError{Path: path, Reason: "it is not a regular file"}
 	}
 	if private && runtime.GOOS == "windows" {
 		return nil, unusableDeployedFileError{Path: path, Reason: "who has access to it cannot be checked on Windows"}
@@ -880,12 +996,12 @@ func readDeployedFile(path string, private bool) ([]byte, error) {
 	}
 	defer func() { _ = file.Close() }()
 
-	info, err = file.Stat()
+	info, err := file.Stat()
 	switch {
 	case err != nil:
 		return nil, err
-	case !info.Mode().IsRegular():
-		return nil, unusableDeployedFileError{Path: path, Reason: "it is not a regular file"}
+	case !os.SameFile(inspected, info):
+		return nil, unsafeDeployedFileError{Path: path, Reason: "it was replaced while it was read"}
 	case info.Size() > maxDeployedFile:
 		return nil, unusableDeployedFileError{Path: path, Reason: "it is too large"}
 	case private && info.Mode().Perm()&0o077 != 0:

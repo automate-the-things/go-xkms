@@ -487,6 +487,54 @@ func TestActivateInvitePIV_NotConfigured(t *testing.T) {
 	require.ErrorIs(t, err, ErrNotConfigured)
 }
 
+// followerInviteStore is an invite store on a node that has just lost the
+// shard leadership: it reads, and refuses to mark an invitation redeemed.
+type followerInviteStore struct {
+	InviteStore
+}
+
+func (followerInviteStore) Redeem(context.Context, string, string) (*qrdbsdk.InviteEntity, error) {
+	return nil, &qrdbtransport.NotLeaderError{ShardID: 1, LeaderID: 2, LeaderAddress: "10.0.0.2:63001"}
+}
+
+// TestInviteRedeemRefusedAfterActivation checks that an activation whose
+// invitation cannot be marked redeemed is not reported as a write to repeat on
+// the leader: the account is active, so the leader would refuse the repeat.
+func TestInviteRedeemRefusedAfterActivation(t *testing.T) {
+	for name, activate := range map[string]func(*testing.T, *inviteFixture, string) error{
+		"passkey": func(t *testing.T, f *inviteFixture, token string) error {
+			begin, err := f.beginRegistration(inviteFixtureTenant, token)
+			require.NoError(t, err)
+			attestation := f.attestInvite(t, begin.OptionsJSON, newInviteEC2Credential(t))
+			_, err = f.finishRegistration(inviteFixtureTenant, token, begin.SessionID, attestation)
+			return err
+		},
+		"piv": func(t *testing.T, f *inviteFixture, token string) error {
+			caCert, leafCert, err := generateInvitePIVChain(t)
+			require.NoError(t, err)
+			f.svc.SetCA(&mockCA{bundlePEM: pemEncodeCert(caCert)})
+			_, err = f.activatePIV(inviteFixtureTenant, token, pemEncodeCert(leafCert))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInviteFixture(t)
+			token := f.mintInvite(t)
+			f.svc.SetInviteStore(followerInviteStore{InviteStore: f.svc.inviteStore})
+
+			err := activate(t, f, token)
+			require.ErrorIs(t, err, ErrInviteActivated)
+			require.ErrorContains(t, err, "sign in")
+			_, notLeader := AsNotLeader(err)
+			assert.False(t, notLeader)
+
+			u, err := f.users.GetUser(context.Background(), inviteFixtureQRDBUserID)
+			require.NoError(t, err)
+			assert.Equal(t, string(qrdbsdk.LifecycleActive), u.Lifecycle)
+		})
+	}
+}
+
 // ============================================================================
 // effectiveInviteTTL / buildInviteURL
 // ============================================================================
