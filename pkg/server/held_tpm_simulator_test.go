@@ -27,6 +27,8 @@ import (
 	"testing"
 	"time"
 
+	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
+	qrdbserver "github.com/jeremyhahn/go-qrdb/sdk/go/server"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -317,6 +319,52 @@ func TestHeldTPM_StaysOpenUntilTheNodeDrained(t *testing.T) {
 			require.Error(t, err, "the teardown releases the node seal")
 		})
 	}
+}
+
+// TestNew_FailedStartKeepsTheTPMForTheNode proves a start that fails once the
+// node runs and the platform store has the TPM open closes the TPM after the
+// node: a read during the teardown of the node is served, a later one refused.
+func TestNew_FailedStartKeepsTheTPMForTheNode(t *testing.T) {
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	endpoint, _ := awsSealAccount(t)
+	cfg := qrdbBarrierConfig(t)
+	cfg.Datastore.Mode = "standalone"
+	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: string(xkmsseal.StrategyAWSKMS)}
+	cfg.Credentials.SealStrategy = "tpm2"
+	cfg.Backends.TPM2 = &config.TPM2Config{Enabled: true, UseSimulator: true}
+	cfg.Backends.AWSKMS = &config.AWSKMSConfig{Region: "us-east-1", Endpoint: endpoint, CredentialSource: "preseal"}
+	// An inline secret is refused after the platform store is up.
+	cfg.Backends.PKCS11 = &config.PKCS11Config{Pin: &types.SecretValue{Raw: "1234"}}
+	sealAWSCredential(t, newMinimalServer(t, cfg), cfg)
+
+	var reader *presealReader
+	torndown := 0
+	srv, err := newServerWithCleanup(t, cfg, func(s *Server) {
+		s.nodeOptionsObserver = func([]qrdbserver.ServerOption, []qrdbnode.NodeOption) {
+			reader = s.presealReader()
+			sealClose := s.nodeSealClose
+			s.nodeSealClose = func() error {
+				torndown++
+				assert.NotNil(t, s.heldTPM.backend.Load(), "the failed step must leave the TPM open for the node")
+				secret, err := reader.read(context.Background(), awsSealSecret)
+				assert.NoError(t, err, "a read while the node is torn down")
+				assert.Contains(t, string(secret), "sealed-key")
+				if sealClose == nil {
+					return nil
+				}
+				return sealClose()
+			}
+		}
+	})
+	require.Nil(t, srv)
+	var svcErr *ErrServiceInit
+	require.ErrorAs(t, err, &svcErr)
+	require.Equal(t, "config secret resolution", svcErr.Service)
+	require.Equal(t, 1, torndown)
+
+	_, err = reader.read(context.Background(), awsSealSecret)
+	require.ErrorIs(t, err, errHeldTPMClosed)
 }
 
 // probedProvider is a PKCS#11 provider that runs probe as it closes.
