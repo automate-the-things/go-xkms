@@ -775,7 +775,7 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	wantUsage := b.getKeyUsage(attrs.KeyType)
 
 	aliasName := ref.alias()
-	md, err := b.describeKey(ctx, aliasName)
+	md, err := b.existingKey(ctx, aliasName)
 	if err != nil {
 		return err
 	}
@@ -802,7 +802,7 @@ func (b *Backend) checkRecordedKey(ctx context.Context, attrs *types.KeyAttribut
 		return err
 	}
 	if spec == "" {
-		md, err := b.describeKey(ctx, keyID)
+		md, err := b.existingKey(ctx, keyID)
 		if err != nil {
 			return err
 		}
@@ -813,21 +813,21 @@ func (b *Backend) checkRecordedKey(ctx context.Context, attrs *types.KeyAttribut
 	return b.checkMLDSASet(attrs, mldsaSetOfSpec(spec))
 }
 
-// describeKey returns the metadata AWS KMS holds for the key under a key ID or
-// an alias, and backend.ErrKeyNotFound when there is no such key.
-func (b *Backend) describeKey(ctx context.Context, id string) (*awstypes.KeyMetadata, error) {
-	described, err := b.client.DescribeKey(ctx, &kms.DescribeKeyInput{KeyId: aws.String(id)})
+// existingKey is describeKey for a key that must exist: it returns
+// backend.ErrKeyNotFound when AWS KMS knows no key under the key ID or alias id,
+// and refuses an answer that does not name the key.
+func (b *Backend) existingKey(ctx context.Context, id string) (*awstypes.KeyMetadata, error) {
+	md, err := b.describeKey(ctx, id)
 	if err != nil {
-		var notFound *awstypes.NotFoundException
-		if errors.As(err, &notFound) {
-			return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: id}
-		}
-		return nil, &errs.Wrapped{Msg: "failed to describe KMS key " + id, Err: err}
+		return nil, err
 	}
-	if described == nil || described.KeyMetadata == nil || described.KeyMetadata.KeyId == nil {
-		return nil, &errs.Detail{Err: ErrMalformedResponse, Detail: "DescribeKey returned no key metadata"}
+	if md == nil {
+		return nil, &errs.Detail{Err: backend.ErrKeyNotFound, Detail: id}
 	}
-	return described.KeyMetadata, nil
+	if aws.ToString(md.KeyId) == "" {
+		return nil, &errs.Detail{Err: ErrMalformedResponse, Detail: "DescribeKey " + id + " returned no key ID"}
+	}
+	return md, nil
 }
 
 // Sign signs a digest using the KMS key. An ML-DSA key signs the message
