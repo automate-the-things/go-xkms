@@ -7,7 +7,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode"
 
 	"gopkg.in/yaml.v3"
 )
@@ -31,9 +30,14 @@ func TestReleaseVerifiesItsImages(t *testing.T) {
 	var wf struct {
 		Env  map[string]string `yaml:"env"`
 		Jobs map[string]struct {
-			Needs needsList         `yaml:"needs"`
-			If    string            `yaml:"if"`
-			Env   map[string]string `yaml:"env"`
+			Needs    needsList         `yaml:"needs"`
+			If       string            `yaml:"if"`
+			Env      map[string]string `yaml:"env"`
+			Strategy struct {
+				Matrix struct {
+					Image []string `yaml:"image"`
+				} `yaml:"matrix"`
+			} `yaml:"strategy"`
 			Steps []struct {
 				If              string            `yaml:"if"`
 				Uses            string            `yaml:"uses"`
@@ -54,9 +58,9 @@ func TestReleaseVerifiesItsImages(t *testing.T) {
 	if !ok {
 		t.Fatalf("%s has no verify-release-assets job", path)
 	}
-	// The job waits for both image builds, and a failed one does not skip it:
+	// The job waits for both image pushes, and a failed one does not skip it:
 	// that is the run whose images are missing.
-	for _, job := range []string{"create-release", "build-docker", "build-docker-cli"} {
+	for _, job := range []string{"create-release", "publish-images"} {
 		if !slices.Contains(verify.Needs, job) {
 			t.Errorf("verify-release-assets needs %v, want %s: the image check would not wait for it", verify.Needs, job)
 		}
@@ -65,16 +69,23 @@ func TestReleaseVerifiesItsImages(t *testing.T) {
 		t.Errorf("verify-release-assets if = %q, want always(): a failed image build would skip the image check", verify.If)
 	}
 	// The names checked are the names pushed.
-	for key, builder := range map[string]string{
-		"IMAGE_NAME_SERVER": "build-docker",
-		"IMAGE_NAME_CLI":    "build-docker-cli",
-	} {
-		pushed := wf.Jobs[builder].Env[key]
-		if pushed == "" {
-			t.Errorf("%s sets no %s", builder, key)
+	publish := wf.Jobs["publish-images"]
+	pushed := ""
+	for _, s := range publish.Steps {
+		if strings.HasPrefix(s.Uses, "docker/metadata-action@") {
+			pushed = s.With["images"]
 		}
-		if got := verify.Env[key]; got != pushed {
-			t.Errorf("verify-release-assets %s = %q, want %q as %s pushes it", key, got, pushed, builder)
+	}
+	if images := publish.Strategy.Matrix.Image; !slices.Equal(images, []string{"server", "cli"}) {
+		t.Errorf("publish-images pushes the images %v, want the two verify-release-assets checks", images)
+	}
+	for key, image := range map[string]string{
+		"IMAGE_NAME_SERVER": "server",
+		"IMAGE_NAME_CLI":    "cli",
+	} {
+		want := strings.ReplaceAll(pushed, "${{ matrix.image }}", image)
+		if got := "${{ env.REGISTRY }}/" + verify.Env[key]; got != want {
+			t.Errorf("verify-release-assets %s names %q, want %q as publish-images pushes it", key, got, want)
 		}
 	}
 
@@ -114,7 +125,7 @@ func TestReleaseVerifiesItsImages(t *testing.T) {
 }
 
 // verify-images requires the platforms scripts/release-assets.sh lists and
-// the build jobs push the ones release.yml lists. A platform in one list only
+// the release pushes the ones reproducible.yml builds. A platform in one list only
 // would go unchecked, or fail every release.
 func TestReleaseImagePlatforms(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(repoRoot, releaseSDKScript))
@@ -131,22 +142,22 @@ func TestReleaseImagePlatforms(t *testing.T) {
 	}
 	slices.Sort(want)
 
-	_, jobs := readReleaseSDKWorkflow(t)
-	for _, job := range []string{"build-docker", "build-docker-cli"} {
-		pushes := 0
-		for _, s := range jobs[job].Steps {
-			if !strings.HasPrefix(s.Uses, "docker/build-push-action@") || s.With["push"] != "true" {
-				continue
-			}
-			pushes++
-			got := strings.FieldsFunc(s.With["platforms"], func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	_, jobs := readSDKWorkflow(t, reproducibleWorkflow)
+	builds := 0
+	for _, s := range jobs["reproducible-image"].Steps {
+		if !strings.Contains(s.Run, "docker buildx build ") {
+			continue
+		}
+		for _, m := range regexp.MustCompile(`--platform (\S+)`).FindAllStringSubmatch(s.Run, -1) {
+			builds++
+			got := strings.Split(m[1], ",")
 			slices.Sort(got)
 			if !slices.Equal(got, want) {
-				t.Errorf("%s pushes platforms %v, want %v as %s expects", job, got, want, releaseSDKScript)
+				t.Errorf("reproducible-image builds platforms %v, want %v as %s expects", got, want, releaseSDKScript)
 			}
 		}
-		if pushes != 1 {
-			t.Errorf("%s has %d steps that push an image, want 1", job, pushes)
-		}
+	}
+	if builds != 1 {
+		t.Errorf("reproducible-image names the platforms of %d image builds, want 1", builds)
 	}
 }

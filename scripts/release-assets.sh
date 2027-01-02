@@ -137,9 +137,9 @@ note_signer_absent() {
 
 # expected VERSION — the asset names the build matrix produces. This is the
 # one statement of the matrix outside the workflow; keep it in step with the
-# `include:` list of build-binaries in .github/workflows/release.yml and with
-# the binaries its "for binary in" loop renames and uploads (every matrix leg
-# builds all four). test/scripts/release-assets.test.sh checks the binaries.
+# release matrix in .github/workflows/reproducible.yml and with the binaries
+# its "for binary in" loop renames (every matrix leg builds all four).
+# test/scripts/release-assets.test.sh checks the binaries.
 cmd_expected() {
 	local version="$1" arch binary variant
 	for arch in amd64 arm64; do

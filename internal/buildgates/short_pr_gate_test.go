@@ -27,9 +27,11 @@ const notShortPR = "(github.event_name != 'pull_request' || vars.CI_MERGE_QUEUE 
 // carry notShortPR.
 var ownQueueTermJobs = []string{"coverage", "coverage-total", "lint-gates", "static-analysis"}
 
-// fullTierJobs are the jobs that ran on a pull request only with ci:full
-// before #3841 and keep that condition.
-var fullTierJobs = []string{"build-raft", "hsm-device", "integration", "integration-images", "nested-module-test"}
+// fullTierJobs are the jobs that run on a pull request only with ci:full by a
+// condition of their own, not by the #3841 term.
+var fullTierJobs = []string{
+	"build-raft", "hsm-device", "integration", "integration-images", "nested-module-test", "reproducible",
+}
 
 // shortPRJobs are the jobs of a short pull request run.
 var shortPRJobs = []string{

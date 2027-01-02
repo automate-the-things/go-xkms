@@ -43,30 +43,30 @@ func pluginBuildTags(t *testing.T, source, command string) []string {
 }
 
 // TestKubernetesPlugin_BuildTagsMatchTheRelease asserts make
-// build-kubernetes-kms and release.yml build the KMS v2 plugin with cgo off
-// and one tag set, which holds gms_pure_go; release.yml adds only its FIPS
-// suffix (#3071).
+// build-kubernetes-kms and scripts/release-build.sh build the KMS v2 plugin
+// with cgo off and one tag set, which holds gms_pure_go; the release adds only
+// its FIPS suffix (#3071).
 func TestKubernetesPlugin_BuildTagsMatchTheRelease(t *testing.T) {
-	const fipsSuffix = "${FIPS_TAG}"
-	raw, err := os.ReadFile(filepath.Join(repoRoot, ".github", "workflows", "release.yml"))
+	const fipsSuffix = "${fips_tag}"
+	raw, err := os.ReadFile(filepath.Join(repoRoot, releaseBuildScript))
 	if err != nil {
-		t.Fatalf("read release.yml: %v", err)
+		t.Fatalf("read %s: %v", releaseBuildScript, err)
 	}
 	recipe := pluginBuildCommand(t, "make build-kubernetes-kms", runGoTestPkgsMake(t, "-n", "build-kubernetes-kms"))
-	release := pluginBuildCommand(t, "release.yml", string(raw))
-	for source, command := range map[string]string{"make build-kubernetes-kms": recipe, "release.yml": release} {
+	release := pluginBuildCommand(t, releaseBuildScript, string(raw))
+	for source, command := range map[string]string{"make build-kubernetes-kms": recipe, releaseBuildScript: release} {
 		if !strings.HasPrefix(command, "CGO_ENABLED=0 ") {
 			t.Errorf("%s does not build the plugin with CGO_ENABLED=0: %s", source, command)
 		}
 	}
 	if !strings.Contains(release, fipsSuffix) {
-		t.Errorf("release.yml builds the plugin without %s, which a FIPS leg needs: %s", fipsSuffix, release)
+		t.Errorf("%s builds the plugin without %s, which a FIPS leg needs: %s", releaseBuildScript, fipsSuffix, release)
 	}
 
 	recipeTags := pluginBuildTags(t, "make build-kubernetes-kms", recipe)
-	releaseTags := pluginBuildTags(t, "release.yml", strings.ReplaceAll(release, fipsSuffix, ""))
+	releaseTags := pluginBuildTags(t, releaseBuildScript, strings.ReplaceAll(release, fipsSuffix, ""))
 	if !slices.Equal(recipeTags, releaseTags) {
-		t.Errorf("make build-kubernetes-kms builds the plugin with tags %q, release.yml with %q: want one set", recipeTags, releaseTags)
+		t.Errorf("make build-kubernetes-kms builds the plugin with tags %q, %s with %q: want one set", recipeTags, releaseBuildScript, releaseTags)
 	}
 	for _, tag := range []string{"kubernetes", "gms_pure_go"} {
 		if !slices.Contains(recipeTags, tag) {

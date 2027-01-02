@@ -14,9 +14,10 @@ import (
 // certificate 5581 names, a release whose binaries do not record it stops
 // before the upload, and one sentence describes them everywhere.
 const (
-	fipsModulePin   = "v1.26.0"
-	fipsCheckScript = "scripts/check-fips-artifacts.sh"
-	fipsClaim       = "Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode."
+	fipsModulePin      = "v1.26.0"
+	fipsCheckScript    = "scripts/check-fips-artifacts.sh"
+	releaseBuildScript = "scripts/release-build.sh"
+	fipsClaim          = "Built on the Go Cryptographic Module v1.26.0, NIST certificate 5581, run in its approved mode."
 )
 
 // buildFIPSProbe builds a trivial program into dir/name with GOFIPS140 set to
@@ -82,38 +83,40 @@ func TestCheckFIPSArtifacts(t *testing.T) {
 }
 
 func TestReleaseBuildsFIPSOnThePinnedModule(t *testing.T) {
-	text, jobs := readReleaseSDKWorkflow(t)
-	job := jobs["build-binaries"]
-
-	build := releaseSDKStepWith(job, "export GOFIPS140=")
-	if build == nil {
-		t.Fatal("build-binaries never exports GOFIPS140")
-	}
-	exports := regexp.MustCompile(`export GOFIPS140=(\S+)`).FindAllStringSubmatch(build.Run, -1)
+	text, _ := readReleaseSDKWorkflow(t)
+	build := strings.Join(readRepoLines(t, releaseBuildScript), "\n")
+	exports := regexp.MustCompile(`export GOFIPS140=(v\S+)`).FindAllStringSubmatch(build, -1)
 	if len(exports) != 1 || exports[0][1] != fipsModulePin {
-		t.Errorf("build-binaries exports %v, want GOFIPS140=%s once", exports, fipsModulePin)
+		t.Errorf("%s exports %v, want GOFIPS140=%s once", releaseBuildScript, exports, fipsModulePin)
 	}
-	if !strings.Contains(build.Run, `FIPS_TAG=",fips"`) || strings.Count(build.Run, "${FIPS_TAG}") != 3 {
+	if !strings.Contains(build, "\n    fips_tag=,fips\n") || strings.Count(build, "${fips_tag}\"") != 3 {
 		t.Error("the FIPS leg does not add the fips build tag to all three of its tag lists")
 	}
 
-	at := func(sub string) int {
-		return slices.IndexFunc(job.Steps, func(s releaseSDKStep) bool { return strings.Contains(s.Run, sub) })
+	_, jobs := readSDKWorkflow(t, reproducibleWorkflow)
+	job := jobs["reproducible-compare"]
+	at := func(match func(releaseSDKStep) bool) int { return slices.IndexFunc(job.Steps, match) }
+	collect := at(func(s releaseSDKStep) bool { return strings.Contains(s.Run, "scripts/repro-collect.sh ") })
+	check := at(func(s releaseSDKStep) bool { return strings.Contains(s.Run, ".release-tools/"+fipsCheckScript) })
+	upload := at(func(s releaseSDKStep) bool { return s.With["name"] == "repro-verified" })
+	if collect < 0 || check < collect || upload < check {
+		t.Fatalf("reproducible-compare collects at step %d, runs the FIPS check at step %d and hands over at step %d, want that order", collect, check, upload)
 	}
-	check, upload := at(".release-tools/scripts/check-fips-artifacts.sh"), at("release-assets.sh upload")
-	if check < 0 || upload < 0 || check > upload {
-		t.Fatalf("build-binaries runs the FIPS check at step %d and the upload at step %d, want the check first", check, upload)
+	if got := job.Steps[collect].Env["RELEASE_SOURCE"]; got != "." {
+		t.Errorf("the collection's RELEASE_SOURCE = %q, want the checkout of the commit: it asks whether the commit has the signer", got)
+	}
+	run := job.Steps[check].Run
+	glob := regexp.MustCompile(`for sidecar in "\$RUNNER_TEMP"/repro-verified/(\S+); do`).FindStringSubmatch(run)
+	if glob == nil || !strings.Contains(run, `binaries+=("${sidecar%.sha256}")`) {
+		t.Fatal("the FIPS check does not list the collected binaries")
 	}
 	for _, bin := range []string{"xkmsctl", "xkmsd", "xkms-kubernetes-kms", "xkms-kubernetes-signer"} {
-		if !strings.Contains(job.Steps[check].Run, `"`+bin+`-${V}-${SUFFIX}"`) {
+		if ok, err := filepath.Match(glob[1], bin+"-1.0.0-linux-amd64-fips.sha256"); err != nil || !ok {
 			t.Errorf("the FIPS check does not read %s", bin)
 		}
 	}
-	if !strings.Contains(job.Steps[check].Run, `check-fips-artifacts.sh "${binaries[@]}"`) {
+	if !strings.Contains(run, `check-fips-artifacts.sh "${binaries[@]}"`) {
 		t.Error("the FIPS check does not pass every binary it lists to the script")
-	}
-	if !strings.Contains(job.Steps[check].Run, "if [ -d cmd/xkms-kubernetes-signer ]; then\n") {
-		t.Error("the FIPS check does not ask whether the tag has the signer")
 	}
 
 	for _, line := range strings.Split(text, "\n") {
@@ -137,7 +140,7 @@ func TestFIPSArtifactTextsMakeOneClaim(t *testing.T) {
 			t.Errorf("%s does not carry the claim sentence", rel)
 		}
 	}
-	for _, rel := range []string{"README.md", releaseSDKWorkflow, "Makefile", "docs/README.md", "docs/fips/engineering.md", "docs/release-engineering/user.md"} {
+	for _, rel := range []string{"README.md", releaseSDKWorkflow, reproducibleWorkflow, releaseBuildScript, "Makefile", "docs/README.md", "docs/fips/engineering.md", "docs/release-engineering/user.md"} {
 		for i, line := range readRepoLines(t, rel) {
 			if m := overclaim.FindString(line); m != "" {
 				t.Errorf("%s:%d says %q; the only claim is %q", rel, i+1, m, fipsClaim)

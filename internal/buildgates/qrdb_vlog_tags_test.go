@@ -110,13 +110,20 @@ func TestQRDBVlogInXkmsdAndTestTagSets(t *testing.T) {
 		}
 	})
 
-	t.Run("release.yml", func(t *testing.T) {
-		const rel = ".github/workflows/release.yml"
+	// The release builds its binaries with scripts/release-build.sh (the
+	// standard and FIPS variants) and the xkmsd image with Dockerfile.release.
+	t.Run("release-build.sh", func(t *testing.T) {
+		const rel = "scripts/release-build.sh"
 		lines := readRepoLines(t, rel)
-		buildFlags := regexp.MustCompile(`BUILD_FLAGS="-tags=`)
-		requireVlogOnMatches(t, rel, `BUILD_FLAGS="-tags= line`, lines, 2, func(i int) bool {
-			return buildFlags.MatchString(lines[i])
+		tagsLine := regexp.MustCompile(`^\s*tags=`)
+		requireVlogOnMatches(t, rel, "tags= line of a release binary variant", lines, 2, func(i int) bool {
+			return tagsLine.MatchString(lines[i])
 		})
+	})
+
+	t.Run("Dockerfile.release", func(t *testing.T) {
+		const rel = "Dockerfile.release"
+		lines := readRepoLines(t, rel)
 		imageBuild := regexp.MustCompile(`^\s*-tags="[^"$]+"\s*\\$`)
 		requireVlogOnMatches(t, rel, "-tags list of the xkmsd image build", lines, 1, func(i int) bool {
 			if !imageBuild.MatchString(lines[i]) {

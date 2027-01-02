@@ -272,3 +272,138 @@ CMD ["--port", "9443"]
 		t.Errorf("first problem not at the RUN line: %s", problems[0])
 	}
 }
+
+// snapshotFiles are the files that point apt at the commit-time snapshot.
+var snapshotFiles = []string{"/etc/apt/sources.list.d/release-snapshot.sources", "/etc/apt/apt.conf.d/99release-snapshot"}
+
+// lastStageLines returns the instructions of the last stage of a Dockerfile,
+// the one that is published.
+func lastStageLines(df string) []dockerLine {
+	lines := logicalDockerLines(df)
+	stage := 0
+	for i, l := range lines {
+		if keyword, _ := instruction(l); keyword == "FROM" {
+			stage = i
+		}
+	}
+	return lines[stage:]
+}
+
+// snapshotSourceProblems reports each way the last stage of a Dockerfile would
+// leave the snapshot's package sources in the published image.
+func snapshotSourceProblems(df string) []string {
+	const script = "release-apt-sources.sh"
+	var problems []string
+	uses := 0
+	for _, l := range lastStageLines(df) {
+		keyword, rest := instruction(l)
+		if !strings.Contains(rest, "release-snapshot") && !strings.Contains(rest, script) {
+			continue
+		}
+		if keyword != "RUN" {
+			problems = append(problems, fmt.Sprintf("line %d: %s puts %s in a layer", l.n, keyword, script))
+			continue
+		}
+		uses++
+		if !strings.Contains(rest, "--mount=type=bind,source=scripts/"+script+",target=/tmp/"+script+" ") {
+			problems = append(problems, fmt.Sprintf("line %d: %s is not a bind mount", l.n, script))
+		}
+		commands := strings.Split(rest, "&&")
+		last := strings.Fields(commands[len(commands)-1])
+		for _, file := range snapshotFiles {
+			if !strings.Contains(rest, "> "+file) {
+				problems = append(problems, fmt.Sprintf("line %d: does not write %s", l.n, file))
+			}
+			if len(last) == 0 || last[0] != "rm" || !slices.Contains(last, file) {
+				problems = append(problems, fmt.Sprintf("line %d: does not end by removing %s", l.n, file))
+			}
+		}
+	}
+	if uses != 1 {
+		problems = append(problems, fmt.Sprintf("%d RUN steps use the snapshot, want 1", uses))
+	}
+	return problems
+}
+
+// TestPublishedImagesKeepTheBaseImagesPackageSources: the snapshot selects the
+// packages of the build. In the published image it would hold back every later
+// security update.
+func TestPublishedImagesKeepTheBaseImagesPackageSources(t *testing.T) {
+	for _, rel := range []string{"Dockerfile.release", "Dockerfile.cli"} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, rel))
+		if err != nil {
+			t.Fatalf("read %s: %v", rel, err)
+		}
+		df := string(data)
+		for _, p := range snapshotSourceProblems(df) {
+			t.Errorf("%s: %s", rel, p)
+		}
+		runtime := strings.LastIndex(df, "\nFROM ")
+		for name, broken := range map[string]string{
+			"a kept file":     df[:runtime] + strings.Replace(df[runtime:], " "+snapshotFiles[1]+"\n", "\n", 1),
+			"a copied script": df + "COPY scripts/release-apt-sources.sh /tmp/release-apt-sources.sh\n",
+			"a second step":   df + "RUN touch " + snapshotFiles[0] + "\n",
+		} {
+			if broken == df || len(snapshotSourceProblems(broken)) == 0 {
+				t.Errorf("%s: %s passes the check", rel, name)
+			}
+		}
+	}
+}
+
+// installRecords are the files a package install writes the wall clock or the
+// build host's inode numbers into. The release compares two builds of each
+// image, and a file removed in a later layer still differs in its own.
+var installRecords = []string{"/var/log/alternatives.log", "/var/log/dpkg.log", "/var/log/apt/*", "/var/cache/ldconfig/aux-cache"}
+
+var packageInstall = regexp.MustCompile(`\b(aptx|apt-get|apt)\b[^&;|]*\binstall\b`)
+
+// installRecordProblems reports each package step of the last stage of a
+// Dockerfile that does not end by removing the install records.
+func installRecordProblems(df string) []string {
+	var problems []string
+	installs := 0
+	for _, l := range lastStageLines(df) {
+		keyword, rest := instruction(l)
+		if keyword != "RUN" || !packageInstall.MatchString(rest) {
+			continue
+		}
+		installs++
+		commands := strings.Split(rest, "&&")
+		last := strings.Fields(commands[len(commands)-1])
+		for _, file := range installRecords {
+			if len(last) == 0 || last[0] != "rm" || !slices.Contains(last, file) {
+				problems = append(problems, fmt.Sprintf("line %d: installs packages and does not end by removing %s", l.n, file))
+			}
+		}
+	}
+	if installs == 0 {
+		problems = append(problems, "no RUN step installs packages")
+	}
+	return problems
+}
+
+// TestPublishedImagesKeepNoInstallRecords: two builds of a published image
+// give the same bytes only without the files that record when it was built.
+func TestPublishedImagesKeepNoInstallRecords(t *testing.T) {
+	for _, rel := range []string{"Dockerfile.release", "Dockerfile.cli"} {
+		df := readCacheFile(t, rel)
+		for _, p := range installRecordProblems(df) {
+			t.Errorf("%s: %s", rel, p)
+		}
+		runtime := strings.LastIndex(df, "\nFROM ")
+		broken := map[string]string{
+			"a cleanup in a step of its own": df[:runtime] + strings.Replace(df[runtime:], "&& rm -rf ", "\nRUN rm -rf ", 1),
+			"a second install":               df + "RUN apt-get install -y made-up-package\n",
+			"no install":                     df[:runtime] + "\nFROM scratch\n",
+		}
+		for _, file := range installRecords {
+			broken["a kept "+file] = df[:runtime] + strings.Replace(df[runtime:], " "+file+" ", " ", 1)
+		}
+		for name, b := range broken {
+			if b == df || len(installRecordProblems(b)) == 0 {
+				t.Errorf("%s: %s passes the check", rel, name)
+			}
+		}
+	}
+}
