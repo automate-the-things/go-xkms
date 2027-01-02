@@ -178,6 +178,7 @@ func TestUnprotect_ReturnValues(t *testing.T) {
 		"CKR_ENCRYPTED_DATA_INVALID":                {fnDecrypt, 0x40, false},
 		"CKR_ENCRYPTED_DATA_LEN_RANGE":              {fnDecrypt, 0x41, false},
 		"CKR_AEAD_DECRYPT_FAILED":                   {fnDecrypt, 0x42, false},
+		"CKR_SIGNATURE_INVALID":                     {fnDecrypt, 0xC0, false},
 		"CKR_GENERAL_ERROR":                         {fnDecrypt, 0x05, true},
 		"CKR_FUNCTION_FAILED":                       {fnDecrypt, 0x06, true},
 		"CKR_DEVICE_ERROR":                          {fnDecrypt, 0x30, true},
@@ -189,6 +190,7 @@ func TestUnprotect_ReturnValues(t *testing.T) {
 		"CKR_GENERAL_ERROR at the init":             {fnDecryptInit, 0x05, true},
 		"CKR_KEY_FUNCTION_NOT_PERMITTED":            {fnDecryptInit, 0x68, true},
 		"CKR_ENCRYPTED_DATA_INVALID at the init":    {fnDecryptInit, 0x40, true},
+		"CKR_SIGNATURE_INVALID at the init":         {fnDecryptInit, 0xC0, true},
 		"CKR_KEY_HANDLE_INVALID for a found key":    {fnDecryptInit, ckrKeyHandleInvalid, true},
 		"CKR_OBJECT_HANDLE_INVALID for a found key": {fnDecryptInit, ckrObjectHandleInvalid, true},
 	} {
