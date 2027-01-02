@@ -261,6 +261,10 @@ type Server struct {
 	shutdownOnce sync.Once
 	shutdownErr  error
 
+	// shutdownLimit bounds how long Shutdown waits for the servers and their
+	// goroutines to stop. Zero means defaultShutdownLimit.
+	shutdownLimit time.Duration
+
 	// metricsServer is the Prometheus metrics HTTP server. It is stored here so
 	// Shutdown can stop it; otherwise its ListenAndServe blocks forever and the
 	// startMetrics goroutine never releases its wg slot.
@@ -430,7 +434,7 @@ type Server struct {
 
 	// aeadNonceStoreAttached records whether this server attached its
 	// aeadnonce.Store to the process-wide AEAD nonce guard
-	// (aead.SharedAEADNonceGuard), so shutdown() knows whether to detach it.
+	// (aead.SharedAEADNonceGuard), so closeBackends knows whether to detach it.
 	// The guard is process-wide, not per-server, so leaving a store attached
 	// past this server's Close would point every future claim -- including
 	// one made by an unrelated *Server built later in the same process, a
@@ -2375,8 +2379,13 @@ func (s *Server) initializeAEADNonceStore() error {
 
 // detachAEADNonceStore removes this server's aeadnonce.Store from the
 // process-wide AEAD nonce guard, when initializeAEADNonceStore attached one.
-// It is idempotent, so shutdown() may call it on any path without
-// double-detach concerns.
+// It is idempotent: closeBackends, which a shutdown and a failed New both end
+// in, calls it on every path, and a second call leaves the guard alone.
+//
+// It runs after the node and the key providers have closed. Until the PKCS#11
+// token closes, a key on it can still encrypt, and a nonce used without the
+// store would be missing from the durable record. Once the node's storage is
+// closed a claim fails, and the encryption is refused with it.
 //
 // The guard is a package singleton shared with any other *Server in this
 // process -- this package's own tests build several sequentially -- so a
@@ -4797,6 +4806,10 @@ func parseCipherSuites(names []string) []uint16 {
 
 // handleHealth handles health check requests
 
+// defaultShutdownLimit is how long Shutdown waits for the servers and their
+// goroutines before it closes the storage under them.
+const defaultShutdownLimit = 30 * time.Second
+
 // Shutdown gracefully shuts down all servers
 func (s *Server) Shutdown() error {
 	// Latched. Concurrent callers used to race into close(s.shutdownCh) and
@@ -4827,7 +4840,11 @@ func (s *Server) shutdown() error {
 	s.cancel()
 
 	// Create shutdown context with timeout
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	limit := s.shutdownLimit
+	if limit <= 0 {
+		limit = defaultShutdownLimit
+	}
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 
 	// Copy server references under lock to avoid races with startup goroutines
@@ -4938,11 +4955,10 @@ func (s *Server) shutdown() error {
 		}
 	}
 
-	// Detach this server's store from the process-wide AEAD nonce guard
-	// before closing the storage it is built over.
-	s.detachAEADNonceStore()
-
-	// Close all key providers
+	// Close all key providers and the node, then detach this server's store
+	// from the process-wide AEAD nonce guard. The detach is left to
+	// closeBackends: a key on the PKCS#11 token can encrypt until the token
+	// closes there, after the node.
 	s.closeBackends()
 
 	// A key retained by startNoiseBootstrap's own teardown happens in a
@@ -4976,7 +4992,8 @@ func (s *Server) shutdown() error {
 // closeQRDBStorage and closeOwnedAuditLogger are idempotent, so callers may
 // invoke closeBackends on any error path without double-close concerns.
 // The PKCS#11 provider closes after the node (closeFailedStart), every
-// other one before it.
+// other one before it. The AEAD nonce guard keeps this server's store until
+// both have closed.
 func (s *Server) closeBackends() {
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
@@ -5004,6 +5021,10 @@ func (s *Server) closeBackends() {
 	if err := s.closeFailedStart(); err != nil {
 		s.logger.Error("Error closing qrdb storage or the PKCS#11 provider", slog.Any("error", err))
 	}
+	// Only now can no key of this server encrypt any more. On a shutdown that
+	// ran into its time limit and on a failed New as well, the store must not
+	// stay behind for the next server in this process.
+	s.detachAEADNonceStore()
 	// The singleton this server installed serves the backends closed
 	// above: release it, so a failed New or a shutdown leaves no service
 	// pointing at closed backends. A service another module installed is
