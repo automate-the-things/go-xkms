@@ -152,6 +152,10 @@ func (b *Backend) GetSymmetricKey(ctx context.Context, attrs *types.KeyAttribute
 		return nil, ErrInvalidResponse
 	}
 
+	if err := checkNamedAlgorithm(attrs, keyInfo.Algorithm); err != nil {
+		return nil, err
+	}
+
 	symAlgo := resolveSymmetricAlgorithm(keyInfo.Algorithm, attrs.SymmetricAlgorithm)
 
 	return &phoneSymmetricKey{
@@ -186,6 +190,10 @@ func (b *Backend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttrib
 	keyInfo, err := pairingproto.DecodeResult[pairingproto.LocalGetKeyInfoResult](resp)
 	if err != nil {
 		return nil, ErrInvalidResponse
+	}
+
+	if err := checkNamedAlgorithm(attrs, keyInfo.Algorithm); err != nil {
+		return nil, err
 	}
 
 	return &phoneSymmetricEncrypter{

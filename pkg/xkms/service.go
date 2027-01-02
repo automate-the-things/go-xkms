@@ -2156,10 +2156,17 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 		saveTo                 Backend
 		saveAttrs              *types.KeyAttributes
 	)
-	err := gateHelperKeyUse(ctx, kid, keypolicy.OpSign, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
-		signer, err := b.Signer(ctx, attrs)
+	// The crypto policy is asked about the version the use selected before
+	// the use is charged or its event written, and the signer it judged signs.
+	var judged judgedHelperSigner
+	judge := func(b Backend, attrs *types.KeyAttributes) (err error) {
+		judged, err = judgeHelperSigner(ctx, b, attrs, opts)
+		return err
+	}
+	err := gateHelperKeyUseChecked(ctx, kid, keypolicy.OpSign, helperCurrent, judge, func(b Backend, attrs *types.KeyAttributes) error {
+		signer, err := judged.open(ctx, b, attrs)
 		if err != nil {
-			return &ErrCryptoOperation{Operation: "signer", Err: err}
+			return err
 		}
 
 		var digest, sig []byte
@@ -2176,9 +2183,7 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 				sig, err = signer.Sign(nil, data, crypto.Hash(0))
 			}
 		} else {
-			if opts.Hash == 0 {
-				opts.Hash = crypto.SHA256
-			}
+			opts.Hash = helperHash(opts.Hash)
 
 			hasher := opts.Hash.New()
 			hasher.Write(data)
@@ -2229,28 +2234,25 @@ func Verify(ctx context.Context, kid string, data, signature []byte, opts *types
 	}
 	// A signature names no key version: every enabled version is tried,
 	// newest first, and the event names the one that verified. Only the
-	// signing version's public key passes the check.
-	return gateHelperKeyUse(ctx, kid, keypolicy.OpVerify, helperTrial, func(b Backend, attrs *types.KeyAttributes) error {
+	// signing version's public key passes the check. A version the crypto
+	// policy refuses is not tried.
+	keys := helperVerifyKeys{}
+	judge := func(b Backend, attrs *types.KeyAttributes) error {
+		return keys.judge(ctx, b, attrs, opts)
+	}
+	return gateHelperKeyUseChecked(ctx, kid, keypolicy.OpVerify, helperTrial, judge, func(b Backend, attrs *types.KeyAttributes) error {
+		pubKey, err := keys.get(ctx, b, attrs)
+		if err != nil {
+			return err
+		}
 		vopts := *opts
-		return verifyHelperWith(ctx, b, attrs, data, signature, &vopts)
+		return verifyHelperWith(b, attrs, pubKey, data, signature, &vopts)
 	})
 }
 
-// verifyHelperWith checks signature over data with the public half of the key
-// version attrs names.
-func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes, data, signature []byte, opts *types.VerifyOpts) error {
-	privKey, err := b.GetKey(ctx, attrs)
-	if err != nil {
-		return &ErrKeyOperation{Operation: "get key", Err: err}
-	}
-
-	var pubKey crypto.PublicKey
-	if signer, ok := privKey.(crypto.Signer); ok {
-		pubKey = signer.Public()
-	} else {
-		return ErrKeySigningNotSupported
-	}
-
+// verifyHelperWith checks signature over data with pubKey, the public half of
+// the key version attrs names.
+func verifyHelperWith(b Backend, attrs *types.KeyAttributes, pubKey crypto.PublicKey, data, signature []byte, opts *types.VerifyOpts) error {
 	if opts.IntegrityCheck {
 		// The store's Checksum keys its lookup by KeyAttributes.CN; the
 		// caller names the key through kid, not through opts, so attrs
@@ -2274,9 +2276,7 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 		return verifier.Verify(pubKey, data, signature)
 	}
 
-	if opts.Hash == 0 {
-		opts.Hash = crypto.SHA256
-	}
+	opts.Hash = helperHash(opts.Hash)
 
 	hasher := opts.Hash.New()
 	hasher.Write(data)

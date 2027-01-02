@@ -13,7 +13,7 @@
 | HashiCorp Vault as the key service | `vault` | transit engine |
 | post-quantum signatures or encapsulation | `quantum` | ML-DSA, ML-KEM; for applications that embed the SDK, `xkmsd` has no `quantum` section |
 | a signing key split across several holders | `frost` | threshold signatures; see the FROST guide |
-| your phone as the secure element | `phone` | TEE/StrongBox via the xkey pairing protocol |
+| your phone as the secure element | `phone` | TEE/StrongBox via the xkey pairing protocol; ML-DSA keys too, on a phone whose hardware makes them |
 | a device backend from another module | its own name | registered through the hook in [`engineering.md`](engineering.md#registering-a-backend-from-another-module); the AVR device backend is trusted-firmware's `xkms/avr` |
 
 ## Before you commit to one
@@ -67,7 +67,9 @@ The capabilities you will care about most:
   Secret fields in `xkmsd` config are `credential://` references. Each
   backend's keys are listed in
   [`engineering.md`](engineering.md#per-backend-configuration).
-- **phone** — a paired xkey-android device.
+- **phone** — a paired xkey-android device. An ML-DSA key is made in the phone's
+  hardware or refused; a key held in the phone's software is made only when
+  asked for.
 
 ## "That backend is not compiled in"
 

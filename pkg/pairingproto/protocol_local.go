@@ -13,6 +13,11 @@
 
 package pairingproto
 
+import (
+	"encoding/json"
+	"strconv"
+)
+
 // Local method names for the laptop-to-phone direction.
 // These methods operate on the phone's Android Keystore and are
 // namespaced under "local.*" to distinguish them from the base
@@ -49,7 +54,8 @@ const (
 
 // LocalGenerateKeyParams contains parameters for local.generateKey.
 // Algorithm accepts: "ES256", "ES384", "ES512", "RS256", "RS384",
-// "RS512", "AES128", "AES256", "HMAC-SHA256", "HMAC-SHA512".
+// "RS512", "AES128", "AES256", "HMAC-SHA256", "HMAC-SHA512", "ML-DSA-44",
+// "ML-DSA-65", "ML-DSA-87".
 type LocalGenerateKeyParams struct {
 	KeyID                    string `json:"keyId"`
 	Algorithm                string `json:"algorithm"`
@@ -66,7 +72,27 @@ type LocalGenerateKeyParams struct {
 	// KeyType optionally names what the key is for (go-xkey sends "dpop").
 	// Empty is not sent, so an older phone sees the message it always has.
 	KeyType string `json:"keyType,omitempty"`
+	// KeyBacking asks for a key held in hardware or in software
+	// (KeyBackingHardware or KeyBackingSoftware). Empty is not sent, and the
+	// phone picks. The phone takes it for ML-DSA keys, and answers
+	// ErrorCodeFeatureUnavailable when it cannot make the key in the
+	// hardware asked for (#2405).
+	KeyBacking string `json:"keyBacking,omitempty"`
 }
+
+// ML-DSA (FIPS 204) algorithm names on the local.* wire (#2405). The phone
+// signs pure ML-DSA: local.sign carries the message, not a digest.
+const (
+	AlgorithmMLDSA44 = "ML-DSA-44"
+	AlgorithmMLDSA65 = "ML-DSA-65"
+	AlgorithmMLDSA87 = "ML-DSA-87"
+)
+
+// KeyBacking values for LocalGenerateKeyParams.KeyBacking.
+const (
+	KeyBackingHardware = "hardware"
+	KeyBackingSoftware = "software"
+)
 
 // LocalGenerateKeyResult contains the result of local.generateKey.
 type LocalGenerateKeyResult struct {
@@ -75,7 +101,7 @@ type LocalGenerateKeyResult struct {
 	PublicKeyCOSE []byte `json:"publicKeyCose,omitempty"`
 	Algorithm     string `json:"algorithm"`
 	KeySizeBits   int    `json:"keySizeBits"`
-	SecurityLevel string `json:"securityLevel"` // "tee" or "strongbox"
+	SecurityLevel string `json:"securityLevel"` // "tee" or "strongbox"; "software" for a software-held key
 }
 
 // LocalSignParams contains parameters for local.sign. Data is the whole
@@ -179,6 +205,7 @@ type KeyInfo struct {
 	KeySizeBits       int    `json:"keySizeBits"`
 	Label             string `json:"label"`
 	StrongBoxBacked   bool   `json:"strongBoxBacked"`
+	SecurityLevel     string `json:"securityLevel,omitempty"` // "software", "tee" or "strongbox"; an older phone omits it
 	BiometricRequired bool   `json:"biometricRequired"`
 	Exportable        bool   `json:"exportable"`
 	Shareable         bool   `json:"shareable"`
@@ -335,16 +362,78 @@ type LocalAttestDeviceResult struct {
 }
 
 // LocalGetCapabilitiesResult contains the result of local.getCapabilities.
-// This method takes no parameters.
+// This method takes no parameters. The phone names each algorithm by its
+// name or by its COSE number; UnmarshalJSON reads both.
 type LocalGetCapabilitiesResult struct {
 	Version             string   `json:"version"`
 	DeviceName          string   `json:"deviceName"`
-	SupportedAlgorithms []string `json:"supportedAlgorithms"` // ["ES256", "ES384", "ES512", "RS256", ...]
+	SupportedAlgorithms []string `json:"supportedAlgorithms"` // ["ES256", "ES384", "ES512", "RS256", "ML-DSA-65", ...]
 	StrongBoxAvailable  bool     `json:"strongBoxAvailable"`
 	MaxKeys             int      `json:"maxKeys"`
 	CurrentKeyCount     int      `json:"currentKeyCount"`
 	SupportedFormats    []string `json:"supportedFormats"` // ["der", "pem", "ssh", "cose"]
 	AttestationSupport  bool     `json:"attestationSupport"`
+	// HardwareAlgorithms lists the algorithms whose keys the phone makes in
+	// hardware (#2405). An older phone omits it.
+	HardwareAlgorithms []string `json:"hardwareAlgorithms,omitempty"`
+}
+
+// UnmarshalJSON decodes the phone's capabilities. The supported algorithms
+// arrive as "algorithms" or as "supportedAlgorithms", and "algorithms" wins
+// when both are present.
+func (r *LocalGetCapabilitiesResult) UnmarshalJSON(data []byte) error {
+	type plain LocalGetCapabilitiesResult
+	wire := struct {
+		*plain
+		Algorithms          algorithmNames `json:"algorithms"`
+		SupportedAlgorithms algorithmNames `json:"supportedAlgorithms"`
+		HardwareAlgorithms  algorithmNames `json:"hardwareAlgorithms"`
+	}{plain: (*plain)(r)}
+	if err := json.Unmarshal(data, &wire); err != nil {
+		return err
+	}
+	r.SupportedAlgorithms = wire.SupportedAlgorithms
+	if wire.Algorithms != nil {
+		r.SupportedAlgorithms = wire.Algorithms
+	}
+	r.HardwareAlgorithms = wire.HardwareAlgorithms
+	return nil
+}
+
+// algorithmNames decodes a list whose entries are algorithm names or COSE
+// algorithm numbers into names. A number COSEAlgorithmName does not know is
+// kept in decimal, so one new algorithm does not hide the others.
+type algorithmNames []string
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (n *algorithmNames) UnmarshalJSON(data []byte) error {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return err
+	}
+	if entries == nil {
+		*n = nil
+		return nil
+	}
+	names := make(algorithmNames, 0, len(entries))
+	for _, entry := range entries {
+		var name string
+		if json.Unmarshal(entry, &name) == nil {
+			names = append(names, name)
+			continue
+		}
+		var id int
+		if err := json.Unmarshal(entry, &id); err != nil {
+			return err
+		}
+		name, ok := COSEAlgorithmName(id)
+		if !ok {
+			name = strconv.Itoa(id)
+		}
+		names = append(names, name)
+	}
+	*n = names
+	return nil
 }
 
 // Fido2CredentialInfo contains metadata about a FIDO2 credential for discovery.

@@ -85,7 +85,7 @@ var validBackends = map[string]bool{
 	"azurekv":  true, // Azure Key Vault
 	"vault":    true, // HashiCorp Vault
 	"quantum":  true, // Post-quantum cryptography (ML-DSA, ML-KEM)
-	"frost":    true, // FROST threshold signatures (RFC 9591)
+	"frost":    true, "phone": true,
 }
 
 // keynameRegex validates keyname characters (alphanumeric, hyphens, underscores, dots).
@@ -396,7 +396,7 @@ func keyIDToBackendType(backendStr string) (types.BackendType, error) {
 	case "frost":
 		return types.BackendTypeFrost, nil
 	default:
-		if bt := types.BackendType(backendStr); types.IsRegisteredBackendType(bt) {
+		if bt := types.BackendType(backendStr); bt == types.BackendTypePhone || types.IsRegisteredBackendType(bt) {
 			return bt, nil
 		}
 		return "", &ErrValidation{Sentinel: ErrInvalidBackendType, Detail: backendStr}
@@ -457,6 +457,9 @@ func algorithmToEnum(algo string) (interface{}, error) {
 		return x509.ECDSA, nil
 	case "ed25519":
 		return x509.Ed25519, nil
+	case "ml-dsa-44", "mldsa44", "ml-dsa-65", "mldsa65", "ml-dsa-87", "mldsa87":
+		// Return ML-DSA - parameter set will be extracted separately
+		return x509.MLDSA, nil
 	case "aes128-gcm", "aes128":
 		return types.SymmetricAES128GCM, nil
 	case "aes192-gcm", "aes192":
@@ -469,6 +472,20 @@ func algorithmToEnum(algo string) (interface{}, error) {
 		return types.SymmetricXChaCha20Poly1305, nil
 	default:
 		return nil, &ErrUnsupportedAlgorithm{Algorithm: algo}
+	}
+}
+
+// algorithmToQuantumAttributes maps an ML-DSA spelling to its parameter set.
+func algorithmToQuantumAttributes(algo string) *types.QuantumAttributes {
+	switch strings.ToLower(algo) {
+	case "ml-dsa-44", "mldsa44":
+		return &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA44}
+	case "ml-dsa-65", "mldsa65":
+		return &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA65}
+	case "ml-dsa-87", "mldsa87":
+		return &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA87}
+	default:
+		return nil
 	}
 }
 
@@ -611,6 +628,8 @@ func ParseKeyIDToAttributes(keyID string) (*types.KeyAttributes, error) {
 				attrs.ECCAttributes = algorithmToECCAttributes(algo)
 			case x509.RSA:
 				attrs.RSAAttributes = algorithmToRSAAttributes()
+			case x509.MLDSA:
+				attrs.QuantumAttributes = algorithmToQuantumAttributes(algo)
 			}
 		case types.SymmetricAlgorithm:
 			attrs.SymmetricAlgorithm = a

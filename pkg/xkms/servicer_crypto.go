@@ -341,7 +341,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil sign request"}
 	}
 
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
+	k, err := s.resolveKeyIDIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1022,7 +1022,7 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil verify request"}
 	}
 
-	k, err := s.resolveKeyIn(ctx, req.Backend, req.KeyID)
+	k, err := s.resolveKeyIDIn(ctx, req.Backend, req.KeyID)
 	if err != nil {
 		return nil, err
 	}
@@ -1077,8 +1077,9 @@ func (s *XKMSService) Verify(ctx context.Context, req *transport.VerifyRequest) 
 				// The policy default an omitted hash also tries
 				// (verifyHashes) answers only when it verifies: a signature
 				// it does not verify keeps the answer of the request's own
-				// hash, a refusal included.
-				if first == nil && hash == req.Hash {
+				// hash, a refusal included. A phone key signs under its own
+				// hash only, so the verdict under that hash stands.
+				if first == nil && (hash == req.Hash || hash == phoneKeyHash(k.backend, v.attrs)) {
 					first = result
 				}
 			}

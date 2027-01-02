@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -74,6 +75,16 @@ func gateHelperKeyUse(ctx context.Context, kid string, op keypolicy.Operation, p
 	return gateHelperKeyUseMetered(ctx, kid, op, pick, nil, run, sizes...)
 }
 
+// gateHelperKeyUseChecked is gateHelperKeyUse with check run inside the
+// decision (see gateHelperAttrsUseChecked).
+func gateHelperKeyUseChecked(ctx context.Context, kid string, op keypolicy.Operation, pick helperVersions, check, run func(b Backend, attrs *types.KeyAttributes) error, sizes ...uint64) error {
+	b, attrs, err := getBackendForKID(kid)
+	if err != nil {
+		return err
+	}
+	return gateHelperAttrsUseChecked(ctx, b, attrs, op, pick, nil, check, run, sizes...)
+}
+
 // gateHelperKeyUseMetered is gateHelperKeyUse for a use whose metering
 // depends on the resolved key (an encryption naming its cipher mode):
 // meter, when set, picks it as the service's own operation does; nil
@@ -94,7 +105,9 @@ func gateHelperAttrsUse(ctx context.Context, b Backend, attrs *types.KeyAttribut
 
 // gateHelperAttrsUseChecked is gateHelperAttrsUse with check, when set,
 // run inside the decision on the version the use selected, before the use
-// is charged or its event written: an error it returns refuses the use.
+// is charged or its event written: an error it returns refuses the use. A use
+// that tries several versions runs it on each: one a policy refuses is not
+// tried, and the use is refused when none is left (permittedVersions).
 // systemOwnedKeyKey marks a context whose helper key use names a
 // system-owned key (see withSystemOwnedKey).
 type systemOwnedKeyKey struct{}
@@ -191,6 +204,20 @@ func gateHelperAttrsUseChecked(ctx context.Context, b Backend, attrs *types.KeyA
 		if err != nil {
 			return "", err
 		}
+		if check != nil && use.trial {
+			// The gate has no one version to check for a trial, so its
+			// versions are checked here. When the policy refuses every one,
+			// the gate records its refusal as the use's one denial and
+			// charges nothing. Any other error leaves the use undecided:
+			// the gate returns it, writes no event and charges nothing.
+			versions, err = permittedVersions(versions, func(v keyVersion) error { return check(b, v.attrs) })
+			if isPolicyRefusal(err) {
+				return "", err
+			}
+			if err != nil {
+				return "", &keyUseAuditFailure{err: err}
+			}
+		}
 		var last error
 		for _, v := range versions {
 			if last = run(b, v.attrs); last == nil {
@@ -213,13 +240,47 @@ func gateHelperAttrsUseChecked(ctx context.Context, b Backend, attrs *types.KeyA
 }
 
 // kidSelector returns the type and algorithm selectors a parsed Key ID
-// carries; a field the KID leaves empty selects any key.
+// carries, the parameter set of a quantum algorithm included; a field the
+// KID leaves empty selects any key.
 func kidSelector(attrs *types.KeyAttributes) *types.KeyAttributes {
 	return &types.KeyAttributes{
 		KeyType:            attrs.KeyType,
 		KeyAlgorithm:       attrs.KeyAlgorithm,
 		SymmetricAlgorithm: attrs.SymmetricAlgorithm,
+		QuantumAttributes:  attrs.QuantumAttributes,
 	}
+}
+
+// resolveKeyIDIn is resolveKeyIn for a request whose key ID may be a full one,
+// backend:type:algo:keyname, as the package helpers take: the type, algorithm
+// and ML-DSA parameter set it names select the key, and one that names a
+// backend other than the request's is refused with ErrBackendMismatch. A
+// request without a backend takes the one the ID names. Any other key ID,
+// one the parser refuses included, is a key's name.
+func (s *XKMSService) resolveKeyIDIn(ctx context.Context, backendName, keyID string) (*versionedKey, error) {
+	if !strings.Contains(keyID, ":") {
+		return s.resolveKeyIn(ctx, backendName, keyID)
+	}
+	attrs, err := ParseKeyIDToAttributes(keyID)
+	if err != nil {
+		return s.resolveKeyIn(ctx, backendName, keyID)
+	}
+	if err := refuseWrappingKey(attrs); err != nil {
+		return nil, err
+	}
+	if backendName == "" {
+		backendName = attrs.Backend
+	}
+	b, resolvedName, err := s.resolveTenantBackendWithName(backendName, scopedTenantIDFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	// An ID names a backend by its store type, which a backend registered
+	// under another name reports.
+	if attrs.Backend != "" && attrs.Backend != resolvedName && string(attrs.StoreType) != reportedStoreType(b) {
+		return nil, &ErrBackendLookup{Sentinel: ErrBackendMismatch, Name: attrs.Backend}
+	}
+	return s.resolveKeySelected(ctx, b, resolvedName, attrs.CN, viewTenant(b), kidSelector(attrs))
 }
 
 // KeyVersionNotCurrentError refuses an encryption pinned to a version other

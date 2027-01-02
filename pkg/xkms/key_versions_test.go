@@ -1304,3 +1304,23 @@ func TestSelects_RefusesTheOtherKeyFamily(t *testing.T) {
 	// A listing that reports neither family still cannot tell keys apart.
 	assert.True(t, selects(&types.KeyAttributes{SymmetricAlgorithm: types.SymmetricAES256GCM}, &types.KeyAttributes{CN: "k"}))
 }
+
+// A key listed with an ML-DSA parameter set is selected by a selector of its
+// own set or of none, with or without the KeyAlgorithm in its listing.
+func TestSelects_ComparesTheParameterSet(t *testing.T) {
+	set := func(algorithm types.QuantumAlgorithm, family x509.PublicKeyAlgorithm) *types.KeyAttributes {
+		return &types.KeyAttributes{KeyAlgorithm: family, QuantumAttributes: &types.QuantumAttributes{Algorithm: algorithm}}
+	}
+	for _, listed := range []x509.PublicKeyAlgorithm{x509.MLDSA, x509.UnknownPublicKeyAlgorithm} {
+		key := set(types.QuantumAlgorithmMLDSA65, listed)
+		assert.True(t, selects(set(types.QuantumAlgorithmMLDSA65, x509.MLDSA), key), "its own set, listed as %s", listed)
+		assert.True(t, selects(set(types.QuantumAlgorithmMLDSA65, x509.UnknownPublicKeyAlgorithm), key), "its own set alone, listed as %s", listed)
+		assert.True(t, selects(&types.KeyAttributes{}, key), "no algorithm, listed as %s", listed)
+		assert.True(t, selects(&types.KeyAttributes{KeyAlgorithm: x509.MLDSA}, key), "ML-DSA with no set, listed as %s", listed)
+		assert.False(t, selects(set(types.QuantumAlgorithmMLDSA87, x509.MLDSA), key), "another set, listed as %s", listed)
+		assert.False(t, selects(&types.KeyAttributes{KeyAlgorithm: x509.RSA}, key), "RSA, listed as %s", listed)
+		assert.False(t, selects(&types.KeyAttributes{SymmetricAlgorithm: types.SymmetricAES256GCM}, key), "AES, listed as %s", listed)
+	}
+	// A listing that names no set cannot be told apart by it.
+	assert.True(t, selects(set(types.QuantumAlgorithmMLDSA87, x509.MLDSA), &types.KeyAttributes{KeyAlgorithm: x509.MLDSA}))
+}
