@@ -1556,6 +1556,19 @@ test-wal-repro:
 	@echo "$(CYAN)→ Running the encfs WAL failure reproductions (expected red)...$(RESET)"
 	@$(GOTEST) -race -timeout $(UNIT_TEST_TIMEOUT) -tags="$(call go_tags,$(TEST_TAGS) wal_repro)" -run '^TestWALReboot_' ./pkg/server/
 
+# The files of pkg/server behind the raft tag are in no other unit run: TEST_TAGS
+# has no raft. SERVER_RAFT_TESTS names their tests, and internal/buildgates
+# fails when it misses one of them or when the raft leg of ci.yml's build-raft
+# job stops running this target.
+SERVER_RAFT_TESTS := ^(TestClusteredDatabases_|TestBuildClusterCAOptions_|TestBuildClusterACMEOptions_|TestNodeClusterOptions|TestSplitClusterPeers)
+
+.PHONY: test-server-raft
+## test-server-raft: Run the server package unit tests that need the raft build tag, with -race
+test-server-raft:
+	@echo "$(CYAN)→ Testing server package under the raft tag...$(RESET)"
+	@$(GO) test -v -race -count=1 -timeout 10m -tags='$(call go_tags,raft $(TEST_TAGS))' -run '$(SERVER_RAFT_TESTS)' ./pkg/server/
+	@echo "$(GREEN)✓ Server package raft tests complete$(RESET)"
+
 .PHONY: test-server-fips
 ## test-server-fips: Run server package unit tests in a FIPS build (approved bootstrap suite only)
 # The `fips` build tag is what go-truststrap keys its X25519 refusal on, so this
@@ -2241,7 +2254,7 @@ coverage-xkmsctl:
 # unix, rest, grpc and quic packages included, with the tags and against the
 # compose stack integration-test-api-unix, -rest, -grpc and -quic use, so the
 # run takes none of integration-test-api-all, which stays a target of its own.
-integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-ca-continuity integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-vtpm-instances integration-test-kubernetes
+integration-test: clean-test-containers integration-images integration-test-bootstrap integration-test-software integration-test-pkcs8 integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-ca-continuity integration-test-pkcs11-module-all integration-test-tpm2 integration-test-challenges integration-test-awskms integration-test-gcpkms integration-test-azurekv integration-test-vault integration-test-storage integration-test-utils integration-test-quantum integration-test-frost integration-test-webauthn integration-test-fido2 integration-test-cli integration-test-sdk-go integration-test-sshagent integration-test-initceremony integration-test-virtual-tpm-appraisal integration-test-vtpm-instances integration-test-kubernetes integration-test-cluster-databases
 	@echo "$(GREEN)$(BOLD)✓ All integration tests complete!$(RESET)"
 
 # The suites of one integration-test run start the images integration-images
@@ -2252,7 +2265,7 @@ integration-test: SUITE_BUILD :=
 # CI runs integration-test as these shards, one matrix job each; together they run its suites.
 # The integration-images job builds the images once per run and hands them
 # over; each shard pulls them (integration-images-pull) instead of building
-# them (#2525). The ten shards (#3012, #3488) are the ten groups of ci.yml's
+# them (#2525). The eleven shards (#3012, #3488, #4105) are the groups of ci.yml's
 # integration matrix and nightly.yml's, suite for suite, so a shard name means
 # the same suites everywhere; a group may name the sub-suites of an
 # integration-test suite (integration-test-pkcs11-module-all's, and the
@@ -2262,8 +2275,10 @@ integration-test: SUITE_BUILD :=
 # kube-apiserver acceptance of every supported minor, #3488) alone and bootstrap first in its
 # shard (ruling 981). Every shard that runs a PKCS#11 module suite builds
 # build/lib/libxkms_pkcs11.so once (about 3 min), so the module suites hold
-# three shards (4, 5 and 6), the fewest the 10 min cap allows.
-INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9 10
+# three shards (4, 5 and 6), the fewest the 10 min cap allows. cluster-databases
+# is alone in shard 11: it builds the raft tree with -race, which no other suite
+# does, and no shard that takes another suite has two minutes left.
+INTEGRATION_SHARDS := 1 2 3 4 5 6 7 8 9 10 11
 integration-test-shard-1: clean-test-containers integration-images-pull integration-test-bootstrap integration-test-gcpkms integration-test-utils integration-test-virtual-tpm-appraisal
 integration-test-shard-2: clean-test-containers integration-images-pull integration-test-software integration-test-pkcs8 integration-test-tpm2 integration-test-azurekv integration-test-storage integration-test-sdk-go
 integration-test-shard-3: clean-test-containers integration-images-pull integration-test-pkcs11 integration-test-pkcs11-barrier integration-test-webauthn integration-test-fido2
@@ -2274,6 +2289,7 @@ integration-test-shard-7: clean-test-containers integration-images-pull integrat
 integration-test-shard-8: clean-test-containers integration-images-pull integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances integration-test-ca-continuity
 integration-test-shard-9: clean-test-containers integration-images-pull integration-test-cli
 integration-test-shard-10: clean-test-containers integration-images-pull integration-test-kubernetes
+integration-test-shard-11: clean-test-containers integration-images-pull integration-test-cluster-databases
 integration-test-shard-1: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-1: SUITE_BUILD :=
 integration-test-shard-2: XKMS_SERVER_UP_BUILD :=
@@ -2294,6 +2310,8 @@ integration-test-shard-9: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-9: SUITE_BUILD :=
 integration-test-shard-10: XKMS_SERVER_UP_BUILD :=
 integration-test-shard-10: SUITE_BUILD :=
+integration-test-shard-11: XKMS_SERVER_UP_BUILD :=
+integration-test-shard-11: SUITE_BUILD :=
 .PHONY: $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS))
 $(addprefix integration-test-shard-,$(INTEGRATION_SHARDS)):
 	@echo "$(GREEN)$(BOLD)✓ Integration shard $(@:integration-test-shard-%=%) complete!$(RESET)"
@@ -3707,6 +3725,7 @@ IT_IMAGES.integration-test-sdk-go := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-sshagent := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-initceremony := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-kubernetes := $(IT_IMAGES_DEVCONTAINER)
+IT_IMAGES.integration-test-cluster-databases := go-xkms-integration-suite
 IT_IMAGES.integration-test-utils := $(IT_IMAGES_DEVCONTAINER)
 IT_IMAGES.integration-test-quantum := go-xkms-integration-suite
 IT_IMAGES.integration-test-webauthn := $(IT_IMAGES_DEVCONTAINER)
@@ -3983,6 +4002,11 @@ integration-test-crypto-wrapping:
 # dials, so the suite needs that port free inside the devcontainer.
 integration-test-clusterca:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration tpm_simulator $(BUILD_TAGS))' ./test/integration/clusterca/... -timeout 10m,integration-test-clusterca)
+
+.PHONY: integration-test-cluster-databases
+## integration-test-cluster-databases: Run the named databases of a cluster with -race: three members in one test process read and write them, one stops, rejoins or joins later (runs directly; in the suite image when SUITE_BUILD is empty)
+integration-test-cluster-databases:
+	$(if $(SUITE_BUILD),,@docker volume create $(XKMS_GOCACHE_VOLUME) >/dev/null && trap '$(call compose,cluster-databases) -f test/integration/cluster-databases/docker-compose.yml down -v --remove-orphans >/dev/null 2>&1' EXIT INT TERM && $(call compose,cluster-databases) -f test/integration/cluster-databases/docker-compose.yml run --rm test )$(GO) test -v -race -count=1 -tags='$(call go_tags,integration raft $(BUILD_TAGS))' ./test/integration/cluster-databases/... -timeout 15m
 
 .PHONY: integration-test-trust-roots
 ## integration-test-trust-roots: Run the trust-root store suite: import/list/get, quarantine, removal across a restart, tenant refusal (runs in devcontainer)

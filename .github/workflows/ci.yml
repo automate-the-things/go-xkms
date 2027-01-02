@@ -4662,9 +4662,9 @@ jobs:
     # runs them as integration-test-shard-<n> does: clean-test-containers and
     # integration-images-pull first, then the suites in one make, with
     # XKMS_SERVER_UP_BUILD and SUITE_BUILD empty so every suite starts the
-    # images integration-images built (#2266). Together the nine groups run
+    # images integration-images built (#2266). Together the eleven groups run
     # every suite of `make integration-test`, each once, and are the
-    # Makefile's integration-test-shard-1 to -9 and nightly.yml's groups,
+    # Makefile's integration-test-shard-1 to -11 and nightly.yml's groups,
     # suite for suite (#2961, #3012): bootstrap stays first in its group
     # (ruling 981); pkcs11-compat-all and pkcs11-openssl-all are split into
     # their suites, which both name integration-test-pkcs11-openssl: group 4
@@ -4690,6 +4690,9 @@ jobs:
     # vtpm-instances (#2888) joined group 8 after that run and is not in its
     # estimate: its tests take about 3 s, plus one test binary build in the
     # devcontainer that initceremony has started there.
+    # cluster-databases (#4105) is alone in group 11: it builds the raft tree
+    # with -race, which no other suite does, and none of groups 1 to 6 and 8
+    # has two minutes left.
     strategy:
       fail-fast: false
       matrix:
@@ -4714,6 +4717,8 @@ jobs:
             suites: integration-test-cli
           - shard: 10
             suites: integration-test-kubernetes
+          - shard: 11
+            suites: integration-test-cluster-databases
     # <<< CUSTOMIZE
     # v1.26: never on a draft PR, ci:full or not. v1.29.3: on a schedule run,
     # only on the schedule guard's `run`.
@@ -6535,6 +6540,11 @@ jobs:
             go test -timeout 15m -tags '$TAGS' ./pkg/config/... ./pkg/xkms/... ./pkg/embeddednode/... ./pkg/datastore/... -count=1
           "
 
+      # The tests of pkg/server behind the raft tag, which no other job builds.
+      - name: Race tests of pkg/server under raft (toolchain image)
+        if: ${{ runner.environment == 'github-hosted' && matrix.tags == 'raft codec_json' }}
+        run: scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" "make test-server-raft"
+
       # The bigdisk pool (m2475): the same commands natively, as in lint-gates.
       # Go from setup-go at GO_VERSION; the runner image carries the toolchain
       # image's packages; GOTOOLCHAIN=local and XKMS_NATIVE_BUILD=1 as the image
@@ -6558,6 +6568,15 @@ jobs:
           go build -tags "$TAGS" ./...
           go vet -tags "$TAGS" ./pkg/server/... ./pkg/config/...
           go test -timeout 15m -tags "$TAGS" ./pkg/config/... ./pkg/xkms/... ./pkg/embeddednode/... ./pkg/datastore/... -count=1
+
+      - name: Race tests of pkg/server under raft (native)
+        if: ${{ runner.environment == 'self-hosted' && matrix.tags == 'raft codec_json' }}
+        env:
+          GOTOOLCHAIN: local
+          XKMS_NATIVE_BUILD: '1'
+        run: |
+          scripts/ci-go-integrity.sh
+          make test-server-raft
 
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
