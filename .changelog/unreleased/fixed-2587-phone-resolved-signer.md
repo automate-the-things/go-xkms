@@ -1,0 +1,1 @@
+- **A phone key's sign options are checked on the signer that will sign.** Under a `key-service-signature` policy, a phone key replaced under the same ID by one of another curve could pass the option check on the listed key and be refused by its signer after the use was counted. Sign now checks the request against the key the signer holds as well, before a use is counted (#2587).
