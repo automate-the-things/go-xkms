@@ -22,6 +22,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -58,6 +59,7 @@ const (
 	approvedAccount = "111122223333"
 	otherAccount    = "444455556666"
 	arnKey          = "arn:aws:kms:us-east-1:" + approvedAccount + ":key/11111111-2222-3333-4444-555555555555"
+	otherArnKey     = "arn:aws:kms:us-east-1:" + otherAccount + ":key/11111111-2222-3333-4444-555555555555"
 	aliasKey        = "alias/live-test-ml-dsa"
 )
 
@@ -100,16 +102,24 @@ func namedKeys(list string) []string {
 }
 
 // accountRefusal returns why the live test must not call AWS KMS, or "" when it
-// may: the account the credentials resolve to, and the account of every key
-// named by ARN, must be the one the operator approved. A key ID or an alias
-// name has no account of its own; AWS KMS looks it up in the resolved one.
-func accountRefusal(approved, resolved string, keys []string) string {
+// may: the account the credentials resolve to must be the one the operator
+// approved.
+func accountRefusal(approved, resolved string) string {
 	if approved = strings.TrimSpace(approved); approved == "" {
 		return accountVar + " is not set"
 	}
 	if approved != resolved {
 		return accountVar + " is not the account the AWS credentials resolve to"
 	}
+	return ""
+}
+
+// keyRefusal returns why the live test must not use keys, or "" when it may: the
+// account of every key named by ARN must be the one the operator approved. A key
+// ID or an alias name has no account of its own; AWS KMS looks it up in the
+// account the credentials resolve to. The check needs no credential.
+func keyRefusal(approved string, keys []string) string {
+	approved = strings.TrimSpace(approved)
 	for i, key := range keys {
 		if !strings.HasPrefix(key, "arn:") {
 			continue
@@ -131,6 +141,7 @@ func TestCloudRunRefusal(t *testing.T) {
 	}{
 		{"allowed", nil, ""},
 		{"allowed-fraction", map[string]string{freeTierVar: "1", ceilingVar: "0.50"}, ""},
+		{"unset", map[string]string{freeTierVar: "", ceilingVar: "", accountVar: "", keysVar: ""}, freeTierVar},
 		{"opt-in-unset", map[string]string{freeTierVar: ""}, freeTierVar},
 		{"opt-in-false", map[string]string{freeTierVar: "false"}, freeTierVar},
 		{"opt-in-malformed", map[string]string{freeTierVar: "yes please"}, freeTierVar},
@@ -157,32 +168,52 @@ func TestCloudRunRefusal(t *testing.T) {
 				assert.Empty(t, refusal)
 				return
 			}
-			assert.Contains(t, refusal, tt.names+" is not")
+			assert.True(t, strings.HasPrefix(refusal, tt.names+" is not"), refusal)
 		})
 	}
 }
 
 // TestCloudAccountRefusal proves an opt-in holds for the approved account only.
 func TestCloudAccountRefusal(t *testing.T) {
-	otherKey := strings.Replace(arnKey, approvedAccount, otherAccount, 1)
 	tests := []struct {
 		name     string
 		approved string
 		resolved string
-		keys     []string
 		refusal  string
 	}{
-		{"same-account", approvedAccount, approvedAccount, []string{arnKey, aliasKey}, ""},
-		{"not-named", "", approvedAccount, []string{arnKey}, accountVar + " is not set"},
-		{"nothing-resolved", approvedAccount, "", []string{arnKey}, accountVar + " is not the account the AWS credentials"},
-		{"other-account", approvedAccount, otherAccount, []string{aliasKey}, accountVar + " is not the account the AWS credentials"},
-		{"key-of-other-account", approvedAccount, approvedAccount, []string{arnKey, otherKey}, accountVar + " is not the account of key 2"},
-		{"malformed-arn", approvedAccount, approvedAccount, []string{"arn:aws:kms"}, accountVar + " is not the account of key 1"},
+		{"same-account", approvedAccount, approvedAccount, ""},
+		{"not-named", "", approvedAccount, accountVar + " is not set"},
+		{"nothing-resolved", approvedAccount, "", accountVar + " is not the account the AWS credentials"},
+		{"other-account", approvedAccount, otherAccount, accountVar + " is not the account the AWS credentials"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			refusal := accountRefusal(tt.approved, tt.resolved, tt.keys)
+			refusal := accountRefusal(tt.approved, tt.resolved)
+			if tt.refusal == "" {
+				assert.Empty(t, refusal)
+				return
+			}
+			assert.Contains(t, refusal, tt.refusal)
+		})
+	}
+}
+
+// TestCloudKeyRefusal proves a key named by ARN must be of the approved account.
+func TestCloudKeyRefusal(t *testing.T) {
+	tests := []struct {
+		name    string
+		keys    []string
+		refusal string
+	}{
+		{"same-account", []string{arnKey, aliasKey}, ""},
+		{"key-of-other-account", []string{arnKey, otherArnKey}, accountVar + " is not the account of key 2"},
+		{"malformed-arn", []string{"arn:aws:kms"}, accountVar + " is not the account of key 1"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			refusal := keyRefusal(approvedAccount, tt.keys)
 			if tt.refusal == "" {
 				assert.Empty(t, refusal)
 				return
@@ -205,31 +236,54 @@ func TestCloudAccountRefusal(t *testing.T) {
 //   - XKMS_CLOUD_TEST_AWS_MLDSA_KEYS: comma-separated existing ML-DSA signing
 //     keys, each a key ID, a key ARN, an alias name or an alias ARN
 //
-// Without these variables, or with credentials of another account, the test
-// skips before the first AWS KMS call and says why.
+// Without these variables, or with a key ARN of another account, the test fails
+// before it loads a credential. With credentials of another account it fails
+// before the first AWS KMS call. The message names the variable to set.
 //
 // Run with: make integration-test-cloud-aws
 func TestAWSKMSCloudIntegration(t *testing.T) {
-	if refusal := cloudRunRefusal(os.Getenv); refusal != "" {
-		t.Skip("skipping live AWS KMS tests: " + refusal)
+	live, err := openLiveTest(t.Context())
+	if err != nil {
+		t.Fatal("the live AWS KMS test did not run: " + err.Error())
 	}
-	keys := namedKeys(os.Getenv(keysVar))
-
-	ctx := context.Background()
-	cfg, err := config.LoadDefaultConfig(ctx)
-	require.NoError(t, err, "failed to load the AWS configuration")
-	identity, err := sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
-	require.NoError(t, err, "failed to resolve the account of the AWS credentials")
-	if refusal := accountRefusal(os.Getenv(accountVar), aws.ToString(identity.Account), keys); refusal != "" {
-		t.Skip("skipping live AWS KMS tests: " + refusal)
-	}
-
-	client := kms.NewFromConfig(cfg)
-	for i, key := range keys {
+	for i, key := range live.keys {
 		t.Run(fmt.Sprintf("RealAWS/NamedKey%d", i+1), func(t *testing.T) {
-			signWithNamedKey(t, client, cfg.Region, key)
+			signWithNamedKey(t, live.client, live.region, key)
 		})
 	}
+}
+
+// liveTest is what the live test signs with.
+type liveTest struct {
+	client awskms.KMSClient
+	region string
+	keys   []string
+}
+
+// openLiveTest returns what the live test signs with, or an error that says why
+// the test must not run. It makes no AWS KMS call, and it loads a credential only
+// when no check that needs none refuses.
+func openLiveTest(ctx context.Context) (*liveTest, error) {
+	if refusal := cloudRunRefusal(os.Getenv); refusal != "" {
+		return nil, errors.New(refusal)
+	}
+	approved, keys := os.Getenv(accountVar), namedKeys(os.Getenv(keysVar))
+	if refusal := keyRefusal(approved, keys); refusal != "" {
+		return nil, errors.New(refusal)
+	}
+
+	cfg, err := config.LoadDefaultConfig(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to load the AWS configuration: %w", err)
+	}
+	identity, err := sts.NewFromConfig(cfg).GetCallerIdentity(ctx, &sts.GetCallerIdentityInput{})
+	if err != nil {
+		return nil, fmt.Errorf("failed to resolve the account of the AWS credentials: %w", err)
+	}
+	if refusal := accountRefusal(approved, aws.ToString(identity.Account)); refusal != "" {
+		return nil, errors.New(refusal)
+	}
+	return &liveTest{client: kms.NewFromConfig(cfg), region: cfg.Region, keys: keys}, nil
 }
 
 // signWithNamedKey starts a backend that probes key, and signs and verifies with
@@ -287,9 +341,10 @@ type fakeAWS struct {
 	account string
 	keys    map[string]*mldsa.PrivateKey
 
-	mu      sync.Mutex
-	kmsOps  []string
-	signers map[string]bool
+	mu       sync.Mutex
+	stsCalls int
+	kmsOps   []string
+	signers  map[string]bool
 }
 
 // ServeHTTP implements http.Handler.
@@ -306,6 +361,9 @@ func (f *fakeAWS) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "unexpected", http.StatusBadRequest)
 			return
 		}
+		f.mu.Lock()
+		f.stsCalls++
+		f.mu.Unlock()
 		w.Header().Set("Content-Type", "text/xml")
 		_, _ = fmt.Fprintf(w, `<GetCallerIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><GetCallerIdentityResult><Account>%s</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`, f.account)
 		return
@@ -418,45 +476,49 @@ func setCloudEnv(t *testing.T, endpoint string, optIn map[string]string) {
 	}
 }
 
-// liveTestSkips runs the live test and reports whether it skipped.
-func liveTestSkips(t *testing.T) bool {
-	t.Helper()
-	var skipped bool
-	t.Run("live", func(t *testing.T) {
-		defer func() { skipped = t.Skipped() }()
-		TestAWSKMSCloudIntegration(t)
-	})
-	return skipped
-}
-
-// TestAWSKMSCloudIntegration_SkipsWithoutOptIn proves found credentials alone do
-// not reach AWS: the endpoint refuses every connection, so a live test that ran
-// would fail instead of skipping.
-func TestAWSKMSCloudIntegration_SkipsWithoutOptIn(t *testing.T) {
+// TestAWSKMSCloudIntegration_RefusesWithoutOptIn proves found credentials alone
+// do not reach AWS: the live test is refused with the variable to set, before it
+// loads a credential. The profile does not exist, so loading one fails with
+// another reason.
+func TestAWSKMSCloudIntegration_RefusesWithoutOptIn(t *testing.T) {
 	tests := []struct {
-		name string
-		env  map[string]string
+		name  string
+		env   map[string]string
+		names string
 	}{
-		{"nothing-set", nil},
-		{"ceiling-without-opt-in", map[string]string{ceilingVar: "5"}},
-		{"opt-in-without-ceiling", map[string]string{freeTierVar: "true"}},
-		{"opt-in-without-account", map[string]string{freeTierVar: "true", ceilingVar: "5", keysVar: arnKey}},
-		{"opt-in-without-keys", map[string]string{freeTierVar: "true", ceilingVar: "5", accountVar: approvedAccount}},
+		{"nothing-set", nil, freeTierVar},
+		{"ceiling-without-opt-in", map[string]string{ceilingVar: "5"}, freeTierVar},
+		{"opt-in-without-ceiling", map[string]string{freeTierVar: "true"}, ceilingVar},
+		{"opt-in-without-account", map[string]string{freeTierVar: "true", ceilingVar: "5", keysVar: arnKey}, accountVar},
+		{"opt-in-without-keys", map[string]string{freeTierVar: "true", ceilingVar: "5", accountVar: approvedAccount}, keysVar},
+		{"key-of-other-account", map[string]string{freeTierVar: "true", ceilingVar: "5", accountVar: approvedAccount, keysVar: otherArnKey}, accountVar},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			setCloudEnv(t, "http://127.0.0.1:1", tt.env)
-			assert.True(t, liveTestSkips(t), "the live test must skip")
+			fake := newFakeAWS(t, approvedAccount)
+			for _, name := range []string{freeTierVar, ceilingVar, accountVar, keysVar} {
+				t.Setenv(name, tt.env[name])
+			}
+			t.Setenv("AWS_PROFILE", "no-such-profile")
+
+			live, err := openLiveTest(t.Context())
+			require.ErrorContains(t, err, tt.names+" is not")
+			assert.Nil(t, live)
+			assert.Zero(t, fake.stsCalls, "no AWS STS call without the opt-in")
+			assert.Empty(t, fake.kmsOps, "no AWS KMS call without the opt-in")
 		})
 	}
 }
 
-// TestAWSKMSCloudIntegration_SkipsForAnotherAccount proves an opt-in given for
+// TestAWSKMSCloudIntegration_RefusesAnotherAccount proves an opt-in given for
 // one account makes no AWS KMS call with the credentials of another.
-func TestAWSKMSCloudIntegration_SkipsForAnotherAccount(t *testing.T) {
+func TestAWSKMSCloudIntegration_RefusesAnotherAccount(t *testing.T) {
 	fake := newFakeAWS(t, otherAccount)
-	assert.True(t, liveTestSkips(t), "the live test must skip")
+	live, err := openLiveTest(t.Context())
+	require.ErrorContains(t, err, accountVar+" is not the account the AWS credentials resolve to")
+	assert.Nil(t, live)
+	assert.Equal(t, 1, fake.stsCalls, "the account comes from AWS STS")
 	assert.Empty(t, fake.kmsOps, "no AWS KMS call before the account is checked")
 }
 
@@ -464,6 +526,6 @@ func TestAWSKMSCloudIntegration_SkipsForAnotherAccount(t *testing.T) {
 // every named key and makes no call that creates, changes or deletes one.
 func TestAWSKMSCloudIntegration_UsesNamedKeysOnly(t *testing.T) {
 	fake := newFakeAWS(t, approvedAccount)
-	assert.False(t, liveTestSkips(t), "the live test must run")
+	assert.True(t, t.Run("live", TestAWSKMSCloudIntegration), "the live test must run")
 	assert.Equal(t, map[string]bool{arnKey: true, aliasKey: true}, fake.signers)
 }

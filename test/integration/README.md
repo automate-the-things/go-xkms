@@ -114,7 +114,7 @@ The compose files also pass the tags `codec_cbor codec_json codec_msgpack gms_pu
 - **Purpose**: Sign and verify with existing ML-DSA keys; the tests create, rotate, change and delete no key
 - **Targets**: `make integration-test-cloud-aws`, `make integration-test-cloud-gcp`
 - **Tags**: `cloud_integration awskms`, `cloud_integration gcpkms`
-- **Without the variables below**: the live test skips and names the one that is missing
+- **Without the variables below**: the live test fails and names the one that is missing
 
 | Variable | Suite | Value |
 |---|---|---|
@@ -126,10 +126,11 @@ The compose files also pass the tags `codec_cbor codec_json codec_msgpack gms_pu
 | `XKMS_CLOUD_TEST_GCP_MLDSA_KEYS` | GCP | Comma-separated ML-DSA key versions, each the newest enabled version of its key: `projects/P/locations/L/keyRings/R/cryptoKeys/K/cryptoKeyVersions/N` |
 | `GCP_PROJECT_ID` | GCP | The project the run uses |
 
-The AWS test asks AWS STS which account the credentials belong to, and skips
-before the first AWS KMS call when it is not the named one or a key ARN is of
-another account. The GCP test compares `GCP_PROJECT_ID` and the project of each
-key with the named project. The credentials and the AWS region come from the
+The AWS test fails before it loads a credential when a key ARN is of another
+account. It then asks AWS STS which account the credentials belong to, and fails
+before the first AWS KMS call when it is not the named one. The GCP test compares
+`GCP_PROJECT_ID` and the project of each key with the named project, and fails
+before it loads a credential when one differs. The credentials and the AWS region come from the
 provider's usual configuration.
 
 `make test-cloud-opt-in` tests these rules with no credentials and no cloud call.

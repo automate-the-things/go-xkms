@@ -4068,8 +4068,8 @@ integration-test-utils: integration-test-signing integration-test-opaque integra
 # ==============================================================================
 # These tests connect to REAL cloud provider services, which may charge for the
 # requests. The AWS and GCP tests sign with existing ML-DSA keys the operator
-# names and create none; they skip, and say why, until every variable is set. The
-# Azure tests create resources that cost money.
+# names and create none; they fail, and name the variable to set, until every
+# variable is set. The Azure tests create resources that cost money.
 #
 # Prerequisites (test/integration/README.md describes the variables):
 #   AWS:   credentials and region, XKMS_CLOUD_TEST_FREE_TIER,
@@ -4100,18 +4100,18 @@ integration-test-cloud-gcp:
 	@echo "$(GREEN)✓ GCP KMS cloud integration tests complete$(RESET)"
 
 # The tests beside the live AWS and GCP tests that need no credentials and reach
-# no cloud service: they prove when those skip and that they create no key.
-CLOUD_OPT_IN_TESTS_awskms := TestCloudRunRefusal TestCloudAccountRefusal \
-	TestAWSKMSCloudIntegration_SkipsWithoutOptIn \
-	TestAWSKMSCloudIntegration_SkipsForAnotherAccount \
+# no cloud service: they prove when those refuse to run and that they create no key.
+CLOUD_OPT_IN_TESTS_awskms := TestCloudRunRefusal TestCloudAccountRefusal TestCloudKeyRefusal \
+	TestAWSKMSCloudIntegration_RefusesWithoutOptIn \
+	TestAWSKMSCloudIntegration_RefusesAnotherAccount \
 	TestAWSKMSCloudIntegration_UsesNamedKeysOnly
 CLOUD_OPT_IN_TESTS_gcpkms := TestCloudRunRefusal TestCloudAccountRefusal \
-	TestGCPKMSCloudIntegration_SkipsWithoutOptIn \
+	TestGCPKMSCloudIntegration_RefusesWithoutOptIn \
 	TestGCPKMSCloudIntegration_UsesNamedKeysOnly \
-	TestCloudTargetLeavesSkipToTest TestCloudOptInTargetNeedsMatch
+	TestCloudTargetLeavesRefusalToTest TestCloudOptInTargetNeedsMatch
 
 .PHONY: test-cloud-opt-in
-## test-cloud-opt-in: Test when the live AWS and GCP KMS tests skip (no credentials, no cloud calls)
+## test-cloud-opt-in: Test when the live AWS and GCP KMS tests refuse to run (no credentials, no cloud calls)
 # go test succeeds when -run matches nothing, so each named test must report PASS.
 test-cloud-opt-in:
 	@set -e; for suite in $(foreach b,awskms gcpkms,"$(b) $(strip $(CLOUD_OPT_IN_TESTS_$(b)))"); do \
