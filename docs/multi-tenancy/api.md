@@ -170,7 +170,7 @@ knowing before reading the fix:
 
 A system-tenant caller uses the unscoped backend, but a key ID it names
 resolves only to the system tenant's own key (`viewTenant`,
-`pkg/xkms/backend_tenant.go:51`).
+`pkg/xkms/backend_tenant.go:52`).
 
 The FROST operations (build tag `frost`) do not use this helper, because they
 address the FROST key provider directly rather than a backend. They are scoped

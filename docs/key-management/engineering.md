@@ -325,7 +325,7 @@ the RPC service is not the only caller of any of these:
   `GetImportParameters` and `UnwrapKeyByID`, line 1928) both call it as the
   last step before returning attributes.
 - **PKCS#11.** `Backend.GenerateRSAWithSize`
-  (`pkg/backend/pkcs11/pkcs11.go:1456`) resolves a zero size to
+  (`pkg/backend/pkcs11/pkcs11.go:1574`) resolves a zero size to
   `types.RSAKeySize2048` and then calls `types.ValidateRSAKeySize` before
   touching `b.pool`, so the refusal is reachable — and unit-testable —
   without a live HSM session. A size between 1 and 511 bits is refused like any other undersized
@@ -482,7 +482,7 @@ Where the tenant comes from:
 
 Both routes end at `tenantScopes` (`pkg/xkms/servicer_helpers.go:68`): a real
 tenant gets a `TenantScopedBackend`, whose `ListKeys`
-(`pkg/xkms/backend_tenant.go:108`) returns only that tenant's keys, and the
+(`pkg/xkms/backend_tenant.go:109`) returns only that tenant's keys, and the
 system tenant or no identity gets the unscoped backend. The lookup by common
 name is `findKeyAttrs` (`pkg/xkms/servicer_helpers.go:146`) over that view,
 so another tenant's key is the same bare `ErrKeyNotFound` a missing key is.

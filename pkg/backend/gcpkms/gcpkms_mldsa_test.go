@@ -171,6 +171,12 @@ func TestBackend_MLDSA_DeclaredSetSignsAndVerifies(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, b.Verify(attrs, message, signature))
 
+			ofEmpty, err := client.mldsaKeys[keyName+"/cryptoKeyVersions/1"].Sign(nil, nil, crypto.Hash(0))
+			require.NoError(t, err)
+			require.NoError(t, b.Verify(attrs, nil, ofEmpty), "ML-DSA signs an empty message")
+			require.NoError(t, b.Verify(attrs, []byte{}, ofEmpty))
+			require.ErrorIs(t, b.Verify(attrs, nil, signature), backend.ErrSignatureInvalid)
+
 			// A backend started later knows the key only from Cloud KMS.
 			later, err := NewBackendWithClient(cfg, client)
 			require.NoError(t, err)

@@ -468,7 +468,7 @@ in `pkg/config/config.go` refuse operations the module still lists:
 - `allow_legacy_key_wrap` (`:148`, default off) refuses `CKM_RSA_PKCS`,
   `CKM_AES_CBC_PAD` and `CKM_AES_CBC` for wrap/unwrap and RSA PKCS#1 v1.5
   encrypt and decrypt (`pkg/xkms/servicer_wrapkey.go:199`;
-  `pkg/xkms/servicer_crypto.go:1334`, `:1608`); xkmsd warns when it is on
+  `pkg/xkms/servicer_crypto.go:1540`, `:1818`); xkmsd warns when it is on
   (`pkg/server/server.go:885`). In FIPS mode `types.SetAllowLegacyKeyWrap`
   ignores a request to enable it (`pkg/types/wrappolicy.go:94-97`).
 

@@ -14,9 +14,13 @@
 package xkms
 
 import (
+	"bytes"
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -41,6 +45,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/devicereg"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/escrow"
 	"github.com/jeremyhahn/go-xkms/pkg/keypolicy"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
@@ -2154,7 +2159,7 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 	var (
 		signature, savedDigest []byte
 		saveTo                 Backend
-		saveAttrs              *types.KeyAttributes
+		saveOpts               *store.SignerOpts
 	)
 	err := gateHelperKeyUse(ctx, kid, keypolicy.OpSign, helperCurrent, func(b Backend, attrs *types.KeyAttributes) error {
 		signer, err := b.Signer(ctx, attrs)
@@ -2162,20 +2167,27 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 			return &ErrCryptoOperation{Operation: "signer", Err: err}
 		}
 
-		var digest, sig []byte
+		var (
+			digest, sig []byte
+			format      string
+		)
 		// Ed25519 uses pure signing (no prehashing) by default, and ML-DSA
 		// has no other form. The signer expects the raw message and
-		// crypto.Hash(0) as SignerOpts; the digest persisted for BlobCN is
-		// the raw message itself in this case, matching how
-		// signing.SignerOpts.GetDigest treats a zero Hash.
-		if attrs.KeyAlgorithm == x509.Ed25519 || isMLDSAKey(attrs, signer.Public()) {
-			digest = data
-			if attrs.KeyAlgorithm == x509.Ed25519 {
-				sig, err = signEd25519Message(signer, nil, data, opts.Hash)
-			} else {
-				sig, err = signer.Sign(nil, data, crypto.Hash(0))
+		// crypto.Hash(0) as SignerOpts. The digest persisted for BlobCN is
+		// the raw message for Ed25519, matching how
+		// signing.SignerOpts.GetDigest treats a zero Hash, and a checksum of
+		// the message, marked as one, for ML-DSA (mldsaBlobFormat).
+		switch {
+		case isMLDSAKey(attrs, signer.Public()):
+			if opts.BlobCN != "" {
+				sum := sha256.Sum256(data)
+				digest, format = sum[:], mldsaBlobFormat
 			}
-		} else {
+			sig, err = signer.Sign(nil, data, crypto.Hash(0))
+		case attrs.KeyAlgorithm == x509.Ed25519:
+			digest = data
+			sig, err = signEd25519Message(signer, nil, data, opts.Hash)
+		default:
 			if opts.Hash == 0 {
 				opts.Hash = crypto.SHA256
 			}
@@ -2201,7 +2213,8 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 			return err
 		}
 
-		signature, savedDigest, saveTo, saveAttrs = sig, digest, b, attrs
+		signature, savedDigest, saveTo = sig, digest, b
+		saveOpts = &store.SignerOpts{KeyAttributes: attrs, BlobCN: opts.BlobCN, DigestFormat: format}
 		return nil
 	})
 	if err != nil {
@@ -2210,7 +2223,7 @@ func Sign(ctx context.Context, kid string, data []byte, opts *SignOptions) ([]by
 	// The signature is saved only once its use's audit event is written: a
 	// use that cannot be audited leaves no saved signature.
 	if opts.BlobCN != "" {
-		if saveErr := saveTo.SignerStore().SaveSignature(&store.SignerOpts{KeyAttributes: saveAttrs, BlobCN: opts.BlobCN}, signature, savedDigest); saveErr != nil {
+		if saveErr := saveTo.SignerStore().SaveSignature(saveOpts, signature, savedDigest); saveErr != nil {
 			return nil, saveErr
 		}
 	}
@@ -2229,7 +2242,8 @@ func Verify(ctx context.Context, kid string, data, signature []byte, opts *types
 	}
 	// A signature names no key version: every enabled version is tried,
 	// newest first, and the event names the one that verified. Only the
-	// signing version's public key passes the check.
+	// signing version's public key passes the check. An error other than a
+	// signature mismatch ends the call.
 	return gateHelperKeyUse(ctx, kid, keypolicy.OpVerify, helperTrial, func(b Backend, attrs *types.KeyAttributes) error {
 		vopts := *opts
 		return verifyHelperWith(ctx, b, attrs, data, signature, &vopts)
@@ -2266,12 +2280,26 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	// Ed25519 and ML-DSA use pure verification (no prehashing). Verify
 	// against the raw message, not a hash. A local copy carries BlobCN,
 	// IntegrityCheck and ChecksumProvider through without mutating the
-	// caller's opts.
-	if attrs.KeyAlgorithm == x509.Ed25519 || isMLDSAKey(attrs, pubKey) {
+	// caller's opts. An ML-DSA signature is checked by verifyMLDSA, as
+	// XKMSService.Verify checks it, and its blob record by checkMLDSABlob:
+	// the verifier would compare the record with the message itself.
+	if isMLDSAKey(attrs, pubKey) {
+		resp, err := verifyMLDSA(b, attrs, pubKey, data, signature)
+		if err != nil {
+			return err
+		}
+		if !resp.Valid {
+			return backend.RejectSignature(&errs.Message{Msg: "ML-DSA signature verification failed"})
+		}
+		if opts.IntegrityCheck {
+			return checkMLDSABlob(opts, data)
+		}
+		return nil
+	}
+	if attrs.KeyAlgorithm == x509.Ed25519 {
 		pureOpts := *opts
 		pureOpts.Hash = crypto.Hash(0)
-		verifier := types.NewVerifier(&pureOpts)
-		return verifier.Verify(pubKey, data, signature)
+		return verifyClassical(pubKey, data, signature, &pureOpts)
 	}
 
 	if opts.Hash == 0 {
@@ -2282,8 +2310,70 @@ func verifyHelperWith(ctx context.Context, b Backend, attrs *types.KeyAttributes
 	hasher.Write(data)
 	digest := hasher.Sum(nil)
 
-	verifier := types.NewVerifier(opts)
-	return verifier.Verify(pubKey, digest, signature)
+	return verifyClassical(pubKey, digest, signature, opts)
+}
+
+// verifyClassical checks an RSA, ECDSA or Ed25519 signature over input (a
+// digest, or an Ed25519 message), then input against the blob record when opts
+// asks for the integrity check. A signature that does not verify is marked
+// backend.ErrSignatureInvalid; a check that did not complete, and a failed
+// integrity check, are not.
+func verifyClassical(pubKey crypto.PublicKey, input, signature []byte, opts *types.VerifyOpts) error {
+	signatureOnly := *opts
+	signatureOnly.IntegrityCheck = false
+	if err := types.NewVerifier(&signatureOnly).Verify(pubKey, input, signature); err != nil {
+		switch pubKey.(type) {
+		case *ecdsa.PublicKey, ed25519.PublicKey:
+			// The verifier has no other error for these keys.
+			return backend.RejectSignature(err)
+		}
+		if errors.Is(err, rsa.ErrVerification) {
+			return backend.RejectSignature(err)
+		}
+		return err
+	}
+	if !opts.IntegrityCheck {
+		return nil
+	}
+	return types.NewVerifier(opts).Verify(pubKey, input, signature)
+}
+
+// mldsaBlobFormat is the store.SignerOpts.DigestFormat of a blob an ML-DSA key
+// signed: the digest is the SHA-256 checksum of the message, whatever hash the
+// caller's options name. The signature covers the message itself, so the
+// checksum only identifies the blob. A record without the format is an earlier
+// one, whose digest is the message itself: bytes the signer's caller chose,
+// which can equal any checksum.
+const mldsaBlobFormat = "mldsa-blob-sha256-v1"
+
+// formatChecksumProvider is a types.ChecksumProvider that tells the formats of
+// its records apart, as store.SignerStore does.
+type formatChecksumProvider interface {
+	ChecksumFormat(opts *types.VerifyOpts, format string) ([]byte, error)
+}
+
+// checkMLDSABlob confirms that message is the blob recorded under opts.BlobCN
+// when an ML-DSA key signed it. A record without mldsaBlobFormat confirms
+// nothing and is refused, and so is a provider that cannot tell.
+func checkMLDSABlob(opts *types.VerifyOpts, message []byte) error {
+	if opts.BlobCN == "" {
+		return types.ErrBlobCNRequired
+	}
+	if opts.ChecksumProvider == nil {
+		return types.ErrChecksumProviderRequired
+	}
+	provider, ok := opts.ChecksumProvider.(formatChecksumProvider)
+	if !ok {
+		return &errs.Detail{Err: types.ErrIntegrityCheckFailed, Detail: opts.BlobCN + ": the checksum provider reports no record format"}
+	}
+	recorded, err := provider.ChecksumFormat(opts, mldsaBlobFormat)
+	if err != nil {
+		return err
+	}
+	if sum := sha256.Sum256(message); !bytes.Equal(recorded, sum[:]) {
+		return &errs.Detail{Err: types.ErrIntegrityCheckFailed, Detail: opts.BlobCN}
+	}
+	return nil
 }
 
 // ========================================================================

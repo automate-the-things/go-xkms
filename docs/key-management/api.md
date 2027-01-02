@@ -208,31 +208,31 @@ The errors are in
 ### Encrypt's RSA fallback is PKCS#1 v1.5, and is refused by default
 
 `Encrypt` dispatches on the named key's type: a symmetric key uses the
-backend's AEAD (`pkg/xkms/servicer_crypto.go:1395`); an RSA key falls back to
-raw PKCS#1 v1.5 encryption (`pkg/xkms/servicer_crypto.go:1449`), the
+backend's AEAD (`pkg/xkms/servicer_crypto.go:1475`); an RSA key falls back to
+raw PKCS#1 v1.5 encryption (`pkg/xkms/servicer_crypto.go:1546`), the
 construction `CKM_RSA_PKCS` names. PKCS#1 v1.5 authenticates nothing and its
 conformance check is the Bleichenbacher/Marvin decryption oracle (RFC 8017
 §7.2.2), so this fallback is refused
-(`pkg/xkms/servicer_crypto.go:1443`) unless `crypto.allow_legacy_key_wrap: true`
+(`pkg/xkms/servicer_crypto.go:1540`) unless `crypto.allow_legacy_key_wrap: true`
 is set — the same operator setting that gates the matching
 `WrapKeyByID` mechanism (`pkg/xkms/servicer_wrapkey.go:199`). A caller that
 needs to encrypt under an RSA key should call `EncryptAsym`
-(`pkg/xkms/servicer_crypto.go:1747`, `POST /api/v1/keys/{id}/encrypt-asym`)
+(`pkg/xkms/servicer_crypto.go:1848`, `POST /api/v1/keys/{id}/encrypt-asym`)
 instead: RSA-OAEP is unconditionally available and requires no configuration
 change.
 
 ### Decrypt's RSA fallback (PKCS#1 v1.5) is refused by default, symmetric with Encrypt
 
 `Decrypt` mirrors `Encrypt`'s split: a symmetric key uses the backend's AEAD
-(`pkg/xkms/servicer_crypto.go:1609`); an RSA key falls back to
-`crypto.Decrypter.Decrypt` (`pkg/xkms/servicer_crypto.go:1641`) under the
+(`pkg/xkms/servicer_crypto.go:1708`); an RSA key falls back to
+`crypto.Decrypter.Decrypt` (`pkg/xkms/servicer_crypto.go:1742`) under the
 padding named on the request's `padding` field ("" or `"pkcs1v15"` for
 PKCS#1 v1.5, `"oaep"` for RSA-OAEP). Until go-xkms#1283, this was the one
 PKCS#1 v1.5 construction in the service that ran unconditionally: `Encrypt`'s
 matching fallback, `WrapKeyByID`'s `CKM_RSA_PKCS` mechanism and `UnwrapKeyByID`
 all refused it by default, but `Decrypt` performed it regardless of policy.
 
-`asymDecrypterOpts` (`pkg/xkms/servicer_crypto.go:1714`) now applies the same
+`asymDecrypterOpts` (`pkg/xkms/servicer_crypto.go:1815`) now applies the same
 gate: PKCS#1 v1.5 — named explicitly or left unnamed, since an unnamed padding
 still means PKCS#1 v1.5 — is refused unless `crypto.allow_legacy_key_wrap:
 true` is set, the same setting `Encrypt`'s fallback and the wrap/unwrap RPCs
@@ -244,7 +244,7 @@ produced. A caller who wants RSA-OAEP over `Decrypt` names it explicitly
 side of the same round trip.
 
 A bad ciphertext under PKCS#1 v1.5 or RSA-OAEP reports one uniform,
-undifferentiated failure (`pkg/xkms/servicer_crypto.go:1668`,
+undifferentiated failure (`pkg/xkms/servicer_crypto.go:1769`,
 `wrapAsymDecryptError`), discarding whatever diagnostic text the backend's own
 `crypto.Decrypter` attached: PKCS#1 v1.5's conformance check is the
 Bleichenbacher/Marvin decryption oracle and RSA-OAEP's decoding check is the

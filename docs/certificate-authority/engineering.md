@@ -682,9 +682,9 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
 - **Certificate storage is confined to the caller's tenant** (go-xkms#1228).
   The `XKMSService` certificate methods resolve the backend with
   `resolveTenantBackend` (`pkg/xkms/servicer_cert.go:50-305`), so a tenant's
-  certificates live under `{tenant}/{keyID}` (`pkg/xkms/backend_tenant.go:70`)
+  certificates live under `{tenant}/{keyID}` (`pkg/xkms/backend_tenant.go:71`)
   and its listing is filtered to that prefix
-  (`pkg/xkms/backend_tenant.go:176`). REST, gRPC and MCP call these methods and
+  (`pkg/xkms/backend_tenant.go:177`). REST, gRPC and MCP call these methods and
   nothing else; none may reach the certificate store through an unscoped
   backend. A key ID is validated before use and `/` is refused, so no ID
   crosses a namespace. Another owner's certificate must answer exactly as a

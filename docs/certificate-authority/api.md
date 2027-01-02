@@ -189,7 +189,7 @@ MCP `handleSaveCert` through `handleGetTLSCertificate`
 (`pkg/api/mcp/handlers.go:732-927`). The service resolves the backend through
 the caller's tenant (`resolveTenantBackend`,
 `pkg/xkms/servicer_helpers.go:102`), which stores a tenant's certificates under
-`{tenant}/{keyID}` (`scopeCertKeyID`, `pkg/xkms/backend_tenant.go:70`). Save
+`{tenant}/{keyID}` (`scopeCertKeyID`, `pkg/xkms/backend_tenant.go:71`). Save
 and SaveChain take the tenant from the request's `TenantID`, which each
 transport fills from the authenticated identity; the other methods read it
 from the identity on the context (`scopedTenantIDFromContext`,

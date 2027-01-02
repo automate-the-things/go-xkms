@@ -147,7 +147,7 @@ func TestCSignMessage_NoActiveOperation(t *testing.T) {
 }
 
 // TestCSignMessage_NonNilMessageParamIsRefused proves C_SignMessage rejects a
-// non-NULL per-message parameter (rejectSignMessageParam, checked before the
+// per-message parameter shorter than CK_SIGN_ADDITIONAL_CONTEXT (rejectSignMessageParam, checked before the
 // operation-state lookup). pParameter is CK_VOID_PTR (unsafe.Pointer kind),
 // which callC's cAlloc cannot build (it requires a Go pointer kind to take
 // Elem() of), so this constructs the argument list directly via reflection,

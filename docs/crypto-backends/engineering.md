@@ -226,7 +226,7 @@ can be stricter than the backend's ceiling.
 `xkms.ExportKey`, `RotateKey` and `CopyKey` resolve a key's *persisted*
 policy — not the caller's current request — through `findKeyAttrs`
 (`pkg/xkms/servicer_helpers.go:146`) and `loadStoredKeyAttrs`
-(`pkg/xkms/service.go:1321`), both of which read `Backend.ListKeys` and use
+(`pkg/xkms/service.go:1329`), both of which read `Backend.ListKeys` and use
 whatever it reports for `types.KeyAttributes.Exportable` and `.Sensitive`
 as-is. A backend whose `ListKeys` does not populate these two fields
 truthfully therefore misreports every key it enumerates, independent of what

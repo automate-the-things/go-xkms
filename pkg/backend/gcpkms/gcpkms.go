@@ -1097,12 +1097,9 @@ func (b *Backend) signWithVersion(ctx context.Context, keyName string, digest []
 }
 
 // Verify verifies a signature using the public key from GCP KMS. For an
-// ML-DSA key digest is the signed message itself, and attrs.Hash is not read.
+// ML-DSA key digest is the signed message itself, which may be empty, and
+// attrs.Hash is not read. For any other key an empty digest is refused.
 func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) error {
-	if len(digest) == 0 {
-		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "digest is empty"}
-	}
-
 	if len(signature) == 0 {
 		// An empty signature verifies under no key: a rejection, not a fault.
 		return backend.RejectSignature(&errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "signature is empty"})
@@ -1124,6 +1121,10 @@ func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) e
 			return backend.RejectSignature(err)
 		}
 		return nil
+	}
+
+	if len(digest) == 0 {
+		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: "digest is empty"}
 	}
 
 	// Determine the hash algorithm to use (default to SHA256)

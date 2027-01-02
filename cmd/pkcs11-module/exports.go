@@ -24,8 +24,49 @@ package main
 /*
 #cgo CFLAGS: -I${SRCDIR}/include
 #include "pkcs11.h"
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+
+// CK_MECHANISM and CK_SIGN_ADDITIONAL_CONTEXT have no padding on any platform:
+// on Windows because they are packed, elsewhere because CK_ULONG is as wide as a pointer.
+_Static_assert(offsetof(CK_SIGN_ADDITIONAL_CONTEXT, hedgeVariant) == 0,
+	"hedgeVariant is not the first field");
+_Static_assert(offsetof(CK_SIGN_ADDITIONAL_CONTEXT, pContext) == sizeof(CK_ULONG),
+	"pContext does not follow hedgeVariant");
+_Static_assert(offsetof(CK_SIGN_ADDITIONAL_CONTEXT, ulContextLen) == sizeof(CK_ULONG) + sizeof(void *),
+	"ulContextLen does not follow pContext");
+_Static_assert(sizeof(CK_SIGN_ADDITIONAL_CONTEXT) == 2 * sizeof(CK_ULONG) + sizeof(void *),
+	"CK_SIGN_ADDITIONAL_CONTEXT has padding");
+
+_Static_assert(offsetof(CK_MECHANISM, mechanism) == 0,
+	"mechanism is not the first field");
+_Static_assert(offsetof(CK_MECHANISM, pParameter) == sizeof(CK_ULONG),
+	"pParameter does not follow mechanism");
+_Static_assert(offsetof(CK_MECHANISM, ulParameterLen) == sizeof(CK_ULONG) + sizeof(void *),
+	"ulParameterLen does not follow pParameter");
+_Static_assert(sizeof(CK_MECHANISM) == 2 * sizeof(CK_ULONG) + sizeof(void *),
+	"CK_MECHANISM has padding");
+
+// The fields are read here because cgo cannot name a misaligned field.
+static inline CK_MECHANISM_TYPE xkms_mechanism_type(const CK_MECHANISM *mechanism) {
+	return mechanism->mechanism;
+}
+static inline void *xkms_mechanism_parameter(const CK_MECHANISM *mechanism) {
+	return mechanism->pParameter;
+}
+static inline CK_ULONG xkms_mechanism_parameter_len(const CK_MECHANISM *mechanism) {
+	return mechanism->ulParameterLen;
+}
+static inline CK_HEDGE_TYPE xkms_sign_context_hedge(const void *parameter) {
+	return ((const CK_SIGN_ADDITIONAL_CONTEXT *)parameter)->hedgeVariant;
+}
+static inline void *xkms_sign_context_data(const void *parameter) {
+	return ((const CK_SIGN_ADDITIONAL_CONTEXT *)parameter)->pContext;
+}
+static inline CK_ULONG xkms_sign_context_len(const void *parameter) {
+	return ((const CK_SIGN_ADDITIONAL_CONTEXT *)parameter)->ulContextLen;
+}
 */
 import "C"
 
@@ -2205,6 +2246,69 @@ func C_MessageEncryptInit(hSession C.CK_SESSION_HANDLE, pMechanism C.CK_MECHANIS
 	return C.CK_RV(mrv)
 }
 
+// rejectSignMessageParam refuses a per-message sign/verify parameter no
+// signature mechanism of this module can read.
+//
+// CKM_ML_DSA is the only one that takes a parameter per message, a
+// CK_SIGN_ADDITIONAL_CONTEXT, so a buffer shorter than that structure is refused
+// with CKR_MECHANISM_PARAM_INVALID before anything reads it. A buffer long enough
+// is passed on through signMessageContext, and the module refuses it, unread, for
+// every other mechanism. Ignoring it would return a signature made under a
+// different context than the caller asked for. A NULL parameter with a length is
+// malformed and refused with CKR_ARGUMENTS_BAD, as the init calls do. A zero
+// length is the parameterless case and passes.
+func rejectSignMessageParam(pParameter C.CK_VOID_PTR, ulParameterLen C.CK_ULONG) C.CK_RV {
+	if pParameter == nil && ulParameterLen != 0 {
+		return C.CKR_ARGUMENTS_BAD
+	}
+	if signMessageParamPresent(pParameter, ulParameterLen) &&
+		ulParameterLen < C.CK_ULONG(unsafe.Sizeof(C.CK_SIGN_ADDITIONAL_CONTEXT{})) {
+		return C.CKR_MECHANISM_PARAM_INVALID
+	}
+	return C.CKR_OK
+}
+
+// signMessageParamPresent reports whether a message-based sign/verify call
+// carries a per-message parameter.
+func signMessageParamPresent(pParameter C.CK_VOID_PTR, ulParameterLen C.CK_ULONG) bool {
+	return pParameter != nil && ulParameterLen != 0
+}
+
+// signMessageContext returns the reader of a message's
+// CK_SIGN_ADDITIONAL_CONTEXT, or nil when the message carries no parameter.
+//
+// The structure is read only when the module calls the reader, which it does
+// for a CKM_ML_DSA operation alone: the buffer another mechanism's caller passed
+// is not this structure, and its bytes must not be followed as a pointer. The
+// caller has already bounded the read with rejectSignMessageParam.
+func signMessageContext(pParameter C.CK_VOID_PTR, ulParameterLen C.CK_ULONG, signing bool) func() ([]byte, bool) {
+	if !signMessageParamPresent(pParameter, ulParameterLen) {
+		return nil
+	}
+	return func() ([]byte, bool) {
+		if signing && requiresDeterministicMLDSA(unsafe.Pointer(pParameter)) {
+			return nil, false
+		}
+		return readSignAdditionalContext(unsafe.Pointer(pParameter))
+	}
+}
+
+// unreadableContext is a message context the module refuses. A Next call that
+// names it ends the active message.
+func unreadableContext() ([]byte, bool) { return nil, false }
+
+// endSignMessage ends the active message of a C_SignMessageNext call whose
+// arguments are refused before the module sees them (v3.2 section 5.14.4). The
+// message-based process stays, and without an active message nothing changes.
+func endSignMessage(hSession C.CK_SESSION_HANDLE) {
+	module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), nil, false, unreadableContext)
+}
+
+// endVerifyMessage is endSignMessage for C_VerifyMessageNext (section 5.16.4).
+func endVerifyMessage(hSession C.CK_SESSION_HANDLE) {
+	module.GetGlobalModule().VerifyMessageNext(module.SessionHandle(hSession), nil, nil, false, unreadableContext)
+}
+
 // gcmMessageParams reads a CK_GCM_MESSAGE_PARAMS out of the message functions'
 // pParameter.
 //
@@ -2217,22 +2321,6 @@ func C_MessageEncryptInit(hSession C.CK_SESSION_HANDLE, pMechanism C.CK_MECHANIS
 // A NULL pParameter is not an error — a caller using a non-AEAD mechanism has
 // nothing to pass — so it yields a nil result and the module falls back to the
 // mechanism's own parameters.
-// rejectSignMessageParam refuses a per-message sign/verify parameter the module
-// cannot honour. No signature mechanism this module implements takes one:
-// RSA, ECDSA and EdDSA message signing are parameterless, and ML-DSA's optional
-// CK_SIGN_ADDITIONAL_CONTEXT (a non-empty domain-separation context) is not
-// implemented — the module only does the empty-context "pure" form. A non-NULL
-// parameter is therefore a request for behaviour the token does not provide, so
-// it is refused with CKR_MECHANISM_PARAM_INVALID rather than silently ignored,
-// which would return a signature made under a different (empty) context than the
-// caller asked for. A NULL/empty parameter is the parameterless case and passes.
-func rejectSignMessageParam(pParameter C.CK_VOID_PTR, ulParameterLen C.CK_ULONG) C.CK_RV {
-	if pParameter != nil && ulParameterLen != 0 {
-		return C.CKR_MECHANISM_PARAM_INVALID
-	}
-	return C.CKR_OK
-}
-
 func gcmMessageParams(pParameter C.CK_VOID_PTR, ulParameterLen C.CK_ULONG) (*module.AESGCMMessageParams, bool) {
 	if pParameter == nil {
 		return nil, true
@@ -2718,7 +2806,10 @@ func C_SignMessage(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, ulPar
 		return C.CKR_ARGUMENTS_BAD
 	}
 
-	signature, mrv := module.GetGlobalModule().SignMessage(module.SessionHandle(hSession), data)
+	// Each message names its own context, or none to use the one of the init
+	// call. Both calls of the two-call pattern name it again.
+	signature, mrv := module.GetGlobalModule().SignMessage(module.SessionHandle(hSession), data,
+		signMessageContext(pParameter, ulParameterLen, true))
 	if mrv != module.CKR_OK {
 		return C.CK_RV(mrv)
 	}
@@ -2757,7 +2848,8 @@ func C_SignMessageBegin(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, 
 	if crv := rejectSignMessageParam(pParameter, ulParameterLen); crv != C.CKR_OK {
 		return crv
 	}
-	mrv := module.GetGlobalModule().SignMessageBegin(module.SessionHandle(hSession))
+	mrv := module.GetGlobalModule().SignMessageBegin(
+		module.SessionHandle(hSession), signMessageContext(pParameter, ulParameterLen, true))
 	return C.CK_RV(mrv)
 }
 
@@ -2766,25 +2858,34 @@ func C_SignMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, u
 	defer recoverCKRV(&rv)
 
 	if crv := rejectSignMessageParam(pParameter, ulParameterLen); crv != C.CKR_OK {
+		endSignMessage(hSession)
 		return crv
 	}
 
 	// Convert data
 	data, ok := cBytes(unsafe.Pointer(pData), ulDataLen)
 	if !ok {
+		endSignMessage(hSession)
 		return C.CKR_ARGUMENTS_BAD
 	}
+
+	// The parameter of the first part may name the context of the message. A part
+	// without one leaves the context C_SignMessageBegin set, and a later part
+	// cannot change it.
+	messageContext := signMessageContext(pParameter, ulParameterLen, true)
 
 	// For SignMessageNext, signature is only returned on final call
 	// Check if pulSignatureLen is non-nil to determine if this is final
 	if pulSignatureLen == nil {
 		// Non-final call - just update with data
-		_, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, false)
+		_, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, false, messageContext)
 		return C.CK_RV(mrv)
 	}
 
-	// Final call - get signature
-	signature, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, true)
+	// Final call - get signature. The module keeps it until it is released below,
+	// so the call that follows a length query or CKR_BUFFER_TOO_SMALL gets the
+	// same one.
+	signature, mrv := module.GetGlobalModule().SignMessageNext(module.SessionHandle(hSession), data, true, messageContext)
 	if mrv != module.CKR_OK {
 		return C.CK_RV(mrv)
 	}
@@ -2861,7 +2962,10 @@ func C_VerifyMessage(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR, ulP
 		return C.CKR_ARGUMENTS_BAD
 	}
 
-	mrv := module.GetGlobalModule().VerifyMessage(module.SessionHandle(hSession), data, signature)
+	// Each message names its own context, or none to use the one of the init
+	// call.
+	mrv := module.GetGlobalModule().VerifyMessage(module.SessionHandle(hSession), data, signature,
+		signMessageContext(pParameter, ulParameterLen, false))
 	return C.CK_RV(mrv)
 }
 
@@ -2872,7 +2976,8 @@ func C_VerifyMessageBegin(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR
 	if crv := rejectSignMessageParam(pParameter, ulParameterLen); crv != C.CKR_OK {
 		return crv
 	}
-	mrv := module.GetGlobalModule().VerifyMessageBegin(module.SessionHandle(hSession))
+	mrv := module.GetGlobalModule().VerifyMessageBegin(
+		module.SessionHandle(hSession), signMessageContext(pParameter, ulParameterLen, false))
 	return C.CK_RV(mrv)
 }
 
@@ -2881,12 +2986,14 @@ func C_VerifyMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR,
 	defer recoverCKRV(&rv)
 
 	if crv := rejectSignMessageParam(pParameter, ulParameterLen); crv != C.CKR_OK {
+		endVerifyMessage(hSession)
 		return crv
 	}
 
 	// Convert data
 	data, ok := cBytes(unsafe.Pointer(pData), ulDataLen)
 	if !ok {
+		endVerifyMessage(hSession)
 		return C.CKR_ARGUMENTS_BAD
 	}
 
@@ -2899,10 +3006,13 @@ func C_VerifyMessageNext(hSession C.CK_SESSION_HANDLE, pParameter C.CK_VOID_PTR,
 	final := pSignature != nil
 	signature, ok := cBytes(unsafe.Pointer(pSignature), ulSignatureLen)
 	if !ok {
+		endVerifyMessage(hSession)
 		return C.CKR_ARGUMENTS_BAD
 	}
 
-	mrv := module.GetGlobalModule().VerifyMessageNext(module.SessionHandle(hSession), data, signature, final)
+	// The parameter has the meaning it has for C_SignMessageNext.
+	mrv := module.GetGlobalModule().VerifyMessageNext(module.SessionHandle(hSession), data, signature, final,
+		signMessageContext(pParameter, ulParameterLen, false))
 	return C.CK_RV(mrv)
 }
 
@@ -3304,6 +3414,13 @@ var mechanismParameterDecoders = map[module.MechanismType]*mechanismParameterDec
 		Unsupported: true,
 		Decode:      decodeEdDSAParams,
 	},
+
+	// CK_SIGN_ADDITIONAL_CONTEXT (PKCS#11 v3.2 section 6.67.5). An absent
+	// parameter means the empty context, so it is not Required.
+	module.CKM_ML_DSA: {
+		StructSize: unsafe.Sizeof(C.CK_SIGN_ADDITIONAL_CONTEXT{}),
+		Decode:     decodeSignAdditionalContext,
+	},
 }
 
 // decodeECDH1DeriveParams reads CK_ECDH1_DERIVE_PARAMS (v3.2 section 6.3.16).
@@ -3445,6 +3562,86 @@ func decodeEdDSAParams(pParameter unsafe.Pointer) (any, bool) {
 	return params, true
 }
 
+// maxSignContextLen is the longest context string FIPS 204 allows.
+const maxSignContextLen = 255
+
+// signAdditionalContext is a decoded CK_SIGN_ADDITIONAL_CONTEXT (v3.2 section
+// 6.67.5). The module reads it through its methods and decides from the key
+// whether it can keep the hedge choice.
+type signAdditionalContext struct {
+	context      []byte
+	hedgeVariant C.CK_HEDGE_TYPE
+}
+
+// SignContext returns the FIPS 204 context string.
+func (c *signAdditionalContext) SignContext() []byte { return c.context }
+
+// HedgeRequired reports CKH_HEDGE_REQUIRED.
+func (c *signAdditionalContext) HedgeRequired() bool {
+	return c.hedgeVariant == C.CKH_HEDGE_REQUIRED
+}
+
+// DeterministicRequired reports CKH_DETERMINISTIC_REQUIRED.
+func (c *signAdditionalContext) DeterministicRequired() bool {
+	return c.hedgeVariant == C.CKH_DETERMINISTIC_REQUIRED
+}
+
+// decodeSignAdditionalContext reads a CK_SIGN_ADDITIONAL_CONTEXT into a
+// *signAdditionalContext.
+func decodeSignAdditionalContext(pParameter unsafe.Pointer) (any, bool) {
+	context, ok := readSignAdditionalContext(pParameter)
+	if !ok {
+		return nil, false
+	}
+	hedgeVariant, _, _ := signContextFields(pParameter)
+	return &signAdditionalContext{context: context, hedgeVariant: hedgeVariant}, true
+}
+
+// readSignAdditionalContext copies the context out of a
+// CK_SIGN_ADDITIONAL_CONTEXT. It reports false for a hedge variant the
+// specification does not define, a context over 255 bytes, and a length with no
+// buffer behind it.
+//
+// The hedge variant is checked but not returned. A mechanism's parameter carries
+// it to the module in a signAdditionalContext. A message's parameter reaches only
+// keys the module signs with itself, always hedged, so signMessageContext has the
+// deterministic variant alone to refuse.
+func readSignAdditionalContext(pParameter unsafe.Pointer) ([]byte, bool) {
+	hedgeVariant, contextPtr, contextLen := signContextFields(pParameter)
+	switch hedgeVariant {
+	case C.CKH_HEDGE_PREFERRED, C.CKH_HEDGE_REQUIRED, C.CKH_DETERMINISTIC_REQUIRED:
+	default:
+		return nil, false
+	}
+	if contextLen > maxSignContextLen {
+		return nil, false
+	}
+	return cBytes(contextPtr, contextLen)
+}
+
+// signContextFields reads the fields of a CK_SIGN_ADDITIONAL_CONTEXT, which are
+// misaligned on Windows.
+func signContextFields(pParameter unsafe.Pointer) (hedgeVariant C.CK_HEDGE_TYPE, context unsafe.Pointer, contextLen C.CK_ULONG) {
+	return C.xkms_sign_context_hedge(pParameter), C.xkms_sign_context_data(pParameter), C.xkms_sign_context_len(pParameter)
+}
+
+// requiresDeterministicMLDSA reports whether a CK_SIGN_ADDITIONAL_CONTEXT asks
+// for CKH_DETERMINISTIC_REQUIRED, which obliges the token to "produce a
+// deterministic signature or fail" (v3.2 section 6.67.5). The module signs
+// hedged, so a signing call has to fail. A verification ignores the variant.
+func requiresDeterministicMLDSA(pParameter unsafe.Pointer) bool {
+	hedgeVariant, _, _ := signContextFields(pParameter)
+	return hedgeVariant == C.CKH_DETERMINISTIC_REQUIRED
+}
+
+// mechanismFields reads the fields of a CK_MECHANISM, which are misaligned on
+// Windows. pMechanism is not NULL.
+func mechanismFields(pMechanism C.CK_MECHANISM_PTR) (mechType module.MechanismType, parameter unsafe.Pointer, parameterLen C.CK_ULONG) {
+	return module.MechanismType(C.xkms_mechanism_type(pMechanism)),
+		C.xkms_mechanism_parameter(pMechanism),
+		C.xkms_mechanism_parameter_len(pMechanism)
+}
+
 // convertCMechanismToGo converts a C mechanism to a Go mechanism, returning the
 // CK_RV the calling entry point must propagate when the caller's parameter is
 // malformed.
@@ -3462,27 +3659,27 @@ func convertCMechanismToGo(pMechanism C.CK_MECHANISM_PTR) (*module.Mechanism, C.
 		return nil, C.CKR_OK
 	}
 
-	mechType := module.MechanismType(pMechanism.mechanism)
+	mechType, pParameter, paramLen := mechanismFields(pMechanism)
 	decoder := mechanismParameterDecoders[mechType]
 
-	if rv := checkMechanismParameter(decoder, pMechanism.pParameter != nil, uint64(pMechanism.ulParameterLen)); rv != module.CKR_OK {
+	if rv := checkMechanismParameter(decoder, pParameter != nil, uint64(paramLen)); rv != module.CKR_OK {
 		return nil, C.CK_RV(rv)
 	}
 
 	mech := &module.Mechanism{Type: mechType}
 
-	if pMechanism.pParameter == nil || pMechanism.ulParameterLen == 0 {
+	if pParameter == nil || paramLen == 0 {
 		return mech, C.CKR_OK
 	}
 
-	param, ok := cBytes(unsafe.Pointer(pMechanism.pParameter), pMechanism.ulParameterLen)
+	param, ok := cBytes(pParameter, paramLen)
 	if !ok {
 		return nil, C.CKR_MECHANISM_PARAM_INVALID
 	}
 	mech.Parameter = param
 
 	if decoder != nil {
-		typed, decoded := decoder.Decode(unsafe.Pointer(pMechanism.pParameter))
+		typed, decoded := decoder.Decode(pParameter)
 		if !decoded {
 			return nil, C.CKR_MECHANISM_PARAM_INVALID
 		}

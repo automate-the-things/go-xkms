@@ -454,10 +454,10 @@ rejects is a `ProcessInspectionOptOutError` rather than either answer
   `resolveTenantBackendWithName` (`pkg/xkms/servicer_seal.go:219`, `:312`) and find
   a named key among that tenant's keys (`sealingKey`, `:103`). The tenant
   view stamps its tenant on the sealing key's attributes
-  (`pkg/xkms/backend_tenant.go:303`, `:323`), so the default sealing key is
+  (`pkg/xkms/backend_tenant.go:304`, `:324`), so the default sealing key is
   per tenant with no configuration, storage or migration of its own. It
   refuses a TPM 2.0 backend unless that backend reports
-  `TenantBoundSealing()` (`sealBound`, `pkg/xkms/backend_tenant.go:284`),
+  `TenantBoundSealing()` (`sealBound`, `pkg/xkms/backend_tenant.go:285`),
   which it does once the TPM policy service is installed as its scope
   provider (`pkg/compose/builders.go:648`): each tenant's objects are then
   under that tenant's own storage parent. REST, gRPC and MCP call the service and

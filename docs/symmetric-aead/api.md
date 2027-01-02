@@ -89,13 +89,13 @@ only.
 `key_version` names the version to decrypt with. Without it, the server tries
 each enabled version for an AEAD ciphertext; for `cbc` and `cbc-pad` it uses
 the one enabled version and refuses the request when there are several
-(`decryptionAuthenticated`, `pkg/xkms/servicer_crypto.go:1476`). Response is
+(`decryptionAuthenticated`, `pkg/xkms/servicer_crypto.go:1686`). Response is
 `{"plaintext": "<base64>", "key_version": 1}`, with the version that decrypted.
 
 `mode` also accepts `ecb`. REST (`pkg/api/rest/handlers.go:564`, `:609`) and
 gRPC (`pkg/api/grpc/service.go:678`, `:722`) pass `mode` to the service
 unchanged. The service counts `ecb`, `cbc` and `cbc-pad` as modes without
-authentication (`nonAEADMode`, `pkg/xkms/servicer_crypto.go:1247`).
+authentication (`nonAEADMode`, `pkg/xkms/servicer_crypto.go:1453`).
 
 ## GCM nonce mode is not an encrypt request field
 

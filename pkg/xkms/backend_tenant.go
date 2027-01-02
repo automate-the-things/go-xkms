@@ -23,6 +23,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/signing/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -570,6 +571,21 @@ func (s *tenantScopedSignerStore) Checksum(opts *types.VerifyOpts) ([]byte, erro
 	scoped := *opts
 	scoped.KeyAttributes = s.scopeAttrs(opts.KeyAttributes)
 	return s.base.Checksum(&scoped)
+}
+
+// ChecksumFormat is Checksum for a record of the named digest format. A base
+// store that cannot tell formats apart confirms nothing.
+func (s *tenantScopedSignerStore) ChecksumFormat(opts *types.VerifyOpts, format string) ([]byte, error) {
+	base, ok := s.base.(formatChecksumProvider)
+	if !ok {
+		return nil, &errs.Detail{Err: types.ErrIntegrityCheckFailed, Detail: "the signer store reports no record format"}
+	}
+	if opts == nil {
+		return base.ChecksumFormat(opts, format)
+	}
+	scoped := *opts
+	scoped.KeyAttributes = s.scopeAttrs(opts.KeyAttributes)
+	return base.ChecksumFormat(&scoped, format)
 }
 
 // Close delegates to the underlying backend.

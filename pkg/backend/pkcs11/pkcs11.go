@@ -40,6 +40,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	pivpkcs11 "github.com/jeremyhahn/go-xkms/pkg/pivcert/pkcs11"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -73,7 +74,8 @@ const (
 	// CKK_ML_KEM is the ML-KEM (FIPS 203) key type for post-quantum key encapsulation.
 	CKK_ML_KEM = 0x00000049
 
-	// ckaParameterSet names the parameter set of a post-quantum key.
+	// ckaParameterSet is CKA_PARAMETER_SET of PKCS#11 v3.2, which names the
+	// parameter set of a post-quantum key.
 	ckaParameterSet = 0x0000061d
 
 	// CKM_ML_KEM_KEY_PAIR_GEN generates ML-KEM key pairs on the HSM.
@@ -460,17 +462,12 @@ func (b *Backend) givesPublicKey(session pkcs11.SessionHandle, public pkcs11.Obj
 // mldsaProbeTemplates builds the templates of the key pair that
 // givesMLDSAPublicKeys has the token make: session objects without a name.
 func mldsaProbeTemplates(set types.QuantumAlgorithm) (public, private []*pkcs11.Attribute) {
-	public = []*pkcs11.Attribute{
+	public = withMLDSAParameterSet([]*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
 		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, quantumFamilyMLDSA.keyType),
 		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, false),
 		pkcs11.NewAttribute(pkcs11.CKA_VERIFY, true),
-	}
-	for _, known := range mldsaParameterSets {
-		if known.algorithm == set {
-			public = append(public, pkcs11.NewAttribute(ckaParameterSet, known.ckp))
-		}
-	}
+	}, set)
 	private = []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PRIVATE_KEY),
 		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, quantumFamilyMLDSA.keyType),
@@ -521,10 +518,22 @@ var mldsaParameterSets = []struct {
 	{types.QuantumAlgorithmMLDSA87, mldsa.MLDSA87PublicKeySize, mldsa.MLDSA87, 3},
 }
 
+// withMLDSAParameterSet returns the public key template with the attribute that
+// names the ML-DSA set, and unchanged for any other algorithm.
+func withMLDSAParameterSet(template []*pkcs11.Attribute, set types.QuantumAlgorithm) []*pkcs11.Attribute {
+	for _, known := range mldsaParameterSets {
+		if known.algorithm == set {
+			return append(template, pkcs11.NewAttribute(ckaParameterSet, known.ckp))
+		}
+	}
+	return template
+}
+
 // mldsaVerifier returns the check of an ML-DSA signature under the encoded
-// public key value: CKM_ML_DSA without a parameter signs the message itself,
-// with an empty context. A value that is no ML-DSA public key is an error.
-func mldsaVerifier(value []byte) (func(message, signature []byte) error, error) {
+// public key value: CKM_ML_DSA signs the message itself, under the context
+// string of its parameter, which is empty when it has none. A value that is no
+// ML-DSA public key is an error.
+func mldsaVerifier(value []byte) (func(message, signature []byte, contextString string) error, error) {
 	for _, set := range mldsaParameterSets {
 		if uint(len(value)) != set.publicKeySize {
 			continue
@@ -533,8 +542,8 @@ func mldsaVerifier(value []byte) (func(message, signature []byte) error, error) 
 		if err != nil {
 			return nil, &errs.Wrapped{Msg: "pkcs11: " + string(set.algorithm) + " public key", Err: err}
 		}
-		return func(message, signature []byte) error {
-			return mldsa.Verify(public, message, signature, nil)
+		return func(message, signature []byte, contextString string) error {
+			return mldsa.Verify(public, message, signature, &mldsa.Options{Context: contextString})
 		}, nil
 	}
 	return nil, &errs.Message{Msg: fmt.Sprintf("pkcs11: no ML-DSA public key has %d bytes", len(value))}
@@ -1545,6 +1554,9 @@ func (b *Backend) generateQuantumKey(attrs *types.KeyAttributes) (crypto.Private
 
 	id := []byte(createQuantumKeyID(attrs))
 	publicKeyTemplate, privateKeyTemplate := quantumKeyTemplates(family.keyType, id)
+	// The public template alone names the set: the token gives it to the
+	// private key itself, and the mechanism carries no size.
+	publicKeyTemplate = withMLDSAParameterSet(publicKeyTemplate, attrs.QuantumAttributes.Algorithm)
 
 	var pubHandle, privHandle pkcs11.ObjectHandle
 	var value []byte
@@ -2049,7 +2061,7 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte, opts crypto.Si
 // For Ed25519 the digest argument is the message itself, because Ed25519
 // signs the message rather than a pre-computed digest (RFC 8032 section 4).
 // For ML-DSA the digest argument is likewise the message, and the check runs
-// on the token.
+// on the token with no context string.
 func (b *Backend) Verify(attrs *types.KeyAttributes, digest, signature []byte) error {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -2094,8 +2106,10 @@ func verifyPublicKey(public crypto.PublicKey, attrs *types.KeyAttributes, digest
 			return signatureRejected()
 		}
 		return nil
-	case *pkcs11QuantumPublicKey:
-		return verifyQuantum(pub, digest, signature)
+	case *pkcs11MLDSAPublicKey:
+		return verifyQuantum(&pub.pkcs11QuantumPublicKey, digest, signature)
+	case *pkcs11MLKEMPublicKey:
+		return verifyQuantum(&pub.pkcs11QuantumPublicKey, digest, signature)
 	default:
 		return &errs.Detail{Err: backend.ErrInvalidKeyType, Detail: "unsupported key type for verification"}
 	}
@@ -2106,10 +2120,7 @@ func verifyPublicKey(public crypto.PublicKey, attrs *types.KeyAttributes, digest
 // session that verifies, and must have the value pub shows: the handle in pub
 // is from another session.
 //
-// The token is the only thing that can answer: the private key never left it,
-// the public half is an opaque object handle rather than exportable bytes for
-// any type Go models, and CKM_ML_DSA is defined over the message, so digest
-// carries the message itself.
+// CKM_ML_DSA is defined over the message, so digest carries the message itself.
 //
 // A signature the token rejects is reported as a verification failure, matching
 // the classical branches, while a device or session fault keeps its CKR_ detail
@@ -2716,9 +2727,12 @@ func (s *pkcs11MLDSASigner) KMSKey() kmsprovenance.Key {
 }
 
 // Public returns the public key corresponding to the opaque private key.
-// For ML-DSA/ML-KEM, we return a pkcs11QuantumPublicKey wrapper. It carries the
-// session pool as well as the handle, because Verify checks a post-quantum
-// signature on the token.
+// It is a pkcs11MLDSAPublicKey for ML-DSA and a pkcs11MLKEMPublicKey for
+// ML-KEM: Public cannot return an error, so a public value the token did not
+// give is reported when the caller asks for it, with MLDSA for an ML-DSA key.
+//
+// The wrapper carries the session pool as well as the handle, because finding
+// the key anew and verifying on the token need a session.
 func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -2728,7 +2742,7 @@ func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 	}
 
 	// Wrap the public handle in a quantum public key type
-	s.publicKey = &pkcs11QuantumPublicKey{
+	public := pkcs11QuantumPublicKey{
 		pool:      s.pool,
 		label:     s.label,
 		handle:    s.publicHandle,
@@ -2736,22 +2750,34 @@ func (s *pkcs11MLDSASigner) Public() crypto.PublicKey {
 		family:    s.family,
 		value:     s.publicValue,
 	}
+	switch {
+	case s.family == nil:
+		s.publicKey = &public
+	case s.family.signs:
+		s.publicKey = &pkcs11MLDSAPublicKey{pkcs11QuantumPublicKey: public}
+	default:
+		s.publicKey = &pkcs11MLKEMPublicKey{pkcs11QuantumPublicKey: public}
+	}
 	return s.publicKey
 }
 
-// Sign signs the given digest using ML-DSA with the PKCS#11 private key.
+// Sign signs message using ML-DSA with the PKCS#11 private key.
 // The signing operation is performed entirely within the HSM hardware.
+//
+// ML-DSA signs the message itself (FIPS 204), so opts naming a hash are
+// refused. The context string of a *mldsa.Options is sent to the token as the
+// mechanism parameter; without one the mechanism has no parameter.
 //
 // An ML-KEM key is refused here rather than at the token: FIPS 203 defines a
 // key-encapsulation mechanism, C_SignInit is not defined over CKM_ML_KEM, and
 // a caller is better served by being told that than by CKR_MECHANISM_INVALID.
 //
-// The signature is checked against the public key of this signer before it is
-// returned. The token can hold the public half of one pair and the private half
+// The signature is checked against the public key of this signer, under the same
+// context string, before it is returned. The token can hold the public half of one pair and the private half
 // of another under one CKA_ID, and nothing it is bound to say about a private
 // key tells whose it is: CKA_ID is the shared name, CKA_PUBLIC_KEY_INFO may be
 // empty, and the value is sensitive.
-func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts) ([]byte, error) {
+func (s *pkcs11MLDSASigner) Sign(_ io.Reader, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -2761,12 +2787,16 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 	if !s.family.signs {
 		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("%s is a key encapsulation mechanism and cannot sign", s.algorithm)}
 	}
+	contextString, err := mldsaSignContext(opts)
+	if err != nil {
+		return nil, err
+	}
 	if s.pool == nil {
 		return nil, &errs.Message{Msg: "pkcs11: session pool not initialized"}
 	}
 
 	var signature []byte
-	err := s.pool.WithSession(func(session pkcs11.SessionHandle) error {
+	err = s.pool.WithSession(func(session pkcs11.SessionHandle) error {
 		key, err := s.privateKeyIn(session)
 		if err != nil {
 			return err
@@ -2775,17 +2805,17 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 		if err != nil {
 			return &errs.Joined{Lead: backend.ErrKeyNotFound, Detail: s.label, Cause: err}
 		}
-		if err := ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{
-			pkcs11.NewMechanism(s.family.operation, nil),
-		}, key); err != nil {
+		if err := withMLDSAMechanism(s.family.operation, contextString, func(mechanism *pkcs11.Mechanism) error {
+			return ctxSignInit(s.pool.Ctx(), session, []*pkcs11.Mechanism{mechanism}, key)
+		}); err != nil {
 			return signInitError(fmt.Sprintf("pkcs11: %s SignInit", s.algorithm), err)
 		}
 
-		signature, err = s.pool.Ctx().Sign(session, digest)
+		signature, err = s.pool.Ctx().Sign(session, message)
 		if err != nil {
 			return &errs.Wrapped{Msg: fmt.Sprintf("pkcs11: %s Sign", s.algorithm), Err: err}
 		}
-		if err := verify(digest, signature); err != nil {
+		if err := verify(message, signature, contextString); err != nil {
 			return &errs.Joined{Lead: backend.ErrKeyNotFound, Detail: s.label + ": the signature of the token's private key is not one of this public key", Cause: err}
 		}
 		return nil
@@ -2794,6 +2824,30 @@ func (s *pkcs11MLDSASigner) Sign(_ io.Reader, digest []byte, _ crypto.SignerOpts
 		return nil, err
 	}
 	return signature, nil
+}
+
+// mldsaSignContext returns the context string opts carries for an ML-DSA
+// signature. Options naming a hash, and a context longer than FIPS 204 allows,
+// are refused before the token is called.
+func mldsaSignContext(opts crypto.SignerOpts) (string, error) {
+	contextString := ""
+	if o, ok := opts.(*mldsa.Options); ok && o != nil {
+		contextString = o.Context
+	} else if opts != nil && opts.HashFunc() != 0 {
+		return "", &errs.Detail{Err: quantum.ErrSigningFailed, Detail: "ML-DSA signs the message, not a " + opts.HashFunc().String() + " digest"}
+	}
+	return contextString, checkMLDSAContext(contextString)
+}
+
+// pkcs11MLDSAPublicKey is the public key of an ML-DSA key pair on the token. It
+// alone has the method MLDSA, by which callers recognise an ML-DSA key.
+type pkcs11MLDSAPublicKey struct {
+	pkcs11QuantumPublicKey
+}
+
+// pkcs11MLKEMPublicKey is the public key of an ML-KEM key pair on the token.
+type pkcs11MLKEMPublicKey struct {
+	pkcs11QuantumPublicKey
 }
 
 // onlyKeyObject finds in session the key object of class whose CKA_ID is id.
@@ -2872,9 +2926,9 @@ func quantumPublicObject(pool *SessionPool, session pkcs11.SessionHandle, id str
 }
 
 // pkcs11QuantumPublicKey wraps a PKCS#11 object handle for a quantum public key.
-// Since Go's crypto library has no native ML-DSA/ML-KEM key types, this wrapper
-// provides a type-safe representation that carries the algorithm metadata and
-// the session pool needed to verify against the key on the token.
+// It carries the algorithm metadata, the public value read when the key was
+// found, and the session pool needed to find the key anew and to verify against
+// it on the token.
 type pkcs11QuantumPublicKey struct {
 	pool      *SessionPool
 	handle    pkcs11.ObjectHandle
@@ -2889,9 +2943,27 @@ type pkcs11QuantumPublicKey struct {
 // the same key through other ones, and a token may give the handle of a
 // destroyed key to its replacement. A key whose value is not known equals none.
 func (k *pkcs11QuantumPublicKey) Equal(x crypto.PublicKey) bool {
-	other, ok := x.(*pkcs11QuantumPublicKey)
-	return ok && k != nil && other != nil && len(k.value) > 0 &&
+	other := quantumPublicKeyOf(x)
+	return k != nil && other != nil && len(k.value) > 0 &&
 		k.algorithm == other.algorithm && bytes.Equal(k.value, other.value)
+}
+
+// quantumPublicKeyOf returns the post-quantum token key x is or wraps, and nil
+// for any other key.
+func quantumPublicKeyOf(x crypto.PublicKey) *pkcs11QuantumPublicKey {
+	switch key := x.(type) {
+	case *pkcs11QuantumPublicKey:
+		return key
+	case *pkcs11MLDSAPublicKey:
+		if key != nil {
+			return &key.pkcs11QuantumPublicKey
+		}
+	case *pkcs11MLKEMPublicKey:
+		if key != nil {
+			return &key.pkcs11QuantumPublicKey
+		}
+	}
+	return nil
 }
 
 // Algorithm returns the quantum algorithm name for this public key.
@@ -2902,6 +2974,48 @@ func (k *pkcs11QuantumPublicKey) Algorithm() string {
 // Handle returns the PKCS#11 object handle for this public key.
 func (k *pkcs11QuantumPublicKey) Handle() pkcs11.ObjectHandle {
 	return k.handle
+}
+
+// MLDSA returns the public value of an ML-DSA key as the standard library's
+// type. The token must still hold the key with that value: the object is found
+// anew, because the handle in k is from another session.
+func (k *pkcs11MLDSAPublicKey) MLDSA() (*mldsa.PublicKey, error) {
+	if k.family == nil {
+		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: "post-quantum public key has no algorithm family"}
+	}
+	if !k.family.signs {
+		return nil, &errs.Detail{Err: ErrUnsupportedKeyAlgorithm, Detail: fmt.Sprintf("%s is not an ML-DSA key", k.algorithm)}
+	}
+	if k.pool == nil {
+		return nil, &errs.Message{Msg: "pkcs11: session pool not initialized"}
+	}
+
+	if len(k.value) == 0 {
+		return nil, &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: "missing ML-DSA public value"}
+	}
+	if err := k.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		_, err := quantumPublicObject(k.pool, session, k.label, k.value)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+
+	// The length identifies the parameter set. The algorithm name does not: it
+	// comes from the key's identifier, which another application may have chosen.
+	for _, params := range []mldsa.Parameters{mldsa.MLDSA44(), mldsa.MLDSA65(), mldsa.MLDSA87()} {
+		if len(k.value) != params.PublicKeySize() {
+			continue
+		}
+		public, err := mldsa.NewPublicKey(params, k.value)
+		if err != nil {
+			return nil, &errs.Wrapped{Msg: "pkcs11: decode ML-DSA public key", Err: err}
+		}
+		return public, nil
+	}
+	return nil, &errs.Detail{
+		Err:    ErrInvalidKeyAttributes,
+		Detail: fmt.Sprintf("CKA_VALUE has unexpected length %d for an ML-DSA public key", len(k.value)),
+	}
 }
 
 // Ensure interface is implemented at compile time

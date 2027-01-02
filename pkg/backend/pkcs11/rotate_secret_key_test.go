@@ -233,6 +233,14 @@ func TestQuantumPublicKey_Equal(t *testing.T) {
 	assert.False(t, key.Equal(&pkcs11QuantumPublicKey{handle: 7, algorithm: "ML-DSA-87", value: []byte{1, 2}}))
 	assert.False(t, key.Equal((*pkcs11QuantumPublicKey)(nil)))
 	assert.False(t, key.Equal([]byte{1, 2}))
+	assert.False(t, key.Equal((*pkcs11MLDSAPublicKey)(nil)))
+	assert.False(t, key.Equal((*pkcs11MLKEMPublicKey)(nil)))
+	mldsaKey, mlkemKey := &pkcs11MLDSAPublicKey{*key}, &pkcs11MLKEMPublicKey{*key}
+	assert.True(t, mldsaKey.Equal(&pkcs11MLDSAPublicKey{*key}), "the type an ML-DSA signer shows")
+	assert.True(t, mlkemKey.Equal(&pkcs11MLKEMPublicKey{*key}), "the type an ML-KEM key shows")
+	assert.False(t, mldsaKey.Equal(&pkcs11MLDSAPublicKey{pkcs11QuantumPublicKey{handle: 7, algorithm: "ML-DSA-65", value: []byte{1, 3}}}))
+	assert.False(t, mldsaKey.Equal((*pkcs11MLDSAPublicKey)(nil)))
+	assert.False(t, mlkemKey.Equal((*pkcs11MLKEMPublicKey)(nil)))
 	unknown := &pkcs11QuantumPublicKey{pool: key.pool, handle: 7, algorithm: "ML-DSA-65"}
 	assert.False(t, unknown.Equal(unknown), "a key without a value proves nothing")
 }
@@ -332,8 +340,8 @@ func standInMLDSA(t *testing.T, b *Backend, read func(ctx *pkcs11.Ctx, session p
 }
 
 // p256Verifier is quantumVerifier for the value of a stand-in key: readPoint's
-// EC point, and the token's r and s side by side.
-func p256Verifier(value []byte) (func(message, signature []byte) error, error) {
+// EC point, and the token's r and s side by side. ECDSA has no context string.
+func p256Verifier(value []byte) (func(message, signature []byte, contextString string) error, error) {
 	var point []byte
 	if _, err := asn1.Unmarshal(value, &point); err != nil {
 		return nil, err
@@ -342,7 +350,7 @@ func p256Verifier(value []byte) (func(message, signature []byte) error, error) {
 	if err != nil {
 		return nil, err
 	}
-	return func(message, signature []byte) error {
+	return func(message, signature []byte, _ string) error {
 		half := len(signature) / 2
 		if !ecdsa.Verify(public, message, new(big.Int).SetBytes(signature[:half]), new(big.Int).SetBytes(signature[half:])) {
 			return errToken
@@ -477,9 +485,9 @@ func TestQuantumSigner_SignsWithTheKeyItShows(t *testing.T) {
 	assert.Empty(t, used)
 }
 
-// recordSignInit fails each C_SignInit with errToken and returns the keys it
+// recordSignInitKeys fails each C_SignInit with errToken and returns the keys it
 // was asked for.
-func recordSignInit(t *testing.T) *[]pkcs11.ObjectHandle {
+func recordSignInitKeys(t *testing.T) *[]pkcs11.ObjectHandle {
 	t.Helper()
 	used, prev := new([]pkcs11.ObjectHandle), ctxSignInit
 	ctxSignInit = func(_ *pkcs11.Ctx, _ pkcs11.SessionHandle, _ []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
@@ -507,7 +515,7 @@ func TestQuantumSigner_NoPublicValueDoesNotSign(t *testing.T) {
 			b := loginTo(t, provisionMLDSATokens(t, "mldsa-1952-1952")[0])
 			assertDeclaredSets(t, b, types.QuantumAlgorithmMLDSA65)
 			attrs := standInMLDSA(t, b, read)
-			used := recordSignInit(t)
+			used := recordSignInitKeys(t)
 
 			_, err := b.GenerateKey(ctx, attrs)
 			requireUndeclaredSet(t, err, types.QuantumAlgorithmMLDSA65)
@@ -629,7 +637,7 @@ func TestQuantumSigner_TwoPairsWithOneID(t *testing.T) {
 	ctx := context.Background()
 	b := newProvisionedBackend(t, "quantum-two-pairs")
 	attrs := standInMLDSA(t, b, readPoint)
-	used := recordSignInit(t)
+	used := recordSignInitKeys(t)
 	_, err := b.GenerateKey(ctx, attrs)
 	require.NoError(t, err)
 	signer, err := b.Signer(ctx, attrs)
@@ -675,7 +683,7 @@ func TestQuantumSigner_HalvesOfTwoPairs(t *testing.T) {
 	require.NoError(t, err)
 	verify, err := p256Verifier(first.publicValue)
 	require.NoError(t, err)
-	require.NoError(t, verify(message, signature))
+	require.NoError(t, verify(message, signature, ""))
 
 	public, _ := addSecondPair(t, b, attrs)
 	destroyObject(t, b, public)
@@ -691,7 +699,8 @@ func TestQuantumSigner_HalvesOfTwoPairs(t *testing.T) {
 }
 
 // TestMLDSAVerifier checks a signature under its own key of each parameter
-// set, and refuses another key, another message and a value that is no key.
+// set, and refuses another key, another message, another context string and a
+// value that is no key.
 func TestMLDSAVerifier(t *testing.T) {
 	message := []byte("message")
 	for _, set := range mldsaParameterSets {
@@ -707,11 +716,16 @@ func TestMLDSAVerifier(t *testing.T) {
 
 			verify, err := quantumVerifier(value)
 			require.NoError(t, err)
-			require.NoError(t, verify(message, signature))
-			require.Error(t, verify([]byte("another"), signature))
+			require.NoError(t, verify(message, signature, ""))
+			require.Error(t, verify(message, signature, "context"))
+			require.Error(t, verify([]byte("another"), signature, ""))
+			withContext, err := key.Sign(nil, message, &mldsa.Options{Context: "context"})
+			require.NoError(t, err)
+			require.NoError(t, verify(message, withContext, "context"))
+			require.Error(t, verify(message, withContext, ""))
 			verify, err = quantumVerifier(other.PublicKey().Bytes())
 			require.NoError(t, err)
-			require.Error(t, verify(message, signature))
+			require.Error(t, verify(message, signature, ""))
 			_, err = quantumVerifier(value[1:])
 			require.Error(t, err)
 		})
@@ -739,9 +753,9 @@ func TestVerifyQuantum_VerifiesWithTheKeyItShows(t *testing.T) {
 	shown := func() *pkcs11QuantumPublicKey {
 		signer, err := b.Signer(ctx, attrs)
 		require.NoError(t, err)
-		public, ok := signer.Public().(*pkcs11QuantumPublicKey)
+		public, ok := signer.Public().(*pkcs11MLDSAPublicKey)
 		require.True(t, ok)
-		return public
+		return &public.pkcs11QuantumPublicKey
 	}
 	verify := func(public *pkcs11QuantumPublicKey) error {
 		return verifyQuantum(public, []byte("message"), []byte("signature"))
@@ -772,6 +786,43 @@ func TestVerifyQuantum_VerifiesWithTheKeyItShows(t *testing.T) {
 	}
 	require.ErrorIs(t, verify(shown()), backend.ErrKeyNotFound, "the token gives no value")
 	assert.Empty(t, used)
+}
+
+// TestMLDSAPublicKey_ConvertsTheKeyItShows converts a public key whose handle
+// is from another session, and refuses one whose pair was replaced, or that has
+// no value.
+func TestMLDSAPublicKey_ConvertsTheKeyItShows(t *testing.T) {
+	ctx := context.Background()
+	b := newProvisionedBackend(t, "quantum-convert")
+	private, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	value := private.PublicKey().Bytes()
+	attrs := standInMLDSA(t, b, func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error) {
+		return value, nil
+	})
+	// The value is a real ML-DSA key here, so the real check reads it;
+	// standInMLDSA's cleanup puts the variable back.
+	quantumVerifier = mldsaVerifier
+	_, err = b.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	signer, err := b.Signer(ctx, attrs)
+	require.NoError(t, err)
+	public, ok := signer.Public().(*pkcs11MLDSAPublicKey)
+	require.True(t, ok)
+	public.handle = 9002
+	converted, err := public.MLDSA()
+	require.NoError(t, err)
+	assert.Equal(t, value, converted.Bytes())
+
+	other, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	value = other.PublicKey().Bytes()
+	_, err = public.MLDSA()
+	require.ErrorIs(t, err, backend.ErrKeyNotFound, "the pair was replaced")
+
+	public.value = nil
+	_, err = public.MLDSA()
+	require.ErrorIs(t, err, ErrInvalidKeyAttributes)
 }
 
 // TestFindKeyPairByID_UnreadQuantumValue reports a public value the token does

@@ -17,6 +17,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // ErrSignerStoreNotInitialized is returned by a SignerStore that was not
@@ -195,6 +197,21 @@ func (e *ErrSignatureParse) Error() string {
 }
 
 func (e *ErrSignatureParse) Unwrap() error { return e.Cause }
+
+// ErrSignatureFormat is returned when a persisted record holds its digest in
+// another format than the one asked for. It confirms no blob, so it unwraps to
+// types.ErrIntegrityCheckFailed.
+type ErrSignatureFormat struct {
+	Key    string
+	Want   string
+	Actual string
+}
+
+func (e *ErrSignatureFormat) Error() string {
+	return fmt.Sprintf("signature record %s has digest format %q, not %q", e.Key, e.Actual, e.Want)
+}
+
+func (e *ErrSignatureFormat) Unwrap() error { return types.ErrIntegrityCheckFailed }
 
 // ErrMalformedSignatureData is returned when a persisted signature record is
 // missing its digest or signature field.
