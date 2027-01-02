@@ -9,6 +9,8 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
+	"github.com/jeremyhahn/go-enclave"
 )
 
 // Maximum bytes that can be requested from TPM2_GetRandom in a single call.
@@ -87,6 +89,14 @@ func (tpm *TPM2) readRandomLocked(data []byte) (int, error) {
 // readChunk reads a single chunk of random bytes from the TPM.
 // This is an internal helper function that handles the actual TPM call.
 func (tpm *TPM2) readChunk(data []byte, requestSize int) (int, error) {
+	return tpm.readChunkWith(tpm2.GetRandom.Execute, data, requestSize)
+}
+
+// getRandomFunc sends a TPM2_GetRandom, as tpm2.GetRandom.Execute does.
+type getRandomFunc func(tpm2.GetRandom, transport.TPM, ...tpm2.Session) (*tpm2.GetRandomResponse, error)
+
+// readChunkWith is readChunk with getRandom sending the command.
+func (tpm *TPM2) readChunkWith(getRandom getRandomFunc, data []byte, requestSize int) (int, error) {
 
 	if requestSize > math.MaxUint16 {
 		return 0, &errs.Message{Msg: fmt.Sprintf("request size too large: %d", requestSize)}
@@ -101,13 +111,16 @@ func (tpm *TPM2) readChunk(data []byte, requestSize int) (int, error) {
 	defer tpm.closeSession(closer, "GetRandom encryption")
 
 	// Get the random bytes
-	resp, err := tpm2.GetRandom{
+	resp, err := getRandom(tpm2.GetRandom{
 		BytesRequested: uint16(requestSize), // #nosec G115 -- Bounds checked above
-	}.Execute(tpm.Transport(), sess)
+	}, tpm.Transport(), sess)
 	if err != nil {
 		tpm.logger.Error("failed to get random bytes from TPM", slog.String("error", err.Error()))
 		return 0, err
 	}
+	// Deferred after the close of the session, so it runs before it: a panic
+	// in the close finds the response already wiped.
+	defer enclave.Wipe(resp.RandomBytes.Buffer)
 
 	bytesReceived := len(resp.RandomBytes.Buffer)
 	if bytesReceived > len(data) {
