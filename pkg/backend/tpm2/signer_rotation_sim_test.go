@@ -272,6 +272,8 @@ func TestSigner_PersistentKeyReplacedDuringSign(t *testing.T) {
 						public.AuthPolicy = tpm2.TPM2BDigest{}
 						public.ObjectAttributes.UserWithAuth = true
 					})
+					// GenerateKey put the Name of the object it made here.
+					attrs.TPMAttributes.Name = tpm2.TPM2BName{}
 				}
 				signer, err := b.Signer(ctx, attrs)
 				require.NoError(t, err)

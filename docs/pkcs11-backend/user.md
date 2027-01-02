@@ -124,12 +124,24 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
   then `--v3`) and makes it current. The old version keeps its key and stays
   enabled, so its signatures still verify and its ciphertext still decrypts
   until you disable or retire it with `xkmsctl key version`. ML-DSA keys are
-  the exception: the service refuses to rotate them.
+  one exception: the service refuses to rotate them.
+- **A YubiKey PIV backend with a configured slot holds one key and cannot rotate
+  it.** With `Config.Slot` set, every RSA and ECDSA key name stands for that one
+  slot, so a new version would replace the key in it. `GenerateKey` therefore
+  refuses a version name such as `<key-id>--v2` there with
+  `backend.ErrOperationNotSupported`, before it calls the token, and a rotation
+  through the service fails and leaves the key as it was. Any other name is
+  generated into the slot and replaces the key there, whatever name that key was
+  made under: check that the slot is free, or that you no longer need its key.
+  To rotate, generate the new key in another slot with `KeyAttributes.PIVSlot`,
+  or through a second backend.
 - **An ML-DSA key needs a public key the token gives out.** The backend checks
   every ML-DSA signature against the public key of the signer before it returns
   it, and refuses with `backend.ErrKeyNotFound` when the token signed with
-  another key. A token that lists the ML-DSA mechanisms but gives no `CKA_VALUE`
-  for the public key therefore has no ML-DSA in `Capabilities()`.
+  another key. Each parameter set is tried by itself: one for which the token
+  gives no `CKA_VALUE` for the public key is refused, and a token that gives it
+  for none has no ML-DSA in `Capabilities()`. `Sign` takes no context and no
+  hash: options that name one are refused with `backend.ErrNotSupported`.
 - **Attestation needs a device attestation key the token may not have.**
   `key attest` (or the SDK's `AttestKey`) works only if the token publishes
   a certificate + signing key under the fixed

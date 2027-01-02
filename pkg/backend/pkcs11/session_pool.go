@@ -217,6 +217,17 @@ func (p *SessionPool) acquire() (pkcs11.SessionHandle, error) {
 	return session, nil
 }
 
+// sessionObjectsError is the failure to destroy session objects. They live as
+// long as their session, so WithSession closes the session of a callback that
+// returns one, and opens another in its place.
+type sessionObjectsError struct{ err error }
+
+// Error implements the error interface.
+func (e *sessionObjectsError) Error() string { return e.err.Error() }
+
+// Unwrap returns the failure of the token.
+func (e *sessionObjectsError) Unwrap() error { return e.err }
+
 // WithSession checks out a session from the pool, calls fn, and returns the
 // session to the pool. A closed pool gives ErrSessionPoolClosed, a failed one
 // ErrSessionPoolFailed.
@@ -263,7 +274,12 @@ func (p *SessionPool) WithSession(fn func(session pkcs11.SessionHandle) error) (
 			panic(r)
 		}
 
-		if releaseErr := p.release(session); releaseErr != nil {
+		// Objects of the session that fn could not destroy go with it.
+		giveBack := p.release
+		if left := (*sessionObjectsError)(nil); errors.As(err, &left) {
+			giveBack = p.discardAndReplace
+		}
+		if releaseErr := giveBack(session); releaseErr != nil {
 			err = errors.Join(err, releaseErr)
 		}
 	}()
@@ -329,18 +345,23 @@ func (p *SessionPool) releaseLocked(session pkcs11.SessionHandle) error {
 // as a result, whatever drainAndClose could not close either. It is always
 // non-nil-safe to join: errors.Join drops nil entries.
 func (p *SessionPool) discardAndReplace(session pkcs11.SessionHandle) error {
-	closeErr := p.ctx.CloseSession(session)
-
 	p.lifecycle.Lock()
 	defer p.lifecycle.Unlock()
 
 	// A pool that has already stopped serving wants no replacement: Close will
 	// drain nothing extra, and a failed pool is terminal.
 	if p.state() != nil {
-		return closeErr
+		return p.ctx.CloseSession(session)
 	}
 
+	// The replacement is opened first: a token logs the application out when
+	// its last session closes, and session may be the last. A token without
+	// room for one more session gets it once session is closed.
 	replacement, err := p.ctx.OpenSession(p.slotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
+	closeErr := p.ctx.CloseSession(session)
+	if err != nil {
+		replacement, err = p.ctx.OpenSession(p.slotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
+	}
 	if err != nil {
 		return errors.Join(closeErr, err, p.failLocked())
 	}

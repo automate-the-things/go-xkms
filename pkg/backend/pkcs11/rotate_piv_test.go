@@ -19,8 +19,10 @@ import (
 	"context"
 	"crypto/elliptic"
 	"crypto/x509"
+	"errors"
 	"testing"
 
+	p11 "github.com/miekg/pkcs11"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -56,6 +58,47 @@ func TestDiscovery_KeyRotation(t *testing.T) {
 			require.Len(t, listed, 1)
 			require.False(t, listed[0].Capabilities.KeyRotation)
 		})
+	}
+}
+
+// TestGenerateKey_VersionNameOnAFixedPIVSlot generates into the one slot of a
+// PIV backend. A version name is refused before the token is called, as the new
+// key would replace the older version. Every other name, and a version name in
+// another slot, goes to the token, which here refuses the login that generates.
+func TestGenerateKey_VersionNameOnAFixedPIVSlot(t *testing.T) {
+	ctx := context.Background()
+	token := pkcs11.NewUnreadPIVBackend(t, "generate-fixed-slot")
+	slot := 0x9a
+	token.Config().Slot = &slot
+
+	for name, tt := range map[string]struct {
+		cn, pivSlot string
+		refused     bool
+	}{
+		"first generation or replacement": {cn: "held"},
+		"next version":                    {cn: "held--v2", refused: true},
+		"next version, slot named":        {cn: "held--v2", pivSlot: "9a", refused: true},
+		"next version in another slot":    {cn: "held--v2", pivSlot: "9c"},
+		"not a version name":              {cn: "held--v1"},
+	} {
+		for algorithm, attrs := range map[string]types.KeyAttributes{
+			"ECDSA": {KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}},
+			"RSA":   {KeyAlgorithm: x509.RSA, RSAAttributes: &types.RSAAttributes{KeySize: 2048}},
+		} {
+			t.Run(name+"/"+algorithm, func(t *testing.T) {
+				attrs.CN, attrs.PIVSlot = tt.cn, tt.pivSlot
+				attrs.KeyType, attrs.StoreType = types.KeyTypeSigning, types.StorePKCS11
+				_, err := token.GenerateKey(ctx, &attrs)
+				var answer p11.Error
+				if tt.refused {
+					require.ErrorIs(t, err, backend.ErrOperationNotSupported)
+					require.False(t, errors.As(err, &answer), "the token was called: %v", err)
+					return
+				}
+				require.NotErrorIs(t, err, backend.ErrOperationNotSupported)
+				require.ErrorAs(t, err, &answer)
+			})
+		}
 	}
 }
 
