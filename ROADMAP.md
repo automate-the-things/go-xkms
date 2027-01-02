@@ -207,6 +207,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **state-key-provider** — OpenTofu state encryption with a key that stays in go-xkms — [#3079](../../issues/3079) — open
 - **tpm-policies** — named TPM-authorized policies shared by keys and sealed objects, branches updated only from signed CoRIMs — [#2184](../../issues/2184) — open
 - **verifier-appraisal-seam** — the go-quicbaas appraisal code and reference-values store moved into go-xkms `pkg/attestation` with history, re-exported by go-quicbaas — [#2625](../../issues/2625) — open
+- **validating-resolver** — one DNSSEC-validating resolver from the root, with no cache, with named keys and a validation policy per name, for the domain proof, DNS-01, CAA, DANE and plugin egress; built in go-truststrap and re-exported here — [#3595](../../issues/3595), [docs/plans/3595.md](docs/plans/3595.md) — blocked: go-truststrap's resolver (go-truststrap#142)
 - **luks-key-release** — open a LUKS2 volume with a keyslot credential released on evidence; accept the integrity modes go-luks2 offers ([#4064](../../issues/4064)) — [docs/luks-key-release/](docs/luks-key-release/) — open
 - **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [go-xkey #53](../../../go-xkey/issues/53) — open
 
@@ -279,7 +280,6 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **pkcs11-optee-token** — the `pkcs11` backend against OP-TEE's PKCS#11 trusted application, proven in an emulated secure world — [#4147](../../issues/4147) — blocked: `backend-conformance` (#3494), `pq-capability-matrix` (#3507)
 - **dns01-provider-tags** — DNS-01 providers under service tags, built from the registry, with federated credentials; the provider contract covers record sets, listing included — [#3496](../../issues/3496) — open
 - **domain-proof** — fills go-qrdb's trusted-domain proof seam with DNSSEC-validated proof, the re-check and the optional registry lookup; the one rule for certificates, DANE records and the passkey domain; revoke-by-name when a name leaves a tenant — [#3594](../../issues/3594), [docs/plans/3594.md](docs/plans/3594.md) — open
-- **validating-resolver** — one DNSSEC-validating resolver from the root, with no cache, with named keys and a validation policy per name, for the domain proof, DNS-01, CAA, DANE and plugin egress; built in go-truststrap and re-exported here — [#3595](../../issues/3595), [docs/plans/3595.md](docs/plans/3595.md) — blocked: go-truststrap's resolver (go-truststrap#142)
 - **tpm-auto-configuration** — `auto: true` on each key of the TPM configuration configures that key from what the device offers, at the TCG default handle; a blank key block is ignored; a handshake key is proven at set-up; the in-memory simulator in test code only — [#3642](../../issues/3642), [docs/plans/3642.md](docs/plans/3642.md) — open
 - **tenant-own-store** — every key and record of a tenant rests in that tenant's own store behind its own seal; the system tenant's store holds only the system's — [#4480](../../issues/4480), [docs/plans/4480.md](docs/plans/4480.md) — open; slices on DAOs wait on go-qrdb `tenant-dao-opener` (go-qrdb#2732), the one for a remote datastore on go-qrdb#3735, the last on go-qrdb `tenant-isolated-by-default` (go-qrdb#1729)
 - **tenant-domain-certificates** — the server certificate of a strict tenant's trusted domain, for go-qrdb's relay and serving nodes — [#4182](../../issues/4182) — blocked: go-qrdb `tenant-l4-passthrough` (go-qrdb#2728), go-qrdb `tenant-login-routing` (go-qrdb#2733)
@@ -333,10 +333,10 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **secret-sharing** — `xkmsctl shares split` and `join`: any secret split among holders, any M of N of whom rebuild it, each part locked for its holder — [#4612](../../issues/4612), [docs/plans/4612.md](docs/plans/4612.md) — open
 - **smartcard-hsm** — set up a SmartCard-HSM or Nitrokey HSM with a split backup key, and back up and restore its keys, wrapped, to a second device — [#4130](../../issues/4130), [docs/plans/4130.md](docs/plans/4130.md) — blocked: `backend-conformance`
 - **state-bound-device-key** — a tenant may require that a device's key signs only in a state the tenant approved: the tenant's own key as the policy's authority, the chip's proof at enrolment, and the approval on the device before an update — [#4785](../../issues/4785), [docs/plans/4785.md](docs/plans/4785.md) — open; its first three slices wait on nothing outside
+- **ele-cross-domain-lock** — A55-side lock of an ELE key store on an authenticated M7 request, power-off when the A55 is untrusted (trusted-firmware#50) — [#1802](../../issues/1802), [docs/plans/1802.md](docs/plans/1802.md), [Dev complete](../../milestone/14) — open; starts after the release candidates, and waits on `imx-edgelock` and `hsm-device-protocol`
 
 ## Future
 
-- **ele-cross-domain-lock** — A55-side lock of an ELE key store on an authenticated M7 request, power-off when the A55 is untrusted (trusted-firmware#50) — [#1802](../../issues/1802) — open
 - **secure-enclave** — key backend on the Apple Secure Enclave — [#2222](../../issues/2222) — open
 - **kmip-backend** — KMIP client key backend for third-party network HSMs, sharing the escrow KMIP client — [SPEC](docs/SPEC.md#features) — open
 - **kmip-server** — xkmsd serves KMIP TTLV over mTLS on the existing service layer — [SPEC](docs/SPEC.md#features) — open
