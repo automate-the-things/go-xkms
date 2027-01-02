@@ -79,8 +79,10 @@ func WithRESTServer(resolve RESTResolver) Option {
 // configured on the resolved server answers 501. Routes that appear more
 // than once in the table (availability variants, e.g. the CA bundle
 // endpoint's full-CA and bootstrap-only forms) register once, choosing the
-// enabled variant at request time.
+// enabled variant at request time. Every route counts its requests
+// (meteredRegistrar).
 func (m *Module) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
+	metered := meteredRegistrar{r}
 	type routeKey struct{ method, pattern string }
 	variants := map[routeKey][]rest.RouteSpec{}
 	var order []routeKey
@@ -118,7 +120,7 @@ func (m *Module) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 				continue
 			}
 			patterns[key.pattern] = true
-			r.HandlePublic(http.MethodOptions, key.pattern, preflight)
+			metered.handlePublic(http.MethodOptions, key.pattern, preflight)
 		}
 	}
 
@@ -131,11 +133,11 @@ func (m *Module) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 		}
 		switch lead.Auth {
 		case rest.RouteAuthPublic:
-			r.HandlePublic(lead.Method, lead.Pattern, h)
+			metered.handlePublic(lead.Method, lead.Pattern, h)
 		case rest.RouteAuthSession, rest.RouteAuthTenant:
-			r.Handle(lead.Method, lead.Pattern, identityGatedPermission, h)
+			metered.handle(lead.Method, lead.Pattern, identityGatedPermission, h)
 		default:
-			r.Handle(lead.Method, lead.Pattern,
+			metered.handle(lead.Method, lead.Pattern,
 				qrdbsdk.Permission(lead.Resource+":"+lead.Action), h)
 		}
 	}
@@ -144,11 +146,11 @@ func (m *Module) RegisterHTTP(r *qrdbserver.ModuleHTTPRegistrar) {
 	// before authentication) and late-binds through the REST resolver.
 	if m.uiPrefix != "" {
 		ui := m.lazyUIHandler()
-		r.HandlePublic("GET", m.uiPrefix, ui)
-		r.HandlePublic("GET", m.uiPrefix+"/*", ui)
+		metered.handlePublic("GET", m.uiPrefix, ui)
+		metered.handlePublic("GET", m.uiPrefix+"/*", ui)
 		if m.uiRedirectRoot {
 			prefix := m.uiPrefix
-			r.HandlePublic("GET", "/", func(w http.ResponseWriter, req *http.Request) {
+			metered.handlePublic("GET", "/", func(w http.ResponseWriter, req *http.Request) {
 				http.Redirect(w, req, prefix, http.StatusFound)
 			})
 		}

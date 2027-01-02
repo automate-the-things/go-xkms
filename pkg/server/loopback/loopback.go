@@ -30,6 +30,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strconv"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -150,7 +151,7 @@ func Launch(ctx context.Context, o Options) (*Instance, error) {
 	}
 
 	inst := &Instance{
-		BaseURL: scheme + "://127.0.0.1:" + itoa(port),
+		BaseURL: scheme + "://127.0.0.1:" + strconv.Itoa(port),
 		Token:   token,
 		Port:    port,
 		srv:     srv,
@@ -253,19 +254,4 @@ func desktopConfig(src *config.Config, port int) *config.Config {
 	cfg.Protocols = config.ProtocolsConfig{REST: true}
 	cfg.LoopbackDesktop = true
 	return &cfg
-}
-
-// itoa avoids strconv import churn for a single small integer.
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	return string(buf[i:])
 }

@@ -25,7 +25,8 @@
 //
 // Every ceremony (key generation, signing, certificate issuance, share
 // refresh and resharing) appends a Record to the deployment's CeremonyLog,
-// the transparency log. A ceremony whose record cannot be appended fails:
+// the transparency log. NewTransparencyLog is the CeremonyLog over the CA's
+// transparency log. A ceremony whose record cannot be appended fails:
 // its signature, certificate or new shares are discarded and the authority's
 // state is unchanged.
 //

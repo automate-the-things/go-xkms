@@ -42,7 +42,7 @@ type ListBackendsResponse struct {
 // GenerateKeyRequest represents a key generation request.
 type GenerateKeyRequest struct {
 	KeyID      string `json:"key_id"`
-	Backend    string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend    string `json:"backend,omitempty"` // Required
 	KeyType    string `json:"key_type"`          // "rsa", "ecdsa", "ed25519", "symmetric"
 	KeySize    int    `json:"key_size,omitempty"`
 	Curve      string `json:"curve,omitempty"`
@@ -90,7 +90,7 @@ type GetKeyResponse struct {
 
 // SignRequest represents a signing request.
 type SignRequest struct {
-	Backend string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Data    []byte `json:"data"`
 	Hash    string `json:"hash,omitempty"`
 	// Padding selects the RSA signature scheme: "" or "pkcs1v15" (default), or "pss".
@@ -125,7 +125,7 @@ type SignResponse struct {
 
 // VerifyRequest represents a verification request.
 type VerifyRequest struct {
-	Backend   string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend   string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Data      []byte `json:"data"`
 	Signature []byte `json:"signature"`
 	Hash      string `json:"hash,omitempty"`
@@ -188,7 +188,7 @@ type RotateKeyResponse struct {
 
 // EncryptRequest represents an encryption request (symmetric encryption).
 type EncryptRequest struct {
-	Backend        string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend        string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Plaintext      []byte `json:"plaintext"`
 	AdditionalData []byte `json:"additional_data,omitempty"` // Optional AAD for GCM mode
 	// Nonce optionally supplies the IV/nonce. When empty the backend generates
@@ -230,7 +230,7 @@ type EncryptResponse struct {
 
 // DecryptRequest represents a decryption request.
 type DecryptRequest struct {
-	Backend        string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend        string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Ciphertext     []byte `json:"ciphertext"`
 	AdditionalData []byte `json:"additional_data,omitempty"` // Optional AAD for symmetric decryption
 	Nonce          []byte `json:"nonce,omitempty"`           // Required for symmetric decryption
@@ -276,7 +276,7 @@ type DecryptResponse struct {
 
 // EncryptAsymRequest represents an asymmetric encryption request (RSA-OAEP).
 type EncryptAsymRequest struct {
-	Backend   string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend   string `json:"backend,omitempty"` // Required; the backend query parameter wins over it
 	Plaintext []byte `json:"plaintext"`
 	Hash      string `json:"hash,omitempty"` // Hash algorithm for OAEP (e.g., "sha256")
 	// Label is the optional OAEP label, RFC 8017's encoding parameter L. It
@@ -295,7 +295,7 @@ type EncryptAsymResponse struct {
 
 // SaveCertRequest represents a request to save a certificate.
 type SaveCertRequest struct {
-	Backend        string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend        string `json:"backend,omitempty"` // Not read: the required backend query parameter names the backend
 	CertificatePEM string `json:"certificate_pem"`
 }
 
@@ -350,7 +350,7 @@ type (
 
 // ExportKeyRequest represents a request to export a key.
 type ExportKeyRequest struct {
-	Backend   string `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend   string `json:"backend,omitempty"` // Not read: the required backend query parameter names the backend
 	Algorithm string `json:"algorithm"`         // Wrapping algorithm for export
 }
 

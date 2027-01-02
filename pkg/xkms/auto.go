@@ -56,6 +56,10 @@ type AutoConfig struct {
 	// Common configuration keys supported by most backends:
 	//   - "key_storage" (storage.Backend): pre-built key storage, overriding
 	//     the Datastore-derived default for that one backend.
+	//   - "cert_storage" (storage.Backend): passed to that one backend in
+	//     place of the Datastore-derived default. The cloud backends require
+	//     one but write no certificate to it: keystores save certificates in
+	//     the Datastore's "certs/" view, or in memory without a Datastore.
 	//
 	// Backend-specific keys are documented on each registration file's
 	// factory function.
@@ -248,8 +252,9 @@ var newAutoKeystore = New
 // resolveBackendConfig returns the configuration map for a given backend
 // type: a key-prefixed "key_storage" view over config.Datastore (its own
 // subdirectory per backend, matching the former key_dir convention -- key
-// providers such as pkcs8/symmetric share the "software/" prefix) plus any
-// user-provided overrides.
+// providers such as pkcs8/symmetric share the "software/" prefix), a
+// "cert_storage" view prefixed "<type>-certs/" over the same Datastore, plus
+// any user-provided overrides.
 func resolveBackendConfig(config *AutoConfig, bt BackendType) (map[string]interface{}, error) {
 	backendConfig := make(map[string]interface{})
 
@@ -277,6 +282,13 @@ func resolveBackendConfig(config *AutoConfig, bt BackendType) (map[string]interf
 				return nil, err
 			}
 			backendConfig["key_storage"] = ns
+		}
+		if _, ok := backendConfig["cert_storage"]; !ok {
+			cs, err := storage.NewPrefixBackend(config.Datastore, string(bt)+"-certs/")
+			if err != nil {
+				return nil, err
+			}
+			backendConfig["cert_storage"] = cs
 		}
 	}
 

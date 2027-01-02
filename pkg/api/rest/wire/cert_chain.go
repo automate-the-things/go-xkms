@@ -17,7 +17,7 @@ import "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 
 // SaveCertChainRequest is the body of POST /api/v1/certs/{id}/chain.
 type SaveCertChainRequest struct {
-	Backend      string   `json:"backend,omitempty"` // Optional, defaults to default backend
+	Backend      string   `json:"backend,omitempty"` // Not read by the server: the required backend query parameter names the backend
 	CertChainPEM []string `json:"cert_chain_pem"`
 }
 

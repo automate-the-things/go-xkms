@@ -1,25 +1,25 @@
 # Symmetric Encryption & AEAD — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `symmetric-aead` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `symmetric-aead` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/keyprovider/symmetric`
 
 - `NewBackend(config *Config) (types.SymmetricKeyProvider, error)`
-  (`backend.go:111-157`). `Config{KeyStorage storage.Backend, Tracker
+  (`backend.go:143-167`). `Config{KeyStorage storage.Backend, Tracker
   types.AEADSafetyTracker, RNGConfig interface{}}`; `KeyStorage` is required
-  (`Config.Validate`, `backend.go:100-109`), `Tracker` defaults to
+  (`Config.Validate`, `backend.go:111-119`), `Tracker` defaults to
   `backend.NewMemoryAEADTracker()`, `RNGConfig` defaults to
   `cryptorand.ModeAuto` through `cryptorand.NewResolver`.
 - `Backend` methods matching `types.KeyProvider` plus the symmetric-specific
   ones: `Type()` (returns `types.BackendTypeSymmetric`), `Capabilities()`
   (`SymmetricEncryption: true, Signing: false, Decryption: false,
-  KeyRotation: true, Import: true, Export: true`, `backend.go:164-176`),
+  KeyRotation: true, Import: true, Export: true`, `backend.go:175-195`),
   `DeleteKey`, `ListKeys`, `RotateKey`, `Close`,
   `GenerateSymmetricKey(ctx, attrs) (types.SymmetricKey, error)`,
   `GetSymmetricKey(ctx, attrs) (types.SymmetricKey, error)`,
   `SymmetricEncrypter(ctx, attrs) (types.SymmetricEncrypter, error)`,
   `DeriveFromSymmetricKey(ctx, attrs, params *kdf.KDFParams) ([]byte,
-  error)` (`kdf.go:29-80`, answering PKCS#11 `C_DeriveKey` §5.18.5;
+  error)` (`kdf.go:43-87`, answering PKCS#11 `C_DeriveKey` §5.18.5;
   deliberately does **not** require `attrs.Exportable` — deriving is not
   exporting).
 - `NewAESKey(algorithm string, keyData []byte) (types.SymmetricKey, error)`
@@ -29,7 +29,7 @@
 - `types.SymmetricEncrypter.Encrypt(plaintext []byte, opts
   *types.EncryptOptions) (*types.EncryptedData, error)` /
   `Decrypt(data *types.EncryptedData, opts *types.DecryptOptions) ([]byte,
-  error)` (`backend.go:551-864`).
+  error)` (`backend.go:573`, `:750`).
 
 ## Supported algorithms
 
@@ -41,30 +41,31 @@
 | `SymmetricChaCha20Poly1305` | `"chacha20-poly1305"` | 256 bits |
 | `SymmetricXChaCha20Poly1305` | `"xchacha20-poly1305"` | 256 bits |
 
-(`pkg/types/types.go:475-479`.) AES-CBC (`types.CipherModeCBC`/`CBCPad`) and
+(`pkg/types/types.go:487-491`.) A generate request over any transport also
+accepts the hyphenated names, such as `aes-256-gcm`; see [`api.md`](api.md). AES-CBC (`types.CipherModeCBC`/`CBCPad`) and
 AES-ECB (`types.CipherModeECB`) are cipher **modes** selected via
 `EncryptOptions.Mode`/`DecryptOptions.Mode`, not separate
 `SymmetricAlgorithm` values — they require an AES-family key
-(`isAESCipherAlgorithm`, `backend.go:909-919`) and are rejected for
+(`isAESCipherAlgorithm`, `backend.go:921`) and are rejected for
 ChaCha20/XChaCha20 keys with `ErrCBCRequiresAES`/`ErrECBRequiresAES`.
 
 ## Invariants
 
 - **AEAD safety checks run in a fixed order and abort encryption on
   failure**: bytes-limit check, nonce resolution, an atomic (key, nonce)
-  claim against the shared guard, encrypt (`backend.go:551-736`, and the
+  claim against the shared guard, encrypt (`backend.go:573-746`, and the
   equivalent sequence in `pkg/backend/azurekv/azurekv_symmetric.go`,
   `pkg/backend/pkcs11/pkcs11_symmetric.go`, `pkg/tpm2/symmetric.go`,
   `pkg/keyprovider/quantum/signer.go`). For the random-nonce FIPS path the
   nonce is only observable *after* `Seal`, so the claim runs on the produced
   ciphertext's nonce and a collision discards that ciphertext rather than
-  ever returning it (`backend.go:672-686`).
+  ever returning it (`backend.go:675-695`).
 - **Every AEAD nonce, on every backend's `Encrypt`, is claimed in the
   process-wide guard -- reached through `XKMSService` or directly.**
   go-xkms#1201's second half moved this claim out of
   `XKMSService.Encrypt`/`wrapAESGCM` (which claimed nothing themselves
   before this change and claim nothing themselves now) and into each
-  backend's own `Encrypt`, immediately before `Seal`, through
+  backend's own `Encrypt`, through
   `backend.ClaimAEADNonce` (caller-supplied nonce) or
   `backend.ClaimGeneratedAEADNonce` (backend-generated nonce, tolerates a
   full guard) — `pkg/backend/aead_nonce.go:75`, `:112`. This is the lowest
@@ -73,8 +74,7 @@ ChaCha20/XChaCha20 keys with `ErrCBCRequiresAES`/`ErrECBRequiresAES`.
   service is now protected too, and it is the *only* claim made for a
   service-routed request: claiming again at the service layer would claim
   the same pair twice and refuse the first, legitimate call as a false
-  reuse, which is why `pkg/xkms/aead_nonce_guard.go` was deleted rather than
-  kept alongside it. A reuse is `aead.ErrNonceReuse` (wrapped as
+  reuse. A reuse is `aead.ErrNonceReuse` (wrapped as
   `*ErrKeyOperation` by callers with that error type, such as
   `pkg/xkms/servicer_wrapkey.go`'s `wrapAESGCM`), and no ciphertext is
   returned. Tests: `pkg/backend/aead_nonce_test.go` (the claim functions in
@@ -115,24 +115,25 @@ ChaCha20/XChaCha20 keys with `ErrCBCRequiresAES`/`ErrECBRequiresAES`.
   `apierrors.ImportExportSentinelClasses` — `400`/`InvalidArgument`/MCP
   Invalid params (go-xkms#1223).
 - **CBC/ECB carry no AEAD safety tracking at all** — they are not AEAD
-  modes, so `IncrementBytes`/`CheckNonce`/`RecordNonce` are never called on
-  that path (`backend.go:556-569`, `:750-759`).
+  modes, so neither `IncrementBytes` nor the nonce claim runs on that path
+  (`backend.go:578-591`, `:759-768`).
 - **`Exportable` and `Sensitive` are set-once, at creation.** The persisted
-  `keyMetadata` record (`metadata.go:47-68`, schema version 3) documents
+  `keyMetadata` record (`metadata.go:48-69`, schema version 3) documents
   this explicitly: "Only `newKeyMetadata` may set this field to true;
   nothing downstream of key creation is permitted to widen a key from
   non-exportable to exportable." `saveKeyMetadataOrRollback`
-  (`metadata.go:114-...`) deletes the just-written key blob if the metadata
+  (`metadata.go:115`) deletes the just-written key blob if the metadata
   write fails, so a key is never left with material on disk and no metadata
   record.
 - **CBC padding-oracle resistance is unconditional.** `unpadPKCS7`
-  (`backend.go:1162-1203`) runs the same number of comparisons regardless of
+  (`backend.go:1184-1212`) runs the same number of comparisons regardless of
   where or whether padding is invalid, and returns the single
   `ErrInvalidPadding` for every failure mode — no branch may be added whose
   timing or error value depends on *how* padding failed (Vaudenay 2002).
 - **A stored, password-protected symmetric key's own wrapping is subject to
-  the identical FIPS-mode GCM-construction rules** as an ordinary AEAD
-  `Encrypt` call — see [`architecture.md`](architecture.md) §"GCM nonce
+  the same FIPS rule on who generates the nonce** as an ordinary AEAD
+  `Encrypt` call. It always uses the construction that generates its own nonce,
+  in every FIPS mode — see [`architecture.md`](architecture.md) §"GCM nonce
   modes and FIPS".
 
 ## Errors
@@ -154,55 +155,60 @@ nonce those backends' remote encryption service cannot honor.
 
 ## AEAD safety tracker — `types.AEADSafetyTracker`
 
-Interface (`pkg/types/types.go:2886-2906`): `IncrementBytes(keyID, numBytes
+Interface (`pkg/types/types.go:3059`): `IncrementBytes(keyID, numBytes
 int64) error`, `GetBytesEncrypted(keyID) (int64, error)`,
 `GetAEADOptions(keyID) (*AEADOptions, error)`, `SetAEADOptions(keyID,
 *AEADOptions) error`, `ResetTracking(keyID) error`. Covers only the bytes
-budget; `CheckNonce`/`RecordNonce` were removed by go-xkms#1201 -- see "One
-process-wide claim, made inside `Encrypt` itself" in
-[`architecture.md`](architecture.md) for where nonce-reuse checking lives
-now, and `pkg/backend/errors.go`'s `ErrNonceReused` doc comment for why that
-sentinel is kept as an alias of `aead.ErrNonceReuse` rather than deleted: a
-caller checking `errors.Is(err, backend.ErrNonceReused)` must keep matching
-what the guard actually returns.
+budget; for nonce-reuse checking see "One process-wide claim, made inside
+`Encrypt` itself" in [`architecture.md`](architecture.md).
+`backend.ErrNonceReused` (`pkg/backend/errors.go`) is an alias of
+`aead.ErrNonceReuse`, so `errors.Is(err, backend.ErrNonceReused)` matches what
+the guard returns.
 
 `types.AEADOptions{NonceTracking, BytesTracking, BytesTrackingLimit,
 NonceSize bool/bool/int64/int}`; `DefaultAEADOptions()` sets both tracking
 flags true, a 350GB byte limit, and `NonceSize: 12`
-(`pkg/types/types.go:527-547`, defaults at `:570-577`). `NonceTracking` is retained on the struct for
-the `GetAEADOptions`/`SetAEADOptions` configuration surface but no longer
-gates anything: nonce-reuse protection is unconditional, on every backend,
+(`pkg/types/types.go:539-559`, defaults at `:582-589`). `NonceTracking` is retained on the struct for
+the `GetAEADOptions`/`SetAEADOptions` configuration surface but
+gates nothing: nonce-reuse protection is unconditional, on every backend,
 regardless of this setting (`TestBackend_NonceReuseRefusedEvenWithTrackingOptedOut`
 in `pkg/keyprovider/symmetric/backend_tracking_test.go` pins this).
 
 **The only implementation in this repository** is
 `backend.NewMemoryAEADTracker` (`pkg/backend/aead_tracker.go:51`): a
 per-keyID byte counter, guarded by a `sync.RWMutex` with `sync/atomic`
-counters. `RotateKey` calls `tracker.ResetTracking(keyID)` before generating
-the replacement key (`backend.go:328-355`), zeroing the byte counter for
+counters. The backend's own `RotateKey` calls `tracker.ResetTracking(keyID)` before generating
+the replacement key (`backend.go:323-350`), zeroing the byte counter for
 that key ID. This reset is deliberately scoped to the bytes budget only: the
 nonce guard is not reset on rotation, and must not be — resetting it would
 let the old key version's nonces be reused if the rotated key ever produced
 the same material again (see `pkg/backend/awskms/awskms_backend_gaps_test.go`'s
 `TestRotateKey_SymmetricResetsAEADTracking`).
 
+A rotation through the service does not call the backend's `RotateKey`.
+`XKMSService.RotateKey` (`pkg/xkms/servicer_key.go:615`) generates the next
+version as a new backend key named `<key id>--v<n>`, so the new version has its
+own byte count and the earlier versions keep theirs. The new version is made
+with the default AEAD options (`nextVersionAttributes`,
+`pkg/xkms/key_versions.go:996-1030`).
+
 ### Per-key options and the bytes budget
 
-- `KeyAttributes.AEADOptions` (`pkg/types/types.go:1224-1226`) sets the
+- `KeyAttributes.AEADOptions` (`pkg/types/types.go:1243-1245`) sets the
   budget per key; nil means `DefaultAEADOptions()`. `GenerateSymmetricKey`
   takes `attrs.AEADOptions` or the defaults, runs `Validate`, and stores the
-  result with `tracker.SetAEADOptions` (`backend.go:431-442`).
-- `AEADOptions.Validate` (`pkg/types/types.go:550-561`): `NonceSize` 0
+  result with `tracker.SetAEADOptions` (`backend.go:430-432`).
+- `AEADOptions.Validate` (`pkg/types/types.go:562-573`): `NonceSize` 0
   becomes 12, below 12 is an error; with `BytesTracking` set, a
   `BytesTrackingLimit` of 0 or less becomes the 350GB default. Setting
   `BytesTracking: false` is the only way to turn the budget off.
 - `memoryAEADTracker.IncrementBytes` (`pkg/backend/aead_tracker.go:59-86`)
   tracks nothing for a key with no stored options or with `BytesTracking`
   false. Otherwise, if the running total plus the request would pass the
-  limit, it returns `ErrBytesLimitExceeded` (`pkg/backend/errors.go:72`)
+  limit, it returns `ErrBytesLimitExceeded` (`pkg/backend/errors.go:80`)
   without counting the request. The symmetric `Encrypt` wraps that as
   "AEAD safety check failed: … (consider rotating this key)"
-  (`backend.go:606-610`). `GetAEADOptions` returns a copy, or `nil, nil`
+  (`backend.go:597-601`). `GetAEADOptions` returns a copy, or `nil, nil`
   when none is set (`aead_tracker.go:102-118`).
 - The tracker never warns ahead of the limit; the first sign is the refusal.
 
@@ -210,19 +216,19 @@ the same material again (see `pkg/backend/awskms/awskms_backend_gaps_test.go`'s
 
 Each of these backend configs has a `Tracker types.AEADSafetyTracker` field
 and exposes it through `types.SymmetricKeyProviderWithTracking.GetTracker()`
-(`pkg/types/types.go:2915`):
+(`pkg/types/types.go:3088-3093`):
 
 | Backend | Config field | `GetTracker` assertion |
 |---|---|---|
-| symmetric | `pkg/keyprovider/symmetric/backend.go:97` | `backend.go:1807` |
-| software | `pkg/backend/software/config.go:38` | `software.go:1307` |
-| PKCS#11 | `pkg/backend/pkcs11/config.go:86` | `pkcs11_symmetric.go:1019` |
-| TPM2 | `pkg/backend/tpm2/config.go:97`, `pkg/tpm2/config.go:367` | `pkg/backend/tpm2/backend.go:1261` |
-| AWS KMS | `pkg/backend/awskms/config.go:78` | `awskms_symmetric.go:393` |
-| Azure Key Vault | `pkg/backend/azurekv/config.go:76` | `azurekv_symmetric.go:546` |
-| GCP KMS | `pkg/backend/gcpkms/config.go:82` | `gcpkms.go:1655` |
-| Vault Transit | `pkg/backend/vault/config.go:66` | `vault_symmetric.go:459` |
-| quantum | `pkg/keyprovider/quantum/backend.go:59` | — |
+| symmetric | `pkg/keyprovider/symmetric/backend.go:101` | `backend.go:1801` |
+| software | `pkg/backend/software/config.go:38` | `software.go:1322` |
+| PKCS#11 | `pkg/backend/pkcs11/config.go:86` | `pkcs11_symmetric.go:975` |
+| TPM2 | `pkg/backend/tpm2/config.go:93`, `pkg/tpm2/config.go:434` | `pkg/backend/tpm2/backend.go:1351` |
+| AWS KMS | `pkg/backend/awskms/config.go:89` | `awskms_symmetric.go:443` |
+| Azure Key Vault | `pkg/backend/azurekv/config.go:85` | `azurekv_symmetric.go:556` |
+| GCP KMS | `pkg/backend/gcpkms/config.go:93` | `gcpkms.go:2132` |
+| Vault Transit | `pkg/backend/vault/config.go:66` | `vault_symmetric.go:465` |
+| quantum | `pkg/keyprovider/quantum/backend.go:61` | — |
 
 The paired-phone backend has no tracker.
 
@@ -252,18 +258,22 @@ atomically and rolls the add back when it passes the limit;
 - `IsAESGCM`/`IsChaCha` (`:231-252`) accept either naming; `ToJWE`/`ToBackend`
   (`:260-300`) convert between them and return an unknown name unchanged.
 - The only production caller is JWE: `parseContentEncryption`
-  (`pkg/encoding/jwe/jwe.go:504-534`) uses `SelectOptimal(false)` when `enc`
+  (`pkg/encoding/jwe/jwe.go:546-576`) uses `SelectOptimal(false)` when `enc`
   is empty, and maps the ChaCha20/XChaCha20 names to `A256GCM` because
   ChaCha20-Poly1305 is not an RFC 7516 content-encryption algorithm. Symmetric key generation
   does not auto-select (see below).
 
 ## Password-wrapped key storage
 
-`encryptWithPassword` (`backend.go:1282`) derives the wrapping key with
-Argon2id, t=1, 64 MiB, p=4, from a fresh 32-byte `crypto/rand` salt
-(`backend.go:1291`), and stores `[salt][nonce][ciphertext+tag]`.
-`decryptWithPassword` (`backend.go:1324`) refuses a blob shorter than 60
-bytes before deriving.
+`encryptWithPassword` (`backend.go:1277`) derives the wrapping key with the
+password hasher of `pkg/crypto/kdf` (`passwordGCM`, `backend.go:1338`): Argon2id,
+or PBKDF2 in FIPS mode. It stores
+`[magic][length][derivation record][nonce][ciphertext+tag]`, where the record is
+the hasher's `PasswordKeyParams` and everything before the nonce is the
+additional authenticated data. `decryptWithPassword` (`backend.go:1304`) refuses
+a blob shorter than 60 bytes, and one whose layout names no key derivation,
+before deriving. In FIPS mode a blob whose record names Argon2id is refused with
+`kdf.ErrUnsupportedAlgorithm` and stays as it is.
 
 ## `EncryptedData` wire format
 
@@ -284,9 +294,9 @@ cannot be read returns `ErrKeyDerivationNotSupported` (`pkg/types/kdf.go:71`).
 | Backend | Implementation |
 |---|---|
 | symmetric | `pkg/keyprovider/symmetric/kdf.go:43` |
-| software | `pkg/backend/software/software.go:459` |
+| software | `pkg/backend/software/software.go:474` |
 | PKCS#11 | `pkg/backend/pkcs11/pkcs11_kdf.go:49-78` — exports the key value, maps `ErrKeyNotExportable` to `ErrKeyDerivationNotSupported`, wipes the material |
-| TPM2 | `pkg/backend/tpm2/kdf.go:51` → `pkg/tpm2/kdf.go:44-74`, unseals the key and wipes it after deriving |
+| TPM2 | `pkg/backend/tpm2/kdf.go:51` → `pkg/tpm2/kdf.go:38`, unseals the key and wipes it after deriving |
 
 AWS KMS, GCP KMS, Azure Key Vault, Vault Transit and the paired phone do not
 implement it.
@@ -297,12 +307,13 @@ No YAML/config-file surface of its own: `symmetric.Config` is a Go struct
 passed to `NewBackend`, constructed by
 `pkg/xkms/register_symmetric.go:init()`, which registers under
 `xkms.BackendSymmetric = "symmetric"`
-(`pkg/xkms/registry.go:74-76`, "Always compiled in" — and, unlike
+(`pkg/xkms/registry.go:75-77`, "Always compiled in" — and, unlike
 `register_quantum.go`, this one's doc comment matches the code: there is no
 build-tag claim to contradict). Its factory `newSymmetricKeyProvider`
-recognizes exactly one configuration key, `"key_dir"` (string): empty or
-`"memory"` selects `storage.New()` (in-memory); any other value opens
-`file.New(keyDir)` (`register_symmetric.go:33-47`).
+recognizes exactly one configuration key, `"key_storage"` (a
+`storage.Backend`): the datastore view the keys are kept in. Without it the
+keys are kept in memory (`storage.New()`) and are lost when the process ends
+(`register_symmetric.go:31-46`).
 
 ## What is absent, half-built, or misdescribed
 
@@ -315,27 +326,15 @@ recognizes exactly one configuration key, `"key_dir"` (string): empty or
   "Persistence: a durable claim, not process memory alone" for the spec
   citations behind the design and why a caller-supplied nonce is still
   admitted rather than refused outright.
-- **Resolved (go-xkms#1201, second half): a caller holding a `Backend`
-  directly is now guarded too, by the same shared instance.** Before this
-  half, the durable claim above lived only in `XKMSService.Encrypt`/
-  `wrapAESGCM`; a caller that constructed a `symmetric.Backend`,
-  `azurekv.Backend`, `pkcs11.Backend`, `tpm2.TPM2` or `quantum.QuantumBackend`
-  directly (`sdk/go`, `xkey`) reached none of it, and fell back to the old,
-  in-memory, non-atomic, per-instance `types.AEADSafetyTracker`
-  (`CheckNonce`/`RecordNonce`) — or, for PKCS#11/TPM2/cloud-KMS backends,
-  nothing at all, since those never implemented tracker-based nonce checking
-  in the first place. The claim now lives inside each backend's own
-  `Encrypt`, through `backend.ClaimAEADNonce`/`ClaimGeneratedAEADNonce`,
-  which is the lowest layer both a service-routed and a direct caller pass
-  through, so both are covered by one guard and one claim per operation. See
+- **A caller holding a `Backend` directly has the same guard.** The claim is
+  inside each backend's own `Encrypt`, through
+  `backend.ClaimAEADNonce`/`ClaimGeneratedAEADNonce`, the lowest layer that
+  both a service-routed and a direct caller pass through: one guard and one
+  claim per operation. See
   "One process-wide claim, made inside `Encrypt` itself" in
-  [`architecture.md`](architecture.md). `types.AEADSafetyTracker` lost its
-  `CheckNonce`/`RecordNonce` methods entirely as part of this change — it now
-  covers only the bytes-encrypted budget, which remains genuinely per-backend
-  and process-local (see "AEAD safety tracker" above) — and no in-memory
-  tracker for nonces remains anywhere in the repository to eventually make
-  persistent, since none is needed: the guard it used to imitate is now the
-  only guard, and it is already durable.
+  [`architecture.md`](architecture.md). `types.AEADSafetyTracker` covers only
+  the bytes-encrypted budget, which is per-backend and process-local (see
+  "AEAD safety tracker" above).
 - **`pkg/crypto/aead`'s CPU/hardware-aware `SelectOptimal` is not called by
   `GenerateSymmetricKey`.** The auto-selection logic exists and is exported,
   but key generation takes the algorithm directly from
@@ -343,17 +342,16 @@ recognizes exactly one configuration key, `"key_dir"` (string): empty or
   `aead.SelectOptimal`/`SelectOptimalBackend`. A caller that wants
   CPU-optimal cipher selection must call that function itself before setting
   `attrs.SymmetricAlgorithm`.
-- **CLI and generic REST key-generation only reach AES-GCM by name**; see
-  [`cli.md`](cli.md) and [`api.md`](api.md) for the exact gap between what
-  the backend supports (all five algorithms, four modes) and what each
-  transport's help text advertises.
+- **`xkmsctl key generate --algorithm` advertises only the AES-GCM names.** The
+  server accepts all five algorithms by name; see [`cli.md`](cli.md) and
+  [`api.md`](api.md).
 - **Key-derivation (`DeriveFromSymmetricKey`) is documented in full in this
   package**, but the underlying `pkg/crypto/kdf` package (HKDF, PBKDF2,
   Argon2/Argon2i/Argon2id, SP800-108 counter/feedback/double-pipeline, X9.63,
   SP800-56A) is shared, general-purpose infrastructure imported well beyond
   this feature (`pkg/encoding/pkcs8.go`, `pkg/staticpw/`, the PKCS#11,
   software and TPM2 backends, `pkg/xkms/servicer_kdf.go`), so it is
-  documented once in [`../crypto/kdf.md`](../crypto/kdf.md); this folder
+  documented once in [`../crypto/engineering.md`](../crypto/engineering.md#key-derivation-functions); this folder
   does not duplicate that coverage.
 
 ## Tests
@@ -364,7 +362,9 @@ recognizes exactly one configuration key, `"key_dir"` (string): empty or
 `ecb_test.go`, `tagsize_test.go`, `kdf_test.go`, `kat_test.go` (known-answer
 tests), `metadata_test.go`, `metadata_rollback_test.go`,
 `encrypted_data_test.go`, `export_key_material_test.go`,
-`import_wipe_test.go`, plus `mock_compareanddelete_test.go` and
+`import_wipe_test.go`, `import_token_bounds_test.go`, `password_record_test.go`,
+`random_nonce_decrypt_test.go`, `errors_wrapped_test.go`,
+`conformance_test.go`, plus `mock_compareanddelete_test.go` and
 `mock_putifabsent_test.go` for storage-backend failure injection.
 `pkg/backend/aead_tracker.go` has its own `aead_tracker_test.go` (the bytes
 budget only, since go-xkms#1201); its behavior is additionally exercised

@@ -48,7 +48,6 @@ import (
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	grpctransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/grpc"
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/mcptool"
 )
 
@@ -135,7 +134,6 @@ var methodMapping = map[string]string{
 	"/api/v1/ca/offline/import":   "xkms.ca.offline-import",
 
 	// TCG CA
-	"/api/v1/ca/tcg/ek":       "xkms.ca.tcg.issue-ek",
 	"/api/v1/ca/tcg/ak":       "xkms.ca.tcg.issue-ak",
 	"/api/v1/ca/tcg/sign-csr": "xkms.ca.tcg.sign-csr",
 	"/api/v1/ca/tcg/enroll":   "xkms.ca.tcg.enroll",
@@ -353,9 +351,9 @@ func (t *Transport) Connect(ctx context.Context) error {
 
 	if _, healthErr := t.Health(ctx); healthErr != nil {
 		if closeErr := t.core.Close(); closeErr != nil {
-			return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("health check failed: %v (close error: %v)", healthErr, closeErr)}
+			return fmt.Errorf("%w: health check failed: %w (close error: %w)", ErrConnectionFailed, healthErr, closeErr)
 		}
-		return &errs.Detail{Err: ErrConnectionFailed, Detail: fmt.Sprintf("health check failed: %v", healthErr)}
+		return fmt.Errorf("%w: health check failed: %w", ErrConnectionFailed, healthErr)
 	}
 	return nil
 }
@@ -795,11 +793,6 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 }
 
 // TCG CA Operations
-
-// IssueEKCertificate issues an Endorsement Key certificate.
-func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	return t.keystore().IssueEKCertificate(ctx, req)
-}
 
 // IssueAKCertificate issues an Attestation Key certificate.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {

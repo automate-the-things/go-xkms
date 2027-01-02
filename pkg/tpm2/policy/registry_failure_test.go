@@ -99,6 +99,13 @@ func (s *entityFailingStore) arm(ops ...string) {
 	}
 }
 
+// disarm makes the given operations succeed again.
+func (s *entityFailingStore) disarm(ops ...string) {
+	for _, op := range ops {
+		delete(s.ops, op)
+	}
+}
+
 func requireStoreOp(t *testing.T, err error, op string) {
 	t.Helper()
 	var storeErr *StoreError

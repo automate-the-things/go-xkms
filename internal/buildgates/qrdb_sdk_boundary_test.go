@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -152,7 +153,7 @@ func qrdbPkgImports(t *testing.T, tests bool, allowed map[string][]string) ([]st
 			if unquoteErr != nil {
 				return unquoteErr
 			}
-			if !strings.HasPrefix(importPath, qrdbPkgImportPrefix) || containsString(allowed[rel], importPath) {
+			if !strings.HasPrefix(importPath, qrdbPkgImportPrefix) || slices.Contains(allowed[rel], importPath) {
 				continue
 			}
 			problems = append(problems, rel+": "+importPath)
@@ -164,13 +165,4 @@ func qrdbPkgImports(t *testing.T, tests bool, allowed map[string][]string) ([]st
 	}
 	sort.Strings(problems)
 	return problems, parsed
-}
-
-func containsString(list []string, want string) bool {
-	for _, s := range list {
-		if s == want {
-			return true
-		}
-	}
-	return false
 }

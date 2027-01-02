@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the three published binaries from the checked-out release commit.
+# Build the published binaries from the checked-out release commit.
 # Run in the digest-pinned Go container with --install-deps for standard legs.
 set -euo pipefail
 
@@ -37,10 +37,17 @@ version=${RELEASE_VERSION:-$(<VERSION)}
 [[ -n "$version" ]]
 build_date=$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y-%m-%dT%H:%M:%SZ)
 
+fips_tag=
 if [[ "$variant" == fips ]]; then
-    export GOFIPS140=v1.0.0
+    # The module NIST certificate 5581 names, by exact version: "latest",
+    # "inprocess" and "certified" move with the toolchain (go-xkms#3956).
+    # scripts/check-fips-artifacts.sh checks the result before the upload.
+    export GOFIPS140=v1.26.0
+    # The fips tag is the other half of a FIPS build: it compiles
+    # go-truststrap's X25519 handshake (Noise_NK) out.
+    fips_tag=,fips
     cgo=0
-    tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go,qrdb_vlog
+    tags="pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go,qrdb_vlog${fips_tag}"
 else
     export GOFIPS140=off
     cgo=1
@@ -95,7 +102,20 @@ for binary in xkmsctl xkmsd; do
     CGO_ENABLED="$cgo" "${build_as[@]}" go build -trimpath -buildvcs=false -ldflags="$ldflags" -tags="$tags" \
         -o "$output/$binary" "./cmd/$binary"
 done
-CGO_ENABLED=0 "${build_as[@]}" go build -trimpath -buildvcs=false -ldflags="$stamps" -tags=kubernetes \
+# The Kubernetes binaries are pure Go and link go-truststrap too, so a FIPS
+# leg adds the fips tag. The plugin has the tags of the Makefile's
+# build-kubernetes-kms. The signer takes no gms_pure_go: it does not link
+# go-mysql-server, whose regex engine that tag selects.
+CGO_ENABLED=0 "${build_as[@]}" go build -trimpath -buildvcs=false -ldflags="$stamps" -tags="kubernetes,gms_pure_go${fips_tag}" \
     -o "$output/xkms-kubernetes-kms" ./cmd/xkms-kubernetes-kms
-
 chmod 755 "$output/xkmsctl" "$output/xkmsd" "$output/xkms-kubernetes-kms"
+
+# A repair may build a tag cut before the signer existed (#3073); a tag that
+# has its directory must build it.
+if [[ -d ./cmd/xkms-kubernetes-signer ]]; then
+    CGO_ENABLED=0 "${build_as[@]}" go build -trimpath -buildvcs=false -ldflags="$stamps" -tags="kubernetes${fips_tag}" \
+        -o "$output/xkms-kubernetes-signer" ./cmd/xkms-kubernetes-signer
+    chmod 755 "$output/xkms-kubernetes-signer"
+else
+    echo "Leaving out xkms-kubernetes-signer: this commit has no cmd/xkms-kubernetes-signer"
+fi

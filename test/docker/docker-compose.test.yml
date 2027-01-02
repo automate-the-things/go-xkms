@@ -1,6 +1,8 @@
 # Docker Compose Test Configuration
 # Optimized configuration for running integration tests
-# Usage: docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --abort-on-container-exit
+# Usage: docker compose -f docker-compose.yml -f test/docker/docker-compose.test.yml up --exit-code-from integration-test integration-test
+# Loaded after docker-compose.yml, so every relative path here is resolved from
+# the repository root, not from this directory.
 
 services:
   # SWTPM service overrides for testing
@@ -22,29 +24,16 @@ services:
       timeout: 2s
       retries: 5
 
-  # Integration test service overrides
+  # Integration test service overrides. The command is docker-compose.yml's: the
+  # Go tests run directly, once the health checks of swtpm and softhsm pass.
   integration-test:
-    environment:
-      # Test-specific environment variables
-      - GO_TEST_TIMEOUT=30m
-      - GO_TEST_VERBOSE=1
-      - TEST_SWTPM_HOST=swtpm
-      - TEST_SWTPM_PORT=2321
-      - TEST_SOFTHSM_TOKENS=/tokens
-    command: >
-      sh -c "
-        echo 'Waiting for SWTPM to be ready...' &&
-        sleep 2 &&
-        echo 'Running integration tests...' &&
-        make integration-test
-      "
     # Exit on test completion
     restart: "no"
 
   # Standalone test runner for quick tests
   test-runner:
     build:
-      context: ..
+      context: .
       dockerfile: Dockerfile
     image: go-xkms-test:${XKMS_IMAGE_TAG:-latest}
     depends_on:
@@ -53,15 +42,16 @@ services:
       softhsm:
         condition: service_healthy
     volumes:
-      - ..:/workspace:cached
+      - .:/workspace:cached
       - softhsm-tokens:/tokens
       - swtpm-data:/var/lib/swtpm/tpmstate
-      # Cache Go modules for faster builds
-      - go-build-cache:/root/.cache/go-build
+      # Go caches kept between runs. A new volume takes the owner of the image
+      # directory it is mounted on; both belong to testuser, who runs the tests.
+      - go-build-cache:/tmp/go-cache
       - go-mod-cache:/go/pkg/mod
     environment:
       - CGO_ENABLED=1
-      - GOCACHE=/root/.cache/go-build
+      - GOCACHE=/tmp/go-cache
       - GOMODCACHE=/go/pkg/mod
       # TPM configuration
       - TPM_DEVICE_PATH=tcp://swtpm:2321
@@ -70,12 +60,8 @@ services:
       - TPM_SIM_PORT=2321
       - TPM2TOOLS_TCTI=mssim:host=swtpm,port=2321
       # PKCS#11 configuration
-      - PKCS11_LIBRARY=/usr/local/lib/softhsm/libsofthsm2.so
-      - PKCS11_TOKEN=test-token
+      - PKCS11_LIBRARY=/usr/lib/softhsm/libsofthsm2.so
       - SOFTHSM2_CONF=/etc/softhsm/softhsm2.conf
-      # Test configuration
-      - GO_TEST_TIMEOUT=30m
-      - GO_TEST_VERBOSE=1
     working_dir: /workspace
     command: ["make", "test"]
     restart: "no"

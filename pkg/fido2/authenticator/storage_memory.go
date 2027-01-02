@@ -394,6 +394,7 @@ func (m *MemoryStorage) copyState(state *AuthenticatorState) *AuthenticatorState
 	if state.SOPINManager != nil {
 		manager := NewSOPINManager()
 		manager.IsSet = state.SOPINManager.IsSet
+		manager.derivation = clonePINRecord(state.SOPINManager.derivation)
 		manager.Salt = copyBytes(state.SOPINManager.Salt)
 		manager.Iterations = state.SOPINManager.Iterations
 		manager.Memory = state.SOPINManager.Memory
@@ -406,6 +407,7 @@ func (m *MemoryStorage) copyState(state *AuthenticatorState) *AuthenticatorState
 
 	copied.WrappedAK = copyBytes(state.WrappedAK)
 	copied.WrappedCMKUser = copyBytes(state.WrappedCMKUser)
+	copied.userPINDerivation = clonePINRecord(state.userPINDerivation)
 	copied.WrappedCMKSO = copyBytes(state.WrappedCMKSO)
 	copied.WrappedAttestUser = copyBytes(state.WrappedAttestUser)
 	copied.WrappedAttestSO = copyBytes(state.WrappedAttestSO)

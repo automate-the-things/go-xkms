@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Verify both complete release matrices, produce and compare master checksums,
 # and leave leg A in the requested output directory for publication.
+# RELEASE_SOURCE, when set, is a checkout of the released commit:
+# xkms-kubernetes-signer is not expected when its cmd/ lacks that binary's
+# directory. Unset, or without cmd/, it excuses nothing.
 set -euo pipefail
 shopt -s nullglob dotglob
 if [[ $# != 3 || -z "$2" || "$2" == */* ]]; then
@@ -14,6 +17,12 @@ script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 markers=()
+binaries=(xkmsctl xkmsd xkms-kubernetes-kms)
+if [[ -n "${RELEASE_SOURCE:-}" && -d "$RELEASE_SOURCE/cmd" && ! -d "$RELEASE_SOURCE/cmd/xkms-kubernetes-signer" ]]; then
+    echo "not expecting xkms-kubernetes-signer: the released commit has no cmd/xkms-kubernetes-signer"
+else
+    binaries+=(xkms-kubernetes-signer)
+fi
 
 collect() {
     local artifact=$1 destination=$2
@@ -49,7 +58,7 @@ for leg in a b; do
             [[ "$variant" != fips ]] || suffix=-fips
             artifact="$root/repro-leg-$leg-$arch-$variant"
             names=()
-            for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+            for binary in "${binaries[@]}"; do
                 name="$binary-$version-linux-$arch$suffix"
                 names+=("$name" "$name.sha256")
             done

@@ -61,6 +61,30 @@ STUB
         echo "release-build.sh did not stamp RELEASE_VERSION in place of VERSION" >&2
         exit 1
     fi
+
+    # Every build of a FIPS leg carries the fips tag, and no standard one does.
+    [[ "$(grep -c '^-tags=.*,fips$' "$STUB_GO_LOG")" == 4 ]]
+    [[ "$(grep -c '^-tags=' "$STUB_GO_LOG")" == 4 ]]
+    : > "$STUB_GO_LOG"
+    bash scripts/release-build.sh amd64 standard "$tmp/standard"
+    [[ "$(grep -c '^-tags=' "$STUB_GO_LOG")" == 4 ]]
+    if grep '^-tags=.*fips' "$STUB_GO_LOG"; then
+        echo "a standard build carries the fips tag" >&2
+        exit 1
+    fi
+)
+
+# A commit from before the signer existed builds the other binaries.
+(
+    export STUB_GO_LOG="$tmp/old.log" PATH="$tmp/bin:$PATH"
+    script="$PWD/scripts/release-build.sh"
+    mkdir -p "$tmp/old/cmd/xkmsd"
+    cd "$tmp/old"
+    git init -q
+    git -c user.name=test -c user.email=test@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m old
+    echo 0.0.1 > VERSION
+    bash "$script" amd64 fips "$tmp/old-dist"
+    [[ -f "$tmp/old-dist/xkms-kubernetes-kms" && ! -e "$tmp/old-dist/xkms-kubernetes-signer" ]]
 )
 
 # The next block drops the caller's Git configuration, and with it the
@@ -79,12 +103,14 @@ go mod download
     TZ=Pacific/Honolulu bash scripts/release-build.sh amd64 fips "$tmp/b"
 )
 
-for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+for binary in xkmsctl xkmsd xkms-kubernetes-kms xkms-kubernetes-signer; do
     cmp "$tmp/a/$binary" "$tmp/b/$binary"
     metadata=$(go version -m "$tmp/a/$binary")
     [[ "$metadata" == *"-trimpath=true"* ]]
     [[ "$metadata" != *"vcs.revision="* ]]
     [[ "$metadata" != *"vcs.time="* ]]
+    cp "$tmp/a/$binary" "$tmp/$binary-fips"
+    bash scripts/check-fips-artifacts.sh "$tmp/$binary-fips"
 done
 
 cli_version=$("$tmp/a/xkmsctl" version)
@@ -104,7 +130,7 @@ name="xkmsctl-$version-linux-amd64"
 build_clock_cli() {
     local output=$1 now
     now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFIPS140=v1.0.0 go build \
+    CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOFIPS140=v1.26.0 go build \
         -trimpath -buildvcs=false -tags=pkcs8,awskms,gcpkms,azurekv,vault,gms_pure_go \
         -ldflags="-X main.Version=$version -X main.GitCommit=$commit -X main.BuildDate=$now -s -w" \
         -o "$output/$name" ./cmd/xkmsctl

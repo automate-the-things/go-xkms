@@ -1,6 +1,6 @@
 # Trust Bootstrap — API
 
-> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-09-22
+> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -14,8 +14,8 @@ bundle — is an endpoint.
 
 | Capability | REST | gRPC / Unix | QUIC (HTTP/3) | MCP | Embedded | Auth |
 |---|---|---|---|---|---|---|
-| Fetch CA bundle (bootstrap route) | `GET /v1/ca/bootstrap` | **MISSING — docs/13** | same as REST | **MISSING — docs/13** | `bootstrap.Fetch(ctx, cfg)` | **public** |
-| Fetch CA bundle (authenticated route) | `GET /api/v1/ca/bundle` | `GetCABundle` | same as REST | `xkms.ca.bundle` | `CAService.GetCABundle` | session |
+| Fetch CA bundle (bootstrap route) | `GET /v1/ca/bootstrap` | none; use `GetCABundle` | same as REST | none; use `xkms.ca.bundle` | `bootstrap.Fetch(ctx, cfg)` | **public** |
+| Fetch CA bundle (authenticated route) | `GET /api/v1/ca/bundle` | `GetCABundle` | same as REST | `xkms.ca.bundle` | `CAService.GetCABundle` | session with `certs:read` |
 | Noise bootstrap channel | — | — | — | — | `pkg/trust/bootstrap/noise_server.go` | pinned static key |
 | Bootstrap listener's own public keys (go-xkms#632) | `GET /api/v1/bootstrap/keys` | `BootstrapListenerKeys` | same as REST | `bootstrap.showKeys` | `XKMSService.BootstrapListenerKeys` | `bootstrap:read`, admin-only |
 | Client-side dispatch (`auto`/`dane`/`noise`/`spki`/`direct`/`tofu`) | n/a — client-side | n/a | n/a | n/a | `bootstrap.Fetch` | anchor-dependent |
@@ -122,7 +122,7 @@ populates `noise_public_key`; a build with no P-256 key configured omits
 serialized. Before the listener has finished starting (or when none is
 configured at all), the call returns
 `xkms.ErrBootstrapListenerNotEnabled` — 503 over REST/QUIC,
-`codes.Unavailable` over gRPC/Unix — rather than a response with empty
+`codes.Unavailable` over gRPC/Unix, the service-unavailable error over MCP — rather than a response with empty
 fields, so a caller can distinguish "ask again once it's up" from "this suite
 isn't offered."
 
@@ -168,13 +168,18 @@ P-256-only configuration bootstraps there too; a failed arm is one
 
 ## Status and error mapping
 
-The serving route:
+The serving route, on the standalone REST server:
 
 | Condition | REST |
 |---|---|
-| bundle served | 200, `application/pem-certificate-chain` |
-| no CA configured | 501 |
-| CA not initialized | 409 |
+| bundle served | 200, `application/pem-certificate-chain`, `Cache-Control: no-store` |
+| no CA configured | 503 |
+| the bundle is empty, or no certificate passes the filters | 404 |
+| the bundle cannot be read or filtered | 500 |
+
+Two optional query parameters filter the bundle: `store_type` (`root` or
+`intermediate`) and `algorithm` (`RSA`, `ECDSA` or `Ed25519`). When xkms runs as
+a module inside a go-qrdb host, the host serves `/v1/ca/bootstrap` itself.
 
 `GET /api/v1/bootstrap/keys`:
 
