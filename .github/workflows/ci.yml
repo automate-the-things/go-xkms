@@ -23,6 +23,9 @@
 # ci-template v1.95.0, taken ahead of the full catch-up: under `balanced`, the
 # preflight of a same-repository pull request may run on a self-hosted unit,
 # the one CI_LIGHT_RUNNER names; see the job's comment.
+# ci-template v1.97.0, taken ahead of the full catch-up: the CI Gate job of a
+# merge_group run, and no other job of it, may run on that unit too, under
+# every CI_RUNNER_POOL; see the job's comment.
 # v1.87.0 (owner order 2026-12-26): a push to main whose diff from the
 # previous main commit (github.event.before) is documentation only, by
 # DOCS_ONLY_PATTERN and the same file list a pull request uses, runs only the
@@ -954,7 +957,7 @@ jobs:
     # v1.26: a draft PR runs no CI; every job that needs this one skips with it.
     # v1.67: no job-level `if:`. A draft's run reaches the hold step, which
     # holds it (verdict `held`), so CI Gate reports it held, not failed.
-    timeout-minutes: 25       # room for the gates on a self-hosted unit
+    timeout-minutes: 45       # room for the gates on a busy self-hosted unit
     permissions:
       actions: read
       contents: read
@@ -1645,129 +1648,152 @@ jobs:
           fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
           persist-credentials: false
 
+      # The workflows' own tests run on a pull request only when it changes
+      # .github or scripts, the two places those tests read. A push, a merge
+      # group, every other event and a diff that cannot be read run them all.
+      # Its tests: testdata/preflight-selftests-tests.py.
+      - name: Does this pull request change the workflows?
+        id: selftests
+        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          run=true
+          if [ "$EVENT" = pull_request ] && files=$(git diff --name-only --no-renames "$BASE...$HEAD") && [ -n "$files" ]; then
+            rc=0
+            printf '%s\n' "$files" | grep -qE '^(\.github|scripts)/' || rc=$?
+            [ "$rc" -ne 1 ] || run=false   # 1 is grep's no-match, never its error
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+      - name: Workflow self-test selection tests
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
+        run: python3 -I .github/workflows/testdata/preflight-selftests-tests.py
+
       # Codex round 1 on #2346: the step "Balanced runner pool (ruling 1137)"
       # run against a stub Actions API (balance below capacity, full pools,
       # both full, ties, forks, unset variables, unreadable replies, off
       # github.com); the handbook's v1.54 testdata/runner-select-tests.py,
       # verbatim, as go-qrdb runs it in preflight.
       - name: Runner select tests (go-xkms #2346)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/runner-select-tests.py
       # Drafts are not reviewed, by job condition and by the live PR (code-review v5.12.13).
       - name: Code review draft tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v51213-tests.py .github/workflows/code-review.yml
       # Only code is code reviewed, and only on a SPEC row PR (code-review v5.12.14).
       - name: Code review code-only tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v51214-tests.py .github/workflows/code-review.yml
       # A same-repository head is reviewed, scoped and gated in the one codex job (code-review v5.13.0).
       - name: Code review folded job tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5130-tests.py .github/workflows/code-review.yml
       # Attempt readers know the folded job and the queue job reads re-reviews (code-review v5.14.2).
       - name: Code review attempt reader tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5142-tests.py .github/workflows/code-review.yml
       # A folded job cancelled before its guard started is a failed attempt (code-review v5.14.3).
       - name: Code review cancelled attempt tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5143-tests.py .github/workflows/code-review.yml
       # Reviews are never parked; Dependabot dependency updates need no Codex round (code-review v5.14.4).
       - name: Code review no-park tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5144-tests.py .github/workflows/code-review.yml
       # Five review rounds, no needs-coordinator, the gate names the true cause (code-review v5.14.5).
       - name: Code review five-round tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5145-tests.py .github/workflows/code-review.yml
       # The config-only review class (code-review v5.14.7).
       - name: Code review config-only tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5147-tests.py .github/workflows/code-review.yml
       # code-review v5.16.0 (Tenant Agent order 2026-12-05 09:46Z, ruling 1084 (2)):
       # the carried v5.15.2 and v5.16.0 suites run against the workflow.
       - name: Code review workflow tests (v5.15.2)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
       - name: Code review workflow tests (v5.16.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5160-tests.py .github/workflows/code-review.yml
       - name: Code review workflow tests (v5.16.1)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5161-tests.py .github/workflows/code-review.yml
       - name: Code review workflow tests (v5.18.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5180-tests.py
       # The Claude review when the Codex runner is absent, the head approval
       # and the sensitive paths (code-review v5.19.0, code-review-claude v1.2.1).
       - name: Code review workflow tests (v5.19.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5190-tests.py
       # The blocking priorities come from the repository variable REVIEW_BLOCKING (code-review v5.20.6).
       - name: Code review workflow tests (v5.20.6)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5206-tests.py .github/workflows/code-review.yml
       # Continuation passes repeat while each reads some of its files (code-review v5.21.1).
       - name: Code review workflow tests (v5.21.1)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5211-tests.py .github/workflows/code-review.yml
       # A failed continuation pass keeps the findings of the passes before it (code-review v5.21.2).
       - name: Code review workflow tests (v5.21.2)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5212-tests.py .github/workflows/code-review.yml
       # A second review round checks the earlier findings and the fix diff only (code-review v5.22.0, owner ruling 2105).
       - name: Code review workflow tests (v5.22.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5220-tests.py .github/workflows/code-review.yml
       # A scoped round keeps its base, and the API reads allow for a slow path (code-review v5.24.0).
       - name: Code review workflow tests (v5.24.0)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5240-tests.py .github/workflows/code-review.yml
       - name: Code review Claude workflow tests (v1.1.1)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-claude-v111-tests.py .github/workflows/code-review-claude.yml
       # Every workflow stays under GitHub's workflow file size limit.
       - name: Workflow size tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/workflow-size-tests.py
       # The hold step, the guard and CI Gate's held step under bash, and
       # automerge's restart of a cleared hold (ci-template v1.69/v1.70, automerge v13.7).
       - name: Held run tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/hold-tests.py
       # The CODE_PATTERN scope, ci:full under the queue and CI Gate's code skips, run under bash (ci-template v1.84.0).
       - name: Code path scope tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v184-tests.py
       # The image built once, the cache trust classes and the hosted Go cache (ci-template v1.85.x).
       - name: Image once and cache class tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-v185-tests.py
       # The docs-only push to main, and the artifact downloads' retry (ci-template v1.87.0, v1.86.3).
       - name: Docs-only push tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-docs-push-tests.py
       - name: Artifact download retry tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-download-timeout-tests.py
       # CUSTOMIZE (go-xkms, #3841): the nightly selection audit on recorded API answers.
       - name: Selection audit tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-selection-audit-tests.py
       # The CI Gate name and the trigger list (ci-template v1.81.1).
       - name: CI trigger and gate name tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/ci-trigger-gate-name-tests.py .github/workflows/ci.yml
       # >>> CUSTOMIZE (go-xkms): DS-11365, the integration jobs remove their
       # buildx builder even when an earlier tear-down command fails.
       - name: Builder tear-down tests
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/builder-teardown-tests.py .github/workflows/ci.yml
       # <<< CUSTOMIZE
       # A task:ready removal starts no review (code-review v5.15.2).
       - name: Code review label-removal tests (v5.15.2)
-        if: ${{ steps.guard.outputs.verdict != 'held' }}   # v1.67
+        if: ${{ steps.guard.outputs.verdict != 'held' && steps.selftests.outputs.run != 'false' }}   # v1.67
         run: python3 -I .github/workflows/testdata/code-review-v5152-tests.py .github/workflows/code-review.yml
 
       # Every diff here takes --no-renames: a file moved from code into docs/
@@ -6992,7 +7018,14 @@ jobs:
     # ubuntu-latest, or the bigdisk pool when the hosted pool is full. The
     # guard keeps ubuntu-latest when preflight was skipped or failed, and the
     # gate then fails on its own. Replaces CA m2475 (2h)'s bigdisk routing.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
+    # v1.97.0: in a merge_group run this job alone takes the self-hosted unit
+    # that CI_LIGHT_RUNNER names, under every CI_RUNNER_POOL: a finished group
+    # must not wait for one short job behind the hosted jobs of the groups after
+    # it. Only a run's first attempt takes it: a run that finds no unit is
+    # cancelled and re-run, and its re-run is hosted. This job must stay as it
+    # is: it reads the needs results and has no checkout, no action, no cache
+    # and no secret.
+    runs-on: ${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48, v1.97.0
     # v1.29.3: on a schedule run the schedule guard decides. `busy` skips the
     # gate, so `CI / CI Gate (schedule)` posts `skipped` (Gitea 1.27.1 posts a
     # skipped job as `skipped`, not `success`), never a green nightly. Every
