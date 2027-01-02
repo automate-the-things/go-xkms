@@ -45,6 +45,7 @@ func TestBuild_EveryDependencyComposesEveryFeature(t *testing.T) {
 	assert.NotNil(t, st.CA)
 	assert.Nil(t, st.TPMPolicies)
 	assert.NotNil(t, st.KeyVersions)
+	assert.NotNil(t, st.KeyMigrations)
 	assert.NotNil(t, st.KeyPolicies)
 	assert.NotNil(t, st.Invite)
 	assert.NotNil(t, st.TrustRoots)
@@ -54,6 +55,7 @@ func TestBuild_EveryDependencyComposesEveryFeature(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, st.Close()) })
 
 	st.Wire(svc)
+	assert.Same(t, st.KeyMigrations, svc.KeyMigrationStore())
 	ctx := platformCtx()
 
 	// The OIDC credential service is wired over the host's barriers.
@@ -121,6 +123,7 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 		FeatureCA:                   "CA configuration",
 		FeatureTPMPolicies:          "TPM2 backend",
 		FeatureKeyVersions:          "DAO factory",
+		FeatureKeyMigrations:        "DAO factory",
 		FeatureKeyPolicies:          "DAO factory",
 		FeatureOIDCCredentials:      "barrier registry",
 		FeatureInvite:               "storage",
@@ -137,6 +140,7 @@ func TestBuild_NoDependenciesLeavesEveryFeatureOffWithTypedReasons(t *testing.T)
 	assert.Nil(t, st.CA)
 	assert.Nil(t, st.TPMPolicies)
 	assert.Nil(t, st.KeyVersions)
+	assert.Nil(t, st.KeyMigrations)
 	assert.Nil(t, st.KeyPolicies)
 	assert.Nil(t, st.Invite)
 	assert.Nil(t, st.TrustRoots)

@@ -23,6 +23,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // minModulePermissions is a discovery floor, borrowed from go-qrdb's own
@@ -468,8 +469,22 @@ func TestUnknownDeviceActionIsNotRegistered(t *testing.T) {
 // (go-xkms#1659), is registered, self-scoped, held by Admin, and granted to
 // no role that does not administer the CA or the tenant.
 func TestCertsIssueServiceIsSelfScopedAndAdminOnly(t *testing.T) {
+	requireSelfScopedAdminOnly(t, qrdbsdk.Permission("certs:issue_service"))
+}
+
+// TestKeysMigrateIsSelfScopedAndAdminOnly proves keys:migrate, which the
+// service requires below the gate to plan and read a key migration, is
+// registered, self-scoped, held by Admin and granted to no other built-in
+// role.
+func TestKeysMigrateIsSelfScopedAndAdminOnly(t *testing.T) {
+	requireSelfScopedAdminOnly(t, xkms.PermissionKeysMigrate)
+}
+
+// requireSelfScopedAdminOnly fails unless perm is a registered, self-scoped
+// module permission that Admin alone of the built-in roles holds.
+func requireSelfScopedAdminOnly(t *testing.T, perm qrdbsdk.Permission) {
+	t.Helper()
 	RegisterRoleGrants()
-	perm := qrdbsdk.Permission("certs:issue_service")
 
 	found := false
 	for _, p := range modulePermissions() {

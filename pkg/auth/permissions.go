@@ -58,7 +58,7 @@ package auth
 //
 // The xkms-only permissions in those families stay module registrations
 // that xkms declares itself, because go-qrdb's SDK has no constant for them:
-// pkg/xkms declares keys:update and certs:issue_service and
+// pkg/xkms declares keys:update, keys:migrate, certs:issue_service and
 // passwords:administer_shared, pkg/ssh/tenancy declares ssh:service, and
 // this file keeps admin:capabilities (ResourceAdmin, ActionCapabilities).
 const (

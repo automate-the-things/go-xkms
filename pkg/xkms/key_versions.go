@@ -407,6 +407,13 @@ func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backend
 		return nil, &keyversion.ReservedKeyIDError{KeyID: keyID}
 	}
 	keys, listErr := b.ListKeys(ctx)
+	return s.resolveKeyListed(ctx, b, backendName, keyID, tenant, sel, keys, listErr)
+}
+
+// resolveKeyListed is resolveKeySelected over keys and listErr, a listing of
+// b the caller took: a walk over a backend's keys resolves each from one
+// listing. The caller has refused reserved and versioned key IDs.
+func (s *XKMSService) resolveKeyListed(ctx context.Context, b Backend, backendName, keyID, tenant string, sel *types.KeyAttributes, keys []*types.KeyAttributes, listErr error) (*versionedKey, error) {
 	present, err := versionsSelected(keys, keyID, tenant, sel)
 	if err != nil {
 		return nil, err
@@ -780,8 +787,14 @@ func (s *XKMSService) refuseRotation(ctx context.Context, k *versionedKey) error
 	if err != nil {
 		return err
 	}
+	return newVersionRefusal(k.keyID, rec)
+}
+
+// newVersionRefusal is refuseRotation's decision over rec, the key-policy
+// record of keyID.
+func newVersionRefusal(keyID string, rec *keypolicy.Record) error {
 	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
-		return &keypolicy.KeyUnavailableError{KeyID: k.keyID, Status: status}
+		return &keypolicy.KeyUnavailableError{KeyID: keyID, Status: status}
 	}
 	if deletionUnresolved(rec) {
 		return ErrKeyDeletionInProgress

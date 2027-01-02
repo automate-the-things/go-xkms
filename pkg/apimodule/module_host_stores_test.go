@@ -299,6 +299,7 @@ func TestModule_HostMount_MissingDependenciesAreTypedAndOff(t *testing.T) {
 		compose.FeatureTPMPolicies:          "TPM2 backend",
 		compose.FeatureOIDCCredentials:      "barrier registry",
 		compose.FeatureKeyVersions:          "DAO factory",
+		compose.FeatureKeyMigrations:        "DAO factory",
 		compose.FeatureKeyPolicies:          "DAO factory",
 		compose.FeatureTrustRoots:           "DAO factory",
 		compose.FeatureCryptoPolicies:       "DAO factory",

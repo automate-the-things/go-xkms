@@ -43,6 +43,7 @@ import (
 	tpmstore "github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms/migration"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
@@ -163,6 +164,7 @@ func TestBuild_StorageFailureIsABuildErrorPerFeature(t *testing.T) {
 	assert.NotNil(t, st.Credentials)
 	assert.NotNil(t, st.PasswordManager, "password records persist through DAOs, not storage")
 	assert.NotNil(t, st.KeyVersions, "key versions persist through DAOs, not storage")
+	assert.NotNil(t, st.KeyMigrations, "key migrations persist through DAOs, not storage")
 	assert.NotNil(t, st.KeyPolicies, "key policies persist through DAOs, not storage")
 	assert.NotNil(t, st.SSH, "SSH records persist through DAOs, not storage")
 }
@@ -361,12 +363,12 @@ func TestBuilders_RejectNilDependencies(t *testing.T) {
 }
 
 // TestDatabases_FollowTheSuppliedDependencies proves every root opens the
-// key-version, SSH and password databases, which need nothing else, and is
+// key-version, key-migration, SSH and password databases, which need nothing else, and is
 // asked to open another feature's database only when it supplies that
 // feature's other dependency — the CA's for a CA configuration, the TPM policy
 // registry's for a TPM2 backend.
 func TestDatabases_FollowTheSuppliedDependencies(t *testing.T) {
-	always := []string{keyversion.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, policystore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
+	always := []string{keyversion.DatabaseName, migration.DatabaseName, keypolicy.DatabaseName, sshrecords.DatabaseName, staticpw.DatabaseName, truststore.DatabaseName, policystore.DatabaseName, devicereg.DatabaseName, appraisal.DatabaseName}
 	assert.Equal(t, always, Databases(Deps{}))
 	assert.Equal(t, append(always, certstore.DatabaseName), Databases(Deps{CA: hostdeps.NewCAConfig("Root")}))
 	assert.Equal(t, append(always, tpmpolicy.DatabaseName, tpmstore.DatabaseName), Databases(Deps{TPMBackend: &tpm2backend.Backend{}}))
@@ -479,6 +481,27 @@ func TestBuildKeyVersionStore(t *testing.T) {
 	var buildErr *FeatureBuildError
 	require.ErrorAs(t, err, &buildErr)
 	assert.Equal(t, FeatureKeyVersions, buildErr.Feature)
+	var unavailable *dao.DatabaseUnavailableError
+	assert.ErrorAs(t, err, &unavailable)
+}
+
+// TestBuildKeyMigrationStore proves the store is built over the factory
+// serving its database, and that a missing factory and a factory without the
+// database are typed errors naming the feature.
+func TestBuildKeyMigrationStore(t *testing.T) {
+	store, err := BuildKeyMigrationStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	require.NotNil(t, store)
+
+	_, err = BuildKeyMigrationStore(nil)
+	var nilDep *NilDependencyError
+	require.ErrorAs(t, err, &nilDep)
+	assert.Equal(t, FeatureKeyMigrations, nilDep.Feature)
+
+	_, err = BuildKeyMigrationStore(dao.NewStoreFactory(nil))
+	var buildErr *FeatureBuildError
+	require.ErrorAs(t, err, &buildErr)
+	assert.Equal(t, FeatureKeyMigrations, buildErr.Feature)
 	var unavailable *dao.DatabaseUnavailableError
 	assert.ErrorAs(t, err, &unavailable)
 }

@@ -37,6 +37,15 @@ func TestInitializeKeyVersionStore_DatabaseUnavailable(t *testing.T) {
 	assert.Nil(t, s.keyVersions)
 }
 
+func TestInitializeKeyMigrationStore_DatabaseUnavailable(t *testing.T) {
+	s := newNoDatabaseServer(t)
+
+	err := s.initializeKeyMigrationStore()
+	var scopeErr *datastore.ErrDatabaseScope
+	require.ErrorAs(t, err, &scopeErr)
+	assert.Nil(t, s.keyMigrations)
+}
+
 func TestInitializeTrustRootStore_DatabaseUnavailable(t *testing.T) {
 	s := newNoDatabaseServer(t)
 

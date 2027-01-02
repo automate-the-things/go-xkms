@@ -176,7 +176,8 @@ The pairs go-qrdb's registry lacks are xkms module registrations
 (pkg/apimodule), each declared once as a whole permission by the package
 that checks it: `xkms.PermissionKeysUpdate` (`keys:update`,
 `pkg/xkms/permissions_keys.go`: the seal store reseal, PKCS#11 state
-compare-and-swap and platform secret reseal gates),
+compare-and-swap and platform secret reseal gates), `xkms.PermissionKeysMigrate`
+(`keys:migrate`, same file: the key migration plans),
 `xkms.PermissionCertsIssueService` (`certs:issue_service`,
 `pkg/xkms/servicer_ca_spiffe.go`), `xkms.PermissionPasswordsAdministerShared`
 (`passwords:administer_shared`, `pkg/xkms/servicer_password.go`) and
@@ -273,7 +274,7 @@ named one by one.
 
 | Resource | Actions |
 |---|---|
-| `keys` | `update` (PKCS#11 state compare-and-swap, seal store reseal), `health`, `algorithms`, `derive_ecdh_secure`, `generate_ephemeral_ecdh`, `use_resident`, `destroy_resident`, `webauthn_begin_registration`, `webauthn_finish_registration`, `webauthn_begin_authentication`, `webauthn_finish_authentication`, `invite_get`, `invite_begin_registration`, `invite_finish_registration`, `invite_activate_piv` |
+| `keys` | `update` (PKCS#11 state compare-and-swap, seal store reseal), `migrate` (key migration plans), `health`, `algorithms`, `derive_ecdh_secure`, `generate_ephemeral_ecdh`, `use_resident`, `destroy_resident`, `webauthn_begin_registration`, `webauthn_finish_registration`, `webauthn_begin_authentication`, `webauthn_finish_authentication`, `invite_get`, `invite_begin_registration`, `invite_finish_registration`, `invite_activate_piv` |
 | `bootstrap` | `read` |
 | `tpm_policy` | `create`, `get`, `list`, `update`, `revoke`, `verify`, `delete`, `rotate` |
 | `oidc_credentials` | `create`, `get`, `list`, `update`, `delete`, `token` |

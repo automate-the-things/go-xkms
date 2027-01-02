@@ -55,6 +55,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/validation"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms/migration"
 )
 
 // Compile-time interface compliance check: XKMSService implements
@@ -134,6 +135,7 @@ type XKMSService struct {
 	platformStore subsystem[seal.PlatformStore]
 	tpmPolicies   subsystem[*tpmpolicy.Service]
 	keyVersions   subsystem[*keyversion.Store]
+	keyMigrations subsystem[*migration.Store]
 	keyPolicies   subsystem[*keypolicy.Store]
 	keyUseAudit   subsystem[qrdbsdk.NodeAuditLogger]
 	// localService marks a service only in-process callers reach: a key use

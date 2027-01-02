@@ -224,12 +224,14 @@ const (
 	ActionService          = "service"
 	ActionIssueService     = "issue_service"
 	ActionAdministerShared = "administer_shared"
+	ActionMigrate          = "migrate"
 )
 `)
 	require.NoError(t, err)
 	assert.Equal(t, []string{
 		`ActionAdministerShared = "administer_shared" is declared as the whole permission xkms.PermissionPasswordsAdministerShared: gate on it instead`,
 		`ActionIssueService = "issue_service" is declared as the whole permission xkms.PermissionCertsIssueService: gate on it instead`,
+		`ActionMigrate = "migrate" is declared as the whole permission xkms.PermissionKeysMigrate: gate on it instead`,
 		`ActionService = "service" is declared as the whole permission sshtenancy.PermissionService: gate on it instead`,
 	}, rowFamilyDuplicates(resources, actions, rowFamilyPermissions(t)))
 }
@@ -379,6 +381,7 @@ var sharedVerbs = map[string]string{
 var wholePermissionActions = map[string]string{
 	"service":           "sshtenancy.PermissionService",
 	"issue_service":     "xkms.PermissionCertsIssueService",
+	"migrate":           "xkms.PermissionKeysMigrate",
 	"administer_shared": "xkms.PermissionPasswordsAdministerShared",
 }
 

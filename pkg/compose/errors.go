@@ -61,6 +61,10 @@ const (
 	// each rotated key has and which one is current (pkg/keyversion).
 	FeatureKeyVersions Feature = "key-versions"
 
+	// FeatureKeyMigrations is the key-migration record store: the plans to
+	// move keys from one backend to another (pkg/xkms/migration).
+	FeatureKeyMigrations Feature = "key-migrations"
+
 	// FeatureKeyPolicies is the key-policy record store: each key's status,
 	// metadata, access and rotation policies and AEAD usage limits
 	// (pkg/keypolicy).

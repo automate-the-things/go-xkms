@@ -78,6 +78,11 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// than keys:delete and keys:import, both ScopeSelf in qrdb.
 		xkms.PermissionKeysUpdate,
 
+		// keys:migrate plans the move of the identity's own tenant's keys
+		// (pkg/xkms PlanKeyMigration), the reach of keys:export and
+		// keys:create, which a run also needs.
+		xkms.PermissionKeysMigrate,
+
 		// The interceptor-only KeystoreService RPCs each hold their own
 		// keys:* permission (pkg/xkms permissions_keys.go), which qrdb does
 		// not declare. Each acts within the identity's own tenant -- the

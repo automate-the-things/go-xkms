@@ -49,6 +49,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/vtpm"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms/migration"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
@@ -106,6 +107,21 @@ func BuildKeyVersionStore(daos *qrdbsdk.DAOFactory) (*keyversion.Store, error) {
 	store, err := keyversion.NewStore(daos)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureKeyVersions, Err: err}
+	}
+	return store, nil
+}
+
+// BuildKeyMigrationStore builds the key-migration record store over the
+// migration.DatabaseName database daos serves. The XKMSService it is wired
+// into (SetKeyMigrationStore) needs it to plan key migrations and to read
+// their plans.
+func BuildKeyMigrationStore(daos *qrdbsdk.DAOFactory) (*migration.Store, error) {
+	if daos == nil {
+		return nil, &NilDependencyError{Feature: FeatureKeyMigrations, Dependency: "DAO factory"}
+	}
+	store, err := migration.NewStore(daos)
+	if err != nil {
+		return nil, &FeatureBuildError{Feature: FeatureKeyMigrations, Err: err}
 	}
 	return store, nil
 }
