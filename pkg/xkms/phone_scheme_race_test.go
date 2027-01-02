@@ -18,6 +18,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
 	"fmt"
 	"io"
@@ -154,4 +155,17 @@ func TestSign_PhoneSignerOfAnotherCurveSpendsNoUse(t *testing.T) {
 	require.NoError(t, signSHA256(), "the refused request spent the key's one use")
 	var denied *keypolicy.PolicyDeniedError
 	require.ErrorAs(t, signSHA256(), &denied, "the key's use limit does not apply")
+}
+
+// TestVerifyHashes_PhoneKeyHasOneCandidate checks that a Verify request that
+// names no hash is tried for a PS384 phone key under SHA-384 and nothing else.
+func TestVerifyHashes_PhoneKeyHasOneCandidate(t *testing.T) {
+	svc, _ := policyKVService(t)
+	phone := &phoneTypedBackend{Backend: svc.backends["software"]}
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{KeyAlgorithm: x509.RSA, SignatureAlgorithm: x509.SHA384WithRSAPSS, Hash: crypto.SHA384}
+	for _, req := range []*transport.VerifyRequest{{}, {Padding: "pss"}, {Padding: "pss", DataIsDigest: true}} {
+		assert.Equal(t, []string{"SHA-384"}, svc.verifyHashes(context.Background(), phone, attrs, key.Public(), req))
+	}
 }
