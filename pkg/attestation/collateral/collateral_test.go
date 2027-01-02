@@ -513,6 +513,38 @@ func TestMissingOrExpiredIsNeverAPass(t *testing.T) {
 		{"the TCB info signer is not under the root", func(b *collateral.Bundle) {
 			b.TCBInfo[0].IssuerChain = [][]byte{p.ask.Raw, p.ark.Raw}
 		}},
+		{"the TCB info is signed by a PCK certificate's key", func(b *collateral.Bundle) {
+			key := genKey(t)
+			cert := issue(t, 20, "Intel SGX PCK Certificate", false, p.pcs, &key.PublicKey, p.pcsKey)
+			b.TCBInfo[0] = collateral.Signed{
+				Document:    collateraltest.TCBInfo(t, key, fmspc, from, to, collateraltest.TCBLevel{Status: "UpToDate"}),
+				IssuerChain: [][]byte{cert.Raw, p.pcs.Raw, p.root.Raw},
+			}
+		}},
+		{"the TCB info signer is named by a CA below the root", func(b *collateral.Bundle) {
+			key := genKey(t)
+			cert := issue(t, 21, "Intel SGX TCB Signing", false, p.pcs, &key.PublicKey, p.pcsKey)
+			b.TCBInfo[0] = collateral.Signed{
+				Document:    collateraltest.TCBInfo(t, key, fmspc, from, to, collateraltest.TCBLevel{Status: "UpToDate"}),
+				IssuerChain: [][]byte{cert.Raw, p.pcs.Raw, p.root.Raw},
+			}
+		}},
+		{"the TCB info signer is a CA", func(b *collateral.Bundle) {
+			key := genKey(t)
+			cert := issue(t, 23, "Intel SGX TCB Signing", true, p.root, &key.PublicKey, p.rootKey)
+			b.TCBInfo[0] = collateral.Signed{
+				Document:    collateraltest.TCBInfo(t, key, fmspc, from, to, collateraltest.TCBLevel{Status: "UpToDate"}),
+				IssuerChain: [][]byte{cert.Raw, p.root.Raw},
+			}
+		}},
+		{"the QE identity is signed by another certificate of the root", func(b *collateral.Bundle) {
+			key := genKey(t)
+			cert := issue(t, 22, "Intel SGX Other Signing", false, p.root, &key.PublicKey, p.rootKey)
+			b.QEIdentity[0] = collateral.Signed{
+				Document:    collateraltest.QEIdentityDocument(t, key, from, to, p.qeIdentity()),
+				IssuerChain: [][]byte{cert.Raw, p.root.Raw},
+			}
+		}},
 		{"no QE identity", func(b *collateral.Bundle) { b.QEIdentity = nil }},
 		{"the QE identity expired", func(b *collateral.Bundle) {
 			b.QEIdentity[0].Document = collateraltest.QEIdentityDocument(t, p.tcbSignerKey, stale, ended, p.qeIdentity())
@@ -634,7 +666,36 @@ func TestCacheIsPerTenant(t *testing.T) {
 
 func TestPutRefusesMalformedCollateral(t *testing.T) {
 	p := newPKI(t)
+	// without renames a field, so the document no longer states it.
+	without := func(doc []byte, field string) []byte {
+		out := bytes.ReplaceAll(doc, []byte(`"`+field+`"`), []byte(`"unstated"`))
+		if bytes.Equal(out, doc) {
+			t.Fatalf("the document has no %q", field)
+		}
+		return out
+	}
 	cases := map[string]func(b *collateral.Bundle){
+		"a TCB level without its SGX components": func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = without(b.TCBInfo[0].Document, "sgxtcbcomponents")
+		},
+		"a TCB level without its TDX components": func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = without(b.TCBInfo[0].Document, "tdxtcbcomponents")
+		},
+		"a TCB component without its SVN": func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = without(b.TCBInfo[0].Document, "svn")
+		},
+		"a TCB level without its PCESVN": func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = without(b.TCBInfo[0].Document, "pcesvn")
+		},
+		"a TCB level without its status": func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = without(b.TCBInfo[0].Document, "tcbStatus")
+		},
+		"a QE level without its ISVSVN": func(b *collateral.Bundle) {
+			b.QEIdentity[0].Document = without(b.QEIdentity[0].Document, "isvsvn")
+		},
+		"a QE level without its status": func(b *collateral.Bundle) {
+			b.QEIdentity[0].Document = without(b.QEIdentity[0].Document, "tcbStatus")
+		},
 		"a certificate":  func(b *collateral.Bundle) { b.Certificates = [][]byte{{1, 2}} },
 		"a list":         func(b *collateral.Bundle) { b.RevocationLists = [][]byte{{1, 2}} },
 		"a TCB info":     func(b *collateral.Bundle) { b.TCBInfo[0].Document = []byte("{}") },

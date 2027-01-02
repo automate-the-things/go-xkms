@@ -239,6 +239,12 @@ type SNPCollateral interface {
 	// carry the CRL Sign key usage. The published ones do not, so such a
 	// list refuses the report with ErrCollateral, whatever it lists.
 	AMDCRLs(ctx context.Context, product string) ([][]byte, error)
+	ReferenceStore
+}
+
+// ReferenceStore is a tenant's stored reference values and the signers it
+// currently accepts them from.
+type ReferenceStore interface {
 	// ReferenceValues returns the signed CoRIM (COSE_Sign1) the tenant
 	// stores under name: nil when none is stored.
 	ReferenceValues(ctx context.Context, name string) ([]byte, error)
@@ -497,20 +503,35 @@ func checkCompleteCRL(crl *x509.RevocationList) error {
 	return nil
 }
 
-// snpMeasurements reads the signed CoRIM coll stores under name, verifies it
-// now against the tenant's current reference signers (the CA certificates
-// as x5chain anchors, then each pinned key), and returns its SEV-SNP
-// reference-value triples: vendor SNPReferenceVendor, model
+// snpMeasurements returns the SEV-SNP reference-value triples of the signed
+// CoRIM coll stores under name: vendor SNPReferenceVendor, model
 // SNPReferenceModel or an SNPProductModel.
 func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name string) ([]refvalue.ReferenceValue, error) {
-	signed, err := coll.ReferenceValues(ctx, name)
+	manifest, err := v.verifiedReferenceValues(ctx, coll, name)
+	if err != nil {
+		return nil, err
+	}
+	var out []refvalue.ReferenceValue
+	for _, rv := range manifest.ReferenceValues {
+		if rv.Environment.Vendor == SNPReferenceVendor && (rv.Environment.Model == SNPReferenceModel || strings.HasPrefix(rv.Environment.Model, SNPReferenceModel+"/")) {
+			out = append(out, rv)
+		}
+	}
+	return out, nil
+}
+
+// verifiedReferenceValues reads the signed CoRIM store holds under name and
+// verifies it now against the tenant's current reference signers: the CA
+// certificates as x5chain anchors, then each pinned key.
+func (v *Verifier) verifiedReferenceValues(ctx context.Context, store ReferenceStore, name string) (*refvalue.Manifest, error) {
+	signed, err := store.ReferenceValues(ctx, name)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read reference values %q: %w", ErrReference, name, err)
 	}
 	if len(signed) == 0 {
 		return nil, fmt.Errorf("%w: no reference values %q are stored", ErrReference, name)
 	}
-	roots, keys, err := coll.ReferenceSigners(ctx)
+	roots, keys, err := store.ReferenceSigners(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("%w: read reference signers: %w", ErrReferenceSigner, err)
 	}
@@ -548,13 +569,7 @@ func (v *Verifier) snpMeasurements(ctx context.Context, coll SNPCollateral, name
 		}
 		return nil, fmt.Errorf("%w: reference values %q: %w", ErrReferenceSigner, name, joined)
 	}
-	var out []refvalue.ReferenceValue
-	for _, rv := range manifest.ReferenceValues {
-		if rv.Environment.Vendor == SNPReferenceVendor && (rv.Environment.Model == SNPReferenceModel || strings.HasPrefix(rv.Environment.Model, SNPReferenceModel+"/")) {
-			out = append(out, rv)
-		}
-	}
-	return out, nil
+	return manifest, nil
 }
 
 // SNPProductModel is the environment model of a reference-value triple
@@ -615,7 +630,7 @@ func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripl
 		if err == nil {
 			return nil
 		}
-		if refusal == nil || snpRefusalRank(err) < snpRefusalRank(refusal) {
+		if refusal == nil || refusalRank(snpTripleRefusals[:], err) < refusalRank(snpTripleRefusals[:], refusal) {
 			refusal = err
 		}
 	}
@@ -636,14 +651,14 @@ func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripl
 // is refused for anything else.
 var snpTripleRefusals = [...]error{ErrTCBBelowFloor, ErrHostData, ErrReference, ErrInstance}
 
-// snpRefusalRank is the place of err's reason in snpTripleRefusals.
-func snpRefusalRank(err error) int {
-	for i, reason := range snpTripleRefusals {
+// refusalRank is the place of err's reason in reasons, or after them all.
+func refusalRank(reasons []error, err error) int {
+	for i, reason := range reasons {
 		if errors.Is(err, reason) {
 			return i
 		}
 	}
-	return len(snpTripleRefusals)
+	return len(reasons)
 }
 
 // checkSNPTriple checks the rest of a triple whose launch measurement ev
