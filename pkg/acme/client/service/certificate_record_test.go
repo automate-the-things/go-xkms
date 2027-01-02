@@ -969,8 +969,8 @@ func TestCertificateManager_RevokeAgainCleansUpAMarkedRecord(t *testing.T) {
 			require.NoError(t, err)
 
 			state.noDelete.Store(true)
-			require.ErrorIs(t, newCertTestManager(t, cfg).Revoke(ctx, "web", 0), errRefusedWrite)
-			require.ErrorIs(t, newCertTestManager(t, cfg).Revoke(ctx, "web", 0), errRefusedWrite)
+			require.ErrorIs(t, withAccount(t, newCertTestManager(t, cfg)).Revoke(ctx, "web", 0), errRefusedWrite)
+			require.ErrorIs(t, withAccount(t, newCertTestManager(t, cfg)).Revoke(ctx, "web", 0), errRefusedWrite)
 			state.noDelete.Store(false)
 			require.Equal(t, int64(1), revocations.Load())
 
@@ -980,7 +980,7 @@ func TestCertificateManager_RevokeAgainCleansUpAMarkedRecord(t *testing.T) {
 				_, err = newCertTestManager(t, cfg).Request(ctx, "web")
 				require.NoError(t, err)
 			}
-			cm := newCertTestManager(t, cfg)
+			cm := withAccount(t, newCertTestManager(t, cfg))
 			require.NoError(t, cm.Revoke(ctx, "web", 0))
 			assert.Equal(t, want, revocations.Load())
 			_, err = cm.Show(ctx, "web")

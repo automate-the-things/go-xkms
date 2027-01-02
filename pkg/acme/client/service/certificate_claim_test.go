@@ -68,6 +68,21 @@ func managerOf(t *testing.T, cfg *Config) *certificateManager {
 	return cm
 }
 
+// withAccount returns cm with its account registered at the server. The process
+// that orders registers its account, but each process makes an account key of
+// its own, and the server takes a revocation from no key it does not know (RFC
+// 8555, section 7.6).
+func withAccount(t *testing.T, cm CertificateManager) *certificateManager {
+	t.Helper()
+	manager, ok := cm.(*certificateManager)
+	require.True(t, ok)
+	account, err := manager.accounts.Client(context.Background(), "acct")
+	require.NoError(t, err)
+	_, err = account.RegisterAccount()
+	require.NoError(t, err)
+	return manager
+}
+
 // otherKeyPEM is a new private key as the client holds it.
 func otherKeyPEM(t *testing.T) []byte {
 	t.Helper()
@@ -85,7 +100,7 @@ func TestCertificateManager_EveryChangeTakesTheClaim(t *testing.T) {
 	dir := t.TempDir()
 	revocations := 0
 	a.onRevocation(func() { revocations++ })
-	first, second := managerOf(t, commandConfig(a, dir)), managerOf(t, commandConfig(a, dir))
+	first, second := managerOf(t, commandConfig(a, dir)), withAccount(t, managerOf(t, commandConfig(a, dir)))
 	issued, err := first.Request(ctx, "web")
 	require.NoError(t, err)
 
@@ -120,7 +135,7 @@ func TestCertificateManager_NoDeploymentDuringARevocation(t *testing.T) {
 
 	var during error
 	a.onRevocation(func() { during = holder.Deploy(ctx, "web") })
-	require.NoError(t, managerOf(t, commandConfig(a, dir)).Revoke(ctx, "web", 0))
+	require.NoError(t, withAccount(t, managerOf(t, commandConfig(a, dir))).Revoke(ctx, "web", 0))
 	var busy deploymentClaimedError
 	require.ErrorAs(t, during, &busy)
 	entries, err := os.ReadDir(out)
@@ -164,12 +179,12 @@ func TestCertificateManager_PendingRevocationSurvivesARestart(t *testing.T) {
 				state.noDelete.Store(revocations == 1)
 				state.noSwap.Store(revocations == 1)
 			})
-			require.ErrorIs(t, managerOf(t, commandConfig(a, dir)).Revoke(ctx, "web", 1), errRefusedWrite)
+			require.ErrorIs(t, withAccount(t, managerOf(t, commandConfig(a, dir))).Revoke(ctx, "web", 1), errRefusedWrite)
 			state.noDelete.Store(false)
 			state.noSwap.Store(false)
 
 			// Files that are right do not finish the deployment either.
-			later := managerOf(t, deployedInto(commandConfig(a, dir), out, ""))
+			later := withAccount(t, managerOf(t, deployedInto(commandConfig(a, dir), out, "")))
 			deploy := later.config.Certificates["web"].Deploy
 			require.NoError(t, os.WriteFile(deploy.CertPath, result.CertPEM, 0o600))
 			require.NoError(t, os.WriteFile(deploy.KeyPath, result.KeyPEM, 0o600))
