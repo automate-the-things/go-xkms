@@ -81,6 +81,11 @@ var tenantRouteCases = []routeCase{
 	permRouteCase("set default intermediate CA", http.MethodPut, "/api/v1/tenants/t1/default-intermediate-ca", qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
 	permRouteCase("get tenant CA status", http.MethodGet, "/api/v1/tenants/t1/ca-status", qrdbsdk.PermissionCARead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
 
+	permRouteCase("create Kubernetes cluster CAs", http.MethodPost, "/api/v1/tenants/t1/kubernetes/clusters", qrdbsdk.PermissionCACreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
+	permRouteCase("get Kubernetes cluster CAs", http.MethodGet, "/api/v1/tenants/t1/kubernetes/clusters/prod", qrdbsdk.PermissionCARead, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
+	permRouteCase("rotate Kubernetes cluster CAs", http.MethodPost, "/api/v1/tenants/t1/kubernetes/clusters/prod/rotate", qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+	permRouteCase("delete Kubernetes cluster CAs", http.MethodDelete, "/api/v1/tenants/t1/kubernetes/clusters/prod", qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
+
 	permRouteCase("list EABs", http.MethodGet, "/api/v1/tenants/t1/eab", qrdbsdk.PermissionACMEEABList, qrdbsdk.RoleNameOperator, qrdbsdk.RoleNameUser),
 	permRouteCase("create EAB", http.MethodPost, "/api/v1/tenants/t1/eab", qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
 	permRouteCase("get EAB", http.MethodGet, "/api/v1/tenants/t1/eab/kid1", qrdbsdk.PermissionACMEEABRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser),

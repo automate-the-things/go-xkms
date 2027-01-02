@@ -180,6 +180,10 @@ type TenantIntermediateCA struct {
 	// Examples: "general", "server-auth", "client-auth", "code-signing"
 	Purpose string `json:"purpose,omitempty" yaml:"purpose,omitempty"`
 
+	// ClusterName names the tenant's Kubernetes cluster this CA serves. It
+	// is set only on a CA of a Kubernetes purpose.
+	ClusterName string `json:"clusterName,omitempty" yaml:"clusterName,omitempty"`
+
 	// KeyID is the KMS key ID for the intermediate CA private key.
 	KeyID string `json:"keyId,omitempty" yaml:"keyId,omitempty"`
 
@@ -362,7 +366,27 @@ const (
 
 	// CAPurposeTPMEndorsement indicates CA is for TPM EK certificates (endorse-01).
 	CAPurposeTPMEndorsement = "tpm-endorsement"
+
+	// CAPurposeKubernetesCluster indicates CA is the cluster CA of the one
+	// Kubernetes cluster its ClusterName names (docs/kubernetes-pki).
+	CAPurposeKubernetesCluster = "kubernetes-cluster"
+
+	// CAPurposeKubernetesFrontProxy indicates CA is the front-proxy CA of
+	// the one Kubernetes cluster its ClusterName names.
+	CAPurposeKubernetesFrontProxy = "kubernetes-front-proxy"
 )
+
+// IsKubernetesCAPurpose reports whether purpose is that of a Kubernetes
+// cluster's own CA.
+func IsKubernetesCAPurpose(purpose string) bool {
+	return purpose == CAPurposeKubernetesCluster || purpose == CAPurposeKubernetesFrontProxy
+}
+
+// isConfinedCAPurpose reports whether a CA of purpose signs one kind of
+// certificate only, and so is never a tenant's default issuer.
+func isConfinedCAPurpose(purpose string) bool {
+	return purpose == CAPurposeTPMEndorsement || IsKubernetesCAPurpose(purpose)
+}
 
 // EntityID returns the numeric entity ID for GenericDAO compatibility.
 // The numeric ID is derived from the string ID via FNV-1a hashing.
@@ -404,16 +428,17 @@ func (t *Tenant) GetDefaultIntermediateCA() *TenantIntermediateCA {
 	// If a default is specified, find it
 	if t.DefaultIntermediateCAID != "" {
 		for _, ca := range t.IntermediateCAs {
-			if ca.ID == t.DefaultIntermediateCAID && ca.Status == CAStatusActive && ca.Purpose != CAPurposeTPMEndorsement {
+			if ca.ID == t.DefaultIntermediateCAID && ca.Status == CAStatusActive && !isConfinedCAPurpose(ca.Purpose) {
 				return ca
 			}
 		}
 	}
 
 	// Otherwise, return the first active CA. A tpm-endorsement CA signs EK
-	// certificates only and is never the general issuer.
+	// certificates only, and a Kubernetes cluster's CAs its cluster's: none
+	// is ever the general issuer.
 	for _, ca := range t.IntermediateCAs {
-		if ca.Status == CAStatusActive && ca.Purpose != CAPurposeTPMEndorsement {
+		if ca.Status == CAStatusActive && !isConfinedCAPurpose(ca.Purpose) {
 			return ca
 		}
 	}
@@ -505,8 +530,16 @@ const (
 //     If provided, preference is given to CAs matching this purpose.
 //     If no matching purpose CA is found, falls back to the default hierarchy.
 //
+// A Kubernetes purpose names no CA: a tenant has one per cluster, so the
+// purpose alone cannot say which, and no other CA may stand in. The answer
+// then has no Type, which every signer refuses.
+//
 // Returns SigningCAInfo indicating which CA should be used for signing operations.
 func (t *Tenant) GetSigningCA(purpose string) *SigningCAInfo {
+	if IsKubernetesCAPurpose(purpose) {
+		return &SigningCAInfo{TenantID: t.ID}
+	}
+
 	// Priority 1: Check for intermediate CA matching the requested purpose
 	if purpose != "" {
 		purposeCAs := t.GetIntermediateCAsByPurpose(purpose)

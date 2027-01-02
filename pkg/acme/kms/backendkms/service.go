@@ -24,10 +24,13 @@ import (
 	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"slices"
 	"strconv"
 	"strings"
@@ -143,15 +146,52 @@ func NewForBackend(b xkms.Backend) *Service {
 	})
 }
 
+// maxKeyNameLen is the longest key name every backend takes: Google Cloud
+// KMS admits 63 characters.
+const maxKeyNameLen = 63
+
 // KeyName is the backend name of a tenant CA's key and certificate:
 // tenant-ca-<length of the tenant>-<tenant>-<CA ID>. Key names admit only
 // letters, digits, '-', '_' and '.', all of which a tenant ID may hold, so no
 // separator alone keeps tenants apart; the length does. No two tenant and CA
 // ID pairs share a name, and KeyName(tenant, "") prefixes the names of that
 // tenant's CAs alone, never those of a tenant whose ID it begins.
+//
+// A name longer than maxKeyNameLen is replaced by one of exactly that length:
+// the tenant's hashedPrefix, a letter for the kind of CA, and the first 128
+// bits of the full name's SHA-256. The letter that follows tenant-ca- sets it
+// apart from a full name, which has a digit there.
 func KeyName(tenantID, caID string) string {
 	name := scope.TenantName(tenantID)
-	return keyPrefix + strconv.Itoa(len(name)) + "-" + name + "-" + caID
+	full := keyPrefix + strconv.Itoa(len(name)) + "-" + name + "-" + caID
+	if caID == "" || len(full) <= maxKeyNameLen {
+		return full
+	}
+	kind := hashedCA
+	if strings.HasPrefix(caID, kms.TenantInspectionCAIDPrefix) {
+		kind = hashedInspectionCA
+	}
+	return hashedPrefix(tenantID) + kind + hashText(full, 16)
+}
+
+// The kinds of CA a hashed key name tells apart, for a listing that cannot
+// read the CA ID from it.
+const (
+	hashedCA           = "c"
+	hashedInspectionCA = "i"
+)
+
+// hashedPrefix begins the hashed key names of the tenant's CAs, as
+// KeyName(tenant, "") begins the full ones: it holds 120 bits of the SHA-256
+// of that prefix.
+func hashedPrefix(tenantID string) string {
+	return keyPrefix + "h" + hashText(KeyName(tenantID, ""), 15) + "-"
+}
+
+// hashText is the first n bytes of the SHA-256 of s in lower-case base32.
+func hashText(s string, n int) string {
+	sum := sha256.Sum256([]byte(s))
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:n]))
 }
 
 // tenantView is a tenant's scoped view of the backend, with the unscoped
@@ -329,6 +369,22 @@ func (k keySpec) fits(pub crypto.PublicKey) bool {
 	return false
 }
 
+// placeholder returns a public key that has the spec's algorithm and size and
+// nothing else: it belongs to no private key.
+func (k keySpec) placeholder() crypto.PublicKey {
+	switch k.alg {
+	case x509.ECDSA:
+		curve := k.curve
+		if curve == nil {
+			curve = elliptic.P256()
+		}
+		return &ecdsa.PublicKey{Curve: curve}
+	case x509.RSA:
+		return &rsa.PublicKey{N: new(big.Int).Lsh(big.NewInt(1), uint(k.size()-1)), E: 65537}
+	}
+	return make(ed25519.PublicKey, ed25519.PublicKeySize)
+}
+
 // listedSize is the RSA modulus or curve size a listed key names, or 0 when
 // the listing does not say.
 func listedSize(attrs *types.KeyAttributes) int {
@@ -341,10 +397,31 @@ func listedSize(attrs *types.KeyAttributes) int {
 	return 0
 }
 
-// CreateCAKey generates a tenant CA's signing key in the backend. A key that
-// already exists under the name is refused, never replaced.
-func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error) {
-	return s.createKey(ctx, tenantID, caID, keySpec{alg: algorithm})
+// CreateCAKey generates a tenant CA's signing key in the backend, once the
+// backend declares the algorithm and permit, when given, accepts it. A key
+// that already exists under the name is refused, never replaced.
+func (s *Service) CreateCAKey(ctx context.Context, tenantID, caID, algorithm string, permit func(crypto.PublicKey) error) (crypto.Signer, error) {
+	spec, err := parseAlgorithm(algorithm)
+	if err != nil {
+		return nil, err
+	}
+	b, err := s.tenant(tenantID, caID)
+	if err != nil {
+		return nil, err
+	}
+	provider := b.base.KeyProvider()
+	if provider == nil {
+		return nil, ErrBackendUnavailable
+	}
+	if !spec.declaredIn(provider.Capabilities().KeyAlgorithms) {
+		return nil, fmt.Errorf("%w: the key backend makes no %s key", kms.ErrInvalidInput, spec)
+	}
+	if permit != nil {
+		if err := permit(spec.placeholder()); err != nil {
+			return nil, err
+		}
+	}
+	return s.createKeyIn(ctx, b, tenantID, caID, spec)
 }
 
 // createKey generates a tenant CA's signing key of the given algorithm, size
@@ -566,7 +643,7 @@ func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err != nil {
 		return err
 	}
-	if err := deleteStoredCert(ctx, b, tenantID, caID); err != nil {
+	if err := deleteStoredCert(ctx, b, tenantID, caID, KeyName(tenantID, caID)); err != nil {
 		return err
 	}
 	destroyed := false
@@ -689,10 +766,9 @@ func specOf(public crypto.PublicKey) (keySpec, error) {
 	return keySpec{}, fmt.Errorf("%w: key of type %T", kms.ErrInvalidInput, public)
 }
 
-// deleteStoredCert deletes the certificate stored under the name of a tenant
-// CA's key, if there is one.
-func deleteStoredCert(ctx context.Context, b *tenantView, tenantID, caID string) error {
-	name := KeyName(tenantID, caID)
+// deleteStoredCert deletes the certificate stored under name, the backend name
+// of a tenant CA's key, if there is one.
+func deleteStoredCert(ctx context.Context, b *tenantView, tenantID, caID, name string) error {
 	if ok, err := b.CertExists(ctx, name); err != nil {
 		return fmt.Errorf("backendkms: tenant %s CA %s certificate: %w", tenantID, caID, err)
 	} else if ok {
@@ -1020,14 +1096,20 @@ func (s *Service) CACertificate(ctx context.Context, tenantID, caID string) (*x5
 
 // DeleteCA removes a tenant CA's certificate and key.
 func (s *Service) DeleteCA(ctx context.Context, tenantID, caID string) error {
+	return s.deleteNamed(ctx, tenantID, caID, KeyName(tenantID, caID))
+}
+
+// deleteNamed is DeleteCA of the CA whose key and certificate have the
+// backend name name.
+func (s *Service) deleteNamed(ctx context.Context, tenantID, caID, name string) error {
 	b, err := s.tenant(tenantID, caID)
 	if err != nil {
 		return err
 	}
-	if err := deleteStoredCert(ctx, b, tenantID, caID); err != nil {
+	if err := deleteStoredCert(ctx, b, tenantID, caID, name); err != nil {
 		return err
 	}
-	attrs, err := findKey(ctx, b, KeyName(tenantID, caID))
+	attrs, err := findKey(ctx, b, name)
 	if err != nil || attrs == nil {
 		return err
 	}
@@ -1092,7 +1174,9 @@ func (s *Service) GetSigningKey(ctx context.Context, tenantID string, purpose km
 	return s.CASigner(ctx, tenantID, purposeCAID(purpose))
 }
 
-// ListSigningKeys lists the tenant's CA keys; KeyID is the CA identifier.
+// ListSigningKeys lists the tenant's CA keys. KeyID is the CA identifier, or
+// the key's backend name when that is hashed and names a CA other than the
+// root; DeleteSigningKey takes both.
 func (s *Service) ListSigningKeys(ctx context.Context, tenantID string) ([]*kms.KeyMetadata, error) {
 	b, err := s.tenant(tenantID, "list")
 	if err != nil {
@@ -1102,18 +1186,29 @@ func (s *Service) ListSigningKeys(ctx context.Context, tenantID string) ([]*kms.
 	if err != nil {
 		return nil, fmt.Errorf("backendkms: list keys: %w", err)
 	}
-	prefix := KeyName(tenantID, "")
+	prefix, hashed := KeyName(tenantID, ""), hashedPrefix(tenantID)
 	var out []*kms.KeyMetadata
 	for _, k := range keys {
-		if k == nil || !strings.HasPrefix(k.CN, prefix) {
+		if k == nil {
 			continue
 		}
-		caID := strings.TrimPrefix(k.CN, prefix)
+		caID, listed := strings.CutPrefix(k.CN, prefix)
+		inspection := strings.HasPrefix(caID, kms.TenantInspectionCAIDPrefix)
+		if !listed {
+			kind, ok := strings.CutPrefix(k.CN, hashed)
+			if !ok {
+				continue
+			}
+			inspection = strings.HasPrefix(kind, hashedInspectionCA)
+			if k.CN == KeyName(tenantID, kms.TenantRootCAID) {
+				caID = kms.TenantRootCAID
+			}
+		}
 		purpose := kms.KeyPurposeTenantIntermediateCA
 		switch {
 		case caID == kms.TenantRootCAID:
 			purpose = kms.KeyPurposeTenantRootCA
-		case strings.HasPrefix(caID, kms.TenantInspectionCAIDPrefix):
+		case inspection:
 			purpose = kms.KeyPurposeTenantInspectionCA
 		}
 		out = append(out, &kms.KeyMetadata{
@@ -1127,8 +1222,11 @@ func (s *Service) ListSigningKeys(ctx context.Context, tenantID string) ([]*kms.
 	return out, nil
 }
 
-// DeleteSigningKey deletes the tenant CA whose identifier is keyID.
+// DeleteSigningKey deletes the tenant CA whose KeyID ListSigningKeys gives.
 func (s *Service) DeleteSigningKey(ctx context.Context, tenantID string, keyID string) error {
+	if strings.HasPrefix(keyID, hashedPrefix(tenantID)) {
+		return s.deleteNamed(ctx, tenantID, keyID, keyID)
+	}
 	return s.DeleteCA(ctx, tenantID, keyID)
 }
 

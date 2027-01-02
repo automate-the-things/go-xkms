@@ -62,6 +62,11 @@ func TestAdminRoutes_AllRegistered(t *testing.T) {
 		{"admin.tenant.ca", "listIntermediateCAs"},
 		{"admin.tenant.ca", "getIntermediateCA"},
 		{"admin.tenant.ca", "updateIntermediateCAStatus"},
+		{"admin.tenant.ca", "createKubernetesClusterCAs"},
+		{"admin.tenant.ca", "getKubernetesClusterCAs"},
+		{"admin.tenant.ca", "rotateKubernetesClusterCAs"},
+		{"admin.tenant.ca", "sweepKubernetesClusterCAs"},
+		{"admin.tenant.ca", "deleteKubernetesClusterCAs"},
 	}
 
 	for _, rt := range adminRoutes {
@@ -97,6 +102,11 @@ func TestAdminRoutes_HTTPMethods(t *testing.T) {
 		{"admin.tenant.ca", "createRootCA", http.MethodPost},
 		{"admin.tenant.ca", "status", http.MethodGet},
 		{"admin.tenant.ca", "updateIntermediateCAStatus", http.MethodPut},
+		{"admin.tenant.ca", "createKubernetesClusterCAs", http.MethodPost},
+		{"admin.tenant.ca", "getKubernetesClusterCAs", http.MethodGet},
+		{"admin.tenant.ca", "rotateKubernetesClusterCAs", http.MethodPost},
+		{"admin.tenant.ca", "sweepKubernetesClusterCAs", http.MethodPost},
+		{"admin.tenant.ca", "deleteKubernetesClusterCAs", http.MethodDelete},
 	}
 
 	for _, tt := range tests {
@@ -136,6 +146,11 @@ func TestAdminRoutes_Paths(t *testing.T) {
 		{"admin.order", "get", "/admin/orders/{orderId}"},
 		{"admin.tenant.ca", "createRootCA", "/api/v1/tenants/{tenantId}/root-ca"},
 		{"admin.tenant.ca", "getIntermediateCA", "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}"},
+		{"admin.tenant.ca", "createKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters"},
+		{"admin.tenant.ca", "getKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}"},
+		{"admin.tenant.ca", "rotateKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate"},
+		{"admin.tenant.ca", "sweepKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/sweep"},
+		{"admin.tenant.ca", "deleteKubernetesClusterCAs", "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}"},
 	}
 
 	for _, tt := range tests {

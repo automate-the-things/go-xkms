@@ -35,6 +35,12 @@ import (
 // cross-scoped variants), so those four are composed from pkg/auth, as the
 // REST tenant routes compose them.
 var adminRPCVocabulary = map[string]qrdbsdk.Permission{
+	adminv1.AdminService_CreateKubernetesClusterCAs_FullMethodName: qrdbsdk.PermissionCACreate,
+	adminv1.AdminService_GetKubernetesClusterCAs_FullMethodName:    qrdbsdk.PermissionCARead,
+	adminv1.AdminService_RotateKubernetesClusterCAs_FullMethodName: qrdbsdk.PermissionCAUpdate,
+	adminv1.AdminService_SweepKubernetesClusterCAs_FullMethodName:  qrdbsdk.PermissionCAUpdate,
+	adminv1.AdminService_DeleteKubernetesClusterCAs_FullMethodName: qrdbsdk.PermissionCAUpdate,
+
 	adminv1.AdminService_CreateTenant_FullMethodName:       qrdbsdk.PermissionTenantsCreate,
 	adminv1.AdminService_UpdateTenant_FullMethodName:       tenantPermission(auth.ActionUpdate),
 	adminv1.AdminService_UpdateTenantStatus_FullMethodName: tenantPermission(auth.ActionUpdate),

@@ -70,6 +70,7 @@ func IsNotFoundError(err error) bool {
 		errors.Is(err, ErrTenantNotFound) ||
 		errors.Is(err, ErrTenantRootCANotFound) ||
 		errors.Is(err, ErrTenantIntCANotFound) ||
+		errors.Is(err, ErrKubernetesClusterNotFound) ||
 		errors.Is(err, ErrEABNotFound) ||
 		errors.Is(err, ErrRoleNotFound) ||
 		errors.Is(err, ErrUserNotFound)
@@ -88,7 +89,8 @@ func IsValidationError(err error) bool {
 func IsAlreadyExistsError(err error) bool {
 	return errors.Is(err, ErrTenantAlreadyExists) ||
 		errors.Is(err, ErrTenantRootCAExists) ||
-		errors.Is(err, ErrTenantIntCAExists)
+		errors.Is(err, ErrTenantIntCAExists) ||
+		errors.Is(err, ErrKubernetesClusterExists)
 }
 
 // IsUnauthorizedError returns true if the error is an authorization error.
@@ -607,7 +609,7 @@ var (
 	ErrInspectionCAExists        = errors.New("admin: the tenant already has an inspection authority; destroy it first")
 	ErrInspectionCANotFound      = errors.New("admin: the tenant has no inspection authority")
 	ErrInspectionCAInterrupted   = errors.New("admin: the inspection authority was destroyed while it was being created")
-	ErrIssuerPolicyNotConfigured = errors.New("admin: no crypto policy check is configured for a new inspection authority")
+	ErrIssuerPolicyNotConfigured = errors.New("admin: no crypto policy check is configured for a new certificate authority")
 	ErrEABNotFound               = errors.New("admin: external account binding not found")
 	ErrInvalidEABPurpose         = errors.New("admin: invalid EAB purpose")
 	ErrInvalidKeyAlgorithm       = errors.New("admin: invalid key algorithm")

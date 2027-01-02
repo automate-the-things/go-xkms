@@ -437,16 +437,16 @@ permission is denied, and an admin session is served.
 |---|---|---|---|
 | **rest** | `/admin` and `/api/v1/tenants` on the unified mTLS listener (`cmd/xkmsd/admin.go:71`, `:91-106`) | `:8443` (`pkg/acme/api/server/server.go:50`) | `pkg/acme/api/rest` |
 | **grpc** | `trustedca.admin.v1.AdminService` on the unified mTLS listener, each RPC authorized by its `qrdb.v1.permission` option (`pkg/apimodule/admin_module.go:232`) | `:9443` (`server.go:51`), plus the Unix socket `/run/trusted-ca-grpc.sock`, mode 0660 (`server.go:54`, `:56`) | `pkg/acme/api/grpc` |
-| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc`, unless `rest.http3: false` makes the port TCP only (`pkg/server/qrdb_node.go:95`, `:177`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:52`, `:1011`) | `pkg/acme/api/quic` |
-| **mcp** | one MCP tool per `AdminService` RPC on the unified mTLS listener, which go-qrdb derives from the gRPC service (`pkg/apimodule/admin_module.go:232`), each tool authorized by its RPC's `qrdb.v1.permission` option | `:9445`, plus `POST /mcp` on the REST router (`server.go:53`, `:702`) | `pkg/acme/api/mcp`; it still speaks JSON-RPC to `MultiProtocolServer`'s `/mcp` and does not reach the unified listener's tools yet |
-| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:100-104`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:232`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:55`, `:57`, `:974-1000`) | — |
+| **quic** | the `/admin` and `/api/v1/tenants` routes over HTTP/3 on the unified REST port: the node's REST server runs an HTTP/3 listener beside TCP with the same handler and chain and advertises it via `Alt-Svc`, unless `rest.http3: false` makes the port TCP only (`pkg/server/qrdb_node.go:95`, `:177`). xkmsd does not enable qrdb's native QUIC frame protocol, so the `AdminService` is not projected onto it | `:9444` over HTTP/3, disabled without TLS (`server.go:52`, `:1017`) | `pkg/acme/api/quic` |
+| **mcp** | one MCP tool per `AdminService` RPC on the unified mTLS listener, which go-qrdb derives from the gRPC service (`pkg/apimodule/admin_module.go:232`), each tool authorized by its RPC's `qrdb.v1.permission` option | `:9445`, plus `POST /mcp` on the REST router (`server.go:53`, `:708`) | `pkg/acme/api/mcp`; it still speaks JSON-RPC to `MultiProtocolServer`'s `/mcp` and does not reach the unified listener's tools yet |
+| **unix** | `trustedca.admin.v1.AdminService` over gRPC on the node's TLS Unix socket (`unix.socket_path`) when `protocols.unix` is on (`pkg/server/qrdb_node.go:100-104`): the node registers the module's gRPC services on that listener too (`pkg/apimodule/admin_module.go:232`), behind the same authentication chain and per-RPC permissions | HTTP over `/run/trusted-ca-rest.sock`, mode 0660, with no TLS: access is controlled only by filesystem permissions (`server.go:55`, `:57`, `:980-1006`) | — |
 | **embedded** | `pkg/acme/client` in-process; first-node issuance goes straight to `TrustedCA` without ACME | — | `pkg/acme/client` |
 
 The client adapters implement `AdminAdapter` (`adapter.go:164-179`).
 `MultiProtocolServer` (`pkg/acme/api/server`) is a library server. xkmsd does
 not start it; only the multi-protocol integration tests import it. REST, QUIC,
 MCP and HTTP-over-Unix all serve the single router that `buildRouter` builds
-(`server.go:672`). It holds:
+(`server.go:678`). It holds:
 
 - the admin and tenant routes;
 - `GET /health`, unauthenticated, answering `{"status":"healthy"}`
@@ -462,7 +462,7 @@ Callers must always authenticate. Permissions are checked only when
 allowed (`server.go:111-121`, `pkg/acme/admin/authz.go:56-60`).
 
 - **gRPC over TCP** chains three interceptors: peer credentials, mTLS
-  identity and authorization (`server.go:862-866`). Each `AdminService`
+  identity and authorization (`server.go:868-872`). Each `AdminService`
   RPC declares its qrdb permission with the `(qrdb.v1.permission)` method
   option in `api/proto/admin.proto`; `adminRPCPermissions`
   (`pkg/acme/api/server/interceptor_authz.go:47`) reads them from the
@@ -470,19 +470,20 @@ allowed (`server.go:111-121`, `pkg/acme/admin/authz.go:56-60`).
   `PermissionDenied` (`ErrOperationUnmapped`, `:133-137`).
 - **gRPC over the Unix socket** has no TLS. The caller is identified by
   `SO_PEERCRED`, and on platforms without it the socket refuses to start
-  (`server.go:898-912`). `RoleMapping` turns the peer's credentials into
+  (`server.go:904-918`). `RoleMapping` turns the peer's credentials into
   go-qrdb system role IDs (`qrdbsdk.SystemRoleID`, `role_mapper.go:36-54`,
   `:77-104`). `DefaultRoleMapping` grants `admin` to UID 0 and GID 0, and
   `operator` to GIDs 10 and 80 (`:62-68`). A peer that matches no rule gets
   no role and is denied (`:31-35`).
-- **MCP** has 28 methods (`server.go`): `admin.getStatus`, `admin.getStats`;
+- **MCP** has 32 methods (`server.go`): `admin.getStatus`, `admin.getStats`;
   `admin.listCertificates`, `admin.getCertificate`,
   `admin.revokeCertificate`; `admin.listAccounts`, `admin.getAccount`,
   `admin.disableAccount`; `admin.{create,get,update,delete}Tenant`,
   `admin.updateTenantStatus`, `admin.listTenants`; `admin.createEAB`,
   `admin.getEAB`, `admin.deleteEAB`, `admin.listEABs`;
   `admin.{create,get,update,delete}Role`, `admin.listRoles`;
-  `admin.{create,get,update,delete}User`, `admin.listUsers`. The two order
+  `admin.{create,get,update,delete}User`, `admin.listUsers`;
+  `admin.{create,get,rotate,sweep,delete}KubernetesClusterCAs`. The two order
   RPCs, `ListOrders` and `GetOrder`, have no MCP method. Each names the `AdminService`
   RPC it mirrors and requires that RPC's permission, so gRPC and MCP need the
   same grant; `MCPToolPermissions` (`mcp_authz.go:30-38`) reports them in
@@ -490,7 +491,7 @@ allowed (`server.go:111-121`, `pkg/acme/admin/authz.go:56-60`).
   dispatched but whose RPC declares no permission is denied
   (`mcp_authz.go:49-63`).
 
-MCP answers with these JSON-RPC error codes (`server.go:1154-1220`):
+MCP answers with these JSON-RPC error codes (`server.go:1160-1230`):
 
 | Code | Meaning |
 |---|---|
@@ -500,7 +501,8 @@ MCP answers with these JSON-RPC error codes (`server.go:1154-1220`):
 | `-32003` | forbidden |
 | `-32001` | not found |
 | `-32602` | invalid params: a parameter is missing or of the wrong type, or the tenant status is unknown |
-| `-32004` | conflict: the tenant status change is not allowed |
+| `-32004` | conflict: the tenant status change is not allowed, the Kubernetes cluster already has CAs, or its CAs were deleted or rotated during the call |
+| `-32005` | not served: Kubernetes cluster CAs are not built in, or the server has no tenant key store or issuer signature policy |
 | `-32603` | internal error; the detail is withheld |
 
 The gRPC service is `trustedca.admin.v1.AdminService` (`api/proto/admin.proto`),
@@ -511,7 +513,7 @@ with unary RPCs only.
 `pkg/acme/api/swagger` embeds both OpenAPI specs (`acme-api.yaml`,
 `admin-api.yaml`) and a vendored copy of `swagger-ui-dist`, with no CDN and no
 external fetch at runtime. Only `MultiProtocolServer` mounts it
-(`server.go:714`, default spec `admin-api`). xkmsd does not serve it.
+(`server.go:720`, default spec `admin-api`). xkmsd does not serve it.
 
 | Path | Serves |
 |---|---|
@@ -665,6 +667,10 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/intermediate-cas/{caid}/status` | `PUT` | `ca:update` |
 | `/api/v1/tenants/{id}/default-intermediate-ca` | `PUT` | `ca:update` |
 | `/api/v1/tenants/{id}/ca-status` | `GET` | `ca:read` |
+| `/api/v1/tenants/{id}/kubernetes/clusters` | `POST` | `ca:create` |
+| `/api/v1/tenants/{id}/kubernetes/clusters/{cluster}` | `GET` / `DELETE` | `ca:read` / `ca:update` |
+| `/api/v1/tenants/{id}/kubernetes/clusters/{cluster}/rotate` | `POST` | `ca:update` |
+| `/api/v1/tenants/{id}/kubernetes/clusters/{cluster}/sweep` | `POST` | `ca:update` |
 | `/api/v1/tenants/{id}/eab` | `GET` / `POST` | `acme_eab:list` / `acme_eab:create` |
 | `/api/v1/tenants/{id}/eab/{kid}` | `GET` / `DELETE` | `acme_eab:read` / `acme_eab:delete` |
 | `/api/v1/tenants/{id}/endorsements` | `POST` | `acme_endorsements:approve` |
@@ -740,10 +746,11 @@ Request bodies (`pkg/acme/admin/types.go`):
 
 | Request | Fields |
 |---|---|
-| `CreateTenantRequest` (`:367`) | `id`, `name`, `settings` (`TenantSettingsInfo`, `:350`: `max_certificates`, `max_accounts`, `allowed_key_algorithms`, `allowed_challenge_types`, `certificate_validity_days`, `require_eab`, `allow_endorse_01`, `allow_enroll_01`, `waive_endorse_evidence`, `compliance_config`) |
-| `UpdateTenantStatusRequest` (`:385`) | `status` |
-| `CreateTenantRootCARequest` (`:390`) | `common_name`, `key_algorithm`, `validity_years` |
-| `CreateTenantIntermediateCARequest` (`:397`) | `common_name`, `parent_type` (`global` or `tenant`), `purpose`, `key_algorithm`, `validity_years`, `set_as_default` |
+| `CreateTenantRequest` (`:369`) | `id`, `name`, `settings` (`TenantSettingsInfo`, `:352`: `max_certificates`, `max_accounts`, `allowed_key_algorithms`, `allowed_challenge_types`, `certificate_validity_days`, `require_eab`, `allow_endorse_01`, `allow_enroll_01`, `waive_endorse_evidence`, `compliance_config`) |
+| `UpdateTenantStatusRequest` (`:387`) | `status` |
+| `CreateTenantRootCARequest` (`:392`) | `common_name`, `key_algorithm`, `validity_years` |
+| `CreateTenantIntermediateCARequest` (`:399`) | `common_name`, `parent_type` (`global` or `tenant`), `purpose`, `key_algorithm`, `validity_years`, `set_as_default` |
+| `KubernetesClusterCAsRequest` (`kubernetes_types.go`) | `cluster_name`, `validity_years`, `key_algorithm` (optional); see [the CAs of a Kubernetes cluster](../kubernetes-pki/README.md#the-cas-of-a-cluster) |
 | `CreateEABRequest` | `purpose` — `account-binding` (the default), `endorse-01` or `enroll-01`; anything else is `400` (`tenant_handlers.go:531-541`). An `endorse-01` EAB without `device_info` is accepted with a logged warning (`:544-546`), but endorse-01 then refuses it at the challenge because it names no EK (see [endorse-01 finalize](#endorse-01-finalize)). |
 | `ApproveEndorsementRequest` (`tenant_endorsement.go`) | `request`, the endorsement request the device shows, and `basis`: `endorsed` (the default) or `tofu`, for the EK of a node the caller bootstraps, accepted trust-on-first-use. The caller is recorded as the endorser (or, with `tofu`, as the admin who accepted the EK) of the tenant the route reaches; the answer is `201` with `tenant`, `principal`, `ek_sha256`, `mac`, `basis`, `approved_at`. A request that does not parse, or another `basis`, is `400`, an EK that already has an approval waiting is `409`, and a host with no approval store answers `501`. |
 
@@ -759,7 +766,7 @@ curl --cert admin.pem --key admin.key \
 `key_algorithm` names an algorithm family, not a curve or size: `RSA` (also
 the empty default), `ECDSA`/`EC` or `Ed25519`, in the case variants
 `parseKeyAlgorithm` lists; anything else, `EC-P384` included, is refused as
-malformed (`pkg/acme/admin/tenant_service.go:2404-2415`).
+malformed (`pkg/acme/admin/tenant_service.go:2407-2418`).
 
 ## Go SDK packages
 

@@ -61,6 +61,14 @@ type TenantService interface {
 	SetTenantDefaultIntermediateCA(ctx context.Context, tenantID string, caID string) error
 	GetTenantCAStatus(ctx context.Context, tenantID string) (*TenantCAStatusInfo, error)
 
+	// Kubernetes cluster CA operations. A build without the kubernetes tag
+	// answers each with ErrKubernetesNotBuiltIn.
+	CreateKubernetesClusterCAs(ctx context.Context, tenantID string, req KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+	GetKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error)
+	RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+	SweepKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error)
+	DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error
+
 	// Tenant EAB operations
 	CreateTenantEAB(ctx context.Context, tenantID string, req CreateEABRequest) (*CreateEABResponse, error)
 	GetTenantEAB(ctx context.Context, tenantID string, kid string) (*EABInfo, error)

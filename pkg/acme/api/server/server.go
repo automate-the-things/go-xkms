@@ -247,6 +247,13 @@ func (s *MultiProtocolServer) initMCPHandlers() {
 		"admin.deleteTenant":       {adminv1.AdminService_DeleteTenant_FullMethodName, s.mcpDeleteTenant},
 		"admin.listTenants":        {adminv1.AdminService_ListTenants_FullMethodName, s.mcpListTenants},
 
+		// The CAs of a tenant's Kubernetes clusters
+		"admin.createKubernetesClusterCAs": {adminv1.AdminService_CreateKubernetesClusterCAs_FullMethodName, s.mcpCreateKubernetesClusterCAs},
+		"admin.getKubernetesClusterCAs":    {adminv1.AdminService_GetKubernetesClusterCAs_FullMethodName, s.mcpGetKubernetesClusterCAs},
+		"admin.rotateKubernetesClusterCAs": {adminv1.AdminService_RotateKubernetesClusterCAs_FullMethodName, s.mcpRotateKubernetesClusterCAs},
+		"admin.sweepKubernetesClusterCAs":  {adminv1.AdminService_SweepKubernetesClusterCAs_FullMethodName, s.mcpSweepKubernetesClusterCAs},
+		"admin.deleteKubernetesClusterCAs": {adminv1.AdminService_DeleteKubernetesClusterCAs_FullMethodName, s.mcpDeleteKubernetesClusterCAs},
+
 		// EAB operations
 		"admin.createEAB": {adminv1.AdminService_CreateEAB_FullMethodName, s.mcpCreateEAB},
 		"admin.getEAB":    {adminv1.AdminService_GetEAB_FullMethodName, s.mcpGetEAB},
@@ -1184,6 +1191,7 @@ func (s *MultiProtocolServer) handleMCP(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		var code int
 		var message string
+		var refusal *mcpRefusal
 		switch {
 		case errors.Is(err, admin.ErrCertificateNotFound),
 			errors.Is(err, admin.ErrAccountNotFound),
@@ -1213,6 +1221,9 @@ func (s *MultiProtocolServer) handleMCP(w http.ResponseWriter, r *http.Request) 
 		case errors.Is(err, admin.ErrTenantStatusTransition):
 			code = -32004
 			message = "Conflict"
+		case errors.As(err, &refusal):
+			code = refusal.code
+			message = refusal.message
 		default:
 			// An unclassified fault: its text is withheld from the client
 			// and logged server-side instead (go-xkms#1118).

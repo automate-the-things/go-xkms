@@ -63,7 +63,7 @@ func (s *TenantAwareAdminService) createCAKey(ctx context.Context, tenantID, caI
 	if keys == nil {
 		return nil, ErrTenantCAKeysNotConfigured
 	}
-	signer, err := keys.CreateCAKey(ctx, tenantID, caID, algo)
+	signer, err := keys.CreateCAKey(ctx, tenantID, caID, algo.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("admin: create tenant %s CA %s key: %w", tenantID, caID, err)
 	}
@@ -198,6 +198,11 @@ func (s *TenantAwareAdminService) loadTenantCAs(ctx context.Context, tenantID st
 	}
 	for _, ica := range tenant.IntermediateCAs {
 		if ica == nil || ica.ID == "" {
+			continue
+		}
+		// A Kubernetes CA signs for its cluster only: it never joins the
+		// CAs the tenant's other certificates are issued from.
+		if entities.IsKubernetesCAPurpose(ica.Purpose) {
 			continue
 		}
 		cert, signer, err := loadCA(ctx, keys, tenantID, ica.ID, ica.Status == entities.CAStatusActive)

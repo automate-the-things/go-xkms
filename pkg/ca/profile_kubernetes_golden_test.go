@@ -17,7 +17,6 @@ package ca
 
 import (
 	"bytes"
-	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -64,23 +63,19 @@ var kubernetesProfileGoldenTime = time.Date(2026, time.January, 1, 0, 0, 0, 0, t
 var kubernetesGoldenProfiles = []string{ProfileNameKubernetesClient, ProfileNameKubernetesServing}
 
 // kubernetesGoldenClusterCA issues the cluster CA of the golden tenant under
-// c, its key the fixed Ed25519 key, and records it for the tenant.
+// the tenant's own root, its key the fixed Ed25519 key, and records it for
+// the tenant in c's records.
 func kubernetesGoldenClusterCA(t *testing.T, c *CA) *kubeClusterCA {
 	t.Helper()
 	seed := sha256.Sum256([]byte("go-xkms public-surface-stability kubernetes golden cluster CA key"))
 	key := ed25519.NewKeyFromSeed(seed[:])
-	signer, err := c.getSigner(context.Background())
-	if err != nil {
-		t.Fatalf("ca signer: %v", err)
-	}
-	c.mu.RLock()
-	parent := c.getIssuingCertificate()
-	c.mu.RUnlock()
+	records := kubeRecordsOf(t, c)
+	root := records.root(t, kubernetesProfileGoldenTenant)
 	template := kubeRoleCATemplate(kubernetesProfileGoldenTenant, kubernetesRoleCluster)
 	template.SerialNumber = big.NewInt(0x6b85)
 	template.NotBefore = time.Now().Add(-time.Minute)
-	template.NotAfter = parent.NotAfter
-	der, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), signer)
+	template.NotAfter = root.cert.NotAfter
+	der, err := x509.CreateCertificate(rand.Reader, template, root.cert, key.Public(), root.key)
 	if err != nil {
 		t.Fatalf("issue the golden cluster CA: %v", err)
 	}
@@ -88,9 +83,7 @@ func kubernetesGoldenClusterCA(t *testing.T, c *CA) *kubeClusterCA {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.recordCertTenant(context.Background(), cert.SerialNumber, kubernetesProfileGoldenTenant); err != nil {
-		t.Fatalf("record the golden cluster CA's tenant: %v", err)
-	}
+	records.active[kubernetesProfileGoldenTenant] = append(records.active[kubernetesProfileGoldenTenant], cert)
 	return &kubeClusterCA{key: key, cert: cert}
 }
 

@@ -33,36 +33,41 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	AdminService_CreateTenant_FullMethodName       = "/trustedca.admin.v1.AdminService/CreateTenant"
-	AdminService_GetTenant_FullMethodName          = "/trustedca.admin.v1.AdminService/GetTenant"
-	AdminService_UpdateTenant_FullMethodName       = "/trustedca.admin.v1.AdminService/UpdateTenant"
-	AdminService_UpdateTenantStatus_FullMethodName = "/trustedca.admin.v1.AdminService/UpdateTenantStatus"
-	AdminService_DeleteTenant_FullMethodName       = "/trustedca.admin.v1.AdminService/DeleteTenant"
-	AdminService_ListTenants_FullMethodName        = "/trustedca.admin.v1.AdminService/ListTenants"
-	AdminService_CreateEAB_FullMethodName          = "/trustedca.admin.v1.AdminService/CreateEAB"
-	AdminService_GetEAB_FullMethodName             = "/trustedca.admin.v1.AdminService/GetEAB"
-	AdminService_DeleteEAB_FullMethodName          = "/trustedca.admin.v1.AdminService/DeleteEAB"
-	AdminService_ListEABs_FullMethodName           = "/trustedca.admin.v1.AdminService/ListEABs"
-	AdminService_CreateTenantRole_FullMethodName   = "/trustedca.admin.v1.AdminService/CreateTenantRole"
-	AdminService_GetTenantRole_FullMethodName      = "/trustedca.admin.v1.AdminService/GetTenantRole"
-	AdminService_UpdateTenantRole_FullMethodName   = "/trustedca.admin.v1.AdminService/UpdateTenantRole"
-	AdminService_DeleteTenantRole_FullMethodName   = "/trustedca.admin.v1.AdminService/DeleteTenantRole"
-	AdminService_ListTenantRoles_FullMethodName    = "/trustedca.admin.v1.AdminService/ListTenantRoles"
-	AdminService_CreateTenantUser_FullMethodName   = "/trustedca.admin.v1.AdminService/CreateTenantUser"
-	AdminService_GetTenantUser_FullMethodName      = "/trustedca.admin.v1.AdminService/GetTenantUser"
-	AdminService_UpdateTenantUser_FullMethodName   = "/trustedca.admin.v1.AdminService/UpdateTenantUser"
-	AdminService_DeleteTenantUser_FullMethodName   = "/trustedca.admin.v1.AdminService/DeleteTenantUser"
-	AdminService_ListTenantUsers_FullMethodName    = "/trustedca.admin.v1.AdminService/ListTenantUsers"
-	AdminService_ListCertificates_FullMethodName   = "/trustedca.admin.v1.AdminService/ListCertificates"
-	AdminService_GetCertificate_FullMethodName     = "/trustedca.admin.v1.AdminService/GetCertificate"
-	AdminService_RevokeCertificate_FullMethodName  = "/trustedca.admin.v1.AdminService/RevokeCertificate"
-	AdminService_ListAccounts_FullMethodName       = "/trustedca.admin.v1.AdminService/ListAccounts"
-	AdminService_GetAccount_FullMethodName         = "/trustedca.admin.v1.AdminService/GetAccount"
-	AdminService_DisableAccount_FullMethodName     = "/trustedca.admin.v1.AdminService/DisableAccount"
-	AdminService_ListOrders_FullMethodName         = "/trustedca.admin.v1.AdminService/ListOrders"
-	AdminService_GetOrder_FullMethodName           = "/trustedca.admin.v1.AdminService/GetOrder"
-	AdminService_GetStatus_FullMethodName          = "/trustedca.admin.v1.AdminService/GetStatus"
-	AdminService_GetStats_FullMethodName           = "/trustedca.admin.v1.AdminService/GetStats"
+	AdminService_CreateTenant_FullMethodName               = "/trustedca.admin.v1.AdminService/CreateTenant"
+	AdminService_GetTenant_FullMethodName                  = "/trustedca.admin.v1.AdminService/GetTenant"
+	AdminService_UpdateTenant_FullMethodName               = "/trustedca.admin.v1.AdminService/UpdateTenant"
+	AdminService_UpdateTenantStatus_FullMethodName         = "/trustedca.admin.v1.AdminService/UpdateTenantStatus"
+	AdminService_DeleteTenant_FullMethodName               = "/trustedca.admin.v1.AdminService/DeleteTenant"
+	AdminService_ListTenants_FullMethodName                = "/trustedca.admin.v1.AdminService/ListTenants"
+	AdminService_CreateEAB_FullMethodName                  = "/trustedca.admin.v1.AdminService/CreateEAB"
+	AdminService_GetEAB_FullMethodName                     = "/trustedca.admin.v1.AdminService/GetEAB"
+	AdminService_DeleteEAB_FullMethodName                  = "/trustedca.admin.v1.AdminService/DeleteEAB"
+	AdminService_ListEABs_FullMethodName                   = "/trustedca.admin.v1.AdminService/ListEABs"
+	AdminService_CreateKubernetesClusterCAs_FullMethodName = "/trustedca.admin.v1.AdminService/CreateKubernetesClusterCAs"
+	AdminService_GetKubernetesClusterCAs_FullMethodName    = "/trustedca.admin.v1.AdminService/GetKubernetesClusterCAs"
+	AdminService_RotateKubernetesClusterCAs_FullMethodName = "/trustedca.admin.v1.AdminService/RotateKubernetesClusterCAs"
+	AdminService_SweepKubernetesClusterCAs_FullMethodName  = "/trustedca.admin.v1.AdminService/SweepKubernetesClusterCAs"
+	AdminService_DeleteKubernetesClusterCAs_FullMethodName = "/trustedca.admin.v1.AdminService/DeleteKubernetesClusterCAs"
+	AdminService_CreateTenantRole_FullMethodName           = "/trustedca.admin.v1.AdminService/CreateTenantRole"
+	AdminService_GetTenantRole_FullMethodName              = "/trustedca.admin.v1.AdminService/GetTenantRole"
+	AdminService_UpdateTenantRole_FullMethodName           = "/trustedca.admin.v1.AdminService/UpdateTenantRole"
+	AdminService_DeleteTenantRole_FullMethodName           = "/trustedca.admin.v1.AdminService/DeleteTenantRole"
+	AdminService_ListTenantRoles_FullMethodName            = "/trustedca.admin.v1.AdminService/ListTenantRoles"
+	AdminService_CreateTenantUser_FullMethodName           = "/trustedca.admin.v1.AdminService/CreateTenantUser"
+	AdminService_GetTenantUser_FullMethodName              = "/trustedca.admin.v1.AdminService/GetTenantUser"
+	AdminService_UpdateTenantUser_FullMethodName           = "/trustedca.admin.v1.AdminService/UpdateTenantUser"
+	AdminService_DeleteTenantUser_FullMethodName           = "/trustedca.admin.v1.AdminService/DeleteTenantUser"
+	AdminService_ListTenantUsers_FullMethodName            = "/trustedca.admin.v1.AdminService/ListTenantUsers"
+	AdminService_ListCertificates_FullMethodName           = "/trustedca.admin.v1.AdminService/ListCertificates"
+	AdminService_GetCertificate_FullMethodName             = "/trustedca.admin.v1.AdminService/GetCertificate"
+	AdminService_RevokeCertificate_FullMethodName          = "/trustedca.admin.v1.AdminService/RevokeCertificate"
+	AdminService_ListAccounts_FullMethodName               = "/trustedca.admin.v1.AdminService/ListAccounts"
+	AdminService_GetAccount_FullMethodName                 = "/trustedca.admin.v1.AdminService/GetAccount"
+	AdminService_DisableAccount_FullMethodName             = "/trustedca.admin.v1.AdminService/DisableAccount"
+	AdminService_ListOrders_FullMethodName                 = "/trustedca.admin.v1.AdminService/ListOrders"
+	AdminService_GetOrder_FullMethodName                   = "/trustedca.admin.v1.AdminService/GetOrder"
+	AdminService_GetStatus_FullMethodName                  = "/trustedca.admin.v1.AdminService/GetStatus"
+	AdminService_GetStats_FullMethodName                   = "/trustedca.admin.v1.AdminService/GetStats"
 )
 
 // AdminServiceClient is the client API for AdminService service.
@@ -89,6 +94,20 @@ type AdminServiceClient interface {
 	GetEAB(ctx context.Context, in *GetEABRequest, opts ...grpc.CallOption) (*EABInfo, error)
 	DeleteEAB(ctx context.Context, in *DeleteEABRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	ListEABs(ctx context.Context, in *ListEABsRequest, opts ...grpc.CallOption) (*ListEABsResponse, error)
+	// CreateKubernetesClusterCAs makes the cluster CA and the front-proxy CA of
+	// one of the tenant's Kubernetes clusters under the tenant's own root CA.
+	CreateKubernetesClusterCAs(ctx context.Context, in *CreateKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error)
+	GetKubernetesClusterCAs(ctx context.Context, in *GetKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error)
+	// RotateKubernetesClusterCAs replaces both CAs of a cluster.
+	RotateKubernetesClusterCAs(ctx context.Context, in *RotateKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error)
+	// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+	// rotation could not delete. The active CAs are not touched, and the call may
+	// be repeated.
+	SweepKubernetesClusterCAs(ctx context.Context, in *SweepKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error)
+	// DeleteKubernetesClusterCAs revokes the CAs of a cluster and destroys
+	// their keys. go-qrdb defines no permission to delete a CA, so it asks for
+	// the one that revokes an intermediate CA.
+	DeleteKubernetesClusterCAs(ctx context.Context, in *DeleteKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*emptypb.Empty, error)
 	// Role operations (RBAC)
 	CreateTenantRole(ctx context.Context, in *CreateTenantRoleRequest, opts ...grpc.CallOption) (*Role, error)
 	GetTenantRole(ctx context.Context, in *GetTenantRoleRequest, opts ...grpc.CallOption) (*Role, error)
@@ -219,6 +238,56 @@ func (c *adminServiceClient) ListEABs(ctx context.Context, in *ListEABsRequest, 
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListEABsResponse)
 	err := c.cc.Invoke(ctx, AdminService_ListEABs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) CreateKubernetesClusterCAs(ctx context.Context, in *CreateKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KubernetesClusterCAs)
+	err := c.cc.Invoke(ctx, AdminService_CreateKubernetesClusterCAs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) GetKubernetesClusterCAs(ctx context.Context, in *GetKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KubernetesClusterCAs)
+	err := c.cc.Invoke(ctx, AdminService_GetKubernetesClusterCAs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) RotateKubernetesClusterCAs(ctx context.Context, in *RotateKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KubernetesClusterCAs)
+	err := c.cc.Invoke(ctx, AdminService_RotateKubernetesClusterCAs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) SweepKubernetesClusterCAs(ctx context.Context, in *SweepKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*KubernetesClusterCAs, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(KubernetesClusterCAs)
+	err := c.cc.Invoke(ctx, AdminService_SweepKubernetesClusterCAs_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *adminServiceClient) DeleteKubernetesClusterCAs(ctx context.Context, in *DeleteKubernetesClusterCAsRequest, opts ...grpc.CallOption) (*emptypb.Empty, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(emptypb.Empty)
+	err := c.cc.Invoke(ctx, AdminService_DeleteKubernetesClusterCAs_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -449,6 +518,20 @@ type AdminServiceServer interface {
 	GetEAB(context.Context, *GetEABRequest) (*EABInfo, error)
 	DeleteEAB(context.Context, *DeleteEABRequest) (*emptypb.Empty, error)
 	ListEABs(context.Context, *ListEABsRequest) (*ListEABsResponse, error)
+	// CreateKubernetesClusterCAs makes the cluster CA and the front-proxy CA of
+	// one of the tenant's Kubernetes clusters under the tenant's own root CA.
+	CreateKubernetesClusterCAs(context.Context, *CreateKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+	GetKubernetesClusterCAs(context.Context, *GetKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+	// RotateKubernetesClusterCAs replaces both CAs of a cluster.
+	RotateKubernetesClusterCAs(context.Context, *RotateKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+	// SweepKubernetesClusterCAs deletes the keys of replaced CAs that an earlier
+	// rotation could not delete. The active CAs are not touched, and the call may
+	// be repeated.
+	SweepKubernetesClusterCAs(context.Context, *SweepKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+	// DeleteKubernetesClusterCAs revokes the CAs of a cluster and destroys
+	// their keys. go-qrdb defines no permission to delete a CA, so it asks for
+	// the one that revokes an intermediate CA.
+	DeleteKubernetesClusterCAs(context.Context, *DeleteKubernetesClusterCAsRequest) (*emptypb.Empty, error)
 	// Role operations (RBAC)
 	CreateTenantRole(context.Context, *CreateTenantRoleRequest) (*Role, error)
 	GetTenantRole(context.Context, *GetTenantRoleRequest) (*Role, error)
@@ -514,6 +597,21 @@ func (UnimplementedAdminServiceServer) DeleteEAB(context.Context, *DeleteEABRequ
 }
 func (UnimplementedAdminServiceServer) ListEABs(context.Context, *ListEABsRequest) (*ListEABsResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListEABs not implemented")
+}
+func (UnimplementedAdminServiceServer) CreateKubernetesClusterCAs(context.Context, *CreateKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateKubernetesClusterCAs not implemented")
+}
+func (UnimplementedAdminServiceServer) GetKubernetesClusterCAs(context.Context, *GetKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetKubernetesClusterCAs not implemented")
+}
+func (UnimplementedAdminServiceServer) RotateKubernetesClusterCAs(context.Context, *RotateKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
+	return nil, status.Error(codes.Unimplemented, "method RotateKubernetesClusterCAs not implemented")
+}
+func (UnimplementedAdminServiceServer) SweepKubernetesClusterCAs(context.Context, *SweepKubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
+	return nil, status.Error(codes.Unimplemented, "method SweepKubernetesClusterCAs not implemented")
+}
+func (UnimplementedAdminServiceServer) DeleteKubernetesClusterCAs(context.Context, *DeleteKubernetesClusterCAsRequest) (*emptypb.Empty, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteKubernetesClusterCAs not implemented")
 }
 func (UnimplementedAdminServiceServer) CreateTenantRole(context.Context, *CreateTenantRoleRequest) (*Role, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateTenantRole not implemented")
@@ -772,6 +870,96 @@ func _AdminService_ListEABs_Handler(srv interface{}, ctx context.Context, dec fu
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(AdminServiceServer).ListEABs(ctx, req.(*ListEABsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_CreateKubernetesClusterCAs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateKubernetesClusterCAsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).CreateKubernetesClusterCAs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_CreateKubernetesClusterCAs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).CreateKubernetesClusterCAs(ctx, req.(*CreateKubernetesClusterCAsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_GetKubernetesClusterCAs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetKubernetesClusterCAsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).GetKubernetesClusterCAs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_GetKubernetesClusterCAs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).GetKubernetesClusterCAs(ctx, req.(*GetKubernetesClusterCAsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_RotateKubernetesClusterCAs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(RotateKubernetesClusterCAsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).RotateKubernetesClusterCAs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_RotateKubernetesClusterCAs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).RotateKubernetesClusterCAs(ctx, req.(*RotateKubernetesClusterCAsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_SweepKubernetesClusterCAs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SweepKubernetesClusterCAsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).SweepKubernetesClusterCAs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_SweepKubernetesClusterCAs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).SweepKubernetesClusterCAs(ctx, req.(*SweepKubernetesClusterCAsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _AdminService_DeleteKubernetesClusterCAs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteKubernetesClusterCAsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(AdminServiceServer).DeleteKubernetesClusterCAs(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: AdminService_DeleteKubernetesClusterCAs_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(AdminServiceServer).DeleteKubernetesClusterCAs(ctx, req.(*DeleteKubernetesClusterCAsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1182,6 +1370,26 @@ var AdminService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListEABs",
 			Handler:    _AdminService_ListEABs_Handler,
+		},
+		{
+			MethodName: "CreateKubernetesClusterCAs",
+			Handler:    _AdminService_CreateKubernetesClusterCAs_Handler,
+		},
+		{
+			MethodName: "GetKubernetesClusterCAs",
+			Handler:    _AdminService_GetKubernetesClusterCAs_Handler,
+		},
+		{
+			MethodName: "RotateKubernetesClusterCAs",
+			Handler:    _AdminService_RotateKubernetesClusterCAs_Handler,
+		},
+		{
+			MethodName: "SweepKubernetesClusterCAs",
+			Handler:    _AdminService_SweepKubernetesClusterCAs_Handler,
+		},
+		{
+			MethodName: "DeleteKubernetesClusterCAs",
+			Handler:    _AdminService_DeleteKubernetesClusterCAs_Handler,
 		},
 		{
 			MethodName: "CreateTenantRole",

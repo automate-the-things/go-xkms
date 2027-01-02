@@ -16,7 +16,6 @@ package admin
 
 import (
 	"context"
-	"crypto/x509"
 	"errors"
 	"log/slog"
 	"sync"
@@ -278,7 +277,7 @@ func TestTenantCA_UnlinkedRootKeyDoesNotBlockCreation(t *testing.T) {
 	_, err := svc.CreateTenant(ctx, CreateTenantRequest{AdminUsername: testAdminUsername, AdminKeyFingerprint: testAdminKeyFingerprint(), ID: tenantID, Name: "Unlinked Root"})
 	require.NoError(t, err)
 	// The process stopped after the key was made, before the record named it.
-	_, err = keys.CreateCAKey(ctx, tenantID, kms.TenantRootCAID, x509.ECDSA)
+	_, err = keys.CreateCAKey(ctx, tenantID, kms.TenantRootCAID, "ECDSA", nil)
 	require.NoError(t, err)
 
 	svc2, _ := f.lifetime(t)

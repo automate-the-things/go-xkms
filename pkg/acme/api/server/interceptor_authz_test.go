@@ -120,6 +120,12 @@ func okHandler(ran *bool) grpc.UnaryHandler {
 // at build time.
 func TestAdminRPCPermissions_EveryRPCDeclaresItsPermission(t *testing.T) {
 	expected := map[string]qrdbsdk.Permission{
+		adminv1.AdminService_CreateKubernetesClusterCAs_FullMethodName: "ca:create",
+		adminv1.AdminService_GetKubernetesClusterCAs_FullMethodName:    "ca:read",
+		adminv1.AdminService_RotateKubernetesClusterCAs_FullMethodName: "ca:update",
+		adminv1.AdminService_SweepKubernetesClusterCAs_FullMethodName:  "ca:update",
+		adminv1.AdminService_DeleteKubernetesClusterCAs_FullMethodName: "ca:update",
+
 		adminv1.AdminService_CreateTenant_FullMethodName:       "tenants:create",
 		adminv1.AdminService_UpdateTenant_FullMethodName:       "tenants:update",
 		adminv1.AdminService_UpdateTenantStatus_FullMethodName: "tenants:update",
@@ -436,6 +442,12 @@ var grpcAuthzCases = []grpcAuthzCase{
 	{adminv1.AdminService_DeleteTenant_FullMethodName, auth.ResourceTenants, auth.ActionDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator},
 	{adminv1.AdminService_GetTenant_FullMethodName, auth.ResourceTenants, auth.ActionRead, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
 	{adminv1.AdminService_ListTenants_FullMethodName, auth.ResourceTenants, auth.ActionList, qrdbsdk.RoleNameAuditor, qrdbsdk.RoleNameUser},
+
+	grpcPermCase(adminv1.AdminService_CreateKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCACreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
+	grpcPermCase(adminv1.AdminService_GetKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCARead, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameUser),
+	grpcPermCase(adminv1.AdminService_RotateKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
+	grpcPermCase(adminv1.AdminService_SweepKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
+	grpcPermCase(adminv1.AdminService_DeleteKubernetesClusterCAs_FullMethodName, qrdbsdk.PermissionCAUpdate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameAuditor),
 
 	grpcPermCase(adminv1.AdminService_CreateEAB_FullMethodName, qrdbsdk.PermissionACMEEABCreate, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),
 	grpcPermCase(adminv1.AdminService_DeleteEAB_FullMethodName, qrdbsdk.PermissionACMEEABDelete, qrdbsdk.RoleNameAdmin, qrdbsdk.RoleNameOperator),

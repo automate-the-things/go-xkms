@@ -357,6 +357,26 @@ func (f *fakeTenantCAClient) UpdateIntermediateCAStatus(ctx context.Context, ten
 	return nil
 }
 
+func (f *fakeTenantCAClient) CreateKubernetesClusterCAs(_ context.Context, _ string, req *sdkadmin.KubernetesClusterCAsRequest) (*sdkadmin.KubernetesClusterCAs, error) {
+	return &sdkadmin.KubernetesClusterCAs{ClusterName: req.ClusterName}, nil
+}
+
+func (f *fakeTenantCAClient) GetKubernetesClusterCAs(_ context.Context, _, cluster string) (*sdkadmin.KubernetesClusterCAs, error) {
+	return &sdkadmin.KubernetesClusterCAs{ClusterName: cluster}, nil
+}
+
+func (f *fakeTenantCAClient) RotateKubernetesClusterCAs(_ context.Context, _ string, req *sdkadmin.KubernetesClusterCAsRequest) (*sdkadmin.KubernetesClusterCAs, error) {
+	return &sdkadmin.KubernetesClusterCAs{ClusterName: req.ClusterName}, nil
+}
+
+func (f *fakeTenantCAClient) SweepKubernetesClusterCAs(_ context.Context, _, cluster string) (*sdkadmin.KubernetesClusterCAs, error) {
+	return &sdkadmin.KubernetesClusterCAs{ClusterName: cluster}, nil
+}
+
+func (f *fakeTenantCAClient) DeleteKubernetesClusterCAs(context.Context, string, string) error {
+	return nil
+}
+
 func (f *fakeTenantCAClient) UpdateTenantStatus(ctx context.Context, tenantID, status string) error {
 	if f.updateTenantStatusFunc != nil {
 		return f.updateTenantStatusFunc(ctx, tenantID, status)

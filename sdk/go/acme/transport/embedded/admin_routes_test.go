@@ -153,6 +153,21 @@ func (m *mockAdminService) ListIntermediateCAsHandler(w http.ResponseWriter, r *
 func (m *mockAdminService) GetIntermediateCAHandler(w http.ResponseWriter, r *http.Request) {
 	m.writeAdminResponse(w, r)
 }
+func (m *mockAdminService) CreateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
+func (m *mockAdminService) GetKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
+func (m *mockAdminService) RotateKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
+func (m *mockAdminService) SweepKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
+func (m *mockAdminService) DeleteKubernetesClusterCAsHandler(w http.ResponseWriter, r *http.Request) {
+	m.writeAdminResponse(w, r)
+}
 func (m *mockAdminService) UpdateIntermediateCAStatusHandler(w http.ResponseWriter, r *http.Request) {
 	m.writeAdminResponse(w, r)
 }
@@ -210,6 +225,11 @@ func TestAdminRoutes_AllRegistered(t *testing.T) {
 		{service: "admin.tenant.ca", method: "listIntermediateCAs"},
 		{service: "admin.tenant.ca", method: "getIntermediateCA"},
 		{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"},
+		{service: "admin.tenant.ca", method: "createKubernetesClusterCAs"},
+		{service: "admin.tenant.ca", method: "getKubernetesClusterCAs"},
+		{service: "admin.tenant.ca", method: "rotateKubernetesClusterCAs"},
+		{service: "admin.tenant.ca", method: "sweepKubernetesClusterCAs"},
+		{service: "admin.tenant.ca", method: "deleteKubernetesClusterCAs"},
 	}
 
 	for _, key := range adminRoutes {
@@ -241,6 +261,35 @@ func TestAdminRoutes_RequestInvokesHandler(t *testing.T) {
 	}
 	if resp == nil {
 		t.Fatal("expected non-nil response")
+	}
+}
+
+// TestAdminRoutes_KubernetesClusterCAMethods verifies that each cluster CA
+// handler receives the HTTP method its operation is documented with.
+func TestAdminRoutes_KubernetesClusterCAMethods(t *testing.T) {
+	t.Parallel()
+
+	adminSvc := newMockAdminService()
+	tr, err := NewTransport(&transport.Config{}, WithService(newMockRestService()), WithAdminService(adminSvc))
+	if err != nil {
+		t.Fatalf("NewTransport() error = %v", err)
+	}
+	defer tr.Close()
+
+	for method, want := range map[string]string{
+		"createKubernetesClusterCAs": http.MethodPost,
+		"getKubernetesClusterCAs":    http.MethodGet,
+		"rotateKubernetesClusterCAs": http.MethodPost,
+		"sweepKubernetesClusterCAs":  http.MethodPost,
+		"deleteKubernetesClusterCAs": http.MethodDelete,
+	} {
+		adminSvc.lastMethod = ""
+		if _, err := tr.Request(context.Background(), "admin.tenant.ca", method, map[string]string{"tenantId": "t1", "cluster_name": "prod"}); err != nil {
+			t.Fatalf("%s: Request() error = %v", method, err)
+		}
+		if adminSvc.lastMethod != want {
+			t.Errorf("%s: the handler received %q, want %q", method, adminSvc.lastMethod, want)
+		}
 	}
 }
 
