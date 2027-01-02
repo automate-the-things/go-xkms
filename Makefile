@@ -2207,6 +2207,13 @@ test-xkmsctl:
 	@$(GOTEST) $(TEST_FLAGS) ./cmd/xkmsctl/...
 	@echo "$(GREEN)✓ Xkmsctl CLI tests complete$(RESET)"
 
+.PHONY: test-xkms-kubernetes-signer
+## test-xkms-kubernetes-signer: Run the Kubernetes token signer's unit tests
+test-xkms-kubernetes-signer:
+	@echo "$(CYAN)→ Testing xkms-kubernetes-signer...$(RESET)"
+	@$(GO) test $(TEST_FLAGS) ./cmd/xkms-kubernetes-signer/...
+	@echo "$(GREEN)✓ Kubernetes token signer tests complete$(RESET)"
+
 .PHONY: test-seal
 ## test-seal: Run seal package unit tests
 test-seal:
