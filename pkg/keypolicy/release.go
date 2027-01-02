@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 )
@@ -90,42 +91,163 @@ type ReleaseCondition struct {
 	// changes: only a new condition without them drops the restriction.
 	unknown map[string]json.RawMessage
 
+	// repeated holds, in order, each occurrence of the members the condition
+	// was read with more than once, nil when there are none. Only one of
+	// them is in the fields above, and another may be the stricter one, so
+	// the condition releases nothing until a new one replaces it.
+	repeated []member
+
 	// stored is the condition's JSON as it was read, for a condition in an
 	// old form or read from the store in bytes this build would not write,
-	// nil otherwise. While the condition still holds what it decodes to, it
+	// nil otherwise. For a record that names release more than once it is
+	// one object with the members of every occurrence (wholeCondition).
+	// While the condition still holds what it decodes to, it
 	// encodes back to this JSON, compacted and with <, > and & escaped as
 	// json.Marshal does. A guarded write compares the bytes the record is
 	// stored in (storedBytesStore), so neither makes it miss the record.
 	stored json.RawMessage
 }
 
-// releaseConditionFields are the JSON names of the condition's fields.
-var releaseConditionFields = func() []string {
-	var names []string
+// member is one member of a JSON object, its value in the bytes it was read
+// in.
+type member struct {
+	name  string
+	value json.RawMessage
+}
+
+// objectMembers returns every member of the JSON object data in order, also
+// those that repeat a name. It returns nil for a value that is no object.
+func objectMembers(data []byte) ([]member, error) {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	open, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if open != json.Delim('{') {
+		return nil, nil
+	}
+	var members []member
+	for dec.More() {
+		name, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		m := member{name: fmt.Sprint(name)}
+		if err := dec.Decode(&m.value); err != nil {
+			return nil, err
+		}
+		members = append(members, m)
+	}
+	return members, nil
+}
+
+// joinMembers returns the JSON object of members, each value in its bytes.
+func joinMembers(members []member) ([]byte, error) {
+	doc := []byte{'{'}
+	for i, m := range members {
+		name, err := json.Marshal(m.name)
+		if err != nil {
+			return nil, err
+		}
+		if i > 0 {
+			doc = append(doc, ',')
+		}
+		doc = append(append(append(doc, name...), ':'), m.value...)
+	}
+	return append(doc, '}'), nil
+}
+
+// foldName returns the one spelling of the member names encoding/json takes
+// for the same field: encoding/json compares them without regard to case.
+func foldName(name string) string {
+	return strings.Map(func(r rune) rune {
+		for {
+			next := unicode.SimpleFold(r)
+			if next <= r {
+				return next
+			}
+			r = next
+		}
+	}, name)
+}
+
+// releaseConditionFields are the JSON names of the condition's fields, each
+// as foldName spells it.
+var releaseConditionFields = func() map[string]bool {
+	names := map[string]bool{}
 	for f := range reflect.TypeFor[ReleaseCondition]().Fields() {
 		if f.IsExported() {
 			name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
-			names = append(names, name)
+			names[foldName(name)] = true
 		}
 	}
 	return names
 }()
 
-// unknownMembers returns the members of the condition document data that
-// name none of its fields, comparing names as encoding/json does, without
-// regard to case. It returns nil when there are none.
-func unknownMembers(data []byte) (map[string]json.RawMessage, error) {
-	var members map[string]json.RawMessage
-	if err := json.Unmarshal(data, &members); err != nil {
-		return nil, err
+// uncheckedMembers returns the members of the condition document data that
+// this build cannot judge: those that name none of the condition's fields, by
+// name, and every occurrence of those named more than once. Each is nil when
+// there are none.
+func uncheckedMembers(data []byte) (unknown map[string]json.RawMessage, repeated []member, err error) {
+	members, err := objectMembers(data)
+	if err != nil {
+		return nil, nil, err
 	}
-	maps.DeleteFunc(members, func(name string, _ json.RawMessage) bool {
-		return slices.ContainsFunc(releaseConditionFields, func(f string) bool { return strings.EqualFold(f, name) })
-	})
-	if len(members) == 0 {
+	count := make(map[string]int, len(members))
+	for _, m := range members {
+		count[foldName(m.name)]++
+	}
+	for _, m := range members {
+		name := foldName(m.name)
+		if count[name] > 1 {
+			repeated = append(repeated, m)
+		}
+		if !releaseConditionFields[name] {
+			if unknown == nil {
+				unknown = map[string]json.RawMessage{}
+			}
+			unknown[m.name] = m.value
+		}
+	}
+	return unknown, repeated, nil
+}
+
+// ambiguousMember is the member wholeCondition marks a condition with that is
+// one reading of several. It must never name a field of ReleaseCondition.
+const ambiguousMember = "ambiguous_release"
+
+// wholeCondition returns the condition document of a record that names
+// release once for each of occurrences, nil when none states a condition. A
+// single one is the document itself, unless the policy holding it is named
+// more than once (ambiguous). More are ambiguous too: the last one may
+// state less than an earlier one, and even members that do not overlap can
+// widen each other, as a root class does the default of an occurrence without
+// one. The document then holds the members of all of them, so no restriction
+// is lost when it is stored, and the member ambiguousMember, which no build
+// has a field for: also a build that reads the last of two members named
+// alike refuses it for a release.
+func wholeCondition(occurrences []json.RawMessage, ambiguous bool) (json.RawMessage, error) {
+	ambiguous = ambiguous || len(occurrences) > 1
+	var members []member
+	stated := false
+	for _, o := range occurrences {
+		if string(o) == "null" {
+			continue
+		}
+		if !ambiguous {
+			return o, nil
+		}
+		stated = true
+		m, err := objectMembers(o)
+		if err != nil {
+			return nil, err
+		}
+		members = append(members, m...)
+	}
+	if !stated {
 		return nil, nil
 	}
-	return members, nil
+	return joinMembers(append(members, member{name: ambiguousMember, value: json.RawMessage("true")}))
 }
 
 // UnmarshalJSON decodes a condition with its launch measurements in either
@@ -133,7 +255,9 @@ func unknownMembers(data []byte) (map[string]json.RawMessage, error) {
 // objects written before, whose digests it keeps. A policy record stored in
 // the old form still loads. The old form required unique names, not unique
 // digests, so a digest it names twice is kept once. A member this build has
-// no field for is kept too, and Validate refuses the condition for it.
+// no field for is kept too, and so is one named more than once; Validate
+// refuses the condition for either. The condition read replaces all of c, so
+// nothing c held before is left in it.
 func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 	type plain ReleaseCondition
 	var doc struct {
@@ -141,30 +265,30 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 		LaunchMeasurements    json.RawMessage `json:"launch_measurements,omitempty"`
 		MaxEvidenceAgeSeconds *int64          `json:"max_evidence_age_seconds,omitempty"`
 	}
-	doc.plain = (*plain)(c)
+	var read ReleaseCondition
+	doc.plain = (*plain)(&read)
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return err
 	}
-	c.MaxEvidenceAgeSeconds, c.legacyZeroAge = 0, false
 	if doc.MaxEvidenceAgeSeconds != nil {
-		c.MaxEvidenceAgeSeconds = *doc.MaxEvidenceAgeSeconds
-		c.legacyZeroAge = c.MaxEvidenceAgeSeconds == 0
+		read.MaxEvidenceAgeSeconds = *doc.MaxEvidenceAgeSeconds
+		read.legacyZeroAge = read.MaxEvidenceAgeSeconds == 0
 	}
 	digests, legacy, err := decodeLaunchMeasurements(doc.LaunchMeasurements)
 	if err != nil {
 		return err
 	}
-	unknown, err := unknownMembers(data)
-	if err != nil {
+	read.LaunchMeasurements = digests
+	if legacy {
+		read.legacyLaunch = slices.Clone(doc.LaunchMeasurements)
+	}
+	if read.unknown, read.repeated, err = uncheckedMembers(data); err != nil {
 		return err
 	}
-	c.LaunchMeasurements, c.legacyLaunch, c.unknown, c.stored = digests, nil, unknown, nil
-	if legacy {
-		c.legacyLaunch = slices.Clone(doc.LaunchMeasurements)
+	if legacy || read.legacyZeroAge || read.repeated != nil {
+		read.stored = slices.Clone(data)
 	}
-	if legacy || c.legacyZeroAge {
-		c.stored = slices.Clone(data)
-	}
+	*c = read
 	return nil
 }
 
@@ -172,26 +296,36 @@ func (c *ReleaseCondition) UnmarshalJSON(data []byte) error {
 // bytes while it is unchanged, and any other in the current form, its
 // launch measurements as bare base64 digests. A changed condition that
 // still holds the launch measurements of the old form, the explicit zero
-// evidence age or members this build does not know encodes those as they
-// were read: each releases nothing, and must not read back as a condition
+// evidence age, members this build does not know or members named more than
+// once encodes those as they were read: each releases nothing, and must not read back as a condition
 // that does.
 func (c ReleaseCondition) MarshalJSON() ([]byte, error) {
 	if c.unchanged() {
 		return slices.Clone(c.stored), nil
 	}
 	enc, err := c.marshalFields()
-	if err != nil || len(c.unknown) == 0 {
-		return enc, err
-	}
-	unknown, err := json.Marshal(c.unknown)
 	if err != nil {
 		return nil, err
 	}
-	return joinObjects(enc, unknown), nil
+	if len(c.unknown) > 0 {
+		unknown, err := json.Marshal(c.unknown)
+		if err != nil {
+			return nil, err
+		}
+		enc = joinObjects(enc, unknown)
+	}
+	if len(c.repeated) > 0 {
+		repeated, err := joinMembers(c.repeated)
+		if err != nil {
+			return nil, err
+		}
+		enc = joinObjects(repeated, enc)
+	}
+	return enc, nil
 }
 
 // joinObjects returns one JSON object with the members of a followed by
-// those of b, two objects json.Marshal encoded with no member in common.
+// those of b, two objects encoded without whitespace around their members.
 func joinObjects(a, b []byte) []byte {
 	members := [][]byte{a[1 : len(a)-1], b[1 : len(b)-1]}
 	members = slices.DeleteFunc(members, func(m []byte) bool { return len(m) == 0 })
@@ -233,7 +367,7 @@ func (c ReleaseCondition) unchanged() bool {
 
 // equal reports whether c and o are the same condition, in the same stored
 // form of its launch measurements and evidence age and with the same
-// unknown members; the bytes either was read from do not count.
+// unknown and repeated members; the bytes either was read from do not count.
 func (c *ReleaseCondition) equal(o *ReleaseCondition) bool {
 	if c == nil || o == nil {
 		return c == o
@@ -359,7 +493,8 @@ func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 
 // Validate reports an *InvalidReleaseConditionError when the condition
 // could not admit any evidence safely: it is nil, was read with a field this
-// build does not know and so cannot check, names no platform class or
+// build does not know and so cannot check, or with one named more than once,
+// names no platform class or
 // reference values, has a negative maximum age, carries an empty or
 // repeated launch measurement, a TCB floor for a class it does not admit
 // or with an unnamed or no component, names an unknown root class or vTPM
@@ -370,8 +505,14 @@ func (c *ReleaseCondition) Validate() error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
 	}
+	if _, ok := c.unknown[ambiguousMember]; ok {
+		return &InvalidReleaseConditionError{Reason: "the record named it, or its policy, more than once"}
+	}
 	if len(c.unknown) > 0 {
 		return &InvalidReleaseConditionError{Reason: fmt.Sprintf("unknown field %q", slices.Sorted(maps.Keys(c.unknown))[0])}
+	}
+	if len(c.repeated) > 0 {
+		return &InvalidReleaseConditionError{Reason: fmt.Sprintf("field %q is named more than once", c.repeated[0].name)}
 	}
 	if reason := validNames("platform class", c.PlatformClasses); reason != "" {
 		return &InvalidReleaseConditionError{Reason: reason}

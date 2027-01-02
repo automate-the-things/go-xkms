@@ -420,7 +420,10 @@ written here for the move (`e0953c105`).
   `unproven`. A log whose anchor on a replayed register is not the
   register's reset value is `forged`, so it proves nothing.
   An Appraiser with a results store keeps every result under its identifier
-  (`Results.Get`), besides the latest result of each attestation key.
+  (`Results.Get`), besides the latest result of each attestation key. Opening
+  the store asks the datastore client for the guarded swap only, a question
+  that stores nothing; a client that lacks only the guarded insert fails the
+  first result it is to keep (`ErrResultKeepNotAtomic`).
 - **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:204`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to

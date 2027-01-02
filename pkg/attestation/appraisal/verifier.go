@@ -706,9 +706,9 @@ func WithFormats(formats *format.Registry) Option {
 	}
 }
 
-// NewAppraiser returns an Appraiser over store. A results store without
-// conditional writes (WithResults) is a *ConfigError wrapping
-// ErrResultKeepNotAtomic. A nil format registry (WithFormats) is a
+// NewAppraiser returns an Appraiser over store. A results store (WithResults)
+// known to lack conditional writes (NewDAOResultStore) is a *ConfigError
+// wrapping ErrResultKeepNotAtomic. A nil format registry (WithFormats) is a
 // *ConfigError.
 func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	if store == nil {
