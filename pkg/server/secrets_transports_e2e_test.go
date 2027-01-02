@@ -54,8 +54,16 @@ var secretsPermissions = []qrdbsdk.Permission{
 	qrdbsdk.PermissionCredentialsStore, qrdbsdk.PermissionCredentialsRetrieve,
 	qrdbsdk.PermissionCredentialsRetrieveVersion, qrdbsdk.PermissionCredentialsList,
 	qrdbsdk.PermissionCredentialsListVersions, qrdbsdk.PermissionCredentialsDelete,
-	qrdbsdk.PermissionCredentialsRotate,
+	qrdbsdk.PermissionCredentialsRotate, qrdbsdk.PermissionCredentialsSubmit,
+	qrdbsdk.PermissionCredentialsStrategy, qrdbsdk.PermissionCredentialsGCExpired,
 }
+
+// secretsTenant is the tenant the table of verbs runs in.
+const secretsTenant = "tenant-a"
+
+// secretsMigrationClaims is where go-qrdb keeps the claim of the node that
+// migrated a credential. Its SDK exports no name for it.
+const secretsMigrationClaims = "__sys:credential-migrations/"
 
 // secretsBothClients is what OpenSecrets and HostNode.Secrets both answer.
 type secretsBothClients interface {
@@ -152,6 +160,35 @@ func (n *secretsTransportNode) user(t *testing.T, tenant, name string, permissio
 	return u
 }
 
+// verbsTenant creates secretsTenant with a migration conflict no test settles.
+// go-qrdb looks at a tenant's old records again on every call as long as one
+// is left, so seedConflict can add another at any time.
+func (n *secretsTransportNode) verbsTenant(t *testing.T) {
+	t.Helper()
+	ctx := context.Background()
+	createGateTenant(ctx, t, n.host.Server, secretsTenant, true)
+	const name = "never-settled"
+	replicated, err := n.host.Node.Services().TenantHomes().HomeStore(ctx, secretsTenant)
+	require.NoError(t, err)
+	require.NoError(t, replicated.Put(ctx, secretsMigrationClaims+name,
+		[]byte(`{"digest":"of another node's copy","complete":true}`)))
+	require.NoError(t, n.keepOldCopy(ctx, name, "of this node"))
+	got, err := n.host.Secrets().CredentialMigrationConflicts(qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, secretsTenant),
+		e2eServicePrincipal(t, "seed-admin", secretsTenant, []string{string(qrdbsdk.PermissionCredentialsList)})))
+	require.NoError(t, err)
+	require.Len(t, got.Conflicts, 1, "the conflict that stays")
+}
+
+// keepOldCopy writes value as this node's record of name in the layout
+// go-qrdb kept credentials in before it replicated them.
+func (n *secretsTransportNode) keepOldCopy(ctx context.Context, name, value string) error {
+	barrier, err := n.host.Server.BarrierRegistry().GetTenant(secretsTenant)
+	if err != nil {
+		return err
+	}
+	return barrier.Barrier().Put(ctx, "credentials/"+name, []byte(value))
+}
+
 // address returns where OpenSecrets dials protocol.
 func (n *secretsTransportNode) address(protocol xkmssdk.Protocol) string {
 	switch protocol {
@@ -235,7 +272,51 @@ func secretsWant(ok bool, got any) error {
 	return fmt.Errorf("unexpected answer %+v", got)
 }
 
+// secretsConflict is the secret of the migration rows. Resolving its conflict
+// removes it, so the later rows see their own secret alone.
+func secretsConflict(name string) string { return name + "-conflict" }
+
+// secretsBefore brings the node into the state a verb needs. c may use every
+// verb.
+var secretsBefore = map[string]func(ctx context.Context, n *secretsTransportNode, c secretsBothClients, name string) error{
+	"migration conflicts": func(ctx context.Context, n *secretsTransportNode, c secretsBothClients, name string) error {
+		if err := c.CredentialStore(ctx, secretsConflict(name), []byte("replicated")); err != nil {
+			return err
+		}
+		return n.keepOldCopy(ctx, secretsConflict(name), "of this node")
+	},
+	"gc expired": func(ctx context.Context, _ *secretsTransportNode, c secretsBothClients, name string) error {
+		// Version 2 expires, and version 3 stays in its grace period.
+		expiring, err := c.CredentialRotate(ctx, &xkmssdk.SecretsRotateRequest{Name: name, NewValue: []byte("three"), GracePeriodSeconds: 1})
+		if err != nil {
+			return err
+		}
+		if _, err := c.CredentialRotate(ctx, &xkmssdk.SecretsRotateRequest{Name: name, NewValue: []byte("four"), GracePeriodSeconds: 3600}); err != nil {
+			return err
+		}
+		time.Sleep(time.Until(time.Unix(expiring.GraceUntilUnix+1, 0)))
+		return nil
+	},
+}
+
 var secretsVerbs = []secretsVerb{
+	{"migration conflicts", qrdbsdk.PermissionCredentialsList, func(ctx context.Context, c secretsBothClients, name string) error {
+		got, err := c.CredentialMigrationConflicts(ctx)
+		if err != nil {
+			return err
+		}
+		for _, conflict := range got.Conflicts {
+			if conflict.Name == secretsConflict(name) {
+				return secretsWant(conflict.Value, got)
+			}
+		}
+		return secretsWant(false, got)
+	}},
+	{"resolve migration conflict", qrdbsdk.PermissionCredentialsRotate, func(ctx context.Context, c secretsBothClients, name string) error {
+		return c.CredentialResolveMigrationConflict(ctx, &xkmssdk.SecretsResolveMigrationConflictRequest{
+			Name: secretsConflict(name), Resolution: string(xkmssdk.SecretsMigrationImport),
+		})
+	}},
 	{"put", qrdbsdk.PermissionCredentialsStore, func(ctx context.Context, c secretsBothClients, name string) error {
 		return c.CredentialStore(ctx, name, []byte("one\x00\xff"))
 	}},
@@ -309,13 +390,91 @@ var secretsVerbs = []secretsVerb{
 	{"destroy", qrdbsdk.PermissionCredentialsDelete, func(ctx context.Context, c secretsBothClients, name string) error {
 		return c.CredentialDestroyVersions(ctx, &xkmssdk.SecretsDestroyVersionsRequest{Name: name, Versions: []uint64{1}})
 	}},
+	{"gc expired", qrdbsdk.PermissionCredentialsGCExpired, func(ctx context.Context, c secretsBothClients, name string) error {
+		got, err := c.CredentialGCExpired(ctx, &xkmssdk.SecretsGCRequest{Name: name})
+		if err != nil {
+			return err
+		}
+		return secretsWant(got.Reaped == 1, got)
+	}},
+	{"strategy", qrdbsdk.PermissionCredentialsStrategy, func(ctx context.Context, c secretsBothClients, _ string) error {
+		got, err := c.CredentialStrategy(ctx)
+		if err != nil {
+			return err
+		}
+		return secretsWant(got.Strategy == string(xkmssdk.SecretsStrategyBarrier), got)
+	}},
+	{"submit", qrdbsdk.PermissionCredentialsSubmit, func(ctx context.Context, c secretsBothClients, name string) error {
+		return c.CredentialSubmit(ctx, &xkmssdk.SecretsSubmitRequest{Name: name, Value: []byte("submitted\x00\xff")})
+	}},
 	{"purge", qrdbsdk.PermissionCredentialsDelete, func(ctx context.Context, c secretsBothClients, name string) error {
 		return c.CredentialDelete(ctx, name)
 	}},
 }
 
-// secretsAfter reads the secret back after the verbs that answer nothing.
+// secretsAfter reads the store back after a verb whose own answer does not
+// show what it did. c may use every verb.
 var secretsAfter = map[string]func(ctx context.Context, c secretsBothClients, name string) error{
+	"put": func(ctx context.Context, c secretsBothClients, name string) error {
+		value, err := c.CredentialRetrieveBuffer(ctx, name)
+		return secretIs(value, err, "one\x00\xff")
+	},
+	"resolve migration conflict": func(ctx context.Context, c secretsBothClients, name string) error {
+		value, err := c.CredentialRetrieveBuffer(ctx, secretsConflict(name))
+		if err := secretIs(value, err, "of this node"); err != nil {
+			return err
+		}
+		got, err := c.CredentialMigrationConflicts(ctx)
+		if err != nil {
+			return err
+		}
+		for _, conflict := range got.Conflicts {
+			if conflict.Name == secretsConflict(name) {
+				return fmt.Errorf("the settled conflict is still listed: %+v", got)
+			}
+		}
+		return c.CredentialDelete(ctx, secretsConflict(name))
+	},
+	"metadata": func(ctx context.Context, c secretsBothClients, name string) error {
+		got, err := c.CredentialDescribe(ctx, &xkmssdk.SecretsDescribeRequest{Name: name})
+		if err != nil {
+			return err
+		}
+		return secretsWant(got.Metadata["owner"] == "billing", got)
+	},
+	"set rotation policy": func(ctx context.Context, c secretsBothClients, name string) error {
+		got, err := c.CredentialRotationPolicy(ctx, name)
+		if err != nil {
+			return err
+		}
+		return secretsWant(got.Enabled && got.RetainVersions == 3, got)
+	},
+	"gc expired": func(ctx context.Context, c secretsBothClients, name string) error {
+		got, err := c.CredentialListVersions(ctx, &xkmssdk.SecretsListVersionsRequest{Name: name})
+		if err != nil {
+			return err
+		}
+		current := map[uint64]bool{}
+		for _, v := range got.Versions {
+			current[v.Version] = v.IsCurrent
+		}
+		if err := secretsWant(assert.ObjectsAreEqual(map[uint64]bool{3: false, 4: true}, current), got); err != nil {
+			return err
+		}
+		if value, err := c.CredentialRetrieveVersionBuffer(ctx, &xkmssdk.SecretsRetrieveVersionRequest{Name: name, Version: 2}); err == nil {
+			value.Destroy()
+			return errors.New("the expired version is still read")
+		}
+		value, err := c.CredentialRetrieveVersionBuffer(ctx, &xkmssdk.SecretsRetrieveVersionRequest{Name: name, Version: 3})
+		if err := secretIs(value, err, "three"); err != nil {
+			return fmt.Errorf("the version in its grace period: %w", err)
+		}
+		return nil
+	},
+	"submit": func(ctx context.Context, c secretsBothClients, name string) error {
+		value, err := c.CredentialRetrieveBuffer(ctx, name)
+		return secretIs(value, err, "submitted\x00\xff")
+	},
 	"delete": func(ctx context.Context, c secretsBothClients, name string) error {
 		if value, err := c.CredentialRetrieveBuffer(ctx, name); err == nil {
 			value.Destroy()
@@ -356,11 +515,36 @@ var secretsAfter = map[string]func(ctx context.Context, c secretsBothClients, na
 	},
 }
 
-// runSecretsVerbs runs the table on one client, a subtest per verb.
-func runSecretsVerbs(ctx context.Context, t *testing.T, c secretsBothClients, name string) {
+// secretsRefusal is a call of the callers without a verb's permission that
+// differs from the authorized one, and the check that it changed nothing.
+type secretsRefusal struct {
+	call func(ctx context.Context, c secretsBothClients, name string) error
+	kept func(ctx context.Context, c secretsBothClients, name string) error
+}
+
+// secretsRefusals has the verbs whose refused call carries a value of its own,
+// so that the authorized call cannot hide what a refused one wrote. c of kept
+// may use every verb.
+var secretsRefusals = map[string]secretsRefusal{
+	"submit": {
+		call: func(ctx context.Context, c secretsBothClients, name string) error {
+			return c.CredentialSubmit(ctx, &xkmssdk.SecretsSubmitRequest{Name: name, Value: []byte("refused")})
+		},
+		kept: func(ctx context.Context, c secretsBothClients, name string) error {
+			value, err := c.CredentialRetrieveBuffer(ctx, name)
+			return secretIs(value, err, "four")
+		},
+	},
+}
+
+// runVerbs runs the table on one client, a subtest per verb.
+func (n *secretsTransportNode) runVerbs(ctx context.Context, t *testing.T, c secretsBothClients, name string) {
 	t.Helper()
 	for _, verb := range secretsVerbs {
 		t.Run(verb.name, func(t *testing.T) {
+			if before := secretsBefore[verb.name]; before != nil {
+				require.NoError(t, before(ctx, n, c, name))
+			}
 			require.NoError(t, verb.call(ctx, c, name))
 			if after := secretsAfter[verb.name]; after != nil {
 				require.NoError(t, after(ctx, c, name))
@@ -371,12 +555,12 @@ func runSecretsVerbs(ctx context.Context, t *testing.T, c secretsBothClients, na
 
 func TestSecretsOnEveryTransport(t *testing.T) {
 	n := startSecretsTransportNode(t)
-	createGateTenant(context.Background(), t, n.host.Server, "tenant-a", true)
-	u := n.user(t, "tenant-a", "app-a", secretsPermissions...)
+	n.verbsTenant(t)
+	u := n.user(t, secretsTenant, "app-a", secretsPermissions...)
 	for _, protocol := range secretsTransports {
 		t.Run(string(protocol), func(t *testing.T) {
 			c, ctx := n.as(t, protocol, u)
-			runSecretsVerbs(ctx, t, c, "db-password-"+string(protocol))
+			n.runVerbs(ctx, t, c, "db-password-"+string(protocol))
 		})
 	}
 }
@@ -436,25 +620,51 @@ func secretsDenied(protocol xkmssdk.Protocol, err error) bool {
 	return false
 }
 
-// TestSecretsOnEveryTransport_RefusedWithoutThePermission gives a caller one
-// permission at a time: every verb that needs another one is refused, and
-// none that needs this one.
+// TestSecretsOnEveryTransport_RefusedWithoutThePermission gives each caller one permission.
+// At every row of the table the callers without the row's permission are
+// refused, and then the caller that holds only that one gets the row's own
+// result. A caller with every permission prepares the rows and reads back.
 func TestSecretsOnEveryTransport_RefusedWithoutThePermission(t *testing.T) {
 	n := startSecretsTransportNode(t)
-	createGateTenant(context.Background(), t, n.host.Server, "tenant-a", true)
+	n.verbsTenant(t)
+	all := n.user(t, secretsTenant, "app-a", secretsPermissions...)
 	callers := make([]*secretsUser, len(secretsPermissions))
 	for i, held := range secretsPermissions {
-		callers[i] = n.user(t, "tenant-a", fmt.Sprintf("holder-%d", i), held)
+		callers[i] = n.user(t, secretsTenant, fmt.Sprintf("holder-%d", i), held)
 	}
 	for _, protocol := range secretsTransports {
 		t.Run(string(protocol), func(t *testing.T) {
-			for i, held := range secretsPermissions {
-				c, ctx := n.as(t, protocol, callers[i])
-				for _, verb := range secretsVerbs {
-					// The secret need not exist: the permission is checked
-					// before the store is read.
-					err := verb.call(ctx, c, "nobody-stored-this-"+string(protocol))
-					assert.Equal(t, verb.permission != held, secretsDenied(protocol, err), "%s with only %s: %v", verb.name, held, err)
+			name := "one-permission-" + string(protocol)
+			admin, adminCtx := n.as(t, secretsInProcess, all)
+			clients := make([]secretsBothClients, len(callers))
+			contexts := make([]context.Context, len(callers))
+			for i, caller := range callers {
+				clients[i], contexts[i] = n.as(t, protocol, caller)
+			}
+			for _, verb := range secretsVerbs {
+				if before := secretsBefore[verb.name]; before != nil {
+					require.NoError(t, before(adminCtx, n, admin, name), "prepare %s", verb.name)
+				}
+				refusal, own := secretsRefusals[verb.name]
+				if !own {
+					refusal.call = verb.call
+				}
+				holder := -1
+				for i, held := range secretsPermissions {
+					if held == verb.permission {
+						holder = i
+						continue
+					}
+					err := refusal.call(contexts[i], clients[i], name)
+					assert.True(t, secretsDenied(protocol, err), "%s with only %s: %v", verb.name, held, err)
+				}
+				require.NotEqual(t, -1, holder, "%s: no caller holds %s", verb.name, verb.permission)
+				if refusal.kept != nil {
+					require.NoError(t, refusal.kept(adminCtx, admin, name), "after the refused calls of %s", verb.name)
+				}
+				require.NoError(t, verb.call(contexts[holder], clients[holder], name), "%s with only %s", verb.name, verb.permission)
+				if after := secretsAfter[verb.name]; after != nil {
+					require.NoError(t, after(adminCtx, admin, name), "after %s", verb.name)
 				}
 			}
 		})
@@ -526,8 +736,8 @@ func (n *secretsTransportNode) bearerProxy(t *testing.T, protocol xkmssdk.Protoc
 // the listener through bearerProxy.
 func TestSecretsOnEveryTransport_SessionToken(t *testing.T) {
 	n := startSecretsTransportNode(t)
-	createGateTenant(context.Background(), t, n.host.Server, "tenant-a", true)
-	u := n.user(t, "tenant-a", "app-a", secretsPermissions...)
+	n.verbsTenant(t)
+	u := n.user(t, secretsTenant, "app-a", secretsPermissions...)
 	token := mintTestSessionJWTForTenant(t, u.name, u.tenant)
 	for _, protocol := range []xkmssdk.Protocol{
 		xkmssdk.ProtocolREST, xkmssdk.ProtocolGRPC, xkmssdk.ProtocolUnix, xkmssdk.ProtocolMCP,
@@ -543,7 +753,7 @@ func TestSecretsOnEveryTransport_SessionToken(t *testing.T) {
 				cfg = xkmssdk.BackendConfig{Address: address, TLSConfig: clientTLS}
 			}
 			c := n.open(t, protocol, cfg)
-			runSecretsVerbs(secretsDeadline(t, 2*time.Minute), t, c, "token-"+string(protocol))
+			n.runVerbs(secretsDeadline(t, 2*time.Minute), t, c, "token-"+string(protocol))
 		})
 	}
 }
