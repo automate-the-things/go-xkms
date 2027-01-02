@@ -24,6 +24,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -31,9 +32,12 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	client "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/jeremyhahn/go-xkms/sdk/go/fsutil"
@@ -429,18 +433,43 @@ const (
 	// is certificate data: two full lines of a PEM block. It is less than any
 	// certificate needs, and more than a SHA-512 digest in base64.
 	pemDataLimit = 128
+
+	// certHeaderChars is the number of base64 characters that hold the longest
+	// start of a certificate that beginsCertificate reads.
+	certHeaderChars = 24
 )
+
+// pemLabelStarts are the starts of the labels of blocks that hold certificates.
+// They tell a boundary line without a space from a word such as ENDPOINT.
+var pemLabelStarts = [][]byte{[]byte("CERT"), []byte("X509"), []byte("TRUSTED"), []byte("PKCS"), []byte("CMS")}
 
 // holdsOneBlock reports whether text, which pem.Decode consumed to return one
 // block, holds one BEGIN and one END boundary line, and no certificate data
 // before the BEGIN line, neither in base64 nor in binary. CR ends a line too:
 // pem.Decode does not see a block written with it.
+//
+// Base64 data is found in two ways, both in what withoutNames leaves of a line.
+// The start of a certificate is found by its structure, at any line width and
+// also when the rest is cut off. Data that lost its start has no structure to
+// look for: it is found by its amount, in lines of pemDataWordLen characters or
+// more.
+//
+// Not found is:
+//   - a piece without its start that is shorter than pemDataLimit, in narrower
+//     lines, or broken up by short words, digests, URLs or file names;
+//   - a start that is cut off before the tag of the serial number, which for
+//     version 3 takes up to 19 characters, or that has other letters or digits
+//     inside its first certHeaderChars characters;
+//   - data in the path, the query or the fragment of a URL: it is a part of the
+//     URL, whatever it holds;
+//   - a piece that reads as a file name by the rule of isFileName.
 func holdsOneBlock(text []byte) bool {
 	// Text has no NUL byte. A DER certificate and UTF-16 text do.
 	if bytes.IndexByte(text, 0) >= 0 {
 		return false
 	}
 	var begins, ends, data int
+	var chars []byte // the base64 characters before the BEGIN line, without names
 	for line := range bytes.FieldsFuncSeq(text, func(r rune) bool { return r == '\n' || r == '\r' }) {
 		line = bytes.TrimSpace(line)
 		switch pemBoundaryWord(line) {
@@ -452,36 +481,190 @@ func holdsOneBlock(text []byte) bool {
 		if begins > 0 {
 			continue
 		}
+		line = withoutNames(line)
 		if data = countPEMData(data, line); data >= pemDataLimit {
 			return false
 		}
+		chars = base64Chars(chars, line)
 	}
-	return begins == 1 && ends == 1
+	return begins == 1 && ends == 1 && !holdsCertificateStart(chars)
 }
 
 // pemBoundaryWord returns BEGIN or END when the whole line is a PEM boundary
 // line: dashes, the word, a label, and dashes. Any number of dashes on either
-// side counts, as long as there is one, so that a damaged line is still seen.
-// It returns "" for any other line, also for a sentence that names a marker.
+// side counts, as long as there is one, and any white space after the word, so
+// that a damaged line is still seen. Without white space the label must start
+// as one of pemLabelStarts. It returns "" for any other line, also for a
+// sentence that names a marker.
 func pemBoundaryWord(line []byte) string {
 	core := bytes.Trim(line, "-")
 	if len(core) == len(line) {
 		return ""
 	}
-	word, label, _ := bytes.Cut(core, []byte(" "))
-	if bytes.Contains(label, []byte("--")) {
-		return "" // text follows the closing dashes
-	}
-	if w := string(word); w == "BEGIN" || w == "END" {
-		return w
+	for _, word := range []string{"BEGIN", "END"} {
+		label, found := bytes.CutPrefix(core, []byte(word))
+		if !found {
+			continue
+		}
+		if bytes.Contains(label, []byte("--")) {
+			return "" // text follows the closing dashes
+		}
+		if len(bytes.TrimLeftFunc(label, unicode.IsSpace)) < len(label) || len(label) == 0 || startsPEMLabel(label) {
+			return word
+		}
 	}
 	return ""
 }
 
+// startsPEMLabel reports whether label starts as one of pemLabelStarts.
+func startsPEMLabel(label []byte) bool {
+	return slices.ContainsFunc(pemLabelStarts, func(start []byte) bool { return bytes.HasPrefix(label, start) })
+}
+
+// holdsCertificateStart reports whether a certificate in base64 starts anywhere
+// in chars, which holds base64 characters only. It decodes a fixed number of
+// characters at each place that can be a start, so the work is linear. Of a
+// start that is cut off, it decodes every whole byte.
+func holdsCertificateStart(chars []byte) bool {
+	var der [certHeaderChars / 4 * 3]byte
+	for i := range chars {
+		// A SEQUENCE with a long length is 0x30 0x8n, in base64 "MI".
+		if !bytes.HasPrefix(chars[i:], []byte("MI")) {
+			continue
+		}
+		head := chars[i:min(i+certHeaderChars, len(chars))]
+		if len(head)%4 == 1 {
+			head = head[:len(head)-1] // 6 bits are no byte
+		}
+		n, err := base64.RawStdEncoding.Decode(der[:], head)
+		if err == nil && beginsCertificate(der[:n]) {
+			return true
+		}
+	}
+	return false
+}
+
+// beginsCertificate reports whether der begins as an X.509 certificate does: a
+// SEQUENCE, in it the shorter SEQUENCE of the signed part, and in that the
+// version (2 or 3) and the tag of the serial number, or that tag at once for
+// version 1. The end of the certificate does not have to be there.
+func beginsCertificate(der []byte) bool {
+	outerHeader, outer := derSequence(der)
+	if outer < 0x80 {
+		return false // no signature fits
+	}
+	signed := der[outerHeader:]
+	innerHeader, inner := derSequence(signed)
+	if innerHeader == 0 || innerHeader+inner >= outer {
+		return false
+	}
+	fields := signed[innerHeader:]
+	return bytes.HasPrefix(fields, []byte{0x02}) ||
+		bytes.HasPrefix(fields, []byte{0xa0, 0x03, 0x02, 0x01, 0x01, 0x02}) ||
+		bytes.HasPrefix(fields, []byte{0xa0, 0x03, 0x02, 0x01, 0x02, 0x02})
+}
+
+// derSequence returns the size of the header of the DER SEQUENCE that der
+// begins with, and the length of the content the header states. Both are 0 when
+// der begins with no SEQUENCE header, or one that states 16 MiB or more.
+func derSequence(der []byte) (header, content int) {
+	if len(der) < 2 || der[0] != 0x30 {
+		return 0, 0
+	}
+	if der[1] < 0x80 {
+		return 2, int(der[1])
+	}
+	header = 2 + int(der[1]-0x80)
+	if header < 3 || header > 5 || len(der) < header {
+		return 0, 0
+	}
+	for _, b := range der[2:header] {
+		content = content<<8 | int(b)
+	}
+	return header, content
+}
+
+var (
+	// resourceURL matches a URL up to the first character that ends one. Its
+	// group is the part up to the host and port. The scheme is a known one, and
+	// no base64 character stands before it. The host is a domain name with a
+	// dot, localhost or an IP address.
+	resourceURL = regexp.MustCompile(`(?i)((?:^|[^a-z0-9+/])(?:https?|ldaps?|ftp|spiffe)://` +
+		`(?:(?:[a-z0-9_-]+\.)+[a-z]{2,24}|localhost|[0-9]{1,3}(?:\.[0-9]{1,3}){3}|\[[0-9a-f:.]+\])(?::[0-9]{1,5})?)` +
+		`[/?#][a-z0-9+/=._~%?#&@:-]*`)
+
+	// pathWord matches a word that can be a file name with its path.
+	pathWord = regexp.MustCompile(`[A-Za-z0-9+/._~-]+`)
+)
+
+// withoutNames returns line without its URLs and file names, which are made of
+// base64 characters too. It is the one exemption from the search for
+// certificate data, and everything else stays in the line, also in the same
+// word: a period, "://" or a file ending beside data does not hide the data.
+//
+// Of a URL, as resourceURL defines it, the path, the query and the fragment are
+// removed. Of a file name, as isFileName defines it, the ending is kept. So
+// what stays of both ends in a short word, which is no PEM data.
+func withoutNames(line []byte) []byte {
+	line = resourceURL.ReplaceAll(line, []byte("$1"))
+	return pathWord.ReplaceAllFunc(line, func(word []byte) []byte {
+		if dot := bytes.LastIndexByte(bytes.TrimRight(word, "."), '.'); dot > 0 && isFileName(word[:dot], bytes.TrimRight(word[dot+1:], ".")) {
+			return word[dot:]
+		}
+		return word
+	})
+}
+
+// isFileName reports whether path and ending, the parts around the last period
+// of a word, are a file name, with or without directories. The ending has 1 to
+// 10 letters and digits. The path ends in a letter, a digit, "_" or "-", and
+// has no "+". Each run of letters and digits in it is a hexadecimal digest, or
+// is shorter than pemDataWordLen and has digits in two places at most, as
+// "x509v3" has. The path holds no start of a certificate. Base64 data has
+// digits everywhere, and a long piece of it does not pass. A file name that
+// does not pass either is counted as data.
+func isFileName(path, ending []byte) bool {
+	if len(ending) == 0 || len(ending) > 10 || bytes.ContainsFunc(ending, isNoAlphanumeric) {
+		return false
+	}
+	if last := path[len(path)-1]; last != '_' && last != '-' && isNoAlphanumeric(rune(last)) {
+		return false
+	}
+	if bytes.IndexByte(path, '+') >= 0 || holdsCertificateStart(base64Chars(nil, path)) {
+		return false
+	}
+	for run := range bytes.FieldsFuncSeq(path, isNoAlphanumeric) {
+		if isHexWord(run) {
+			continue
+		}
+		digits := len(bytes.FieldsFunc(run, func(r rune) bool { return r < '0' || r > '9' }))
+		if len(run) >= pemDataWordLen || digits > 2 {
+			return false
+		}
+	}
+	return true
+}
+
+// isNoAlphanumeric reports whether r is neither an ASCII letter nor a digit.
+func isNoAlphanumeric(r rune) bool {
+	return !isBase64Char(r) || r == '+' || r == '/'
+}
+
+// base64Chars appends the base64 characters of text to chars.
+func base64Chars(chars, text []byte) []byte {
+	for _, c := range text {
+		if isBase64Char(rune(c)) {
+			chars = append(chars, c)
+		}
+	}
+	return chars
+}
+
 // countPEMData adds the base64 characters of line to count, the number that
 // the lines before it ended with, and returns the new number. It stops at
-// pemDataLimit. A word that is no PEM data starts the count again: a short one,
-// or a digest in hexadecimal. So does padding, which ends a base64 value.
+// pemDataLimit. What is no PEM data starts the count again: a short word and a
+// digest in hexadecimal. So does padding, which ends a base64 value. Other
+// punctuation and white space do not.
 func countPEMData(count int, line []byte) int {
 	for len(line) > 0 {
 		n := bytes.IndexFunc(line, func(r rune) bool { return !isBase64Char(r) })
