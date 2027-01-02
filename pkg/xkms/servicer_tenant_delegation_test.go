@@ -16,11 +16,16 @@ package xkms
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
+	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
+	"github.com/jeremyhahn/go-xkms/internal/leaselock/leaselocktest"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 
@@ -39,6 +44,7 @@ type fakeTenantServicer struct {
 	createReturn         *qrdbsdk.ServiceTenantInfo
 
 	getReturn  *qrdbsdk.ServiceTenantInfo
+	getErr     error
 	listReturn []qrdbsdk.ServiceTenantInfo
 
 	deletedID string
@@ -66,7 +72,7 @@ func (f *fakeTenantServicer) CreateTenant(_ context.Context, id, name string, is
 }
 
 func (f *fakeTenantServicer) GetTenant(_ context.Context, _ string) (*qrdbsdk.ServiceTenantInfo, error) {
-	return f.getReturn, nil
+	return f.getReturn, f.getErr
 }
 
 func (f *fakeTenantServicer) ListTenants(_ context.Context) ([]qrdbsdk.ServiceTenantInfo, error) {
@@ -249,6 +255,296 @@ func TestDeleteTenant_ReleasesOnlyAfterCommit(t *testing.T) {
 	assert.True(t, records.released, "a committed delete must release the tenant's CA data")
 }
 
+// endedRecords are records that cannot be prepared or read when told so, and
+// that count the ends of deletions.
+type endedRecords struct {
+	releaseRecords
+	unprepared bool
+	readErr    error
+	ended      int
+}
+
+func (r *endedRecords) PrepareTenantRelease(ctx context.Context, id string) func(context.Context) {
+	if r.unprepared {
+		return nil
+	}
+	return r.releaseRecords.PrepareTenantRelease(ctx, id)
+}
+
+func (r *endedRecords) TenantRecord(context.Context, string) (*transport.TenantRecord, error) {
+	return nil, r.readErr
+}
+
+func (r *endedRecords) DeleteTenantRecord(context.Context, string) error {
+	r.ended++
+	return nil
+}
+
+// While the tenant records are awaited, a deletion would leave the tenant's CA
+// keys: it is refused and can be repeated.
+func TestDeleteTenant_RecordsAwaited(t *testing.T) {
+	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
+	svc := &XKMSService{}
+	svc.SetTenantService(fake)
+	svc.AwaitTenantRecords()
+	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), ErrTenantRecordsPending)
+	assert.Empty(t, fake.deletedID)
+
+	records := &releaseRecords{}
+	svc.SetTenantRecords(records)
+	require.NoError(t, svc.DeleteTenant(context.Background(), "acme"))
+	assert.Equal(t, "acme", fake.deletedID)
+	assert.True(t, records.released)
+}
+
+// A record that cannot be read is reported as such, never as a tenant that
+// does not exist.
+func TestDeleteTenant_RecordReadFailureIsNotMissing(t *testing.T) {
+	unreadable := errors.New("record store down")
+	svc := &XKMSService{}
+	svc.SetTenantRecords(&endedRecords{readErr: unreadable})
+	svc.SetTenantService(&fakeTenantServicer{getErr: qrdbsdk.ErrTenantMissing})
+
+	err := svc.DeleteTenant(context.Background(), "acme")
+	require.ErrorIs(t, err, unreadable)
+	var recordErr *TenantRecordError
+	require.ErrorAs(t, err, &recordErr)
+	assert.NotErrorIs(t, err, qrdbsdk.ErrTenantMissing)
+	assert.False(t, qrdbsdk.IsNotFound(err))
+}
+
+// Records that cannot be prepared stop the deletion before it begins, and a
+// deletion that fails is ended in the records.
+func TestDeleteTenant_RecordsPreparedAndEnded(t *testing.T) {
+	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
+	records := &endedRecords{unprepared: true}
+	svc := &XKMSService{}
+	svc.SetTenantRecords(records)
+	svc.SetTenantService(fake)
+	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), errTenantNotPrepared)
+	assert.Empty(t, fake.deletedID)
+
+	failure := errors.New("delete did not commit")
+	records.unprepared = false
+	svc.SetTenantService(failingDeleteTenants{fakeTenantServicer: fake, err: failure})
+	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), failure)
+	assert.Equal(t, 1, records.ended)
+	assert.False(t, records.released)
+}
+
+// lifecycleRecords are records that take part in creations and deletions, and
+// that name in calls what they were asked, in order.
+type lifecycleRecords struct {
+	TenantRecords
+	calls      []string
+	prepareErr error
+	beginErr   error
+	releaseErr error
+	record     *transport.TenantRecord
+	// onBegin runs once a deletion is prepared.
+	onBegin func()
+}
+
+var _ TenantLifecycleRecords = (*lifecycleRecords)(nil)
+
+func (r *lifecycleRecords) called(what string) { r.calls = append(r.calls, what) }
+
+func (r *lifecycleRecords) PrepareTenantCreation(context.Context, string) error {
+	r.called("prepare creation")
+	return r.prepareErr
+}
+
+func (r *lifecycleRecords) CreateTenantRecord(context.Context, string, string, *transport.TenantSettingsInfo) error {
+	r.called("create record")
+	return nil
+}
+
+func (r *lifecycleRecords) PrepareTenantRelease(context.Context, string) func(context.Context) {
+	r.called("prepare release")
+	return func(context.Context) {}
+}
+
+func (r *lifecycleRecords) BeginTenantDeletion(context.Context, string) (release func(context.Context) error, abort func(context.Context), err error) {
+	r.called("begin")
+	if r.beginErr != nil {
+		return nil, nil, r.beginErr
+	}
+	if r.onBegin != nil {
+		r.onBegin()
+	}
+	return func(ctx context.Context) error {
+			if ctx.Err() == nil {
+				r.called("release")
+			}
+			return r.releaseErr
+		}, func(context.Context) {
+			r.called("abort")
+		}, nil
+}
+
+func (r *lifecycleRecords) ReleaseDeletedTenant(context.Context, string) error {
+	r.called("release deleted")
+	return nil
+}
+
+func (r *lifecycleRecords) TenantRecord(context.Context, string) (*transport.TenantRecord, error) {
+	return r.record, nil
+}
+
+func (r *lifecycleRecords) DeleteTenantRecord(context.Context, string) error {
+	r.called("delete record")
+	return nil
+}
+
+// orderedTenants are tenants that report to records when go-qrdb is asked, and
+// that answer a deletion with what onDelete returns.
+type orderedTenants struct {
+	*fakeTenantServicer
+	records  *lifecycleRecords
+	onDelete func() error
+}
+
+func (o orderedTenants) CreateTenant(ctx context.Context, id, name string, iso qrdbsdk.TenantIsolationType, opts ...qrdbsdk.CreateTenantOption) (*qrdbsdk.ServiceTenantInfo, error) {
+	o.records.called("create")
+	return o.fakeTenantServicer.CreateTenant(ctx, id, name, iso, opts...)
+}
+
+func (o orderedTenants) DeleteTenant(context.Context, string) error {
+	o.records.called("delete")
+	return o.onDelete()
+}
+
+// What an earlier tenant left is removed before go-qrdb is asked for the new
+// one. While that is not possible, or the records are not there yet, go-qrdb is
+// not asked.
+func TestCreateTenant_RecordsPreparedBeforeCreation(t *testing.T) {
+	req := &transport.CreateTenantRequest{ID: "acme", Name: "Acme", AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM()}
+	records := &lifecycleRecords{}
+	tenants := orderedTenants{fakeTenantServicer: &fakeTenantServicer{createReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme", Name: "Acme"}}, records: records}
+	svc := &XKMSService{}
+	svc.SetTenantService(tenants)
+	svc.AwaitTenantRecords()
+	_, err := svc.CreateTenant(context.Background(), req)
+	require.ErrorIs(t, err, ErrTenantRecordsPending)
+	_, err = svc.CreateTenantWithAdmin(context.Background(), req, TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, nil)
+	require.ErrorIs(t, err, ErrTenantRecordsPending)
+	assert.Empty(t, records.calls)
+
+	svc.SetTenantRecords(records)
+	records.prepareErr = errors.New("a key is left")
+	_, err = svc.CreateTenant(context.Background(), req)
+	require.ErrorIs(t, err, records.prepareErr)
+	var recordErr *TenantRecordError
+	require.ErrorAs(t, err, &recordErr)
+	assert.Equal(t, []string{"prepare creation"}, records.calls)
+
+	records.calls, records.prepareErr = nil, nil
+	_, err = svc.CreateTenant(context.Background(), req)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"prepare creation", "create", "create record"}, records.calls)
+}
+
+// A deletion that answers an error is judged by what go-qrdb holds afterwards.
+// A tenant that is gone is released, one known to live on gets its deletion
+// taken back, and on doubt neither happens.
+func TestDeleteTenant_Outcomes(t *testing.T) {
+	failure := errors.New("delete answered an error")
+	created := time.Now()
+	alive := &qrdbsdk.ServiceTenantInfo{ID: "acme", CreatedAt: created}
+	again := &qrdbsdk.ServiceTenantInfo{ID: "acme", CreatedAt: created.Add(time.Second)}
+	released, aborted, unknown := []string{"release", "delete record"}, []string{"abort"}, []string(nil)
+	for name, tc := range map[string]struct {
+		err    error
+		after  *qrdbsdk.ServiceTenantInfo
+		getErr error
+		cancel bool
+		want   []string
+	}{
+		"committed":                      {getErr: qrdbsdk.ErrTenantMissing, want: released},
+		"committed, caller gone":         {getErr: qrdbsdk.ErrTenantMissing, cancel: true, want: released},
+		"gone":                           {err: failure, getErr: qrdbsdk.ErrTenantMissing, want: released},
+		"gone, caller too":               {err: failure, getErr: qrdbsdk.ErrTenantMissing, cancel: true, want: released},
+		"gone and made again":            {err: failure, after: again, want: released},
+		"still there":                    {err: failure, after: alive, want: aborted},
+		"still there, timed out":         {err: fmt.Errorf("delete: %w", context.DeadlineExceeded), after: alive, want: unknown},
+		"still there, cancelled":         {err: fmt.Errorf("delete: %w", context.Canceled), after: alive, want: unknown},
+		"still there, caller gone":       {err: failure, after: alive, cancel: true, want: unknown},
+		"still there, torn down in part": {err: &qrdbsdk.TenantTeardownError{TenantID: "acme", Err: failure}, after: alive, want: unknown},
+		"unreadable":                     {err: failure, getErr: errors.New("tenant service down"), want: unknown},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			records := &lifecycleRecords{}
+			fake := &fakeTenantServicer{getReturn: alive}
+			svc := &XKMSService{}
+			svc.SetTenantRecords(records)
+			svc.SetTenantService(orderedTenants{fakeTenantServicer: fake, records: records, onDelete: func() error {
+				fake.getReturn, fake.getErr = tc.after, tc.getErr
+				if tc.cancel {
+					cancel()
+				}
+				return tc.err
+			}})
+			err := svc.DeleteTenant(ctx, "acme")
+			if tc.err == nil {
+				require.NoError(t, err)
+			} else {
+				require.ErrorIs(t, err, tc.err)
+			}
+			assert.Equal(t, append([]string{"begin", "delete"}, tc.want...), records.calls)
+		})
+	}
+}
+
+// answeringTenants answers each read of the tenant with the next of its answers.
+type answeringTenants struct {
+	orderedTenants
+	answers []*qrdbsdk.ServiceTenantInfo
+}
+
+func (a *answeringTenants) GetTenant(context.Context, string) (*qrdbsdk.ServiceTenantInfo, error) {
+	next := a.answers[0]
+	a.answers = a.answers[1:]
+	if next == nil {
+		return nil, qrdbsdk.ErrTenantMissing
+	}
+	return next, nil
+}
+
+// go-qrdb deletes by ID alone, so it is asked only while it holds the tenant
+// whose records were prepared.
+func TestDeleteTenant_ChangedWhilePrepared(t *testing.T) {
+	alive := &qrdbsdk.ServiceTenantInfo{ID: "acme", CreatedAt: time.Now()}
+	again := &qrdbsdk.ServiceTenantInfo{ID: "acme", CreatedAt: alive.CreatedAt.Add(time.Second)}
+	unprepared := errors.New("record store down")
+	for name, tc := range map[string]struct {
+		after    *qrdbsdk.ServiceTenantInfo
+		record   *transport.TenantRecord
+		beginErr error
+		want     error
+		calls    []string
+	}{
+		"replaced":                {after: again, want: errTenantReplaced, calls: []string{"begin", "abort"}},
+		"gone":                    {want: qrdbsdk.ErrTenantMissing, calls: []string{"begin"}},
+		"gone, record left":       {record: &transport.TenantRecord{}, calls: []string{"begin", "release deleted", "delete record"}},
+		"gone, nothing prepared":  {beginErr: unprepared, want: qrdbsdk.ErrTenantMissing, calls: []string{"begin"}},
+		"there, nothing prepared": {after: alive, beginErr: unprepared, want: unprepared, calls: []string{"begin"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			records := &lifecycleRecords{record: tc.record, beginErr: tc.beginErr}
+			svc := &XKMSService{}
+			svc.SetTenantRecords(records)
+			svc.SetTenantService(&answeringTenants{
+				orderedTenants: orderedTenants{fakeTenantServicer: &fakeTenantServicer{}, records: records, onDelete: func() error { return nil }},
+				answers:        []*qrdbsdk.ServiceTenantInfo{alive, tc.after},
+			})
+			require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), tc.want)
+			assert.Equal(t, tc.calls, records.calls)
+		})
+	}
+}
+
 func TestUpdateTenantEntitlements_Delegates(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(&fakeTenantServicer{})
@@ -284,4 +580,124 @@ func TestUpdateTenantEntitlements_RequiresTenantService(t *testing.T) {
 	svc := &XKMSService{}
 	_, err := svc.UpdateTenantEntitlements(systemCtx(), &transport.UpdateTenantEntitlementsRequest{TenantID: "acme"})
 	assert.ErrorIs(t, err, ErrTenantServiceNotConfigured)
+}
+
+// lockedTenants are orderedTenants that offer the lifecycle lock of one
+// replica.
+type lockedTenants struct {
+	orderedTenants
+	locks   *leaselock.Locker
+	lockErr error
+}
+
+func (l lockedTenants) LockTenantLifecycle(ctx context.Context, tenantID string) (TenantLifecycleLock, error) {
+	if l.lockErr != nil {
+		return nil, l.lockErr
+	}
+	return l.locks.Lock(ctx, tenantID)
+}
+
+func createAcme(svc *XKMSService) error {
+	_, err := svc.CreateTenantWithAdmin(context.Background(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"},
+		TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, nil)
+	return err
+}
+
+// A tenant is not made under an ID on one replica while another replica
+// deletes the tenant that has it, up to the end of its release.
+func TestTenantLifecycle_OneAtATimeAcrossReplicas(t *testing.T) {
+	leases, records := leaselocktest.New(), &lifecycleRecords{}
+	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}, createReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
+	replica := func(onDelete func() error) *XKMSService {
+		svc := &XKMSService{}
+		svc.SetTenantRecords(records)
+		svc.SetTenantService(lockedTenants{
+			orderedTenants: orderedTenants{fakeTenantServicer: fake, records: records, onDelete: onDelete},
+			locks:          leaselock.New(leases, "tenants/", time.Minute),
+		})
+		return svc
+	}
+	creator, created := replica(nil), make(chan error, 1)
+	deleter := replica(func() error {
+		go func() { created <- createAcme(creator) }()
+		select {
+		case err := <-created:
+			t.Errorf("the creation did not wait for the deletion: %v", err)
+			created <- err
+		case <-time.After(200 * time.Millisecond):
+		}
+		return nil
+	})
+	require.NoError(t, deleter.DeleteTenant(context.Background(), "acme"))
+	require.NoError(t, <-created)
+	assert.Equal(t, []string{"begin", "delete", "release", "delete record", "prepare creation", "create", "create record"}, records.calls)
+	assert.False(t, leases.Held("tenants/acme"))
+}
+
+// Without the lifecycle lock nothing is made, deleted or released. A record
+// whose tenant's release was not carried out stays.
+func TestTenantLifecycle_LockNotHeld(t *testing.T) {
+	down := errors.New("lease service down")
+	setup := func(lockErr error) (*XKMSService, *lifecycleRecords, *leaselocktest.Leases, *func() error) {
+		leases, records, onDelete := leaselocktest.New(), &lifecycleRecords{}, func() error { return nil }
+		svc := &XKMSService{}
+		svc.SetTenantRecords(records)
+		svc.SetTenantService(lockedTenants{
+			orderedTenants: orderedTenants{
+				fakeTenantServicer: &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}},
+				records:            records,
+				onDelete:           func() error { return onDelete() },
+			},
+			locks:   leaselock.New(leases, "tenants/", time.Minute),
+			lockErr: lockErr,
+		})
+		return svc, records, leases, &onDelete
+	}
+	t.Run("refused", func(t *testing.T) {
+		svc, records, _, _ := setup(down)
+		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), down)
+		require.ErrorIs(t, createAcme(svc), down)
+		assert.Empty(t, records.calls)
+	})
+	t.Run("lost before the deletion", func(t *testing.T) {
+		svc, records, leases, _ := setup(nil)
+		records.onBegin = func() { leases.FailRenewals(down) }
+		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), down)
+		assert.Equal(t, []string{"begin", "abort"}, records.calls)
+	})
+	t.Run("lost before the release", func(t *testing.T) {
+		svc, records, leases, onDelete := setup(nil)
+		*onDelete = func() error { leases.FailRenewals(down); return nil }
+		err := svc.DeleteTenant(context.Background(), "acme")
+		require.ErrorIs(t, err, down)
+		var recordErr *TenantRecordError
+		require.ErrorAs(t, err, &recordErr)
+		assert.Equal(t, []string{"begin", "delete"}, records.calls)
+	})
+	t.Run("release failed", func(t *testing.T) {
+		svc, records, _, _ := setup(nil)
+		records.releaseErr = errors.New("tenant cannot be read")
+		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), records.releaseErr)
+		assert.Equal(t, []string{"begin", "delete", "release"}, records.calls)
+	})
+}
+
+// A creation prepared while a tenant has the ID is refused as a conflict and
+// does not reach go-qrdb. One that comes with settings waits for the records
+// at startup like any other.
+func TestCreateTenant_ConflictAndPendingSettings(t *testing.T) {
+	records := &lifecycleRecords{prepareErr: fmt.Errorf("prepare: %w", qrdbsdk.ErrTenantExists)}
+	svc := &XKMSService{}
+	svc.SetTenantService(orderedTenants{fakeTenantServicer: &fakeTenantServicer{}, records: records})
+	svc.AwaitTenantRecords()
+	_, err := svc.CreateTenantWithAdmin(context.Background(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"},
+		TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, &transport.TenantSettingsInfo{})
+	require.ErrorIs(t, err, ErrTenantRecordsPending)
+
+	svc.SetTenantRecords(records)
+	err = createAcme(svc)
+	require.ErrorIs(t, err, qrdbsdk.ErrTenantExists)
+	var recordErr *TenantRecordError
+	assert.False(t, errors.As(err, &recordErr), "a conflict is not a failure of the record store")
+	assert.Equal(t, []string{"prepare creation"}, records.calls)
 }
