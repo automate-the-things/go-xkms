@@ -116,6 +116,7 @@ type NativeVirtualDeviceConfig struct {
 
 	// Logger is the structured logger for HID-level operational logging.
 	// If nil, HID handler structured logging is disabled (debugHIDLog still works).
+	// An authenticator the device creates itself logs its commands here too.
 	Logger *slog.Logger
 }
 
@@ -202,6 +203,7 @@ func NewNativeVirtualDevice(config *NativeVirtualDeviceConfig) (*NativeVirtualDe
 		authConfig.RequireUserPresence = config.RequireUserPresence
 		authConfig.EnableUserIntentCheck = config.EnableUserIntentCheck
 		authConfig.KeyBackend = config.KeyBackend
+		authConfig.Logger = config.Logger
 		// A native virtual device has no human and no prompt channel: it is
 		// driven programmatically (CDP, tests, headless harnesses), so
 		// unattended approval is the correct policy when the caller does not

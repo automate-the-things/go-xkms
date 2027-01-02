@@ -20,7 +20,6 @@ package xkms
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -32,16 +31,29 @@ func init() {
 // newSoftwareKeyProvider creates a software backend KeyProvider from configuration.
 //
 // Supported configuration keys:
+//   - "path" (string): read by xkmsd, which passes the datastore view it
+//     names as "key_storage". The factory only checks its type.
 //   - "key_storage" (storage.Backend): pre-built key storage -- the caller's
 //     datastore handle (see AutoConfig.Datastore), already a key-prefixed
 //     view for this backend. Absent, in-memory storage is used.
+//
+// A value of another type fails with ErrInvalidBackendConfigValue.
 func newSoftwareKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	keyStorage, ok := config["key_storage"].(storage.Backend)
-	if !ok || keyStorage == nil {
-		keyStorage = storage.New()
+	cfg, err := softwareFactoryConfig(config)
+	if err != nil {
+		return nil, err
 	}
+	return software.NewBackend(cfg)
+}
 
-	return software.NewBackend(&software.Config{
-		KeyStorage: keyStorage,
-	})
+// softwareFactoryConfig builds the software backend's configuration from the
+// settings map newSoftwareKeyProvider receives.
+func softwareFactoryConfig(config map[string]interface{}) (*software.Config, error) {
+	r := readSettings(config, BackendSoftware)
+	r.text("path")
+	cfg := &software.Config{KeyStorage: r.storageOrMemory("key_storage")}
+	if r.err != nil {
+		return nil, r.err
+	}
+	return cfg, nil
 }
