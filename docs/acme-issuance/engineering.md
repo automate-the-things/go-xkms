@@ -1230,9 +1230,9 @@ from the device's hardware root ([api.md](api.md#endorse-01-hardware-evidence)).
 `checkEndorseEvidence` (`pkg/acme/server/handlers/endorse_evidence.go`)
 verifies the evidence before the activation is spent, through the node's
 `format.Registry`, and refuses an answer without any unless the account's
-tenant set `WaiveEndorseEvidence`. The verified format is kept on the
-challenge (`DeviceAttestation.EvidenceFormat`) for the certificate's audit
-record.
+tenant set `WaiveEndorseEvidence`. The verified format, the tenant's policy and
+the factory record are kept on the challenge (`DeviceAttestation`) for the
+certificate's audit record.
 Separating the `enroll-01` order identifier from the dial address remains an
 open design question.
 
@@ -1256,6 +1256,9 @@ type other than `permanent-identifier` (`handlers.ErrAttestationIdentifierType`)
 verifies the payload, and returns the evidence's `DeviceIdentity()` with
 `VerifiedAttestation.Record` (`persist.go`) as the record. With no policy it
 refuses every attestation (`ErrNoAttestationVerifier`).
+`NewDeviceAttestVerifierIn` takes the server's `format.Registry` too, and is
+what xkmsd uses: a format the registry does not hold is refused at the
+challenge and at finalization.
 `OrderFinalizeHandler` finds the recorded evidence at finalization
 (`findDeviceAttestation`, scanning the order's authorizations for a `valid`
 `device-attest-01` challenge carrying one) and calls

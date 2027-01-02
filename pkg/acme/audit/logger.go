@@ -111,6 +111,12 @@ type FileAuditLogger struct {
 	closed   atomic.Bool
 	wg       sync.WaitGroup
 	mu       sync.Mutex
+	// lostErrMu guards lostErr and lostCount: the first error the background
+	// writer met since the last Flush, and how many events it could not
+	// write. Log had already returned for them, so Flush reports them.
+	lostErrMu sync.Mutex
+	lostErr   error
+	lostCount int
 	// closeMu guards the closed-check-then-send critical section in Log
 	// against a concurrent Close. Log holds the read lock across the
 	// closed check and the send to buffer (including the synchronous
@@ -262,7 +268,11 @@ func (l *FileAuditLogger) LogWithContext(
 	return l.Log(ctx, event)
 }
 
-// Flush ensures all buffered events are written to disk
+// Flush writes all buffered events and syncs the log file to disk. A nil error
+// means that every event logged since the last Flush is in the file: an event
+// the background writer took from the buffer and could not write is reported
+// here, once, by the next Flush. Callers that each need the answer for their
+// own event must not flush at the same time.
 func (l *FileAuditLogger) Flush() error {
 	if l.closed.Load() {
 		return ErrLoggerClosed
@@ -275,16 +285,14 @@ func (l *FileAuditLogger) Flush() error {
 	// has already exited there is no concurrent reader, so a direct drain
 	// is both safe and necessary to avoid blocking forever.
 	doneChan := make(chan error, 1)
+	var drainErr error
 	select {
 	case l.flushChan <- doneChan:
-		if err := <-doneChan; err != nil {
-			return err
-		}
+		drainErr = <-doneChan
 	case <-l.procDone:
-		if err := l.drainBufferSync(); err != nil {
-			return err
-		}
+		drainErr = l.drainBufferSync()
 	}
+	writeErr := errors.Join(l.takeLostErr(), drainErr)
 
 	// Acquire write mutex to ensure any in-progress write has completed
 	// This is critical for the race where processEvents picked up an event
@@ -293,7 +301,30 @@ func (l *FileAuditLogger) Flush() error {
 	defer l.mu.Unlock()
 
 	// Now sync the writer to disk
-	return l.syncWriterLocked()
+	return errors.Join(writeErr, l.syncWriterLocked())
+}
+
+// lost keeps the error of an event the background writer could not write, for
+// the next Flush.
+func (l *FileAuditLogger) lost(err error) {
+	l.lostErrMu.Lock()
+	defer l.lostErrMu.Unlock()
+	if l.lostErr == nil {
+		l.lostErr = err
+	}
+	l.lostCount++
+}
+
+// takeLostErr returns what lost has kept since the last call, and forgets it.
+func (l *FileAuditLogger) takeLostErr() error {
+	l.lostErrMu.Lock()
+	defer l.lostErrMu.Unlock()
+	err, count := l.lostErr, l.lostCount
+	l.lostErr, l.lostCount = nil, 0
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("audit: %d events were not written since the last flush, the first: %w", count, err)
 }
 
 // syncWriterLocked syncs the writer to disk (caller must hold mutex)
@@ -393,6 +424,7 @@ func (l *FileAuditLogger) processEvents() {
 			if err := l.writeEvent(event); err != nil {
 				// Log error but continue processing
 				fmt.Fprintf(os.Stderr, "audit: failed to write event: %v\n", err)
+				l.lost(err)
 			}
 
 		case doneChan := <-l.flushChan:
@@ -420,6 +452,7 @@ func (l *FileAuditLogger) drainBuffer() {
 			}
 			if err := l.writeEvent(event); err != nil {
 				fmt.Fprintf(os.Stderr, "audit: failed to write event during drain: %v\n", err)
+				l.lost(err)
 			}
 		default:
 			return

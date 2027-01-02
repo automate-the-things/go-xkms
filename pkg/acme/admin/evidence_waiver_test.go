@@ -10,6 +10,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -104,6 +106,64 @@ func TestEvidenceWaiver_EachChangeIsAuditedWithBothValues(t *testing.T) {
 	assert.Equal(t, []auditRecord{waiverRecord(false, true), waiverRecord(true, false)}, w.trail.records)
 }
 
+// unflushedTrail is an audit trail that takes every event and fails to bring
+// it to disk.
+type unflushedTrail struct {
+	*recordingAudit
+	err error
+}
+
+func (l *unflushedTrail) Flush() error { return l.err }
+
+// TestEvidenceWaiver_AppliesOnlyWhenOnDisk proves that a change the trail has
+// queued but could not write is refused, and is recorded as not stored.
+func TestEvidenceWaiver_AppliesOnlyWhenOnDisk(t *testing.T) {
+	t.Run("a flush that fails", func(t *testing.T) {
+		errDisk := errors.New("test: the disk is full")
+		w := newWaiverSetup(t, waivePermission)
+		w.service.SetEvidenceWaiverControl(w.gate, &unflushedTrail{recordingAudit: w.trail, err: errDisk})
+
+		err := w.set(true)
+
+		require.ErrorIs(t, err, errDisk)
+		var unwritten *audit.ErrAuditWriteFailed
+		require.ErrorAs(t, err, &unwritten)
+		assert.Equal(t, "Waiver", w.stored(t).Name)
+		assert.False(t, waivesEvidence(w.stored(t).Settings))
+		require.Len(t, w.trail.records, 2)
+		assert.Equal(t, waiverRecord(false, true), w.trail.records[0])
+		assert.Equal(t, audit.ResultFailure, w.trail.records[1].result)
+	})
+
+	t.Run("a log file that cannot be written", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "audit")
+		cfg := &audit.Config{
+			Enabled: true, LogPath: filepath.Join(dir, "audit.log"),
+			MaxSizeMB: 1, MaxAgeDays: 1, MaxBackups: 1, BufferSize: 16, FlushIntervalSeconds: 60,
+		}
+		trail, err := audit.NewFileAuditLogger(cfg)
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, trail.Close()) })
+		w := newWaiverSetup(t, waivePermission)
+		w.service.SetEvidenceWaiverControl(w.gate, trail)
+		// The trail opens its file on the first write; a file in place of
+		// its directory makes that write fail after the event was queued.
+		require.NoError(t, os.RemoveAll(dir))
+		require.NoError(t, os.WriteFile(dir, nil, 0o600))
+
+		require.Error(t, w.set(true))
+		assert.False(t, waivesEvidence(w.stored(t).Settings))
+
+		require.NoError(t, os.Remove(dir))
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		require.NoError(t, w.set(true), "the trail works again")
+		assert.True(t, waivesEvidence(w.stored(t).Settings))
+		written, err := os.ReadFile(cfg.LogPath)
+		require.NoError(t, err)
+		assert.Contains(t, string(written), string(audit.EventEvidenceWaiverChanged), "on disk when the update returns")
+	})
+}
+
 func TestEvidenceWaiver_RefusedChangeAppliesNothing(t *testing.T) {
 	errTrail := errors.New("test: audit trail is down")
 	var denied *qrdbsdk.PermissionDeniedError
@@ -125,6 +185,18 @@ func TestEvidenceWaiver_RefusedChangeAppliesNothing(t *testing.T) {
 			grants: []string{waivePermission},
 			breaks: func(w *waiverSetup) { w.service.SetEvidenceWaiverControl(w.gate, nil) },
 			check:  func(t *testing.T, err error) { assert.ErrorIs(t, err, errEvidenceWaiverUnaudited) },
+		},
+		"with audit logging off": {
+			grants: []string{waivePermission},
+			breaks: func(w *waiverSetup) { w.service.SetEvidenceWaiverControl(w.gate, audit.NewNoOpLogger()) },
+			check:  func(t *testing.T, err error) { assert.ErrorIs(t, err, errEvidenceWaiverUnaudited) },
+		},
+		"with a nil pointer for a trail": {
+			grants: []string{waivePermission},
+			breaks: func(w *waiverSetup) {
+				w.service.SetEvidenceWaiverControl(w.gate, (*audit.FileAuditLogger)(nil))
+			},
+			check: func(t *testing.T, err error) { assert.ErrorIs(t, err, errEvidenceWaiverUnaudited) },
 		},
 	}
 	for name, tt := range tests {
@@ -203,6 +275,59 @@ func TestEvidenceWaiver_CreateNeedsThePermission(t *testing.T) {
 		require.Len(t, w.trail.records, 2)
 		assert.Equal(t, "tenant:tenant-new", w.trail.records[0].resource)
 		assert.Equal(t, "tenant:tenant-core", w.trail.records[1].resource)
+	})
+
+	t.Run("created without its settings, and completed by an update", func(t *testing.T) {
+		w := newWaiverSetup(t, waivePermission)
+		errStore := errors.New("test: store is down")
+		store := w.service.tenantDAO
+		w.service.tenantDAO = &failingTenantSaves{GenericDAO: store, err: errStore}
+
+		created, err := w.service.CreateTenant(w.ctx, create)
+
+		assert.Nil(t, created)
+		require.ErrorContains(t, err, "tenant tenant-new was created without its settings")
+		require.ErrorContains(t, err, "an update of its settings completes it")
+		require.ErrorContains(t, err, errStore.Error())
+		require.Len(t, w.trail.records, 2)
+		assert.Equal(t, audit.ResultFailure, w.trail.records[1].result)
+
+		w.service.tenantDAO = store
+		_, err = w.service.UpdateTenant(w.ctx, create.ID, UpdateTenantRequest{Settings: settings})
+		require.NoError(t, err)
+		got, err := w.service.GetTenant(w.ctx, create.ID)
+		require.NoError(t, err)
+		assert.Equal(t, create.Name, got.Name)
+		require.NotNil(t, got.Settings)
+		assert.True(t, *got.Settings.WaiveEndorseEvidence)
+		require.Len(t, w.trail.records, 3)
+		assert.Equal(t, audit.ResultSuccess, w.trail.records[2].result)
+	})
+
+	t.Run("without the waiver a failed settings write is not returned", func(t *testing.T) {
+		w := newWaiverSetup(t)
+		w.service.tenantDAO = &failingTenantSaves{GenericDAO: w.service.tenantDAO, err: errors.New("test: store is down")}
+		plain := create
+		plain.Settings = &TenantSettingsInfo{MaxCertificates: 3}
+
+		created, err := w.service.CreateTenant(w.ctx, plain)
+
+		require.NoError(t, err)
+		assert.Equal(t, create.ID, created.ID)
+	})
+
+	t.Run("with no tenant store no waiver is reported", func(t *testing.T) {
+		w := newWaiverSetup(t, waivePermission)
+		w.service.tenantDAO = nil
+
+		_, err := w.service.CreateTenant(w.ctx, create)
+		require.ErrorIs(t, err, errEvidenceWaiverNoStore)
+		_, err = w.service.GetTenant(w.ctx, create.ID)
+		require.ErrorIs(t, err, ErrTenantNotFound)
+		require.ErrorIs(t, w.service.CreateTenantRecord(w.ctx, "tenant-core", "Core", settings), errEvidenceWaiverNoStore)
+		require.ErrorIs(t, w.set(true), errEvidenceWaiverNoStore)
+		assert.Equal(t, "Waiver", canonicalName(t, w))
+		assert.Empty(t, w.trail.records)
 	})
 
 	t.Run("a record that is then not stored is audited as failed", func(t *testing.T) {
