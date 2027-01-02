@@ -912,8 +912,8 @@ SHA-1 when the OAEP options ask for it. AWS KMS has no PKCS#1 v1.5 decryption.
 `xkmsd` cannot set `endpoint`, `insecure` or `CredentialsJSON`.
 
 **Generation.** RSA keys are PKCS#1 SHA-256 at the requested 2048, 3072 or
-4096 bits (`gcpkms.go:1867-1871`). EC keys are P-256 with SHA-256 or P-384
-with SHA-384 on the requested curve (`gcpkms.go:1876-1879`). Both default to
+4096 bits (`gcpkms.go:2249-2253`). EC keys are P-256 with SHA-256 or P-384
+with SHA-384 on the requested curve (`gcpkms.go:2258-2261`). Both default to
 RSA-2048 and P-256. Cloud KMS defines no EC_SIGN algorithm on P-521, so P-521
 and any other curve are rejected with `ErrUnsupportedCurve`; other RSA sizes are
 rejected with `ErrUnsupportedKeySize`. Import (`mapKeyAttributesToAlgorithm`)
