@@ -201,7 +201,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **ca-host-exports** — `sdk/go` exports `ErrTCGEKCertUntrusted` and `TCGConfig` beside the CA names it has; consumer go-quicbaas — [#3548](../../issues/3548), [docs/plans/3548.md](docs/plans/3548.md) — open
 - **crypto-agility** — every cryptographic choice an identified, policy-limited parameter with a default — [#3211](../../issues/3211), [docs/crypto-agility/](docs/crypto-agility/) — open
 - **hardware-root-endorsement** — endorse a device's attestation key on evidence from its hardware root of trust, by a registered format — [#3491](../../issues/3491), [docs/hardware-root-endorsement/](docs/hardware-root-endorsement/) — open
-- **device-configuration** — pre-defined device configurations downloaded over enroll-01 — [#2615](../../issues/2615), [docs/plans/2615.md](docs/plans/2615.md) — open
+- **device-configuration** — leaves go-xkms: which machine gets which configuration is the host's, behind `enrolment-admission-hook` — [#2615](../../issues/2615), [docs/plans/2615.md](docs/plans/2615.md) — open
 - **device-endorsement** — endorse-01 by an admin's QR-code approval, TOFU for bootstrapped nodes — [#2616](../../issues/2616), [docs/plans/2616.md](docs/plans/2616.md) — open
 - **backend-conformance** — one exported conformance suite for every key backend, live clouds on a schedule — [#3494](../../issues/3494) — open
 - **state-key-provider** — OpenTofu state encryption with a key that stays in go-xkms — [#3079](../../issues/3079) — open
