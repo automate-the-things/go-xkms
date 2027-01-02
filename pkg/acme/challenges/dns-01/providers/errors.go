@@ -35,6 +35,10 @@ var (
 	// ErrRecordNotFound is returned when the DNS record cannot be found.
 	ErrRecordNotFound = errors.New("dns01: record not found")
 
+	// ErrRecordSetExists is returned when a record set to create is already in
+	// the zone.
+	ErrRecordSetExists = errors.New("dns01: record set already exists")
+
 	// ErrRecordCreateFailed is returned when creating a DNS record fails.
 	ErrRecordCreateFailed = errors.New("dns01: failed to create record")
 

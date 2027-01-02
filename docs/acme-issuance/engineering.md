@@ -283,16 +283,16 @@ so the `challenge.dns01` keys are parsed but drive no shipped command today.
 #### DNS-01 providers
 
 `pkg/acme/challenges/dns-01/providers` defines `Provider`
-(`provider.go:47-71`: `Present` and `CleanUp`, each
+(`provider.go:55-80`: `Present` and `CleanUp`, each
 `(ctx, domain, fqdn, value)`; `CleanUp` of a missing record is not an error),
-plus the optional `ProviderTimeout` (`:77`, propagation timeout and polling
-interval) and `ProviderSequential` (`:89`). Each provider package registers
+plus the optional `ProviderTimeout` (`:85`, propagation timeout and polling
+interval) and `ProviderSequential` (`:97`). Each provider package registers
 itself in `init()` through `Register` / `RegisterEnvFactory`
-(`:112,128`), so the caller imports it (a blank import is enough) before
+(`:168,184`), so the caller imports it (a blank import is enough) before
 using the factory: `NewProvider(ctx, name, config)` and
 `NewProviderFromEnv(ctx, name)` (`factory.go:41,63`) answer
 `ErrProviderNotFound` for an unregistered name. Names are `route53`,
-`cloudflare`, `azure`, `clouddns` (`provider.go:163-166`).
+`cloudflare`, `azure`, `clouddns` (`provider.go:219-222`).
 
 `GetEnvOrFile` (`env.go:48`) reads `VAR`, or the file named by `VAR_FILE`;
 providers use it only for the variables marked † below. Every other
@@ -316,6 +316,38 @@ Provider errors are `ProviderError`, `ConfigError` and `APIError`
 A new provider is a package under `providers/<name>/` implementing `Provider`
 (and `ProviderTimeout`), with `New(ctx, Config)` and `NewFromEnv(ctx)`,
 registered in `init()`; its row goes in the table above.
+
+**Record sets.** `RecordSetProvider` (`provider.go:132`) is the contract of a
+DNS service for records of any type: `ListRecordSets`, `CreateRecordSet`,
+`ReplaceRecordSet` and `DeleteRecordSet`, each taking the zone's fully
+qualified name. A `RecordSet` (`:105`) is a name, a type, a TTL in seconds and
+the values. A TXT value is the plain text, which the provider quotes and
+splits for its service; any other value is record data in presentation form.
+
+| Case | Answer |
+|---|---|
+| Any call for a zone the service does not hold | `ErrZoneNotFound` |
+| Create on a name and type that has a set | `ErrRecordSetExists`, nothing changed |
+| Replace of a missing set | `ErrRecordNotFound`, nothing created |
+| Delete of a missing set | no error |
+
+`NewTXTProvider(records, TXTConfig)` (`txt.go`) makes the DNS-01 `Provider` of
+any `RecordSetProvider`. `Present` adds its value to the TXT set at the name
+and keeps the others, so a name and its wildcard validate side by side; a set
+that exists keeps its TTL. `CleanUp` removes that one value, and the set with
+its last value. The changes of one returned provider run one at a time, and a
+change starts over, three attempts in all, when another writer creates or
+deletes the set under it. The contract has no conditional write: two processes
+that change one name at the same moment can still lose a value. `Timeout` is
+that of `records` when it has one, else 120 s and 4 s.
+
+`conformance.Run(t, conformance.Target{New, Zone})` (`providers/conformance`)
+is the suite a `RecordSetProvider` passes, for TXT, TLSA and any type
+`Target.Types` adds. It writes only under names that start with
+`xkms-conformance-` (below `_443._tcp.` for TLSA) and deletes what it created.
+The SDK re-exports the contract as `DNSRecordSetProvider`, `DNSRecordSet` and
+`ErrDNSRecordSetExists` (`sdk/go/dns_records.go`). The four providers above do
+not implement it yet: each still has its own `Present` and `CleanUp`.
 
 #### `pkg/acme/challenges/dns-01` helpers
 
@@ -2865,7 +2897,7 @@ deliberately not documented here as if they existed.
 
 ## dns01-provider-tags (planned)
 
-The requirement in full behind the `dns01-provider-tags` row of [SPEC.md](../SPEC.md). It is planned, not built.
+The requirement in full behind the `dns01-provider-tags` row of [SPEC.md](../SPEC.md). The record set contract, its TXT use and the conformance suite are built ([DNS-01 providers](#dns-01-providers)); the rest is planned.
 
 - Each cloud DNS-01 provider (`pkg/acme/challenges/dns-01/providers`) is
   compiled only under its service's build tag (`awsroute53`, `gcpdns`,

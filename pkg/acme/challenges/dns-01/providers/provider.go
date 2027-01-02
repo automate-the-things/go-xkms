@@ -33,6 +33,14 @@
 //	if err := provider.Present(ctx, domain, fqdn, value); err != nil {
 //	    return err
 //	}
+//
+// # Record sets
+//
+// RecordSetProvider is the contract of a DNS service: it lists, creates,
+// replaces and deletes the record sets of a zone, of any type. The DNS-01 TXT
+// record is one use of it: NewTXTProvider makes a Provider of any
+// RecordSetProvider. Package conformance holds the suite an implementation
+// passes.
 package providers
 
 import (
@@ -91,6 +99,54 @@ type ProviderSequential interface {
 	// Sequential returns the delay between sequential challenge processing.
 	// Returns 0 to use the default delay.
 	Sequential() time.Duration
+}
+
+// RecordSet is every record of one type at one name of a zone.
+type RecordSet struct {
+	// Name is the fully qualified name in lower case, with its trailing dot
+	// ("_acme-challenge.example.com.").
+	Name string
+
+	// Type is the record type in upper case ("TXT", "TLSA").
+	Type string
+
+	// TTL is the time to live of the set in seconds.
+	TTL int
+
+	// Values holds one entry per record. Their order carries no meaning and
+	// no value appears twice.
+	//
+	// A TXT value is the text itself, without quotes or escapes and as one
+	// string whatever its length: the provider quotes it, and splits it into
+	// strings of 255 octets, as its service needs. A value of any other type
+	// is the record data in presentation form, its fields one space apart and
+	// its hexadecimal in lower case ("3 1 1 0b9f...").
+	Values []string
+}
+
+// RecordSetProvider lists and changes the record sets of a DNS service's
+// zones. zone is the zone's fully qualified name with its trailing dot
+// ("example.com."); every method answers a zone the service does not hold with
+// an error that wraps ErrZoneNotFound. An implementation is safe for
+// concurrent use and passes the suite of package conformance.
+type RecordSetProvider interface {
+	// ListRecordSets returns every record set of the zone, of every type the
+	// provider can write.
+	ListRecordSets(ctx context.Context, zone string) ([]RecordSet, error)
+
+	// CreateRecordSet adds a record set. When the zone has a set of that name
+	// and type it changes nothing and returns an error that wraps
+	// ErrRecordSetExists.
+	CreateRecordSet(ctx context.Context, zone string, set RecordSet) error
+
+	// ReplaceRecordSet gives the set of that name and type exactly the TTL and
+	// values of set. When the zone has none it creates nothing and returns an
+	// error that wraps ErrRecordNotFound.
+	ReplaceRecordSet(ctx context.Context, zone string, set RecordSet) error
+
+	// DeleteRecordSet removes the set of that name and type with all its
+	// values, and no other type at the name. A missing set is no error.
+	DeleteRecordSet(ctx context.Context, zone, name, recordType string) error
 }
 
 // ProviderFactory creates a Provider from configuration.
