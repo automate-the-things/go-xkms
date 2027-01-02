@@ -164,6 +164,25 @@ func TestRESTOnlyPermissionsAreStillRESTOnly(t *testing.T) {
 	}
 }
 
+// TestTrustWritePermissionsHaveNoXKMSSurface proves trust:publish_dane and
+// trust:auto_import_aia are registered for go-quicbaas alone: no REST route,
+// RPC or MCP method of xkms gates on either.
+func TestTrustWritePermissionsHaveNoXKMSSurface(t *testing.T) {
+	rest := restPermissionPairs()
+	require.NotEmpty(t, rest)
+	served := grpcAndMCPPermissionPairs(t)
+	require.NotEmpty(t, served)
+	for _, pair := range rest {
+		served[pair] = struct{}{}
+	}
+
+	writes := trustWritePermissions()
+	assert.ElementsMatch(t, []qrdbsdk.Permission{"trust:publish_dane", "trust:auto_import_aia"}, writes)
+	for _, perm := range writes {
+		assert.NotContains(t, served, string(perm), "an xkms transport gates on %s", perm)
+	}
+}
+
 // TestNewModule_AdminAndOwnerHoldEveryRESTPermission proves the default role
 // grants cover every permission-gated REST route, so moving a route off the
 // session-only tier never locks the Admin or Owner out of it.

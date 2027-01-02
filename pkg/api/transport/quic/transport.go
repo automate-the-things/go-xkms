@@ -1742,32 +1742,6 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 
 // TCG CA Operations
 
-// IssueEKCertificate issues an Endorsement Key certificate.
-func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	body := map[string]interface{}{
-		"common_name":   req.CommonName,
-		"ek_public_key": req.EKPublicKey,
-	}
-	if req.Organization != "" {
-		body["organization"] = req.Organization
-	}
-	if req.TenantID != "" {
-		body["tenant_id"] = req.TenantID
-	}
-
-	data, err := t.doRawRequest(ctx, http.MethodPost, "/api/v1/ca/tcg/ek", body)
-	if err != nil {
-		return nil, err
-	}
-
-	var resp transport.IssueEKCertificateResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
-	}
-
-	return &resp, nil
-}
-
 // IssueAKCertificate issues an Attestation Key certificate.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {
 	body := map[string]interface{}{

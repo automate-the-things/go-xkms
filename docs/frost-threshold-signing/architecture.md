@@ -1,6 +1,6 @@
 # FROST Threshold Signing — Architecture
 
-> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-10-12 (#1433)
+> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -14,11 +14,11 @@ never assembled anywhere, at generation or at signing time.
 
 ## Build tag: everything here requires `-tags frost`
 
-Every source file under `pkg/keyprovider/frost`, `cmd/xkmsctl/frost.go`, and
-the FROST-specific REST/gRPC/MCP handler files carries `//go:build frost`
-(`pkg/keyprovider/frost/doc.go:14`, `cmd/xkmsctl/frost.go:14`). A default
-build (`go build ./...` or `make build` without the tag) compiles a stub
-instead:
+The implementation files under `pkg/keyprovider/frost`,
+`cmd/xkmsctl/frost.go`, and the FROST-specific REST/gRPC/MCP handler files
+carry `//go:build frost` (`pkg/keyprovider/frost/backend.go:14`, `cmd/xkmsctl/frost.go:14`). A default
+`go build ./...`, or `make build WITH_FROST=0`, compiles a stub instead
+(`make build` sets the tag by default, `Makefile:59`):
 
 - `cmd/xkmsctl/frost_stub.go` (`//go:build !frost`) registers an `xkmsctl
   frost` command whose `Run` prints "FROST support not compiled in" and
@@ -26,7 +26,10 @@ instead:
 - `pkg/api/rest/handlers_frost_stub.go`, the gRPC `service_frost_stub.go`,
   and the MCP `handlers_frost_stub.go` (all `//go:build !frost`) keep every
   route/RPC/method registered, but every handler returns a fixed "FROST
-  support not compiled" error — REST answers `501 Not Implemented`.
+  support not compiled" error — REST answers `501 Not Implemented`, gRPC
+  `Unimplemented`, MCP "method not found".
+- `pkg/server/backend_frost_stub.go` makes `xkmsd` refuse to start when
+  `backends.frost.enabled` is set.
 
 `go build -tags frost ./...` compiles the real implementation everywhere.
 
@@ -94,20 +97,20 @@ REST (`pkg/api/rest/routes.go:308-316`), gRPC
 format, authorizes, and calls the matching `XKMSService` method
 (`FrostGenerateKey`, `FrostImportKey`, `FrostListKeys`, `FrostGetKey`,
 `FrostDeleteKey`, `FrostGenerateNonces`, `FrostSignRound`, `FrostAggregate`,
-`FrostVerify` — `pkg/xkms/servicer_frost.go:253-620`). The service resolves
+`FrostVerify` — `pkg/xkms/servicer_frost.go:262-681`). The service resolves
 the registered `*frost.FrostBackend` (`frostBackend`,
-`pkg/xkms/servicer_frost.go:173`) and fails with `ErrFrostNotConfigured`
-(`servicer_frost.go:47`) when none is registered. `xkmsd` registers one only
+`pkg/xkms/servicer_frost.go:175`) and fails with `ErrFrostNotConfigured`
+(`servicer_frost.go:49`) when none is registered. `xkmsd` registers one only
 when `backends.frost.enabled` is set (`pkg/server/backend_frost.go:41-45`,
-called from `pkg/server/server.go:1122`).
+called from `pkg/server/server.go:1581`).
 
 ## Tenancy (go-xkms#1231)
 
 A FROST key belongs to the tenant of the identity that generated or imported
 it. The service takes that tenant from the authenticated identity on the
-context (`frostTenant`, `pkg/xkms/servicer_frost.go:193`, over
-`scopedTenantIDFromContext`, `pkg/xkms/servicer_password.go:93`, and
-`tenantScopes`, `pkg/xkms/servicer_helpers.go:65`) — never from the request —
+context (`frostTenant`, `pkg/xkms/servicer_frost.go:202`, over
+`scopedTenantIDFromContext`, `pkg/xkms/servicer_password.go:92`, and
+`tenantScopes`, `pkg/xkms/servicer_helpers.go:68`) — never from the request —
 exactly as the key lifecycle RPCs do (go-xkms#1218).
 
 - **Namespaced storage.** A key is stored under its *storage key ID*: the key
@@ -118,18 +121,18 @@ exactly as the key lifecycle RPCs do (go-xkms#1218).
   key ID is unique only within its tenant. The tenant is also stamped in the
   key's metadata (`KeyMetadata.TenantID`,
   `pkg/keyprovider/frost/storage.go:38`) and reported by `ListKeys`
-  (`pkg/keyprovider/frost/backend.go:300`), so the generic tenant-scoped
+  (`pkg/keyprovider/frost/backend.go:303`), so the generic tenant-scoped
   backend view (`TenantScopedBackend.ListKeys`) sees a tenant's FROST keys
   too.
 - **Every key-naming operation resolves inside the caller's tenant.** Get,
   delete, Round 1, Round 2, aggregate and verify all address the caller's own
-  namespace (`frostKeyAttrs`, `pkg/xkms/servicer_frost.go:207`). Another
+  namespace (`frostKeyAttrs`, `pkg/xkms/servicer_frost.go:216`). Another
   tenant's key is not there: the answer is the bare `ErrKeyNotFound`
-  (`frostKeyError`, `servicer_frost.go:231`) — byte for byte the answer a key
+  (`frostKeyError`, `servicer_frost.go:240`) — byte for byte the answer a key
   no tenant holds gets, on every transport.
 - **Import writes only into the caller's tenant.** `FrostImportKey` stamps the
   caller's tenant (`FrostBackend.ImportKeyPackage`,
-  `pkg/keyprovider/frost/backend.go:464`), so importing a package under
+  `pkg/keyprovider/frost/backend.go:467`), so importing a package under
   another tenant's key ID creates the caller's own key rather than replacing
   the other tenant's share.
 - **Listing is the caller's tenant only.** A platform-scoped caller — no
@@ -176,8 +179,9 @@ handles, one for storage and one for sealing:
   PCR-bound sealing under the Platform SRK, PKCS#11/cloud KMS AES-256-GCM
   envelope encryption under a provisioned wrapping key, or software/PKCS#8
   HKDF-derived AES-GCM from a provisioned Ed25519 key. `xkmsctl` seals
-  through a local `software` backend; the daemon factory
-  (`pkg/xkms/register_frost.go`) seals through a local `pkcs8` backend. See
+  through a local `pkcs8` backend, and so does the library-embedding factory
+  (`pkg/xkms/register_frost.go`); `xkmsd` seals through
+  `backends.frost.secret_backend`. See
   [`engineering.md`](engineering.md)'s "Secret share sealing" section for
   the full per-backend wrapping-key contract.
 
@@ -221,7 +225,7 @@ and the operator must confirm each public key's `recipient_id` out of band.
 1. **Orchestrated** (`FrostBackend.Signer`) — returns a `crypto.Signer`.
    Works only for a key with one required signer; a key whose `MinSigners`
    is above 1 is refused with `*frost.ThresholdSigningNotSupportedError`
-   (`pkg/keyprovider/frost/backend.go:358-359`), because a synchronous
+   (`pkg/keyprovider/frost/backend.go:361-362`), because a synchronous
    `Sign` call cannot coordinate a multi-party protocol.
 2. **Explicit round API** — `GenerateNonces` → (exchange commitments
    out-of-band) → `SignRound` → (collect ≥ threshold shares) → `Aggregate` →
@@ -262,8 +266,7 @@ who holds it and passes it back to `SignRound` for Round 2; the caller is
 responsible for completing the round promptly and zeroizing the nonces once
 used (`SigningNonces.Zeroize`, `pkg/keyprovider/frost/nonce.go:132`). `EnableNonceTracking` (default `true`) still
 rejects reuse of any commitment across signing attempts regardless of who
-holds the nonces, which is what actually prevents the catastrophic case this
-section used to describe as session expiry.
+holds the nonces, which is what actually prevents nonce reuse.
 
 ## Rejected alternative: reusing the Shamir share-custody plane
 

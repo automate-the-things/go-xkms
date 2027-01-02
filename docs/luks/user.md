@@ -1,6 +1,6 @@
 # LUKS (root module) — User Guide
 
-> **Status: NORMATIVE** · Feature: `luks` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `luks` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Is this the document you want?
 
@@ -39,7 +39,8 @@ if err := mgr.Unlock(ctx, passphrase); err != nil {
 if err := mgr.Mount(ctx); err != nil {
     // ...
 }
-defer mgr.Lock(ctx)
+defer mgr.Lock(ctx)    // runs last
+defer mgr.Unmount(ctx) // runs first: a mounted volume cannot be locked
 ```
 
 `NewFIPSAwareManager` picks Argon2id or PBKDF2-HMAC-SHA256 for you based on
@@ -67,8 +68,8 @@ if err != nil {
 }
 defer result.Passphrase.Destroy() // required — see engineering.md
 // result.Passphrase.WithBytes(...) to use the raw passphrase;
-// result.Token is the LUKS2 token (go-luks2.Token) to persist via
-// go-luks2.ImportToken, after result.Token.Keyslots is filled in.
+// result.Token is the LUKS2 token (go-luks2's luks2.Token) to persist via
+// luks2.Volume.AddToken, after result.Token.Keyslots is filled in.
 ```
 
 ```go
@@ -94,8 +95,12 @@ A `SealParentSSRK` token is **not** unsealed through this package —
 `UnsealPassphrase` on an SSRK-configured sealer always returns
 `ErrTPMSSRKUnsealUnsupported`. That token is meant for
 `systemd-cryptenroll`/crypttab to unseal at boot, outside go-xkms entirely;
-see [`architecture.md`](architecture.md#tpmsealerunsealpassphrase-refuses-an-ssrk-token)
+see [`architecture.md`](architecture.md#configurable-storage-parent-sealparent)
 for why.
+
+A third way to open a volume, with a credential released on the node's
+evidence, is on its own page:
+[`../luks-key-release/README.md`](../luks-key-release/README.md).
 
 ## Choosing a `SealParent`
 
