@@ -1597,16 +1597,17 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return &errs.Detail{Err: backend.ErrInvalidAttributes, Detail: fmt.Sprintf("unwrapped key size (%d bytes) does not match expected size (%d bytes)", len(keyData), expectedSize)}
 	}
 
-	// Store the key using the existing storage mechanism
+	// Store the key using the existing storage mechanism. UnwrapKey took the
+	// token, so a failed write from here on spent it.
 	if err := b.storeSymmetricKey(ctx, keyID, keyData, attrs.Password); err != nil {
-		return &errs.Wrapped{Msg: "failed to store imported key", Err: err}
+		return &importtoken.SpentError{Err: &errs.Wrapped{Msg: "failed to store imported key", Err: err}}
 	}
 
 	// Imported keys go through the same defect as generated ones: the
 	// caller's Exportable attribute has nowhere to live besides this
 	// metadata record, so it must be persisted here too.
 	if err := b.saveKeyMetadataOrRollback(ctx, keyID, attrs); err != nil {
-		return err
+		return &importtoken.SpentError{Err: err}
 	}
 
 	// The wrapping key is already gone: UnwrapKey's Take consumed it

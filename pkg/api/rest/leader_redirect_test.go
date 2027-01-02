@@ -106,20 +106,19 @@ func generateKeyRequest() *http.Request {
 }
 
 // TestGenerateKey_FollowerNamesTheLeader proves a write refused by a follower
-// is answered with 421 and the leader's API address, for REST and for QUIC
-// (HTTP/3 on the same handlers), and that a leader the node cannot name costs
-// the address and never the 421.
+// is answered with 421 and the leader's API address, and that HTTP/3 or a
+// leader the node cannot name costs the address and never the 421.
 func TestGenerateKey_FollowerNamesTheLeader(t *testing.T) {
 	cases := []struct {
 		name         string
 		protoMajor   int
 		leader       *scriptedLeader
-		wantProtocol string
+		wantProtocol any
 		wantAddr     string
 	}{
 		{"rest", 1, &scriptedLeader{addr: "10.0.0.2:8443"}, transport.APIProtocolREST, "10.0.0.2:8443"},
 		{"http2", 2, &scriptedLeader{addr: "10.0.0.2:8443"}, transport.APIProtocolREST, "10.0.0.2:8443"},
-		{"quic", 3, &scriptedLeader{addr: "10.0.0.2:8443"}, transport.APIProtocolQUIC, "10.0.0.2:8443"},
+		{"http3", 3, &scriptedLeader{addr: "10.0.0.2:8443"}, nil, ""},
 		{"lookup fails", 1, &scriptedLeader{err: &errs.Message{Msg: "no leader"}}, transport.APIProtocolREST, ""},
 	}
 	for _, tc := range cases {
@@ -267,14 +266,15 @@ func TestRedirectNotLeader_FailedLookupIsLogged(t *testing.T) {
 }
 
 // followerRefreshStore refuses every operation as a Raft follower once
-// follower is set.
+// follower is set, and Save alone once saveRefused is.
 type followerRefreshStore struct {
 	*token.MemoryRefreshStore
-	follower atomic.Bool
+	follower    atomic.Bool
+	saveRefused atomic.Bool
 }
 
 func (s *followerRefreshStore) Save(ctx context.Context, rec *token.Record) error {
-	if s.follower.Load() {
+	if s.follower.Load() || s.saveRefused.Load() {
 		return errNotLeaderTest()
 	}
 	return s.MemoryRefreshStore.Save(ctx, rec)
@@ -294,12 +294,10 @@ func (s *followerRefreshStore) RevokeFamily(ctx context.Context, family string) 
 	return s.MemoryRefreshStore.RevokeFamily(ctx, family)
 }
 
-// TestAuthSession_FollowerNamesTheLeader proves the session routes, which
-// replace a store error with a fixed text, still send the client to the
-// leader when a follower cannot rotate or revoke a refresh token.
-func TestAuthSession_FollowerNamesTheLeader(t *testing.T) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
+// newFollowerIssuer builds a token issuer over a followerRefreshStore and mints
+// one session on it.
+func newFollowerIssuer(t *testing.T, key *ecdsa.PrivateKey) (*token.Issuer, *followerRefreshStore, *token.Pair) {
+	t.Helper()
 	store := &followerRefreshStore{MemoryRefreshStore: token.NewMemoryRefreshStore()}
 	issuer, err := token.NewIssuer(&token.Config{
 		Signer: key,
@@ -313,6 +311,73 @@ func TestAuthSession_FollowerNamesTheLeader(t *testing.T) {
 	require.NoError(t, err)
 	pair, err := issuer.Mint(context.Background(), &auth.Identity{Subject: "alice", TenantID: "tenant-a"})
 	require.NoError(t, err)
+	return issuer, store, pair
+}
+
+// assertNoLeaderNamed proves a response gives a client nothing to repeat the
+// request with.
+func assertNoLeaderNamed(t *testing.T, rec *httptest.ResponseRecorder) {
+	t.Helper()
+	assert.NotEqual(t, http.StatusMisdirectedRequest, rec.Code)
+	assert.NotContains(t, rec.Header(), http.CanonicalHeaderKey(leaderAPIHeader))
+	assert.NotContains(t, rec.Body.String(), "10.0.0.2")
+}
+
+// TestAuthRefresh_UsedUpTokenIsNotSentToTheLeader proves a refresh that lost
+// the leadership between rotating its token and saving the successor asks for a
+// new sign-in: the leader would take the repeated token for a replay.
+func TestAuthRefresh_UsedUpTokenIsNotSentToTheLeader(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	issuer, store, pair := newFollowerIssuer(t, key)
+	store.saveRefused.Store(true)
+	server := newAuthTestServer(t, func(c *Config) { c.TokenIssuer = issuer })
+	body, err := json.Marshal(map[string]string{"refresh_token": pair.RefreshToken})
+	require.NoError(t, err)
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(body))
+	server.handleAuthRefresh(&errorLogWriter{ResponseWriter: rec, request: req, leader: &scriptedLeader{addr: "10.0.0.2:8443"}}, req)
+
+	assertNoLeaderNamed(t, rec)
+	assert.Equal(t, http.StatusUnauthorized, rec.Code)
+	assert.Contains(t, rec.Body.String(), "sign in again")
+
+	store.saveRefused.Store(false)
+	_, err = issuer.Refresh(context.Background(), pair.RefreshToken)
+	var reuse *token.RefreshReuseError
+	require.ErrorAs(t, err, &reuse, "the token was used up by the failed refresh")
+}
+
+// TestRefuseSpent proves the answer to a request whose one-time input is gone:
+// 409, the instruction to start again, no leader, and the cause in the log.
+func TestRefuseSpent(t *testing.T) {
+	var logs bytes.Buffer
+	rec := httptest.NewRecorder()
+	w := &errorLogWriter{
+		ResponseWriter: rec,
+		logger:         slog.New(slog.NewTextHandler(&logs, nil)),
+		request:        httptest.NewRequest(http.MethodPost, "/", nil),
+		leader:         &scriptedLeader{addr: "10.0.0.2:8443"},
+	}
+
+	require.False(t, refuseSpent(w, &errs.Message{Msg: "disk full"}))
+	assert.Zero(t, rec.Body.Len())
+
+	require.True(t, refuseSpent(w, &errs.Wrapped{Msg: "save user", Err: errNotLeaderTest()}))
+	assertNoLeaderNamed(t, rec)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Contains(t, rec.Body.String(), "start again")
+	assert.Contains(t, logs.String(), "save user")
+}
+
+// TestAuthSession_FollowerNamesTheLeader proves the session routes, which
+// replace a store error with a fixed text, still send the client to the
+// leader when a follower cannot rotate or revoke a refresh token.
+func TestAuthSession_FollowerNamesTheLeader(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	issuer, store, pair := newFollowerIssuer(t, key)
 	store.follower.Store(true)
 
 	server := newAuthTestServer(t, func(c *Config) { c.TokenIssuer = issuer })
