@@ -1,6 +1,6 @@
 # OIDC Credentials — User Guide
 
-> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## When to use it
 

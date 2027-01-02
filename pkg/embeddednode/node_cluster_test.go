@@ -22,7 +22,6 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
-	"net"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -298,9 +297,11 @@ func TestNewNode_ClusteredPassesEveryNodeOption(t *testing.T) {
 	}, got)
 }
 
-// TestNewNode_FailedBuildStopsTheAdvertiser proves a node build that fails
-// after the resolver started the enrollment advertiser stops it: the caller
-// gets no NodeResult to stop it through.
+// TestNewNode_FailedBuildStopsTheAdvertiser proves every failure after the
+// resolver started the enrollment advertiser stops it: the caller gets no
+// NodeResult to stop it through. A stopped advertiser has destroyed its Noise
+// key, which is how the test tells, without a second dial to a port another
+// process may have taken.
 func TestNewNode_FailedBuildStopsTheAdvertiser(t *testing.T) {
 	orig := newClusteredNode
 	t.Cleanup(func() { newClusteredNode = orig })
@@ -309,10 +310,73 @@ func TestNewNode_FailedBuildStopsTheAdvertiser(t *testing.T) {
 	}
 	ca, err := qrdbdharness.NewCA(t.TempDir())
 	require.NoError(t, err)
+
+	for name, tt := range map[string]struct {
+		resolverErr error
+		delivery    KeyDeliveryResolver
+		want        error
+	}{
+		"the resolver fails after starting it": {resolverErr: errResolver, want: errResolver},
+		"key delivery fails": {
+			delivery: func(context.Context, *qrdbnode.RaftMTLSConfig) (hpke.PrivateKey, error) {
+				return nil, errKeyDeliveryTest
+			},
+			want: errKeyDeliveryTest,
+		},
+		"the node build fails": {want: errOptionsRecorded},
+	} {
+		t.Run(name, func(t *testing.T) {
+			port, err := qrdbdharness.ReserveTCPPort()
+			require.NoError(t, err)
+			adv, err := clusterenroll.StartAnchorAdvertiser(ca.CertPEM, clusterenroll.AdvertiseOptions{
+				NoiseHost: "127.0.0.1",
+				NoisePort: port,
+			}, t.TempDir(), testLogger())
+			require.NoError(t, err)
+			t.Cleanup(adv.Stop)
+			require.NotEmpty(t, adv.NoisePublicKey(), "the advertiser is running")
+
+			res, err := NewNode(t.Context(), &NodeOptions{
+				QRDB:   newTestQRDBConfig(),
+				Logger: testLogger(),
+				Cluster: ClusterOptions{
+					Enabled: true,
+					NodeID:  1,
+					Peers:   "1=10.0.0.1:9001,2=10.0.0.2:9001",
+				},
+				RaftMTLSResolver: func(context.Context, map[uint64]string) (*qrdbnode.RaftMTLSConfig, *clusterenroll.Advertiser, error) {
+					return &qrdbnode.RaftMTLSConfig{}, adv, tt.resolverErr
+				},
+				KeyDeliveryResolver: tt.delivery,
+			})
+
+			require.ErrorIs(t, err, tt.want)
+			assert.Nil(t, res)
+			assert.Empty(t, adv.NoisePublicKey(), "the advertiser must not outlive the failed build")
+		})
+	}
+}
+
+// TestNewNode_BuiltNodeKeepsTheAdvertiser is the other side: a build that
+// succeeds hands the running advertiser to the caller.
+func TestNewNode_BuiltNodeKeepsTheAdvertiser(t *testing.T) {
+	orig := newClusteredNode
+	t.Cleanup(func() { newClusteredNode = orig })
+	built := &qrdbnode.Node{}
+	newClusteredNode = func(context.Context, *qrdbsdk.DaemonConfig, map[uint64]string, []qrdbserver.ServerOption, ...qrdbnode.NodeOption) (*qrdbnode.Node, error) {
+		return built, nil
+	}
+	ca, err := qrdbdharness.NewCA(t.TempDir())
+	require.NoError(t, err)
 	port, err := qrdbdharness.ReserveTCPPort()
 	require.NoError(t, err)
+	adv, err := clusterenroll.StartAnchorAdvertiser(ca.CertPEM, clusterenroll.AdvertiseOptions{
+		NoiseHost: "127.0.0.1",
+		NoisePort: port,
+	}, t.TempDir(), testLogger())
+	require.NoError(t, err)
+	t.Cleanup(adv.Stop)
 
-	var addr string
 	res, err := NewNode(t.Context(), &NodeOptions{
 		QRDB:   newTestQRDBConfig(),
 		Logger: testLogger(),
@@ -322,30 +386,14 @@ func TestNewNode_FailedBuildStopsTheAdvertiser(t *testing.T) {
 			Peers:   "1=10.0.0.1:9001,2=10.0.0.2:9001",
 		},
 		RaftMTLSResolver: func(context.Context, map[uint64]string) (*qrdbnode.RaftMTLSConfig, *clusterenroll.Advertiser, error) {
-			adv, advErr := clusterenroll.StartAnchorAdvertiser(ca.CertPEM, clusterenroll.AdvertiseOptions{
-				NoiseHost: "127.0.0.1",
-				NoisePort: port,
-			}, t.TempDir(), testLogger())
-			if advErr != nil {
-				return nil, nil, advErr
-			}
-			t.Cleanup(adv.Stop)
-			addr = adv.Addr()
-			conn, dialErr := net.Dial("tcp", addr)
-			if dialErr != nil {
-				return nil, nil, dialErr
-			}
-			return &qrdbnode.RaftMTLSConfig{}, adv, conn.Close()
+			return &qrdbnode.RaftMTLSConfig{}, adv, nil
 		},
 	})
 
-	require.ErrorIs(t, err, errOptionsRecorded)
-	assert.Nil(t, res)
-	conn, err := net.Dial("tcp", addr)
-	if err == nil {
-		_ = conn.Close()
-	}
-	assert.Error(t, err, "the advertiser must not outlive the failed build")
+	require.NoError(t, err)
+	assert.Same(t, built, res.Node)
+	assert.Same(t, adv, res.Advertiser)
+	assert.NotEmpty(t, adv.NoisePublicKey(), "the caller stops it")
 }
 
 // clusterFormationBudget bounds how long the three-replica cluster below may

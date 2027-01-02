@@ -15,7 +15,10 @@ package config
 
 import (
 	"errors"
+	"strings"
 	"testing"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 )
 
 func TestClusterConfig_Members(t *testing.T) {
@@ -74,6 +77,44 @@ func TestValidate_ClusterRequiresStandaloneDatastore(t *testing.T) {
 	c.Datastore.Remote = DatastoreRemoteConfig{Address: "https://qrdb.example.com:63002", Transport: "rest"}
 	if err := c.Validate(); err == nil {
 		t.Fatal("Validate(cluster + datastore.mode remote) = nil, want error (requires standalone)")
+	}
+}
+
+// TestValidate_ClusteredRefusesALocalDatabaseEntry proves a clustered node
+// refuses, by the entry's name, a database placed off Raft, and that the same
+// entry is accepted when the node is not clustered.
+func TestValidate_ClusteredRefusesALocalDatabaseEntry(t *testing.T) {
+	for _, backend := range []string{"memory", "file", "pebble", "Pebble", "objstore"} {
+		c := clusterBaseConfig()
+		c.Datastore.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "ca", Backend: "raft"}, {Name: "trust_roots", Backend: backend}}
+		var refused *ErrClusteredDatabaseBackend
+		err := c.Validate()
+		if !errors.As(err, &refused) {
+			t.Fatalf("Validate(cluster, trust_roots on %s) = %v, want *ErrClusteredDatabaseBackend", backend, err)
+		}
+		if refused.Name != "trust_roots" || refused.Backend != backend {
+			t.Fatalf("refused %q on %q, want trust_roots on %q", refused.Name, refused.Backend, backend)
+		}
+		if !strings.Contains(err.Error(), "datastore.databases[trust_roots]") {
+			t.Fatalf("error %q does not name the entry", err)
+		}
+
+		c = clusterBaseConfig()
+		c.Cluster = ClusterConfig{}
+		c.Datastore.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "trust_roots", Backend: backend}}
+		if err := c.Validate(); err != nil {
+			t.Fatalf("Validate(standalone, trust_roots on %s) = %v, want nil", backend, err)
+		}
+	}
+}
+
+// TestValidate_ClusteredAcceptsARaftDatabaseEntry proves an entry on Raft, or
+// one that names no backend, is accepted on a clustered node.
+func TestValidate_ClusteredAcceptsARaftDatabaseEntry(t *testing.T) {
+	c := clusterBaseConfig()
+	c.Datastore.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "ca", Backend: "raft"}, {Name: "ssh", Backend: "Raft"}, {Name: "oidc"}}
+	if err := c.Validate(); err != nil {
+		t.Fatalf("Validate(cluster, databases on raft) = %v, want nil", err)
 	}
 }
 

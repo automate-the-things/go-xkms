@@ -475,6 +475,7 @@ func TestCertListCmd_NonEmpty(t *testing.T) {
 func TestCertShowCmd_NotFoundAnywhere(t *testing.T) {
 	viper.Reset()
 	setDefaults()
+	viper.Set("storage.options.path", t.TempDir())
 	viper.Set("logging.level", "info")
 
 	cmd := certShowCmd
@@ -491,6 +492,7 @@ func TestCertShowCmd_NotFoundAnywhere(t *testing.T) {
 func TestCertShowCmd_UnissuedSpec(t *testing.T) {
 	viper.Reset()
 	setDefaults()
+	viper.Set("storage.options.path", t.TempDir())
 	viper.Set("logging.level", "info")
 	viper.Set("certificates", map[string]interface{}{
 		"pending-cert": map[string]interface{}{
@@ -585,6 +587,7 @@ func TestCertRenewCmd_Success(t *testing.T) {
 func TestCertRevokeCmd_UnknownSpec(t *testing.T) {
 	viper.Reset()
 	setDefaults()
+	viper.Set("storage.options.path", t.TempDir())
 	viper.Set("logging.level", "info")
 	_ = certRevokeCmd.Flags().Set("reason", "0")
 
@@ -603,6 +606,7 @@ func TestCertRevokeCmd_UnknownSpec(t *testing.T) {
 func TestCertDeployCmd_UnknownSpec(t *testing.T) {
 	viper.Reset()
 	setDefaults()
+	viper.Set("storage.options.path", t.TempDir())
 	viper.Set("logging.level", "info")
 
 	cmd := certDeployCmd

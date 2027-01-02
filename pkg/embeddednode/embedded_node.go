@@ -143,7 +143,13 @@ var nodeSealResolvers = map[string]nodeSealResolver{
 // they resolve an IDENTICAL seal posture before either one opens the node.
 // An unknown strategy, or a cloud strategy not compiled into the binary,
 // fails closed.
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error) {
+//
+// A cloud seal with credential_source "preseal" reads its credential for as
+// long as the node runs. Each read opens the TPM, which fails while another
+// part of the process has it open: a caller whose process holds a TPM
+// connection passes readSecret, which releases a named secret over it. Only
+// the first readSecret is used.
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error) {
 	if !datastoreModeIsStandalone(cfg) || !cfg.Barrier.Enabled {
 		return ResolvedNodeSeal{}, nil
 	}
@@ -151,7 +157,11 @@ func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal,
 	if resolve, ok := nodeSealResolvers[strategy]; ok {
 		return resolve(cfg, logger)
 	}
-	res, err := resolveCloudNodeSeal(context.Background(), cfg, strategy, logger)
+	read := ownPresealRead(cfg, logger)
+	if len(readSecret) > 0 {
+		read = readSecret[0]
+	}
+	res, err := resolveCloudNodeSeal(context.Background(), cfg, strategy, logger, read)
 	if err != nil {
 		return ResolvedNodeSeal{}, err
 	}
@@ -331,6 +341,9 @@ func EmbeddedNodeStorageConfig(cfg *config.Config, sealRes ResolvedNodeSeal) *qr
 	dataDir := absDatastorePath(cfg.Datastore.Path)
 	qcfg.Raft.DataDir = dataDir
 
+	// 0 stays 0: go-qrdb applies its own default.
+	qcfg.Storage.MaxOpenHomes = cfg.Datastore.MaxOpenHomes
+
 	// Engine selects the local qrdb database backend directly from the
 	// global datastore configuration -- never hardcoded. An empty Engine (a
 	// caller that skipped Validate) falls back to the same
@@ -448,7 +461,11 @@ type EmbeddedNodeOptions struct {
 	// ExtraServerOptions and ExtraNodeOptions are appended after every option
 	// OpenEmbeddedNode derives itself: the audit sink, the factor registry
 	// and the resolved seal posture. go-qrdb applies options in order, so an
-	// extra option overrides the derived one of its kind.
+	// extra option overrides the derived one of its kind. That includes the
+	// security posture: a seal, factor registry or audit logger option here
+	// replaces what the configuration resolved, so pass one only to do that.
+	// The callers in this repository outside tests, xkmsd init and
+	// pkg/datastore.Open, pass no extra options.
 	ExtraServerOptions []qrdbserver.ServerOption
 	ExtraNodeOptions   []qrdbnode.NodeOption
 }

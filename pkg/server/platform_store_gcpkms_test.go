@@ -24,11 +24,36 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/gcpkms"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+func init() {
+	platformSealerCases[seal.StrategyGCPKMS] = platformSealerCase{
+		provider: cloudidentity.ProviderGCP,
+		configure: func(cfg *config.Config, setting string) {
+			cfg.Backends.GCPKMS = &config.GCPKMSConfig{
+				ProjectID:        "project-a",
+				Location:         "us-central1",
+				KeyRing:          "platform",
+				Credentials:      "/etc/xkms/gcp.json",
+				CredentialSource: setting,
+			}
+		},
+		source: func(t *testing.T, s *Server) (cloudidentity.Source, error) {
+			got, err := s.gcpKMSPlatformSealerConfig()
+			if err != nil {
+				return nil, err
+			}
+			require.Empty(t, got.CredentialsFile)
+			require.Empty(t, got.CredentialsJSON)
+			return got.Credentials, nil
+		},
+	}
+}
 
 // TestInitializePlatformStore_GCPKMSNotConfiguredFailsClosed proves the
 // gcpkms credential strategy fails closed with a typed error when
@@ -54,8 +79,8 @@ func TestInitializePlatformStore_GCPKMSNotConfiguredFailsClosed(t *testing.T) {
 // (pkg/backend/gcpkms/gcpkms_symmetric_test.go's
 // TestSymmetricEncrypter_RoundTrip). See the awskms equivalent for why this
 // targets the composition rather than buildGCPKMSPlatformSealer itself
-// (which always dials Application Default Credentials via gcpkms.NewBackend
-// and has no seam for a test client).
+// (which dials Google via gcpkms.NewBackend and has no seam for a test
+// client).
 func TestBuildGCPKMSPlatformSealer_RoundTripViaMockClient(t *testing.T) {
 	mockClient := &gcpkms.MockKMSClient{
 		GetCryptoKeyFunc: func(_ context.Context, req *kmspb.GetCryptoKeyRequest, _ ...interface{}) (*kmspb.CryptoKey, error) {

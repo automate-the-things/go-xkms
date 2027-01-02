@@ -1,6 +1,6 @@
 # SSH Keys, Known Hosts & Authorized Keys — User Guide
 
-> **Status: NORMATIVE** · Feature: `ssh-keys` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh-keys` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What this is for
 
@@ -109,19 +109,20 @@ xkmsctl ssh keys generate --name ci --scope service --owner ci-pipeline
 xkmsctl ssh keys list --scope service --owner ci-pipeline
 ```
 
-Against a server, the owner must be yours. Whichever tenant you sign in to —
+Against a server, the owner must be one you may address. Whichever tenant you sign in to —
 the system tenant included — `xkmsd` lets you address only:
 
-- `--scope tenant --owner <your tenant ID>`, and
-- `--scope user` or `--scope service` with `--owner <your subject>` — the
-  name you authenticated as.
+- `--scope tenant --owner <your tenant ID>`,
+- `--scope user --owner <your subject>` — the name you authenticated as, and
+- `--scope service --owner <workload ID>` in your own tenant, if you hold the
+  `ssh:service` permission.
 
 Anything else answers exactly like a key that does not exist (`404` /
 `NotFound`), and a `generate`, `import` or `add` under someone else's owner
-creates nothing. `list` shows only what you own, whatever `--scope`/`--owner`
-you pass. So the example above, run by a tenant user, is refused unless that
-user's subject is `ci-pipeline`; the default `--owner default` is refused for
-the same reason. Signing in to the system tenant does not lift the
+creates nothing. `list` shows only what you may address, whatever
+`--scope`/`--owner` you pass. So the example above is refused unless you hold
+`ssh:service`, and the default `--scope user --owner default` is refused
+unless your subject is `default`. Signing in to the system tenant does not lift the
 restriction: a platform administrator manages only the system tenant's own
 keys, and a tenant's keys are managed by that tenant. Over the local unix
 socket `xkmsctl` acts as `uid:<your uid>` in the system tenant, so pass
