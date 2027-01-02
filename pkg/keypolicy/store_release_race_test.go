@@ -172,6 +172,32 @@ func TestStorePutErasesNoConditionInstalledMeanwhile(t *testing.T) {
 	assert.Equal(t, "edited", loadKey(t, s).Description)
 }
 
+// Of two first writers with different policies and equal counts, the one that
+// loses the insert gets a conflict it can recognise, and the winner's policy
+// stays, whether or not either has a release condition.
+func TestStorePutLosingTheFirstInsertIsAConflict(t *testing.T) {
+	ctx := context.Background()
+	for name, release := range map[string]*ReleaseCondition{"no condition": nil, "a condition": validCondition()} {
+		t.Run(name, func(t *testing.T) {
+			s, raw := newTestStore(t)
+			won := Implicit("k", "software")
+			won.Policy = &Policy{Version: 1, DeniedPrincipals: []string{"mallory"}, Release: release}
+			lost := Implicit("k", "software")
+			lost.Policy = &Policy{Version: 1, AllowedPrincipals: []string{"mallory"}, Release: release}
+			s.records = &afterReadDAO{GenericDAO: s.records, onRead: func() {
+				require.NoError(t, raw.Save(ctx, &Entity{Name: "acme/software/k", Record: *won}))
+			}}
+			err := s.Put(ctx, "acme", lost)
+			var refused *StoreError
+			require.ErrorAs(t, err, &refused)
+			assert.True(t, qrdbsdk.IsDatabaseErrorCode(err, qrdbsdk.ErrAlreadyExists), "got %v", err)
+			assert.Equal(t, won, loadKey(t, s))
+
+			require.NoError(t, s.Put(ctx, "acme", lost), "a Put that read the stored record replaces it")
+		})
+	}
+}
+
 func TestStorePutOverwritesNoRecordStoredMeanwhile(t *testing.T) {
 	ctx := context.Background()
 	for _, first := range []bool{true, false} {
