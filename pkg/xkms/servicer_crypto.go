@@ -371,7 +371,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 		return nil, s.refuseSign(ctx, k, err)
 	}
 	// So are the options a phone key cannot sign with.
-	if err := checkPhoneSignOptions(k, req); err != nil {
+	if err := checkPhoneSignOptions(k, req, judged.signer); err != nil {
 		return nil, err
 	}
 	// A pinned scheme is checked on the signer that will sign, before the
@@ -404,7 +404,7 @@ func (s *XKMSService) Sign(ctx context.Context, req *transport.SignRequest) (res
 		if err := checkSignPins(req, k); err != nil {
 			return err
 		}
-		if err := checkPhoneSignOptions(k, req); err != nil {
+		if err := checkPhoneSignOptions(k, req, signer); err != nil {
 			return err
 		}
 		return checkSignerVersion(k, signer, signerVersion)

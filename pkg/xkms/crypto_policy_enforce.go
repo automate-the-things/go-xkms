@@ -359,11 +359,12 @@ func phoneFixedName(b Backend, attrs *types.KeyAttributes) (name cryptoagility.N
 }
 
 // checkPhoneSignOptions refuses req when k's current version is a phone key
-// that cannot sign it: a digest in place of the message, or a hash, padding
-// or salt length other than its one scheme's. The phone's signer refuses the
-// same options, but only after the use is counted; Sign checks them before.
+// that cannot sign it (phoneOptionsRefusal). The backend reads signer, the one
+// that will sign when it is known, apart from the key it listed, so req must
+// fit the key signer holds as well. The phone's signer refuses the same
+// options, but only after the use is counted; Sign checks them before.
 // A k with no current version passes, and the caller reports it.
-func checkPhoneSignOptions(k *versionedKey, req *transport.SignRequest) error {
+func checkPhoneSignOptions(k *versionedKey, req *transport.SignRequest, signer crypto.Signer) error {
 	if backendType(k.backend) != types.BackendTypePhone {
 		return nil
 	}
@@ -371,7 +372,20 @@ func checkPhoneSignOptions(k *versionedKey, req *transport.SignRequest) error {
 	if err != nil || cur.attrs == nil {
 		return nil
 	}
-	attrs := cur.attrs
+	if err := phoneOptionsRefusal(cur.attrs, req); err != nil || signer == nil {
+		return err
+	}
+	held, err := publicKeyAttributes(cur.attrs, signer.Public())
+	if err != nil {
+		return err
+	}
+	return phoneOptionsRefusal(held, req)
+}
+
+// phoneOptionsRefusal refuses req when the phone key attrs describes cannot
+// sign it: a digest in place of the message, or a hash, padding or salt length
+// other than its one scheme's.
+func phoneOptionsRefusal(attrs *types.KeyAttributes, req *transport.SignRequest) error {
 	refuse := func(format string, args ...any) error {
 		return &ErrValidation{Sentinel: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf(format, args...)}
 	}
