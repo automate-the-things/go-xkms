@@ -766,6 +766,39 @@ func TestFederation_RefreshOutage_ServesHeldCredential(t *testing.T) {
 	}
 }
 
+// An answer whose session has expired, such as one from a provider whose clock
+// is behind, refuses nobody: the held session is served on.
+func TestFederation_RefreshAlreadyExpired_ServesHeldCredential(t *testing.T) {
+	ca := newTenantCA(t)
+	cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), accountID(t, "acme", testAccount))
+	var (
+		asked  atomic.Int32
+		refuse atomic.Bool
+	)
+	srv := startProvider(t, ca, func(w http.ResponseWriter, _ *http.Request) {
+		switch first := asked.Add(1) == 1; {
+		case refuse.Load():
+			answer(w, http.StatusForbidden, "{}")
+		case first:
+			answer(w, http.StatusCreated, awsAnswer(time.Now().Add(federationMargin-time.Minute)))
+		default:
+			answer(w, http.StatusCreated, awsAnswer(time.Now().Add(-time.Minute)))
+		}
+	})
+	src := mustSource(t, federationConfig(t, ProviderAWS, srv, cert))
+	for range 3 {
+		wantHeld(t, src)
+	}
+	if n := asked.Load(); n != 3 {
+		t.Errorf("the provider was asked %d times, want 3", n)
+	}
+
+	refuse.Store(true)
+	if cred, err := src.Credential(t.Context(), testScope); cred != nil || !errors.Is(err, ErrAuthentication) {
+		t.Errorf("Credential after a refusal = %v, %v; want an AuthError alone", cred, err)
+	}
+}
+
 // The certificate of another tenant or account, or one that is no use, never
 // reaches the provider.
 func TestFederation_WrongIdentity_NotPresented(t *testing.T) {
