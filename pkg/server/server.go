@@ -374,6 +374,9 @@ type Server struct {
 	// since the same open backs both the seal strategy and the tpm2 backend.
 	nodeSealClose func() error
 
+	// heldTPM is the TPM connection the reads of the pre-barrier store share.
+	heldTPM heldTPM
+
 	// clusterCAKeyStrategy is the cluster CA key custody strategy (barrier / hsm
 	// / tpm-kek) built during cluster ACME provisioning. It is stateful (the
 	// barrier strategy retains its bootstrap key-storage handle for promotion),
@@ -979,7 +982,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// builds the node's own seal subsystem and, when it
 	// cannot auto-unseal unattended ("passphrase"/"shamir"), serves the
 	// sealed-window listener and waits for an operator to complete
-	// `xkmsctl barrier unseal`/`unseal-shares` — go-qrdb's own
+	// `qrdb barrier unseal`/`quorum` — go-qrdb's own
 	// cmd/qrdbd pattern (initSealSubsystem -> awaitUnseal), driven here
 	// entirely through go-qrdb/sdk/go. By the time this call returns, the
 	// node's barrier (s.barrier) is unsealed and adopted.
@@ -5001,6 +5004,7 @@ func (s *Server) closeBackends() {
 	}
 	for name, backend := range s.keyProviders {
 		s.logger.Info("Closing key provider...", "key_provider", name)
+		s.heldTPM.release(backend)
 		if err := backend.Close(); err != nil {
 			s.logger.Error("Error closing backend", slog.Any("error", err), "backend", name)
 		}
@@ -5066,6 +5070,7 @@ func (s *Server) closePlatformStoreTPM() {
 	}
 	closeFn := s.platformStoreTPMClose
 	s.platformStoreTPMClose = nil
+	s.heldTPM.release(s.platformStoreTPM)
 	if err := closeFn(); err != nil {
 		s.logger.Warn("platform store: failed to close the standalone TPM open", "error", err)
 	}
