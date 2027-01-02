@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -681,6 +682,86 @@ func TestRun_StopWaitsForCall(t *testing.T) {
 		}
 		wantExit(t, p, socket)
 	})
+}
+
+// A held link closes reached at the byte that completes the size and at none
+// before it, so traffic below the size is never taken for the call.
+func TestSlowLink_ReachedAtTheThreshold(t *testing.T) {
+	const wait = 5 * time.Second
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = target.Close() })
+	if err := target.(*net.TCPListener).SetDeadline(time.Now().Add(wait)); err != nil {
+		t.Fatalf("set the accept deadline: %v", err)
+	}
+
+	link := newSlowLink(t, target.Addr().String())
+	near, err := net.Dial("tcp", link.addr)
+	if err != nil {
+		t.Fatalf("dial the link: %v", err)
+	}
+	t.Cleanup(func() { _ = near.Close() })
+	far, err := target.Accept()
+	if err != nil {
+		t.Fatalf("the link did not dial its target: %v", err)
+	}
+	t.Cleanup(func() { _ = far.Close() })
+
+	sent := bytes.Repeat([]byte("0123456789abcdef"), 4)
+	below := len(sent) - 1
+	reached, release := link.hold(t, len(sent))
+
+	if _, err := near.Write(sent[:below]); err != nil {
+		t.Fatalf("write below the threshold: %v", err)
+	}
+	// Until the link has counted these bytes, an open reached proves nothing.
+	missing := func() int {
+		link.mu.Lock()
+		defer link.mu.Unlock()
+		return link.missing
+	}
+	for deadline := time.Now().Add(wait); missing() != len(sent)-below; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the link misses %d bytes, want %d", missing(), len(sent)-below)
+		}
+	}
+	select {
+	case <-reached:
+		t.Fatalf("reached closed after %d of %d bytes", below, len(sent))
+	default:
+	}
+
+	if _, err := near.Write(sent[below:]); err != nil {
+		t.Fatalf("write up to the threshold: %v", err)
+	}
+	select {
+	case <-reached:
+	case <-time.After(wait):
+		t.Fatalf("reached is still open after %d bytes", len(sent))
+	}
+
+	// The link has met every byte by now, so one that leaked from either write
+	// is at the target or on its way there.
+	got := make([]byte, len(sent))
+	if err := far.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
+	}
+	if n, err := far.Read(got); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the target read %d bytes over a held link: %v", n, err)
+	}
+
+	release()
+	if err := far.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
+	}
+	if n, err := io.ReadFull(far, got); err != nil {
+		t.Fatalf("the target read %d of %d bytes after the release: %v", n, len(sent), err)
+	}
+	if !bytes.Equal(got, sent) {
+		t.Fatalf("the target read %q, want %q", got, sent)
+	}
 }
 
 // The configured timeout ends a call go-xkms does not answer while the plugin

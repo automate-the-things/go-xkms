@@ -53,6 +53,9 @@ func TestAutoInitialize_VaultSigns(t *testing.T) {
 		token = "root"
 	}
 
+	sealedToken, err := types.NewLiteralSecretValue(ctx, []byte(token))
+	require.NoError(t, err)
+
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	datastore := storage.New()
@@ -62,9 +65,9 @@ func TestAutoInitialize_VaultSigns(t *testing.T) {
 		DefaultBackend: string(xkms.BackendVault),
 		BackendConfigs: map[xkms.BackendType]map[string]interface{}{
 			xkms.BackendVault: {
-				"address":      address,
-				"token":        token,
-				"transit_path": "transit",
+				"address":    address,
+				"token":      sealedToken,
+				"mount_path": "transit",
 			},
 		},
 	}))

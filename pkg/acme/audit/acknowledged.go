@@ -36,15 +36,16 @@ var (
 type AcknowledgedLogger interface {
 	AuditLogger
 
-	// LogAcknowledged writes event and returns nil only when event itself is
-	// written.
+	// LogAcknowledged writes event and returns once it is durably stored. Nil
+	// means that this event is durably stored, not only queued or written. A
+	// failed write, sync or commit is returned to the caller.
 	LogAcknowledged(ctx context.Context, event *AuditEvent) error
 }
 
 var _ AcknowledgedLogger = (*FileAuditLogger)(nil)
 
 // LogAcknowledged writes event to logger and returns nil only when event
-// itself is written. It is for an event an operation must not go on without.
+// itself is durably stored. It is for an event an operation must not go on without.
 // A request ID, source IP or user agent that event leaves out is taken from
 // ctx, as LogWithContext does; event is not changed.
 //
@@ -102,11 +103,13 @@ func (l *FileAuditLogger) LogAcknowledged(ctx context.Context, event *AuditEvent
 	if err := e.Validate(); err != nil {
 		return caerrors.MalformedError("audit: invalid event: %v", err)
 	}
-	if err := l.writeEvent(&e); err != nil {
-		return err
-	}
 
+	// Held over the write and the sync: another event's write could rotate
+	// the file, and the sync would then miss the file that holds this one.
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if err := l.writeEventLocked(&e); err != nil {
+		return err
+	}
 	return l.syncWriterLocked()
 }

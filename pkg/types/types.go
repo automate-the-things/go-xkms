@@ -2671,6 +2671,26 @@ type KeyAdopter interface {
 	AdoptKey(ctx context.Context, attrs *KeyAttributes) error
 }
 
+// KeyDestructionReporter is a backend that only schedules a deletion, and that
+// says later whether a key it showed before is destroyed for good. The key is
+// asked for by the provider's own identifier: the name and the local record
+// that lead to it may go with the scheduling.
+type KeyDestructionReporter interface {
+	// KeyDestructionID returns the provider's identifier of the key attrs
+	// names, which never comes to mean another key. The provider is asked for
+	// the key, so an identifier is returned only for one it holds, scheduled
+	// for destruction or not. The error matches ErrKeyNotFound when it holds
+	// none.
+	KeyDestructionID(ctx context.Context, attrs *KeyAttributes) (string, error)
+
+	// KeyDestroyed reports whether the key KeyDestructionID returned id for
+	// is destroyed or no longer exists, and so cannot be restored. A key
+	// that is scheduled for destruction is not destroyed. An answer that
+	// says neither, or an id this backend would not look up where the key
+	// was, is an error.
+	KeyDestroyed(ctx context.Context, id string) (bool, error)
+}
+
 // =============================================================================
 // Secure ECDH Key Derivation Types
 // =============================================================================

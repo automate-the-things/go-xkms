@@ -33,8 +33,8 @@ func init() {
 
 // buildAzureKVNodeSealBackend builds the Azure Key Vault backend the azurekv
 // node seal seals through.
-func buildAzureKVNodeSealBackend(_ context.Context, cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (types.KeyProvider, error) {
-	backendCfg, err := azureKVNodeSealConfig(cfg, metadata, logger)
+func buildAzureKVNodeSealBackend(_ context.Context, cfg *config.Config, metadata storage.Backend, _ *slog.Logger, read presealRead) (types.KeyProvider, error) {
+	backendCfg, err := azureKVNodeSealConfig(cfg, metadata, read)
 	if err != nil {
 		return nil, err
 	}
@@ -45,14 +45,14 @@ func buildAzureKVNodeSealBackend(_ context.Context, cfg *config.Config, metadata
 // configuration. The node seal authenticates with the credential of the source
 // backends.azurekv.credential_source names and with no other: the section's
 // service principal is the ordinary backend's.
-func azureKVNodeSealConfig(cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (*azurekv.Config, error) {
+func azureKVNodeSealConfig(cfg *config.Config, metadata storage.Backend, read presealRead) (*azurekv.Config, error) {
 	azureCfg := cfg.Backends.AzureKV
 	if azureCfg == nil {
 		return nil, &NodeSealError{
 			Reason: "strategy azurekv configured for the node seal but backends.azurekv is not set",
 		}
 	}
-	source, err := cloudNodeSealSource(cfg, seal.StrategyAzureKV, cloudidentity.ProviderAzure, azureCfg.CredentialSource, logger)
+	source, err := cloudNodeSealSource(seal.StrategyAzureKV, cloudidentity.ProviderAzure, azureCfg.CredentialSource, read)
 	if err != nil {
 		return nil, err
 	}
