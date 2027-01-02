@@ -14,6 +14,8 @@
 package conformance
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/fips140"
 	"crypto/rand"
@@ -24,6 +26,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/chacha20poly1305"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // recordingTB stands for the case name and records what fails it.
@@ -40,31 +46,73 @@ func (r *recordingTB) Fatalf(format string, args ...any) {
 }
 
 func TestIsModuleRefusal(t *testing.T) {
-	refusal := errors.New("crypto/ecdh: use of X25519 is not allowed in FIPS 140-only mode")
+	const (
+		chacha  = string(types.SymmetricChaCha20Poly1305)
+		xchacha = string(types.SymmetricXChaCha20Poly1305)
+	)
+	x25519Refusal := errors.New("crypto/ecdh: use of X25519 is not allowed in FIPS 140-only mode")
+	chachaRefusal := errors.New("chacha20poly1305: use of ChaCha20Poly1305 is not allowed in FIPS 140-only mode")
+	sha1Refusal := errors.New("crypto/sha1: use of SHA-1 is not allowed in FIPS 140-only mode")
+	gcmRefusal := errors.New("crypto/cipher: use of GCM with arbitrary IVs is not allowed in FIPS 140-only mode, use NewGCMWithRandomNonce")
+	other := errors.New("connection refused")
 	for _, tc := range []struct {
-		name string
-		err  error
-		want bool
+		name  string
+		shape string
+		err   error
+		want  bool
 	}{
-		{"no error", nil, false},
-		{"unrelated error", errors.New("connection refused"), false},
-		{"refusal", refusal, true},
-		{"wrapped refusal", fmt.Errorf("generate the key: %w", refusal), true},
+		{"no error", x25519Name, nil, false},
+		{"unrelated error", x25519Name, other, false},
+		{"X25519", x25519Name, x25519Refusal, true},
+		{"ChaCha20-Poly1305", chacha, chachaRefusal, true},
+		{"XChaCha20-Poly1305", xchacha, chachaRefusal, true},
+		{"wrapped", x25519Name, fmt.Errorf("generate the key: %w", x25519Refusal), true},
+		{"joined", x25519Name, fmt.Errorf("generate: %w", errors.Join(other, fmt.Errorf("the key: %w", x25519Refusal))), true},
+		{"quoted without being wrapped", x25519Name, fmt.Errorf("generate the key: %v", x25519Refusal), false},
+		{"SHA-1 for X25519", x25519Name, sha1Refusal, false},
+		{"GCM for X25519", x25519Name, gcmRefusal, false},
+		{"ChaCha20-Poly1305 for X25519", x25519Name, chachaRefusal, false},
+		{"SHA-1 for ChaCha20-Poly1305", chacha, sha1Refusal, false},
+		{"wrapped GCM for ChaCha20-Poly1305", chacha, fmt.Errorf("wrap the key: %w", gcmRefusal), false},
+		{"joined X25519 for ChaCha20-Poly1305", chacha, errors.Join(other, x25519Refusal), false},
+		{"approved shape", "ECDSA-P-256", x25519Refusal, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isModuleRefusal(tc.err); got != tc.want {
-				t.Fatalf("isModuleRefusal(%v) = %v, want %v", tc.err, got, tc.want)
+			if got := isModuleRefusal(tc.shape, tc.err); got != tc.want {
+				t.Fatalf("isModuleRefusal(%s, %v) = %v, want %v", tc.shape, tc.err, got, tc.want)
 			}
 		})
 	}
 }
 
-// TestIsModuleRefusal_X25519 holds isModuleRefusal to what the module really
-// answers in the mode this process runs in.
-func TestIsModuleRefusal_X25519(t *testing.T) {
-	_, err := ecdh.X25519().GenerateKey(rand.Reader)
-	if got := isModuleRefusal(err); got != fips140.Enforced() {
-		t.Fatalf("isModuleRefusal(%v) = %v with fips140=only enforced = %v", err, got, fips140.Enforced())
+// TestIsModuleRefusal_Live holds isModuleRefusal to what the module really
+// answers, for each non-approved shape and for an algorithm the suite did not
+// ask for, in the mode this process runs in.
+func TestIsModuleRefusal_Live(t *testing.T) {
+	key := make([]byte, chacha20poly1305.KeySize)
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, x25519Err := ecdh.X25519().GenerateKey(rand.Reader)
+	_, chachaErr := chacha20poly1305.New(key)
+	_, xchachaErr := chacha20poly1305.NewX(key)
+	_, gcmErr := cipher.NewGCM(block)
+	if (gcmErr != nil) != fips140.Enforced() {
+		t.Fatalf("cipher.NewGCM: got %v with fips140=only enforced = %v", gcmErr, fips140.Enforced())
+	}
+	answers := map[string]error{
+		x25519Name:                               x25519Err,
+		string(types.SymmetricChaCha20Poly1305):  chachaErr,
+		string(types.SymmetricXChaCha20Poly1305): xchachaErr,
+	}
+	for name := range nonApproved {
+		if got := isModuleRefusal(name, answers[name]); got != fips140.Enforced() {
+			t.Errorf("isModuleRefusal(%s, %v) = %v with fips140=only enforced = %v", name, answers[name], got, fips140.Enforced())
+		}
+		if isModuleRefusal(name, gcmErr) {
+			t.Errorf("isModuleRefusal(%s, %v) = true for the refusal of GCM", name, gcmErr)
+		}
 	}
 }
 

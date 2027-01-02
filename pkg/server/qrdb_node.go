@@ -518,6 +518,7 @@ func (s *Server) stopQRDBNode() error {
 	if s.nodeSealClose != nil {
 		closeFn := s.nodeSealClose
 		s.nodeSealClose = nil
+		s.heldTPM.release(s.nodeSealTPM)
 		if err := closeFn(); err != nil {
 			s.logger.Warn("node barrier: failed to close the shared TPM open", "error", err)
 		}

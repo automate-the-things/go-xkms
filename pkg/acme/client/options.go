@@ -60,7 +60,10 @@ func WithAuthorizer(authorizer *xkmsauth.Authorizer) Option {
 	}
 }
 
-// WithCA sets the Certificate Authority.
+// WithCA sets the Certificate Authority. Before Serve is called it must hold
+// the listeners' certificate, with the host of the advertised URL as its
+// common name and among its subject alternative names, and that certificate's
+// key. The package example shows how to provision both.
 func WithCA(ca ca.TCGCA) Option {
 	return func(tca *TrustedCA) error {
 		tca.ca = ca
