@@ -19,7 +19,6 @@ package xkms
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/pkcs8"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -31,6 +30,8 @@ func init() {
 // newPKCS8KeyProvider creates a PKCS#8 backend KeyProvider from configuration.
 //
 // Supported configuration keys:
+//   - "path" (string): read by xkmsd, which passes the datastore view it
+//     names as "key_storage". The factory only checks its type.
 //   - "key_storage" (storage.Backend): pre-built key storage -- the caller's
 //     datastore handle (see AutoConfig.Datastore), already a key-prefixed
 //     view for this backend. Absent, in-memory storage is used.
@@ -38,16 +39,27 @@ func init() {
 //     PKCS#8 keys (no key password). Defaults to false (fail-closed): a key
 //     generated without a password is rejected with ErrPlaintextKeyNotAllowed.
 //     Set true only when the storage medium is encrypted out of band.
+//
+// A value of another type fails with ErrInvalidBackendConfigValue.
 func newPKCS8KeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	allowPlaintext, _ := config["allow_plaintext_keys"].(bool)
-
-	keyStorage, ok := config["key_storage"].(storage.Backend)
-	if !ok || keyStorage == nil {
-		keyStorage = storage.New()
+	cfg, err := pkcs8FactoryConfig(config)
+	if err != nil {
+		return nil, err
 	}
+	return pkcs8.NewBackend(cfg)
+}
 
-	return pkcs8.NewBackend(&pkcs8.Config{
-		KeyStorage:         keyStorage,
-		AllowPlaintextKeys: allowPlaintext,
-	})
+// pkcs8FactoryConfig builds the PKCS#8 backend's configuration from the
+// settings map newPKCS8KeyProvider receives.
+func pkcs8FactoryConfig(config map[string]interface{}) (*pkcs8.Config, error) {
+	r := readSettings(config, BackendPKCS8)
+	r.text("path")
+	cfg := &pkcs8.Config{
+		KeyStorage:         r.storageOrMemory("key_storage"),
+		AllowPlaintextKeys: r.flag("allow_plaintext_keys"),
+	}
+	if r.err != nil {
+		return nil, r.err
+	}
+	return cfg, nil
 }
