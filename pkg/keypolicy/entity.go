@@ -43,18 +43,24 @@ func (e *Entity) SetEntityID(id uint64) { e.ID = id }
 // release members the last would replace the first, and a policy of null
 // would drop it. The record still loads, and can be listed, retired and
 // deleted, but with a condition that keeps every occurrence and releases
-// nothing (wholeCondition).
+// nothing (wholeCondition). The same holds for a condition under a policy
+// member named twice, null or not: the other occurrence may have held the
+// principals, expiry and limits the condition was written with.
 func (e *Entity) UnmarshalJSON(data []byte) error {
 	type plain Entity
 	var read plain
 	if err := json.Unmarshal(data, &read); err != nil {
 		return err
 	}
-	occurrences, err := releaseOccurrences(data)
+	policies, err := membersNamed("policy", data)
 	if err != nil {
 		return err
 	}
-	raw, err := wholeCondition(occurrences)
+	occurrences, err := membersNamed("release", policies...)
+	if err != nil {
+		return err
+	}
+	raw, err := wholeCondition(occurrences, len(policies) > 1)
 	if err != nil {
 		return err
 	}
@@ -80,24 +86,20 @@ func (e *Entity) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// releaseOccurrences returns the value of each release member of each policy
-// member of the record data, in order, comparing names as encoding/json does.
-func releaseOccurrences(data []byte) ([]json.RawMessage, error) {
-	values := []json.RawMessage{data}
-	for _, name := range []string{"policy", "release"} {
-		var next []json.RawMessage
-		for _, v := range values {
-			members, err := objectMembers(v)
-			if err != nil {
-				return nil, err
-			}
-			for _, m := range members {
-				if strings.EqualFold(m.name, name) {
-					next = append(next, m.value)
-				}
+// membersNamed returns the value of each member called name of each of the
+// objects, in order, comparing names as encoding/json does.
+func membersNamed(name string, objects ...json.RawMessage) ([]json.RawMessage, error) {
+	var values []json.RawMessage
+	for _, o := range objects {
+		members, err := objectMembers(o)
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range members {
+			if strings.EqualFold(m.name, name) {
+				values = append(values, m.value)
 			}
 		}
-		values = next
 	}
 	return values, nil
 }

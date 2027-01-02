@@ -1019,6 +1019,78 @@ func TestReleaseKey_UnknownStoredConditionFieldReleasesNothing(t *testing.T) {
 	assert.Equal(t, uint64(1), after.Usage.Uses)
 }
 
+// A stored record that names its policy twice releases nothing, though one
+// occurrence has a condition the evidence meets: another may deny the caller
+// or have expired. That stays so after a use of the key is counted.
+func TestReleaseKey_PolicyNamedTwiceReleasesNothing(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t)
+	for name, tc := range map[string]struct {
+		members string
+		want    error
+	}{
+		"once":                 {`"policy":POLICY`, nil},
+		"null last":            {`"policy":DENYING,"policy":null`, ErrNoReleasePolicy},
+		"null last, respelled": {`"policy":DENYING,"Policy":null`, ErrNoReleasePolicy},
+		"null first":           {`"POLICY_":null,"policy":POLICY`, ErrNoReleasePolicy},
+		"without a release":    {`"policy":{"version":2},"policy":POLICY`, ErrNoReleasePolicy},
+	} {
+		t.Run(name, func(t *testing.T) {
+			daos := testutil.NewMemoryDAOFactory()
+			store, err := keypolicy.NewStore(daos)
+			require.NoError(t, err)
+			r, err := NewReleaser(testRegistry(t), f.nonces, store, f.sink, WithClock(func() time.Time { return testNow }))
+			require.NoError(t, err)
+
+			req, _ := f.request(t)
+			rec := req.Record
+			policy, err := json.Marshal(rec.Policy)
+			require.NoError(t, err)
+			rec.Policy.DeniedPrincipals = []string{testCaller}
+			denying, err := json.Marshal(rec.Policy)
+			require.NoError(t, err)
+			rec.Policy = nil
+			require.NoError(t, store.Put(ctx, testTenant, rec))
+
+			kv := daos.KVStoreForPartition(keypolicy.DatabaseName, 0)
+			keys, err := kv.List(ctx, "key_policies/")
+			require.NoError(t, err)
+			require.Len(t, keys, 1)
+			doc, err := kv.Get(ctx, keys[0])
+			require.NoError(t, err)
+			members := strings.NewReplacer("DENYING", string(denying), `"POLICY_"`, `"POLICY"`, ":POLICY", ":"+string(policy)).Replace(tc.members)
+			require.NoError(t, kv.Put(ctx, keys[0], []byte(strings.TrimSuffix(string(doc), "}")+","+members+"}")))
+
+			load := func() *keypolicy.Record {
+				t.Helper()
+				got, found, err := store.Load(ctx, testTenant, rec.Backend, rec.KeyID)
+				require.NoError(t, err)
+				require.True(t, found)
+				return got
+			}
+			req.Record = load()
+			_, err = r.ReleaseKey(ctx, req)
+			if tc.want == nil {
+				require.NoError(t, err, "the evidence meets the condition of a policy named once")
+				return
+			}
+			require.ErrorIs(t, err, tc.want)
+
+			read := load()
+			used := read.Clone()
+			used.Use(keypolicy.OpSign, 0, testNow)
+			swapped, err := store.CompareAndPut(ctx, testTenant, read, used)
+			require.NoError(t, err)
+			require.True(t, swapped)
+			req, _ = f.request(t)
+			req.Record = load()
+			_, err = r.ReleaseKey(ctx, req)
+			require.ErrorIs(t, err, tc.want)
+			assert.Equal(t, uint64(1), load().Usage.Uses, "a refused release is not a use")
+		})
+	}
+}
+
 func TestReleaseKey_ErrReleaseNonceInvalid(t *testing.T) {
 	assertRefused(t, ErrReleaseNonceInvalid, func(t *testing.T, f *fixture, req *Request, _ *fakeAppraisal) {
 		req.Nonce = f.issue(t, "other-dek", testNow)
