@@ -24,6 +24,7 @@ import (
 )
 
 func init() {
+	FactoryConfigs[BackendAzureKV] = func(c map[string]interface{}) (interface{}, error) { return azureKVFactoryConfig(c) }
 	credentialSourceCases = append(credentialSourceCases, credentialSourceCase{
 		backend:  BackendAzureKV,
 		settings: map[string]interface{}{"vault_url": "https://myvault.vault.azure.net/"},
@@ -42,7 +43,7 @@ func init() {
 func TestAzureKVFactoryConfig_SourceSealsNoClientSecret(t *testing.T) {
 	settings := map[string]interface{}{
 		"vault_url":     "https://myvault.vault.azure.net/",
-		"client_secret": "static-secret",
+		"client_secret": testSecret(t, "static-secret"),
 	}
 	cfg, err := azureKVFactoryConfig(settings)
 	require.NoError(t, err)

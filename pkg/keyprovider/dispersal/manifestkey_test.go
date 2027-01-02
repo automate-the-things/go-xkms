@@ -18,6 +18,8 @@ import (
 	"crypto/elliptic"
 	"crypto/hpke"
 	"crypto/x509"
+	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -26,6 +28,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -37,7 +40,7 @@ const suiteMLKEM768 = "ML-KEM-768/HKDF-SHA-256/AES-256-GCM"
 // its ECDH are given.
 type custodyBackend struct {
 	KeyAgreementProvider
-	custody types.KeyCustody
+	custody types.KeyCustodyReport
 	fail    bool
 
 	mu          sync.Mutex
@@ -45,12 +48,12 @@ type custodyBackend struct {
 	derivedWith []*types.KeyAttributes
 }
 
-func (b *custodyBackend) KeyCustody(_ context.Context, attrs *types.KeyAttributes) (types.KeyCustody, error) {
+func (b *custodyBackend) KeyCustody(_ context.Context, attrs *types.KeyAttributes) (types.KeyCustodyReport, error) {
 	b.mu.Lock()
 	b.custodyOf = append(b.custodyOf, cloneAttrs(attrs))
 	b.mu.Unlock()
 	if b.fail {
-		return types.KeyCustodyUnknown, errBroken
+		return types.KeyCustodyReport{}, errBroken
 	}
 	return b.custody, nil
 }
@@ -64,8 +67,9 @@ func (b *custodyBackend) DeriveKeyECDH(ctx context.Context, attrs *types.KeyAttr
 
 // TestCustodyFromBackend is finding 1 of #3067 and findings 1 and 2 of
 // #3103: the constructor takes the backend's record of the key's
-// exportability, not the caller's, accepts only an explicit non-exportable
-// answer, and fails closed when the backend gives none.
+// exportability, not the caller's, refuses any answer but an explicit
+// non-exportable one outside software whatever the claims say, and fails
+// closed when the backend gives none.
 func TestCustodyFromBackend(t *testing.T) {
 	soft, attrs, pub := softwareKey(t, elliptic.P256())
 	require.False(t, attrs.Exportable, "the caller's attributes say the key is sealed")
@@ -73,7 +77,7 @@ func TestCustodyFromBackend(t *testing.T) {
 	noReporter := struct{ types.KeyAgreementProvider }{hardwareBackend{soft}}
 	_, ok := any(noReporter).(types.KeyCustodyReporter)
 	require.False(t, ok)
-	mk, err := NewBackendManifestKey(t.Context(), noReporter, attrs, pub)
+	mk, err := NewBackendManifestKey(t.Context(), noReporter, attrs, pub, measuredCustody(pub))
 	require.ErrorIs(t, err, ErrCustodyUnknown, "a backend that reports no custody gives no evidence")
 	require.Nil(t, mk)
 
@@ -82,12 +86,16 @@ func TestCustodyFromBackend(t *testing.T) {
 		ka   *custodyBackend
 		want error
 	}{
-		{"backend reports the key exportable", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyExportable}, ErrManifestKeyExportable},
+		{"backend reports the key exportable", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: hardwareReport(types.KeyExportable)}, ErrManifestKeyExportable},
 		{"backend cannot report custody", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, fail: true}, ErrCustodyUnknown},
-		{"backend has no evidence", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyUnknown}, ErrCustodyUnknown},
+		{"backend has no evidence", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: hardwareReport(types.KeyExportabilityUnknown)}, ErrCustodyUnknown},
+		{"backend gives an empty report", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}}, ErrCustodyUnknown},
+		{"backend reports no storage class", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyReport{Exportability: types.KeyNonExportable}}, ErrCustodyUnknown},
+		{"backend reports a storage class outside the vocabulary", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyReport{StorageClass: "hardware", Exportability: types.KeyNonExportable}}, ErrCustodyUnknown},
+		{"backend reports the key in software", &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyReport{StorageClass: types.StorageSoftware, Exportability: types.KeyNonExportable}}, ErrNotHardwareBacked},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			mk, err := NewBackendManifestKey(t.Context(), tc.ka, attrs, pub)
+			mk, err := NewBackendManifestKey(t.Context(), tc.ka, attrs, pub, measuredCustody(pub))
 			require.ErrorIs(t, err, tc.want)
 			require.Nil(t, mk)
 		})
@@ -97,14 +105,102 @@ func TestCustodyFromBackend(t *testing.T) {
 	// PIV slot and the rest of the identity travel with it, not only the CN.
 	slotted := cloneAttrs(attrs)
 	slotted.PIVSlot = "9d"
-	ka := &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: types.KeyCustodyNonExportable}
-	mk, err = NewBackendManifestKey(t.Context(), ka, slotted, pub)
-	require.NoError(t, err, "a key the backend reports non-exportable is accepted")
+	ka := &custodyBackend{KeyAgreementProvider: hardwareBackend{soft}, custody: hardwareReport(types.KeyNonExportable)}
+	mk, err = NewBackendManifestKey(t.Context(), ka, slotted, pub, measuredCustody(pub))
+	require.NoError(t, err, "a key measured non-exportable in hardware is accepted")
 	require.NotNil(t, mk)
 	require.Len(t, ka.custodyOf, 1)
 	require.NotEmpty(t, ka.derivedWith)
 	require.Equal(t, "9d", ka.custodyOf[0].PIVSlot)
 	require.Equal(t, ka.derivedWith[0], ka.custodyOf[0], "custody is asked of the key the backend computes with")
+}
+
+// TestCustodyNeedsMeasuredClaims: a backend that reports its key sealed in
+// hardware proves nothing by it. The key is refused unless claims about that
+// very key say so, both of class measured.
+func TestCustodyNeedsMeasuredClaims(t *testing.T) {
+	soft, attrs, pub := softwareKey(t, elliptic.P256())
+	_, _, other := softwareKey(t, elliptic.P256())
+	ka := hardwareBackend{soft}
+
+	for _, tc := range []struct {
+		name string
+		edit func(*CustodyClaims)
+		want error
+	}{
+		{"no claims", func(c *CustodyClaims) { *c = CustodyClaims{} }, ErrCustodyUnproven},
+		{"claims that name no key", func(c *CustodyClaims) { c.key = nil }, ErrCustodyUnproven},
+		{"claims about another key", func(c *CustodyClaims) { c.key = other }, ErrCustodyUnproven},
+		{"exportability declared", func(c *CustodyClaims) { c.exportabilityClass = claims.ClassDeclared }, ErrCustodyUnproven},
+		{"exportability endorsed", func(c *CustodyClaims) { c.exportabilityClass = claims.ClassEndorsed }, ErrCustodyUnproven},
+		{"exportability without a class", func(c *CustodyClaims) { c.exportabilityClass = "" }, ErrCustodyUnproven},
+		{"storage class declared", func(c *CustodyClaims) { c.storageClassClass = claims.ClassDeclared }, ErrCustodyUnproven},
+		{"storage class endorsed", func(c *CustodyClaims) { c.storageClassClass = claims.ClassEndorsed }, ErrCustodyUnproven},
+		{"storage class without a class", func(c *CustodyClaims) { c.storageClassClass = "" }, ErrCustodyUnproven},
+		{"measured exportable", func(c *CustodyClaims) { c.exportability = types.KeyExportable }, ErrManifestKeyExportable},
+		{"measured of unknown exportability", func(c *CustodyClaims) { c.exportability = types.KeyExportabilityUnknown }, ErrCustodyUnproven},
+		{"measured in firmware", func(c *CustodyClaims) { c.storageClass = types.StorageLocalFirmware }, ErrNotHardwareBacked},
+		{"measured in a cloud HSM", func(c *CustodyClaims) { c.storageClass = types.StorageCloudHSM }, ErrNotHardwareBacked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := measuredCustody(pub)
+			tc.edit(&c)
+			mk, err := NewBackendManifestKey(t.Context(), ka, attrs, pub, c)
+			require.ErrorIs(t, err, tc.want)
+			require.Nil(t, mk)
+		})
+	}
+	_, err := NewBackendManifestKey(t.Context(), ka, attrs, pub, measuredCustody(pub))
+	require.NoError(t, err, "the unedited claims are accepted")
+}
+
+// TestCustodyMissingValueIsUnproven: with both classes measured, a value that
+// is empty, unknown or outside its vocabulary leaves the custody unproven,
+// whatever the other value is; only a value that was measured and rules the
+// key out names the property.
+func TestCustodyMissingValueIsUnproven(t *testing.T) {
+	_, _, pub := softwareKey(t, elliptic.P256())
+	exportabilities := []struct {
+		value types.KeyExportability
+		want  error
+	}{
+		{types.KeyNonExportable, nil},
+		{types.KeyExportable, ErrManifestKeyExportable},
+		{types.KeyExportabilityUnknown, ErrCustodyUnproven},
+		{"", ErrCustodyUnproven},
+		{"sealed", ErrCustodyUnproven},
+	}
+	storageClasses := []struct {
+		value types.StorageClass
+		want  error
+	}{
+		{types.StorageLocalHardware, nil},
+		{types.StorageLocalFirmware, ErrNotHardwareBacked},
+		{types.StorageConfidentialGuest, ErrNotHardwareBacked},
+		{types.StorageCloudKMS, ErrNotHardwareBacked},
+		{types.StorageCloudHSM, ErrNotHardwareBacked},
+		{types.StorageSoftware, ErrNotHardwareBacked},
+		{"", ErrCustodyUnproven},
+		{"hardware", ErrCustodyUnproven},
+	}
+	for _, e := range exportabilities {
+		for _, s := range storageClasses {
+			t.Run(fmt.Sprintf("exportability %q storage class %q", e.value, s.value), func(t *testing.T) {
+				want := e.want
+				if want == nil || errors.Is(s.want, ErrCustodyUnproven) {
+					want = s.want
+				}
+				c := measuredCustody(pub)
+				c.exportability, c.storageClass = e.value, s.value
+				err := c.check("k", pub)
+				if want == nil {
+					require.NoError(t, err)
+					return
+				}
+				require.ErrorIs(t, err, want)
+			})
+		}
+	}
 }
 
 // storeTypeWriter is a hardware backend that writes to the attributes each
@@ -134,7 +230,7 @@ func TestManifestKeyBoundToItsBackendKey(t *testing.T) {
 	require.NoError(t, err)
 
 	bk := &testBackend{KeyAgreementProvider: storeTypeWriter{hardwareBackend{soft}}}
-	mk, err := NewBackendManifestKey(t.Context(), bk, attrs, pub)
+	mk, err := NewBackendManifestKey(t.Context(), bk, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	p, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: mk})
 	require.NoError(t, err)
@@ -212,7 +308,7 @@ func (b blockingDelete) DeleteKey(ctx context.Context, attrs *types.KeyAttribute
 func TestSecondShredHonoursContext(t *testing.T) {
 	soft, attrs, pub := softwareKey(t, elliptic.P256())
 	bk := blockingDelete{KeyAgreementProvider: hardwareBackend{soft}, entered: make(chan struct{}), release: make(chan struct{})}
-	mk, err := NewBackendManifestKey(t.Context(), bk, attrs, pub)
+	mk, err := NewBackendManifestKey(t.Context(), bk, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	p, err := New(t.Context(), Config{Suite: suiteP256, ManifestKey: mk})
 	require.NoError(t, err)
@@ -282,7 +378,7 @@ func (b *countingDelete) DeleteKey(ctx context.Context, attrs *types.KeyAttribut
 func TestHybridShredStopsAtDeadline(t *testing.T) {
 	soft, attrs, pub := softwareKey(t, elliptic.P256())
 	ka := &countingDelete{KeyAgreementProvider: hardwareBackend{soft}}
-	classical, err := NewBackendManifestKey(t.Context(), ka, attrs, pub)
+	classical, err := NewBackendManifestKey(t.Context(), ka, attrs, pub, measuredCustody(pub))
 	require.NoError(t, err)
 	pq := blockingPQ{pqKey: newPQKey(t), entered: make(chan struct{}), release: make(chan struct{})}
 	mk, err := NewHybridManifestKey(pq, classical)

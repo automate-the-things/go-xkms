@@ -132,7 +132,11 @@ Every member serves every named database: the CA's records, the trust roots,
 the key versions and the rest are replicated, whatever `datastore.engine`
 says. A member opens them only once the cluster has a leader. It waits up to 30
 seconds for one and then stops, reporting "no leader elected for shard 1
-within 30s"; start it again when the other members are up.
+within 30s"; start it again when the other members are up. It then reads the
+list of recorded databases, and does not start when one of them is on another
+backend, whether or not a feature uses it; the error names each. A running
+member's features create databases on Raft only. Do not create one on another
+backend by hand on a member: its next start refuses it.
 
 A cluster formed by a build that kept these databases on single members does
 not start on this one. Set it up again: see
@@ -286,14 +290,24 @@ xkmsctl rebalance execute --plan plan.json   # run it later, verbatim
 
 It depends on the transport.
 
-- **gRPC:** the `xkmsctl`/SDK client is redirected to the current leader
-  automatically and retries once with your own credentials. You see the write
-  succeed, not the redirect.
-- **REST and QUIC:** only the attestation appraisal routes name an address
-  the client can follow. Any other write returns the not-leader error (HTTP
-  `421`), with the leader's replica ID and Raft address when they are known.
-  Send the write to that node yourself.
+- **gRPC and REST:** the `xkmsctl`/SDK client, and the Go SDK's SSH and login
+  clients, are redirected to the current leader automatically and retry once
+  with your own credentials. You see the write succeed, not the redirect.
+  While no leader is known, for example during an election, you get the
+  not-leader error instead: send the write again.
+- **QUIC:** you get the not-leader error without an API address, because the
+  cluster does not know whether the leader serves HTTP/3. Send the write to
+  the leader yourself, or use REST or gRPC.
 - **Unix socket:** the client never follows a redirect.
+
+Some requests carry a value that works only once, such as a passkey answer or
+an import token. When a follower has already used up that value and cannot
+finish the request, REST and QUIC do not send you to the leader: the same
+request would fail there. You get a `409` that tells you what to do next: start
+again from the first step, sign in, or ask an administrator. A new account whose
+passkey was not saved needs an administrator, who deletes it before you can
+register again. A refresh token that was used up this way answers `401`: sign in
+again.
 
 This is different from a load balancer forwarding your request
 server-side: your identity is what reaches the leader, not the follower's.
@@ -307,7 +321,12 @@ server-side: your identity is what reaches the leader, not the follower's.
 | "no leader elected for shard ... within 30s" | too few members were up to elect a leader | bring the other members up, then start this one again |
 | "database ... is recorded on backend ..., which one member alone serves" | the cluster was formed by an earlier build | set the cluster up again on empty data directories |
 | "cluster.peers must include this node's own node_id" | the bootstrapper's own `node_id=address` is missing from `peers` | add it |
-| a not-leader error you see directly (not auto-retried) | you're on the Unix socket transport, or the write went over REST or QUIC | retry against the leader yourself (`xkmsctl cluster status` names it), or use gRPC |
+| a not-leader error you see directly (not auto-retried) | you're on the Unix socket or QUIC transport, or the node could not name the leader's API address, for example during an election | send the write again, or send it to the leader yourself (`xkmsctl cluster status` names it) |
+| `409` "the request used up its one-time input and was not completed" | a follower used up a one-time value, then could not write | start again from the first step, with a new challenge or import token; an invitation can be used again |
+| `409` "the passkey was not saved" | a follower could not save the passkey of a registration | signed in: add the passkey again; registering: an administrator deletes the new account, then register again |
+| `409` "the passkey was saved but no token was issued" | the passkey works, the session was not created | sign in with the new passkey |
+| `409` "the passkey was saved but the account was not activated" | an invitation was only half used | an administrator deletes the account and sends a new invitation |
+| `409` "the account is active, sign in" | the invitation did its work, but was not marked as redeemed | sign in |
 | `cluster add`/`remove` fails with a conflict | you ran it against a standalone (non-clustered) node | there's no Raft group to modify on a standalone node |
 | raft_tls partially set, server won't start | all three of `ca_cert_file`/`cert_file`/`key_file` must be set together | set all three, or remove all three and let the TrustedCA issue them |
 

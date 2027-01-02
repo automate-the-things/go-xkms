@@ -277,6 +277,51 @@ func TestNewBackend_InsecureSendsNoSourceCredential(t *testing.T) {
 	assert.Equal(t, [][]string{nil}, server.calls(), "the call must carry no authorization")
 }
 
+// pointerSource is a cloudidentity.Source whose method needs its receiver.
+type pointerSource struct{ cred cloudidentity.Credential }
+
+func (p *pointerSource) Credential(context.Context, string) (*cloudidentity.Credential, error) {
+	return &p.cred, nil
+}
+
+// mapSource is a source whose type is a map, which can be nil.
+type mapSource map[string]*cloudidentity.Credential
+
+func (m mapSource) Credential(_ context.Context, audience string) (*cloudidentity.Credential, error) {
+	return m[audience], nil
+}
+
+// TestNewBackend_RefusesSourceThatHoldsNil proves a nil value of a source type,
+// of whatever kind, is refused at construction, whatever static credentials
+// stand beside it, instead of a failure at the first request.
+func TestNewBackend_RefusesSourceThatHoldsNil(t *testing.T) {
+	sources := map[string]cloudidentity.Source{
+		"nil function": sourceFunc(nil),
+		"nil pointer":  (*pointerSource)(nil),
+		"nil map":      mapSource(nil),
+	}
+	for static, base := range map[string]Config{
+		"no static credentials":     {},
+		"a missing key file":        {CredentialsFile: "/nonexistent/static.json"},
+		"an insecure test endpoint": {Endpoint: "localhost:1", Insecure: true},
+	} {
+		for name, source := range sources {
+			t.Run(name+" with "+static, func(t *testing.T) {
+				cfg := base
+				cfg.ProjectID, cfg.LocationID, cfg.KeyRingID = "project", "global", "ring"
+				cfg.Credentials = source
+				cfg.KeyStorage = storage.New()
+				cfg.CertStorage = storage.New()
+
+				b, err := NewBackend(t.Context(), &cfg)
+				require.ErrorIs(t, err, ErrInvalidConfig)
+				require.ErrorContains(t, err, "credential source must not be nil")
+				require.Nil(t, b)
+			})
+		}
+	}
+}
+
 func TestConfigString_StatesCredentialSource(t *testing.T) {
 	cfg := &Config{Credentials: sourceFunc(func(context.Context, string) (*cloudidentity.Credential, error) {
 		t.Error("String must not ask the source")
