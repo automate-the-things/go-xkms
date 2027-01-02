@@ -907,8 +907,9 @@ disclosure levels and whether it is mandatory.
   endorsement-key certificate whose root class is not `hardware-rooted`, one
   that does not state the model and the firmware version once each in a single
   `directoryName` of its subject alternative name, one whose subject
-  alternative name is malformed (an element that is no general name, or a
-  `directoryName` that is not encoded correctly), and a model and firmware
+  alternative name is malformed (an element that is no general name, a
+  general name that is constructed where its kind is primitive or the reverse,
+  or a `directoryName` that is not encoded correctly), and a model and firmware
   version that are not, exactly as the certificate writes them, one of the
   record's tested versions. `Check` compares a `measured` tie again with the
   record it looks up, so a tie to a version that the record no longer lists is
