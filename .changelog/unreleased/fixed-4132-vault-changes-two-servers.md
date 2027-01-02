@@ -1,0 +1,1 @@
+- **Changes to a personal vault are safe across servers.** All factors of a user's vault are now one stored record, replaced only if it is still the one that was read. Two servers over one store can no longer each remove one of the last two factors and leave the vault without one. Vaults stored in the earlier layout are not read (#4132).

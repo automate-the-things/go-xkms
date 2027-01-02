@@ -15,6 +15,7 @@ package compose
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"testing"
 
@@ -47,10 +48,41 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
+	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
 // errStorageDown is the failure failingStorage injects.
 var errStorageDown = errors.New("storage down")
+
+// TestBuildTenantPasswordManager_PassesTheFactorRuleAndRoots proves the rule
+// function and the makers' roots handed to the builder reach the manager.
+func TestBuildTenantPasswordManager_PassesTheFactorRuleAndRoots(t *testing.T) {
+	store, err := BuildPasswordStore(testutil.NewMemoryDAOFactory())
+	require.NoError(t, err)
+	roots := &countingRoots{}
+	manager, err := BuildTenantPasswordManager(testutil.NewTenantStores(), store, "",
+		staticpw.WithVaultFactorRule(func(context.Context, string) (staticpw.FactorRule, error) {
+			return staticpw.FactorRuleKeyWithPIN, nil
+		}),
+		staticpw.WithAuthenticatorMakerRoots(roots))
+	require.NoError(t, err)
+
+	secret, err := secure.NewSecret(t.Context(), []byte("a test vault passphrase"))
+	require.NoError(t, err)
+	t.Cleanup(secret.Destroy)
+	_, err = manager.EnrollFactor(t.Context(), "tenant-1", "alice",
+		staticpw.VaultCredential{Type: staticpw.FactorPassphrase, Secret: secret})
+	require.ErrorIs(t, err, staticpw.ErrVaultFactorNotAllowed)
+	assert.Equal(t, 1, roots.reads)
+}
+
+// countingRoots is a trust-root store with no roots that counts its reads.
+type countingRoots struct{ reads int }
+
+func (r *countingRoots) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
+	r.reads++
+	return nil, nil
+}
 
 // memoryStorage returns a StorageFactory handing out one in-memory backend
 // per name, reused across calls, so a second Build over it sees what the

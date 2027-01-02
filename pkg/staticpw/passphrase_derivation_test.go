@@ -69,9 +69,14 @@ func passphraseFactor(t *testing.T, mgr *TenantPasswordStoreManager, stores *tes
 	var found *vaultFactor
 	require.NoError(t, stores.Store("tenant-a").Scan(t.Context(), "", func(_ string, value []byte) error {
 		var r record
-		var f vaultFactor
-		if json.Unmarshal(value, &r) == nil && json.Unmarshal(r.Body, &f) == nil && f.Type == FactorPassphrase {
-			found = &f
+		var factors []*vaultFactor
+		if json.Unmarshal(value, &r) != nil || json.Unmarshal(r.Body, &factors) != nil {
+			return nil
+		}
+		for _, f := range factors {
+			if f.Type == FactorPassphrase {
+				found = f
+			}
 		}
 		return nil
 	}))
@@ -165,14 +170,15 @@ func TestVault_RefusesPassphraseFactorWithoutDerivation(t *testing.T) {
 	require.NoError(t, err)
 	earlier := earlierPassphraseFactor(t, "0011223344556677")
 
-	_, err = unwrapWith(t.Context(), k, []*vaultFactor{earlier}, pass(t, "alice"))
+	_, _, err = unwrapWith(t.Context(), k, []*vaultFactor{earlier}, pass(t, "alice"))
 	require.ErrorContains(t, err, "names no key derivation")
 
 	dek := bytes.Repeat([]byte{9}, dekLength)
 	newer, err := k.wrap(t.Context(), pass(t, "alice"), dek)
 	require.NoError(t, err)
-	got, err := unwrapWith(t.Context(), k, []*vaultFactor{earlier, newer}, pass(t, "alice"))
+	opened, got, err := unwrapWith(t.Context(), k, []*vaultFactor{earlier, newer}, pass(t, "alice"))
 	require.NoError(t, err)
+	assert.Equal(t, newer.ID, opened.ID)
 	assert.Equal(t, dek, got)
 }
 
@@ -285,9 +291,10 @@ func TestVault_Argon2idFactorLeavesNewerFactorUsableInFIPSMode(t *testing.T) {
 	older.Derivation, err = argon.NewKeyParams()
 	require.NoError(t, err)
 
-	_, err = unwrapWith(t.Context(), k, []*vaultFactor{&older}, pass(t, "alice"))
+	_, _, err = unwrapWith(t.Context(), k, []*vaultFactor{&older}, pass(t, "alice"))
 	require.ErrorIs(t, err, kdf.ErrUnsupportedAlgorithm)
-	got, err := unwrapWith(t.Context(), k, []*vaultFactor{&older, newer}, pass(t, "alice"))
+	opened, got, err := unwrapWith(t.Context(), k, []*vaultFactor{&older, newer}, pass(t, "alice"))
 	require.NoError(t, err)
+	assert.Equal(t, newer.ID, opened.ID)
 	assert.Equal(t, dek, got)
 }

@@ -1,0 +1,1 @@
+- **Deleting a password removes the entry whose ownership was checked.** The delete looked the ID or name up a second time after the check, so it could act on another entry when the store changed in between. It now deletes exactly the checked entry, and refuses when that entry was replaced or removed (#4132).

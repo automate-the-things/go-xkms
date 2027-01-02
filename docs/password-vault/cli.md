@@ -38,7 +38,7 @@ never shown again.
 | `vault status` | | whether your vault exists and is unlocked, your factors (ID, type, label; a key factor's backend, key and fingerprint), and the passkey relying party |
 | `vault enroll` | `--passphrase <v\|->`, `--label` | enroll a passphrase; the first enrollment prints the recovery code; later ones need your session unlocked |
 | `vault rotate` | `--factor-id`, `--passphrase <v\|->`, `--label` | replace a passphrase with a new one; the old one stops working, your entries are untouched |
-| `vault remove` | `--factor-id` | remove a factor; the last unlock factor and the recovery code cannot be removed |
+| `vault remove` | `--factor-id` | remove a factor; the last unlock factor and the recovery code cannot be removed; removing the factor you unlocked with locks your vault |
 | `vault recover` | `--recovery-code <v\|->`, `--passphrase <v\|->`, `--label` | lost your factors: enroll a new passphrase with the recovery code, which is replaced by a new one (printed once) |
 
 A new passphrase is asked twice when prompted; at most one flag may read

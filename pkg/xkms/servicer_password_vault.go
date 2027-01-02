@@ -27,6 +27,11 @@ import (
 // identity on ctx -- and never on another user's. A request without an
 // identity is served by the unscoped system store, which has no vault, so it
 // gets ErrOperationNotSupported.
+//
+// The tenant's rule on the factors that open a vault is decided in
+// pkg/staticpw (factor_rule.go), from the server's own record of a key's
+// evidence: nothing a request says here changes it. No request carries that
+// evidence yet.
 
 // vaultCaller returns the password manager and the caller's tenant and
 // subject for a vault operation.
@@ -213,7 +218,8 @@ func (s *XKMSService) PasswordVaultRemoveFactor(ctx context.Context, req *transp
 
 // PasswordVaultRecover uses the caller's one-time recovery code to enroll a
 // new passphrase or passkey, replaces the code with a new one (returned,
-// shown once) and opens the session.
+// shown once) and opens the session. Under a tenant's rule that does not let
+// every factor open the vault it opens none.
 func (s *XKMSService) PasswordVaultRecover(ctx context.Context, req *transport.PasswordVaultRecoverRequest) (*transport.PasswordVaultEnrollResponse, error) {
 	manager, tenantID, subject, err := s.vaultCaller(ctx)
 	if err != nil {

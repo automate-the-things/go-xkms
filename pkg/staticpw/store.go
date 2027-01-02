@@ -64,7 +64,12 @@ type Store interface {
 
 	// Delete removes a static password by ID or name (case-insensitive).
 	// Returns ErrPasswordReadOnly for read-only entries.
-	Delete(idOrName string) error
+	//
+	// Each of checks is asked about the entry before it is deleted, and its
+	// error refuses the delete. Exactly the entry the checks saw is deleted:
+	// when it is gone by then the delete is ErrPasswordNotFound, and when it
+	// was replaced or changed, *ConflictError.
+	Delete(idOrName string, checks ...func(*StaticPassword) error) error
 
 	// ForceDelete removes a static password by ID or name, bypassing the
 	// read-only check. Used for administrative cleanup operations.
@@ -316,36 +321,72 @@ func (s *DAOStore) Update(pw *StaticPassword) error {
 }
 
 // Delete removes a static password by ID or name, looked up as Get does.
-// Read-only entries cannot be deleted.
-func (s *DAOStore) Delete(idOrName string) error {
-	return s.delete(idOrName, false)
+// Read-only entries cannot be deleted. checks are asked about the entry
+// first, as Store.Delete describes.
+func (s *DAOStore) Delete(idOrName string, checks ...func(*StaticPassword) error) error {
+	return deleteEntry(s.locate, idOrName, false, checks)
 }
 
 // ForceDelete removes a static password by ID or name, bypassing the
 // read-only check. Used for administrative cleanup operations.
 func (s *DAOStore) ForceDelete(idOrName string) error {
-	return s.delete(idOrName, true)
+	return deleteEntry(s.locate, idOrName, true, nil)
 }
 
-// delete removes the entry idOrName names, refusing a read-only entry
-// unless force is set.
-func (s *DAOStore) delete(idOrName string, force bool) error {
+// storedEntry is an entry as one read of the store holding it found it.
+type storedEntry struct {
+	store    *DAOStore
+	record   *record
+	password *StaticPassword
+}
+
+// locate returns the entry idOrName names, looked up as Get does.
+func (s *DAOStore) locate(idOrName string) (*storedEntry, error) {
 	if s.closed.Load() {
-		return ErrStoreClosed
+		return nil, ErrStoreClosed
 	}
+	r, pw, err := s.find(context.Background(), idOrName)
+	if err != nil {
+		return nil, err
+	}
+	return &storedEntry{store: s, record: r, password: pw}, nil
+}
+
+// deleteEntry removes the entry locate finds for idOrName, refusing a
+// read-only entry unless force is set and one that a check refuses. The
+// record removed is the one that was checked, in the store it was found in.
+// An unchecked delete that loses a race looks the entry up again; a checked
+// one is refused, because the checks did not see what is stored now.
+func deleteEntry(locate func(string) (*storedEntry, error), idOrName string, force bool, checks []func(*StaticPassword) error) error {
 	ctx := context.Background()
 	for range maxAttempts {
-		current, pw, err := s.find(ctx, idOrName)
+		found, err := locate(idOrName)
 		if err != nil {
 			return err
 		}
-		if pw.ReadOnly && !force {
+		if found.password.ReadOnly && !force {
 			return ErrPasswordReadOnly
 		}
-		deleted, err := s.records.removeIfMatch(ctx, current)
+		for _, check := range checks {
+			if err := check(found.password); err != nil {
+				return err
+			}
+		}
+		deleted, err := found.store.records.removeIfMatch(ctx, found.record)
 		if err != nil || deleted {
 			return err
 		}
+		if len(checks) == 0 {
+			continue
+		}
+		current, err := found.store.records.load(ctx, found.record.Path)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			return ErrPasswordNotFound
+		}
+		break
 	}
 	return &ConflictError{Op: "delete", Key: idOrName}
 }

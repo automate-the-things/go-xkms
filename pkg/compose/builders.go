@@ -315,19 +315,19 @@ func (r activeTrustRoots) PlatformRootSnapshot(ctx context.Context) (quarantined
 // trust-root store is wired.
 var errTrustRootsUnwired = fmt.Errorf("platform trust-root store not wired: %w", appraisal.ErrStoreUnavailable)
 
-// BuildTenantPasswordManager builds the per-tenant Password Manager routing:
-// tenant-scoped entries go to the tenant's own go-qrdb store, which stores
-// resolves behind that tenant's barrier, system entries to store. passkeyRP is the WebAuthn relying party ID (the web
-// console's domain, webauthn.rp_id) vault passkeys are created for; "" leaves
-// passkey factors unavailable.
-func BuildTenantPasswordManager(stores qrdbsdk.TenantStoreResolver, store *staticpw.DAOStore, passkeyRP string) (*staticpw.TenantPasswordStoreManager, error) {
+// BuildTenantPasswordManager builds the per-tenant Password Manager: a tenant's
+// entries go to its own go-qrdb store, which stores resolves behind its barrier,
+// system entries to store. passkeyRP (webauthn.rp_id) is the relying party of
+// vault passkeys; "" leaves them unavailable. opts hands in the vault factor
+// rule and the authenticator makers' roots (pkg/staticpw, factor_rule.go).
+func BuildTenantPasswordManager(stores qrdbsdk.TenantStoreResolver, store *staticpw.DAOStore, passkeyRP string, opts ...staticpw.Option) (*staticpw.TenantPasswordStoreManager, error) {
 	if stores == nil {
 		return nil, &NilDependencyError{Feature: FeatureTenantPasswords, Dependency: "tenant store resolver"}
 	}
 	if store == nil {
 		return nil, &NilDependencyError{Feature: FeatureTenantPasswords, Dependency: "password store"}
 	}
-	manager, err := staticpw.NewTenantPasswordStoreManager(stores, store, staticpw.WithPasskeyRelyingParty(passkeyRP))
+	manager, err := staticpw.NewTenantPasswordStoreManager(stores, store, append([]staticpw.Option{staticpw.WithPasskeyRelyingParty(passkeyRP)}, opts...)...)
 	if err != nil {
 		return nil, &FeatureBuildError{Feature: FeatureTenantPasswords, Err: err}
 	}

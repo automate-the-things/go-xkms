@@ -16,18 +16,21 @@ package staticpw
 import (
 	"context"
 	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/keyuse"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aesgcm"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/scope"
@@ -60,8 +63,8 @@ import (
 // needs both the tenant barrier and one of the user's own factors: the
 // tenant key alone unwraps nothing.
 
-// VaultFeature is the keyspace feature holding the vault keyrings:
-// "{tenant}/staticpw-vault/users/{subject}/factors/{id}".
+// VaultFeature is the keyspace feature holding the vault keyrings, one record
+// per user: "{tenant}/staticpw-vault/users/{subject}/factors".
 const VaultFeature = "staticpw-vault"
 
 // FactorType is the kind of credential a vault factor wraps the DEK under.
@@ -110,11 +113,12 @@ const (
 	recoveryCodeBytes  = 20 // 160 bits
 	recoveryGroupWidth = 4
 	factorIDBytes      = 8
-	factorsSegment     = "factors/"
+	factorsSegment     = "factors"
 	wrapAADPrefix      = "xkms/staticpw/vault/v1"
 	passkeyHKDFInfo    = "xkms/staticpw/vault/v1/passkey"
 	recoveryHKDFInfo   = "xkms/staticpw/vault/v1/recovery"
 	keyHKDFInfo        = "xkms/staticpw/vault/v1/key"
+	keyUseHKDFInfo     = "xkms/staticpw/vault/v1/key-use"
 )
 
 // Vault errors.
@@ -206,6 +210,11 @@ type VaultCredential struct {
 	// KeyRef records, at enrollment, where the client keeps a key factor's
 	// private key, so any client can find it again.
 	KeyRef VaultKeyRef
+
+	// Attestation is, at enrollment, the evidence that the factor's key can
+	// be used only with its PIN; nil when the client has none. The server
+	// verifies it and keeps its own finding, never the client's word.
+	Attestation *keyuse.Evidence
 }
 
 // VaultKeyRef is where a key factor's private key lives on the client: the
@@ -244,12 +253,15 @@ type VaultFactorInfo struct {
 
 // vaultFactor is a factor as stored: its public description, the KDF input
 // and the DEK wrapped under the factor's key. A passphrase factor's KDF input
-// is Derivation, which holds its salt; every other factor's is Salt.
+// is Derivation, which holds its salt; every other factor's is Salt. KeyUse
+// is what the server found in the factor's evidence, nil when none verified; it
+// counts only once checkKeyUse found it bound to the factor.
 type vaultFactor struct {
 	VaultFactorInfo
 	Salt       []byte                 `json:"salt,omitempty"`
 	Derivation *kdf.PasswordKeyParams `json:"derivation,omitempty"`
 	WrappedDEK []byte                 `json:"wrapped_dek"`
+	KeyUse     *keyUseRecord          `json:"key_use,omitempty"`
 }
 
 // validate checks a credential's shape for its type. Enrollment also needs
@@ -338,8 +350,14 @@ func secretSize(ctx context.Context, secret *secure.Secret) (int, error) {
 	return buf.Size(), nil
 }
 
+// errKeyringChanged is returned when a keyring is no longer the one a change
+// was decided on. changeVault decides the change again.
+var errKeyringChanged = errors.New("staticpw: the vault keyring changed concurrently")
+
 // vaultKeyring persists one user's factors in the tenant's password record
-// table.
+// table. All factors are in one record, and every change replaces exactly the
+// record it was decided on, so two servers over one store cannot each take
+// away a factor the other counted on.
 type vaultKeyring struct {
 	records  *records
 	dir      string
@@ -361,59 +379,71 @@ func newVaultKeyring(daos *qrdbsdk.DAOFactory, tenantID, subject string) (*vault
 	}
 	return &vaultKeyring{
 		records:  t,
-		dir:      prefix + factorsSegment,
+		dir:      prefix,
 		tenantID: tenantID,
 		subject:  subject,
 		hasher:   kdf.NewFIPSAwareHasher(),
 	}, nil
 }
 
-// factors returns the keyring's factors, oldest first.
-func (k *vaultKeyring) factors(ctx context.Context) ([]*vaultFactor, error) {
-	all, err := k.records.list(ctx, k.dir)
+// keyringState is a keyring as one read found it.
+type keyringState struct {
+	record  *record // nil when nothing is stored
+	factors []*vaultFactor
+}
+
+// path returns the path of the keyring's record.
+func (k *vaultKeyring) path() string { return k.dir + factorsSegment }
+
+// load reads the keyring, its factors oldest first.
+func (k *vaultKeyring) load(ctx context.Context) (*keyringState, error) {
+	r, err := k.records.load(ctx, k.path())
 	if err != nil {
-		return nil, &VaultStoreError{Op: "list", Key: k.dir, Err: err}
+		return nil, &VaultStoreError{Op: "get", Key: k.path(), Err: err}
 	}
-	out := make([]*vaultFactor, 0, len(all))
-	for _, r := range all {
-		var f vaultFactor
-		if err := json.Unmarshal(r.Body, &f); err != nil {
-			return nil, &VaultStoreError{Op: "decode", Key: r.Path, Err: err}
-		}
-		out = append(out, &f)
+	state := &keyringState{record: r}
+	if r == nil {
+		return state, nil
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].CreatedAt.Equal(out[j].CreatedAt) {
-			return out[i].ID < out[j].ID
+	if err := json.Unmarshal(r.Body, &state.factors); err != nil {
+		return nil, &VaultStoreError{Op: "decode", Key: r.Path, Err: err}
+	}
+	sort.Slice(state.factors, func(i, j int) bool {
+		a, b := state.factors[i], state.factors[j]
+		if a.CreatedAt.Equal(b.CreatedAt) {
+			return a.ID < b.ID
 		}
-		return out[i].CreatedAt.Before(out[j].CreatedAt)
+		return a.CreatedAt.Before(b.CreatedAt)
 	})
-	return out, nil
+	return state, nil
 }
 
-// put stores f, replacing the factor of the same ID.
-func (k *vaultKeyring) put(ctx context.Context, f *vaultFactor) error {
-	data, err := json.Marshal(f)
+// save stores factors as the keyring in place of read, or reports
+// errKeyringChanged when the stored keyring is no longer read.
+func (k *vaultKeyring) save(ctx context.Context, read *keyringState, factors []*vaultFactor) error {
+	data, err := json.Marshal(factors)
 	if err != nil {
-		return &VaultStoreError{Op: "encode", Key: f.ID, Err: err}
+		return &VaultStoreError{Op: "encode", Key: k.path(), Err: err}
 	}
-	r := &record{Path: k.dir + f.ID, Dir: k.dir, Body: data}
-	if err := k.records.put(ctx, r); err != nil {
-		return &VaultStoreError{Op: "put", Key: f.ID, Err: err}
+	next := &record{Path: k.path(), Dir: k.dir, Body: data}
+	var saved bool
+	if read.record == nil {
+		saved, err = k.records.create(ctx, next)
+	} else {
+		saved, err = k.records.swap(ctx, read.record, next)
+	}
+	if err != nil {
+		return &VaultStoreError{Op: "put", Key: k.path(), Err: err}
+	}
+	if !saved {
+		return errKeyringChanged
 	}
 	return nil
 }
 
-// remove deletes the factor id, or reports ErrVaultFactorNotFound.
-func (k *vaultKeyring) remove(ctx context.Context, id string) error {
-	removed, err := k.records.remove(ctx, k.dir+id)
-	if err != nil {
-		return &VaultStoreError{Op: "delete", Key: id, Err: err}
-	}
-	if !removed {
-		return ErrVaultFactorNotFound
-	}
-	return nil
+// withoutFactor returns factors without the one named id.
+func withoutFactor(factors []*vaultFactor, id string) []*vaultFactor {
+	return slices.DeleteFunc(slices.Clone(factors), func(f *vaultFactor) bool { return f.ID == id })
 }
 
 // aad binds f's wrapped DEK to its tenant, user and factor, so a wrap copied
@@ -431,15 +461,21 @@ func (k *vaultKeyring) aad(f *vaultFactor) ([]byte, error) {
 	return append(append(aad, '|'), derivation...), nil
 }
 
-// wrap builds a factor of cred's type wrapping dek.
+// wrap builds a new factor of cred's type wrapping dek.
 func (k *vaultKeyring) wrap(ctx context.Context, cred VaultCredential, dek []byte) (*vaultFactor, error) {
 	id, err := randomHex(factorIDBytes)
 	if err != nil {
 		return nil, err
 	}
+	return k.wrapAs(ctx, id, time.Now().UTC(), cred, dek)
+}
+
+// wrapAs builds the factor id of cred's type wrapping dek.
+func (k *vaultKeyring) wrapAs(ctx context.Context, id string, createdAt time.Time, cred VaultCredential, dek []byte) (*vaultFactor, error) {
 	f := &vaultFactor{
-		VaultFactorInfo: VaultFactorInfo{ID: id, Type: cred.Type, Label: cred.Label, CreatedAt: time.Now().UTC()},
+		VaultFactorInfo: VaultFactorInfo{ID: id, Type: cred.Type, Label: cred.Label, CreatedAt: createdAt},
 	}
+	var err error
 	if cred.Type == FactorPassphrase {
 		if f.Derivation, err = k.hasher.NewKeyParams(); err != nil {
 			return nil, &VaultCryptoError{Op: "random", Err: err}
@@ -499,6 +535,94 @@ func (k *vaultKeyring) unwrap(ctx context.Context, f *vaultFactor, secret *secur
 		return nil, ErrVaultCredentialRejected
 	}
 	return dek, nil
+}
+
+// enroll builds a factor of cred's type wrapping dek, with use, the server's
+// finding about cred, bound to it.
+func (k *vaultKeyring) enroll(ctx context.Context, cred VaultCredential, use *keyUseRecord, dek []byte) (*vaultFactor, error) {
+	f, err := k.wrap(ctx, cred, dek)
+	if err != nil {
+		return nil, err
+	}
+	return f, k.bindKeyUse(f, use, dek)
+}
+
+// replace builds the factor that stands in the place of old, with cred's key
+// and use. It keeps old's ID and creation time, and its label when cred
+// brings none.
+func (k *vaultKeyring) replace(ctx context.Context, old *vaultFactor, cred VaultCredential, use *keyUseRecord, dek []byte) (*vaultFactor, error) {
+	if cred.Label == "" {
+		cred.Label = old.Label
+	}
+	f, err := k.wrapAs(ctx, old.ID, old.CreatedAt, cred, dek)
+	if err != nil {
+		return nil, err
+	}
+	return f, k.bindKeyUse(f, use, dek)
+}
+
+// bindKeyUse gives f the record use, bound to it; nil leaves f without one.
+func (k *vaultKeyring) bindKeyUse(f *vaultFactor, use *keyUseRecord, dek []byte) error {
+	if use == nil {
+		return nil
+	}
+	var err error
+	bound := *use
+	// The tag covers the time as it is read back from the store.
+	bound.VerifiedAt = use.VerifiedAt.UTC().Round(0)
+	f.KeyUse = &bound
+	if bound.Tag, err = k.keyUseTag(f, dek); err != nil {
+		return err
+	}
+	bound.bound = true
+	return nil
+}
+
+// checkKeyUse marks the record of each of factors that is the one the server
+// bound to that factor. dek is the user's DEK. A record that was changed, or
+// copied from another factor, user or tenant, stays unmarked.
+func (k *vaultKeyring) checkKeyUse(factors []*vaultFactor, dek []byte) error {
+	for _, f := range factors {
+		if f.KeyUse == nil {
+			continue
+		}
+		tag, err := k.keyUseTag(f, dek)
+		if err != nil {
+			return err
+		}
+		f.KeyUse.bound = hmac.Equal(tag, f.KeyUse.Tag)
+	}
+	return nil
+}
+
+// keyUseTag authenticates f's record under a key derived from the DEK: an
+// HMAC-SHA256 over the tenant, the user, the factor with its key, and the
+// record. The additional data of the wrapped DEK would not do: it is checked
+// with the factor's own secret, and the rule also judges the factors the user
+// did not present.
+func (k *vaultKeyring) keyUseTag(f *vaultFactor, dek []byte) ([]byte, error) {
+	record := *f.KeyUse
+	record.Tag = nil
+	message, err := json.Marshal(struct {
+		Tenant         string       `json:"tenant"`
+		User           string       `json:"user"`
+		Factor         string       `json:"factor"`
+		Type           FactorType   `json:"type"`
+		CredentialID   []byte       `json:"credential_id"`
+		KeyFingerprint string       `json:"key_fingerprint"`
+		Record         keyUseRecord `json:"record"`
+	}{k.tenantID, k.subject, f.ID, f.Type, f.CredentialID, f.KeyFingerprint, record})
+	if err != nil {
+		return nil, &VaultCryptoError{Op: "encode key use", Err: err}
+	}
+	key, err := hkdfKey(dek, nil, keyUseHKDFInfo)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(key)
+	mac := hmac.New(sha256.New, key)
+	mac.Write(message)
+	return mac.Sum(nil), nil
 }
 
 // sealKeyFactor records a key factor's key on f and draws its secret, sealed

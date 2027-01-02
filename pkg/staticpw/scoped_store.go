@@ -31,11 +31,18 @@ import (
 // A ScopedStore built by NewLockedScopedStore has no personal store: the
 // user's personal session is locked. Shared entries stay fully usable;
 // every operation that needs the personal entries reports ErrStoreLocked,
-// and a listing of all entries holds the shared ones only.
+// and a listing of all entries holds the shared ones only. The same holds,
+// with ErrVaultFactorNotAllowed, while the tenant's rule does not allow the
+// factor the session was opened with; the rule is asked at each operation.
+// While the rule cannot be read, shared entries stay usable by ID or name and
+// every operation that needs the personal ones returns the rule's error.
 type ScopedStore struct {
 	shared   *DAOStore
 	personal *DAOStore // nil while the personal session is locked
 	ownerID  string
+
+	// gate is asked before each use of the personal store; nil allows it.
+	gate func() error
 }
 
 // NewScopedStore creates a ScopedStore wrapping a shared and personal
@@ -70,26 +77,43 @@ func NewLockedScopedStore(shared *DAOStore, ownerID string) (*ScopedStore, error
 // PersonalLocked reports whether the user's personal session is locked.
 func (s *ScopedStore) PersonalLocked() bool { return s.personal == nil }
 
-// personalStore returns the personal store, or ErrStoreLocked.
+// personalStore returns the personal store, or ErrStoreLocked, or the refusal
+// of the tenant's rule. Every operation but Close reaches the personal store
+// through it.
 func (s *ScopedStore) personalStore() (*DAOStore, error) {
 	if s.personal == nil {
 		return nil, ErrStoreLocked
 	}
+	if s.gate != nil {
+		if err := s.gate(); err != nil {
+			return nil, err
+		}
+	}
 	return s.personal, nil
 }
 
-// sharedOrLocked runs op on the personal store when it is open, then on the
-// shared store. With the personal session locked, an entry the shared store
-// does not hold may be a personal one, so its absence is ErrStoreLocked.
+// personalWithheld reports whether err, from personalStore, leaves the shared
+// entries readable alone: the session is locked, or the tenant's rule does
+// not allow it. Any other error refuses the operation.
+func personalWithheld(err error) bool {
+	return errors.Is(err, ErrStoreLocked) || errors.Is(err, ErrVaultFactorNotAllowed)
+}
+
+// sharedOrLocked runs op on the personal store when it is readable, then on
+// the shared store. With the personal entries out of reach -- locked, withheld
+// by the tenant's rule, or the rule not readable -- an entry the shared store
+// does not hold may be a personal one, so its absence is the reason they are
+// out of reach.
 func (s *ScopedStore) sharedOrLocked(op func(*DAOStore) error) error {
-	if s.personal != nil {
-		if err := op(s.personal); err == nil {
+	personal, unreachable := s.personalStore()
+	if unreachable == nil {
+		if err := op(personal); err == nil {
 			return nil
 		}
 	}
 	err := op(s.shared)
-	if s.personal == nil && errors.Is(err, ErrPasswordNotFound) {
-		return ErrStoreLocked
+	if unreachable != nil && errors.Is(err, ErrPasswordNotFound) {
+		return unreachable
 	}
 	return err
 }
@@ -130,9 +154,12 @@ func (s *ScopedStore) List() ([]*StaticPassword, error) {
 }
 
 // ListByScope returns passwords filtered by scope. ScopePersonal returns
-// only the user's personal passwords (ErrStoreLocked while locked);
+// only the user's personal passwords (ErrStoreLocked while locked,
+// ErrVaultFactorNotAllowed while the tenant's rule withholds them);
 // ScopeShared returns only shared passwords; ScopeAll returns the merged set,
-// the shared ones only while the personal session is locked.
+// the shared ones only while the personal ones are locked or withheld. When
+// the tenant's rule cannot be read, ScopeAll returns the shared ones together
+// with the error, so the list is not taken for a complete one.
 func (s *ScopedStore) ListByScope(scope PasswordScope) ([]*StaticPassword, error) {
 	switch scope {
 	case ScopePersonal:
@@ -144,9 +171,6 @@ func (s *ScopedStore) ListByScope(scope PasswordScope) ([]*StaticPassword, error
 	case ScopeShared:
 		return s.shared.List()
 	case ScopeAll:
-		if s.personal == nil {
-			return s.shared.List()
-		}
 		return s.mergedList()
 	default:
 		return nil, ErrInvalidScope
@@ -164,16 +188,33 @@ func (s *ScopedStore) Update(pw *StaticPassword) error {
 	return s.sharedOrLocked(func(b *DAOStore) error { return b.Update(pw) })
 }
 
-// Delete removes a password by ID or name. It tries the personal store
-// first, falling back to the shared store.
-func (s *ScopedStore) Delete(idOrName string) error {
-	return s.sharedOrLocked(func(b *DAOStore) error { return b.Delete(idOrName) })
+// Delete removes a password by ID or name, looked up as Get does: the
+// personal store first, then the shared store. The entry is deleted in the
+// store it was found in; checks are asked about it first, as Store.Delete
+// describes.
+func (s *ScopedStore) Delete(idOrName string, checks ...func(*StaticPassword) error) error {
+	return deleteEntry(s.locate, idOrName, false, checks)
 }
 
 // ForceDelete removes a password by ID or name, bypassing the read-only
-// check. Tries personal first, then shared.
+// check. The entry is looked up as Get does.
 func (s *ScopedStore) ForceDelete(idOrName string) error {
-	return s.sharedOrLocked(func(b *DAOStore) error { return b.ForceDelete(idOrName) })
+	return deleteEntry(s.locate, idOrName, true, nil)
+}
+
+// locate returns the entry idOrName names, looked up as Get does, with the
+// store that holds it.
+func (s *ScopedStore) locate(idOrName string) (*storedEntry, error) {
+	var found *storedEntry
+	err := s.sharedOrLocked(func(b *DAOStore) error {
+		var err error
+		found, err = b.locate(idOrName)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return found, nil
 }
 
 // ListByFolder returns entries from both stores within the folder and subfolders.
@@ -187,10 +228,12 @@ func (s *ScopedStore) ListByFolderDirect(folderPath string) ([]*StaticPassword, 
 	return s.mergeFrom(func(b *DAOStore) ([]*StaticPassword, error) { return b.ListByFolderDirect(folderPath) })
 }
 
-// ListFolders returns the deduplicated union of folder paths from both stores.
+// ListFolders returns the deduplicated union of folder paths from both stores,
+// or the shared store's with the error when the tenant's rule cannot be read.
 func (s *ScopedStore) ListFolders() ([]string, error) {
+	stores, incomplete := s.stores()
 	unique := map[string]struct{}{}
-	for _, b := range s.stores() {
+	for _, b := range stores {
 		folders, err := b.ListFolders()
 		if err != nil {
 			return nil, err
@@ -205,7 +248,7 @@ func (s *ScopedStore) ListFolders() ([]string, error) {
 		folders = append(folders, f)
 	}
 	sort.Strings(folders)
-	return folders, nil
+	return folders, incomplete
 }
 
 // CreateFolder delegates to the personal store.
@@ -234,26 +277,35 @@ func (s *ScopedStore) MoveToFolder(idOrName string, folderPath string) error {
 
 // Close closes the underlying stores.
 func (s *ScopedStore) Close() error {
-	var errs []error
-	for _, b := range s.stores() {
-		errs = append(errs, b.Close())
-	}
-	return errors.Join(errs...)
-}
-
-// stores returns the stores the user can read now: personal (when open),
-// then shared.
-func (s *ScopedStore) stores() []*DAOStore {
 	if s.personal == nil {
-		return []*DAOStore{s.shared}
+		return s.shared.Close()
 	}
-	return []*DAOStore{s.personal, s.shared}
+	return errors.Join(s.personal.Close(), s.shared.Close())
 }
 
-// mergeFrom concatenates list over every readable store, sorted by name.
+// stores returns the stores the user can read now: personal (unless locked or
+// withheld by the tenant's rule), then shared. When the rule cannot be read it
+// returns the shared store with that error: a listing over it is incomplete
+// for a reason no status shows, so it must carry the error.
+func (s *ScopedStore) stores() ([]*DAOStore, error) {
+	personal, err := s.personalStore()
+	switch {
+	case err == nil:
+		return []*DAOStore{personal, s.shared}, nil
+	case personalWithheld(err):
+		return []*DAOStore{s.shared}, nil
+	default:
+		return []*DAOStore{s.shared}, err
+	}
+}
+
+// mergeFrom concatenates list over every readable store, sorted by name. The
+// entries come with an error when the tenant's rule could not be read: they
+// are then the shared ones only.
 func (s *ScopedStore) mergeFrom(list func(*DAOStore) ([]*StaticPassword, error)) ([]*StaticPassword, error) {
+	stores, incomplete := s.stores()
 	var merged []*StaticPassword
-	for _, b := range s.stores() {
+	for _, b := range stores {
 		entries, err := list(b)
 		if err != nil {
 			return nil, err
@@ -263,7 +315,7 @@ func (s *ScopedStore) mergeFrom(list func(*DAOStore) ([]*StaticPassword, error))
 	sort.Slice(merged, func(i, j int) bool {
 		return strings.ToLower(merged[i].Name) < strings.ToLower(merged[j].Name)
 	})
-	return merged, nil
+	return merged, incomplete
 }
 
 // mergedList returns the union of both stores sorted by name.

@@ -64,7 +64,7 @@ func passwordCaller(ctx context.Context) (tenantID, subject string, ok bool) {
 // resolvePasswordStore returns the password store the caller sees: with a
 // TenantPasswordStoreManager configured and an identity present, the
 // caller's tenant store (shared entries, plus the caller's personal entries
-// while its personal session is open); otherwise the system passwordStore.
+// while its session is open and allowed); otherwise the system passwordStore.
 func (s *XKMSService) resolvePasswordStore(ctx context.Context) (staticpw.Store, error) {
 	passwordStoreManager := s.passwordStoreManager.load()
 	passwordStore := s.passwordStore.load()
@@ -355,16 +355,11 @@ func (s *XKMSService) PasswordDelete(ctx context.Context, req *transport.Passwor
 		return ErrNilRequest
 	}
 
-	existing, err := store.Get(req.ID)
-	if err != nil {
-		return err
-	}
-
-	if err := s.checkSharedPasswordOwnership(ctx, existing); err != nil {
-		return err
-	}
-
-	return store.Delete(req.ID)
+	// The store asks about the very entry it deletes: looking req.ID up here
+	// and again in the delete could name two different entries.
+	return store.Delete(req.ID, func(existing *staticpw.StaticPassword) error {
+		return s.checkSharedPasswordOwnership(ctx, existing)
+	})
 }
 
 // PasswordStoreUnlock opens the caller's personal password session with one
