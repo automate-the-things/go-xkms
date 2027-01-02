@@ -742,7 +742,20 @@ func (d *transitDouble) sign(w http.ResponseWriter, r *http.Request, name string
 
 	var sig []byte
 	if alg, _ := body["signature_algorithm"].(string); alg == "pss" {
-		sig, err = rsa.SignPSS(rand.Reader, priv, hashType, input, &rsa.PSSOptions{Hash: hashType, SaltLength: rsa.PSSSaltLengthAuto})
+		// salt_length as Transit reads it: "auto" when absent, "hash", or a
+		// number of bytes.
+		saltLength := rsa.PSSSaltLengthAuto
+		switch raw, _ := body["salt_length"].(string); raw {
+		case "", "auto":
+		case "hash":
+			saltLength = rsa.PSSSaltLengthEqualsHash
+		default:
+			if saltLength, err = strconv.Atoi(raw); err != nil {
+				writeVaultError(w, http.StatusBadRequest, "invalid salt_length")
+				return
+			}
+		}
+		sig, err = rsa.SignPSS(rand.Reader, priv, hashType, input, &rsa.PSSOptions{Hash: hashType, SaltLength: saltLength})
 	} else {
 		sig, err = rsa.SignPKCS1v15(rand.Reader, priv, hashType, input)
 	}

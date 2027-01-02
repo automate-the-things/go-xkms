@@ -99,6 +99,34 @@ func TestKMSSignerSign_HonorsRequestedPadding(t *testing.T) {
 	assert.Equal(t, kmstypes.SigningAlgorithmSpecRsassaPkcs1V15Sha256, *lastAlgorithm)
 }
 
+// TestKMSSignerSign_PSSSaltLength verifies that a request for a salt length
+// AWS KMS does not make (its salt is as long as the hash) is refused before
+// KMS is called, and that the hash's length, by number or by either
+// crypto/rsa sentinel, signs.
+func TestKMSSignerSign_PSSSaltLength(t *testing.T) {
+	signer, lastAlgorithm := newTestSigner(t, x509.RSA)
+	for hash, algorithm := range map[crypto.Hash]kmstypes.SigningAlgorithmSpec{
+		crypto.SHA256: kmstypes.SigningAlgorithmSpecRsassaPssSha256,
+		crypto.SHA384: kmstypes.SigningAlgorithmSpecRsassaPssSha384,
+		crypto.SHA512: kmstypes.SigningAlgorithmSpecRsassaPssSha512,
+	} {
+		digest := make([]byte, hash.Size())
+		for _, length := range []int{-2, 1, hash.Size() - 1, hash.Size() + 1} {
+			*lastAlgorithm = ""
+			_, err := signer.Sign(rand.Reader, digest, &rsa.PSSOptions{Hash: hash, SaltLength: length})
+			require.ErrorIs(t, err, ErrInvalidAlgorithm, "%v, salt length %d", hash, length)
+			require.Empty(t, *lastAlgorithm, "a refused salt length must not reach AWS KMS")
+		}
+		for _, length := range []int{rsa.PSSSaltLengthEqualsHash, rsa.PSSSaltLengthAuto, hash.Size()} {
+			*lastAlgorithm = ""
+			sig, err := signer.Sign(rand.Reader, digest, &rsa.PSSOptions{Hash: hash, SaltLength: length})
+			require.NoError(t, err, "%v, salt length %d", hash, length)
+			require.NotEmpty(t, sig)
+			require.Equal(t, algorithm, *lastAlgorithm)
+		}
+	}
+}
+
 // TestKMSSignerSign_RejectsUnsupportedHash verifies that requesting a hash
 // AWS KMS cannot serve (e.g. SHA-1) returns a typed error instead of silently
 // signing with the wrong algorithm.
