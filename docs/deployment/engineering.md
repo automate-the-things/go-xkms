@@ -68,7 +68,7 @@ docker run -d --name xkms-server \
 ```
 
 Each image is tagged `go-xkms-<profile>:<VERSION>` and
-`go-xkms-<profile>:latest` (`Makefile:4420-4507`).
+`go-xkms-<profile>:latest` (`Makefile:4627-4717`).
 
 ## Docker Compose
 
@@ -178,8 +178,6 @@ QUIC image and the compose file publish 8444/udp, where nothing listens.
 With `rest.http3: false` (`XKMS_REST_HTTP3=false`) the REST port is TCP only:
 no UDP socket is bound and no `Alt-Svc` header is sent, so there is nothing to
 publish over UDP.
-To reach HTTP/3 from outside the container, publish the port for UDP as well
-(`-p 8443:8443/udp`).
 
 ### Docker Compose Ports
 
@@ -259,9 +257,8 @@ protocols:
 `protocols.quic` and `server.quic_port` open no listener.
 
 The files in `examples/config/` (`config-server.yaml`, `config-rest.yaml`,
-`config-grpc.yaml`, ...) show the protocol settings, but have no `barrier` and
-no `ca` section: `xkmsd` refuses them until you add both. Whatever
-the file is called on the host, the container reads it as
+`config-grpc.yaml`, ...) are complete samples with a `barrier` and a
+`ca` section. Whatever the file is called on the host, the container reads it as
 `/etc/xkms/config.yaml`.
 
 ### REST-only
@@ -322,10 +319,10 @@ Published release images are built by `.github/workflows/release.yml`; see
 ## Health Checks
 
 Every server image declares a `HEALTHCHECK`. The unified and REST images
-probe `curl -fsSk https://localhost:8443/health` (`Dockerfile.server:137`,
-`Dockerfile.rest:128`); the gRPC, QUIC and MCP images look for their port in
-`netstat` output (`Dockerfile.grpc:124`, `Dockerfile.quic:124`,
-`Dockerfile.mcp:124`). A sealed node answers `/health` with 503, so the unified
+probe `curl -fsSk https://localhost:8443/health` (`Dockerfile.server:140`,
+`Dockerfile.rest:131`); the gRPC, QUIC and MCP images look for their port in
+`netstat` output (`Dockerfile.grpc:127`, `Dockerfile.quic:127`,
+`Dockerfile.mcp:127`). A sealed node answers `/health` with 503, so the unified
 and REST containers are `unhealthy` until the node is unsealed. The QUIC image
 looks for UDP port 8444, which nothing opens, so it always reports `unhealthy`.
 
@@ -367,9 +364,7 @@ tls:
     - /etc/xkms/client-ca.crt
 ```
 
-With a CA configured, which `xkmsd` requires, the daemon serves the certificate
-its CA issued for `tls.server_cn`; `cert_file` and `key_file` are only the
-fallback. With `require_and_verify` a client without a certificate cannot
+With `require_and_verify` a client without a certificate cannot
 connect, the image's health probe included; `verify` checks a certificate when
 one is given.
 
