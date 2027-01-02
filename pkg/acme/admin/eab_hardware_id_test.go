@@ -3,7 +3,6 @@
 package admin
 
 import (
-	"context"
 	"encoding/json"
 	"log/slog"
 	"testing"
@@ -40,7 +39,7 @@ func TestTenantAwareAdminService_CreateTenantEAB_KeepsHardwareID(t *testing.T) {
 	var req CreateEABRequest
 	require.NoError(t, json.Unmarshal(body, &req))
 
-	ctx := context.Background()
+	ctx := platformCtx()
 	resp, err := service.CreateTenantEAB(ctx, "tenant-1", req)
 	require.NoError(t, err)
 

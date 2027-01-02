@@ -110,7 +110,7 @@ func TestSign_GCPKMSMixedPermissionRingSignsTheReadableKey(t *testing.T) {
 
 	digest := sha256.Sum256([]byte("payload"))
 	sign := func(id, scheme string) (*transport.SignResponse, error) {
-		return svc.Sign(context.Background(), &transport.SignRequest{
+		return svc.Sign(systemCtx(), &transport.SignRequest{
 			Backend: "gcp", KeyID: id, Data: digest[:], Hash: "SHA-256", DataIsDigest: true,
 			SignatureAlgorithm: scheme,
 		})

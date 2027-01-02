@@ -20,6 +20,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/jeremyhahn/go-xkms/internal/platformcaller"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -98,9 +99,15 @@ func (b relabelledBackend) KeyProvider() types.KeyProvider {
 // signed in software by a signer admitted as a KMS.
 func TestXKMSSigner_RetainedSignerRefusesAReplacedStore(t *testing.T) {
 	defer Reset()
-	client, err := NewEmbeddedClient(EmbeddedServiceConfig{KeyDir: t.TempDir(), BackendName: "hsm", KeyUseAudit: audittest.Discard{}})
+	service, err := NewEmbeddedService(EmbeddedServiceConfig{KeyDir: t.TempDir(), BackendName: "hsm", KeyUseAudit: audittest.Discard{}})
 	if err != nil {
-		t.Fatalf("NewEmbeddedClient() error: %v", err)
+		t.Fatalf("NewEmbeddedService() error: %v", err)
+	}
+	// The embedder runs as the platform: NewXKMSSigner reads the key with no
+	// request context, so the in-process client binds the caller.
+	client, err := platformcaller.NewEmbedded(service, "system@test")
+	if err != nil {
+		t.Fatalf("NewEmbedded() error: %v", err)
 	}
 	ctx := context.Background()
 	software, err := pkgxkms.GetBackend("hsm")

@@ -45,7 +45,7 @@ func oidcTestService(t *testing.T) (*XKMSService, context.Context) {
 	require.NoError(t, err)
 	svc.SetOIDCCredentialService(creds)
 	t.Cleanup(func() { svc.SetOIDCCredentialService(nil) })
-	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "alice", TenantID: "acme"})
+	ctx := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "alice", TenantID: "acme"})
 	return svc, ctx
 }
 
@@ -54,7 +54,7 @@ func TestOIDCCredential_NotConfigured(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 	svc.SetOIDCCredentialService(nil)
-	ctx := context.Background()
+	ctx := systemCtx()
 	ref := &transport.OIDCCredentialRef{Scope: "user", Name: "x"}
 
 	_, err = svc.OIDCCredentialGet(ctx, ref)
@@ -148,7 +148,7 @@ func TestOIDCCredential_RefusesOtherUsersAndBadScopes(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	bob := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "bob", TenantID: "acme"})
+	bob := auth.WithIdentity(systemCtx(), &auth.Identity{Subject: "bob", TenantID: "acme"})
 	_, err = svc.OIDCCredentialGetAccessToken(bob, &transport.OIDCCredentialRef{Scope: "user", Owner: "alice", Name: "mine"})
 	assert.ErrorIs(t, err, scope.ErrRefused)
 
@@ -279,20 +279,24 @@ func TestOIDCCredential_TenantWithoutABarrier(t *testing.T) {
 }
 
 // A caller of another tenant is refused before the directory is asked, so
-// the answer is the same whether or not the tenant exists.
+// the answer is the same whether or not the tenant exists. A context with no
+// identity is refused before the credential service is reached.
 func TestOIDCCredential_ForeignTenantIsRefusedBeforeTheDirectory(t *testing.T) {
 	svc, _ := oidcNoBarrierService(t)
 	directory := &oidcDirectory{info: &qrdbsdk.ServiceTenantInfo{ID: "shared", Status: qrdbsdk.TenantStatusActive}}
 	svc.SetTenantService(directory)
-	for name, ctx := range map[string]context.Context{
-		"another tenant":  auth.WithIdentity(context.Background(), &auth.Identity{Subject: "mallory", TenantID: "globex"}),
-		"system tenant":   auth.WithIdentity(context.Background(), &auth.Identity{Subject: "root", TenantID: scope.SystemTenant}),
-		"unauthenticated": context.Background(),
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		want error
+	}{
+		"another tenant":  {auth.WithIdentity(context.Background(), &auth.Identity{Subject: "mallory", TenantID: "globex"}), scope.ErrRefused},
+		"system tenant":   {auth.WithIdentity(context.Background(), &auth.Identity{Subject: "root", TenantID: scope.SystemTenant}), scope.ErrRefused},
+		"unauthenticated": {context.Background(), auth.ErrUnauthenticated},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for method, call := range oidcCredentialCalls(svc, "shared") {
-				err := call(ctx)
-				assert.ErrorIs(t, err, scope.ErrRefused, method)
+				err := call(tc.ctx)
+				assert.ErrorIs(t, err, tc.want, method)
 				var noBarrier *credential.TenantBarrierError
 				assert.False(t, errors.As(err, &noBarrier), method)
 			}

@@ -174,17 +174,20 @@ func TestBuild_StorageFailureIsABuildErrorPerFeature(t *testing.T) {
 // service refuses with the bare ErrNotConfigured, as with no store wired, and
 // never reads the missing store as an empty policy.
 func TestWire_CryptoPolicyBuildFailureRefuses(t *testing.T) {
+	// The service refuses a call with no identity first (#2664), so the
+	// store checks below are reached as a tenant caller.
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{Subject: "tenant@test", TenantID: "tenant-a"})
 	failed := hostdeps.NewService(t)
 	st := &Stores{Disabled: []error{&FeatureBuildError{Feature: FeatureCryptoPolicies, Err: errStorageDown}}}
 	st.Wire(failed)
-	_, _, err := failed.CryptoPolicies(context.Background())
+	_, _, err := failed.CryptoPolicies(ctx)
 	require.ErrorIs(t, err, xkms.ErrNotConfigured)
 	assert.ErrorIs(t, err, errStorageDown)
 
 	storeless := hostdeps.NewService(t)
 	st = &Stores{Disabled: []error{&FeatureDisabledError{Feature: FeatureCryptoPolicies, Missing: "DAO factory"}}}
 	st.Wire(storeless)
-	op, tn, err := storeless.CryptoPolicies(context.Background())
+	op, tn, err := storeless.CryptoPolicies(ctx)
 	assert.Equal(t, xkms.ErrNotConfigured, err, "a disabled feature is not a build fault")
 	assert.Nil(t, op)
 	assert.Nil(t, tn)

@@ -24,6 +24,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 )
 
 // cryptoUtilityService returns a service with an AES-256-GCM key "aead" on
@@ -51,7 +52,7 @@ func decryptItem(sealed *transport.EncryptResponse) transport.DecryptBatchItem {
 func TestRewrap(t *testing.T) {
 	svc := cryptoUtilityService(t)
 	genKey(t, svc, "", "target", "aes-256-gcm", 0)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	sealed, err := svc.Encrypt(ctx, &transport.EncryptRequest{Backend: "software", KeyID: "aead", Plaintext: []byte("secret")})
 	require.NoError(t, err)
@@ -79,7 +80,7 @@ func TestRewrap(t *testing.T) {
 // exist.
 func TestRewrap_Errors(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.Rewrap(ctx, nil)
 	assert.ErrorIs(t, err, ErrInvalidKeyAttributes)
@@ -102,7 +103,7 @@ func TestRewrap_Errors(t *testing.T) {
 // own slot without failing the others.
 func TestEncryptDecryptBatch(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	enc, err := svc.EncryptBatch(ctx, &transport.EncryptBatchRequest{
 		Backend: "software", KeyID: "aead",
@@ -133,7 +134,7 @@ func TestEncryptDecryptBatch(t *testing.T) {
 // unknown key.
 func TestBatch_Errors(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	tooMany := make([]transport.EncryptBatchItem, transport.MaxBatchItems+1)
 	for _, items := range [][]transport.EncryptBatchItem{nil, tooMany} {
@@ -161,7 +162,7 @@ func TestBatch_Errors(t *testing.T) {
 // form opens to the same bytes; the wrapped-only RPC returns no plaintext.
 func TestGenerateDataKey(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	for _, size := range []int{0, 16, 24, 32} {
 		resp, err := svc.GenerateDataKey(ctx, &transport.GenerateDataKeyRequest{Backend: "software", KeyID: "aead", KeySize: size})
@@ -191,7 +192,7 @@ func TestGenerateDataKey(t *testing.T) {
 // an unknown wrapping key.
 func TestGenerateDataKey_Errors(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.GenerateDataKey(ctx, &transport.GenerateDataKeyRequest{Backend: "software", KeyID: "aead", KeySize: 20})
 	assert.ErrorIs(t, err, ErrDataKeySize)
@@ -203,11 +204,34 @@ func TestGenerateDataKey_Errors(t *testing.T) {
 	assert.ErrorIs(t, err, ErrKeyNotFound)
 }
 
+// TestGenerateDataKey_IdentityFirst is #2664: both data-key calls refuse a
+// context with no identity before they look at the request, so a bad size or a
+// nil request is answered the same way as a good one.
+func TestGenerateDataKey_IdentityFirst(t *testing.T) {
+	svc := cryptoUtilityService(t)
+	requests := map[string]*transport.GenerateDataKeyRequest{
+		"valid size":   {Backend: "software", KeyID: "aead", KeySize: 32},
+		"invalid size": {Backend: "software", KeyID: "aead", KeySize: 20},
+		"nil request":  nil,
+	}
+	for name, req := range requests {
+		t.Run(name, func(t *testing.T) {
+			_, err := svc.GenerateDataKey(context.Background(), req)
+			require.ErrorIs(t, err, auth.ErrUnauthenticated)
+			require.NotErrorIs(t, err, ErrDataKeySize)
+
+			_, err = svc.GenerateWrappedDataKey(context.Background(), req)
+			require.ErrorIs(t, err, auth.ErrUnauthenticated)
+			require.NotErrorIs(t, err, ErrDataKeySize)
+		})
+	}
+}
+
 // TestGenerateVerifyHMAC computes an HMAC-SHA-256 and verifies it, and
 // reports a wrong MAC as invalid rather than as an error.
 func TestGenerateVerifyHMAC(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	data := []byte("message")
 
 	mac, err := svc.GenerateHMAC(ctx, &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Data: data})
@@ -229,7 +253,7 @@ func TestGenerateVerifyHMAC(t *testing.T) {
 // request and an unknown key.
 func TestHMAC_Errors(t *testing.T) {
 	svc := cryptoUtilityService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	for _, h := range []string{"WHIRLPOOL", "NONE"} {
 		_, err := svc.GenerateHMAC(ctx, &transport.GenerateHMACRequest{Backend: "software", KeyID: "aead", Hash: h, Data: []byte("m")})

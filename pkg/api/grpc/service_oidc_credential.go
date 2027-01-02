@@ -56,6 +56,9 @@ func oidcCredentialCall[R any](s *Service, call func(*xkms.XKMSService) (R, erro
 // REST handlers of the same API read too. Anything it does not classify is
 // an internal fault.
 func mapOIDCCredentialError(err error) error {
+	if st := unauthenticatedStatus(err); st != nil {
+		return st
+	}
 	if class, ok := apierrors.OIDCCredentialClassOf(err); ok {
 		return status.Error(grpcCodeForClass(class), err.Error())
 	}

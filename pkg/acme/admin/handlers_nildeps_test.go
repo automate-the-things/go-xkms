@@ -18,7 +18,7 @@ package admin
 // Tests for go-xkms#1075: every admin route that reads the ACME certificate
 // authority or storage factory answers RFC 7807's "501 Not Implemented"
 // (the same shape ListAuditLogs already uses for a missing audit trail, see
-// writeUnavailableIfNotConfigured) rather than panicking, when the admin
+// writeServiceRefusal) rather than panicking, when the admin
 // surface is composed with ACME disabled.
 
 import (
@@ -50,7 +50,7 @@ func newNilDepsHandlersRouter() http.Handler {
 }
 
 // assertNotImplementedProblem asserts rec holds the RFC 7807 "not
-// implemented" response writeUnavailableIfNotConfigured writes.
+// implemented" response writeServiceRefusal writes.
 func assertNotImplementedProblem(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	if rec.Code != http.StatusNotImplemented {

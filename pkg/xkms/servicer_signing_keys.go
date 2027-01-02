@@ -73,6 +73,9 @@ func (s *XKMSService) authorizeSigningKeys(ctx context.Context, action string) e
 //
 // Permission: attestation_signing_keys:bind.
 func (s *XKMSService) SetSigningKeyBinding(ctx context.Context, req *appraisal.SetSigningKeyBindingRequest) (*appraisal.SigningKeyBinding, error) {
+	if err := requireIdentity(ctx, "set signing key binding"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err
@@ -88,6 +91,9 @@ func (s *XKMSService) SetSigningKeyBinding(ctx context.Context, req *appraisal.S
 //
 // Permission: attestation_signing_keys:get.
 func (s *XKMSService) GetSigningKeyBinding(ctx context.Context, req *appraisal.GetSigningKeyBindingRequest) (*appraisal.SigningKeyBinding, error) {
+	if err := requireIdentity(ctx, "get signing key binding"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err
@@ -103,6 +109,9 @@ func (s *XKMSService) GetSigningKeyBinding(ctx context.Context, req *appraisal.G
 //
 // Permission: attestation_signing_keys:list.
 func (s *XKMSService) ListSigningKeyBindings(ctx context.Context) (*appraisal.ListSigningKeyBindingsResponse, error) {
+	if err := requireIdentity(ctx, "list signing key bindings"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err
@@ -118,6 +127,9 @@ func (s *XKMSService) ListSigningKeyBindings(ctx context.Context) (*appraisal.Li
 //
 // Permission: attestation_signing_keys:bind.
 func (s *XKMSService) DeleteSigningKeyBinding(ctx context.Context, req *appraisal.DeleteSigningKeyBindingRequest) error {
+	if err := requireIdentity(ctx, "delete signing key binding"); err != nil {
+		return err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return err
@@ -165,6 +177,9 @@ func (s *XKMSService) SigningPublicKey(ctx context.Context, tenant string, key *
 //
 // Permission: attestation_signing_keys:get.
 func (s *XKMSService) ResolveSigningKey(ctx context.Context, req *appraisal.ResolveSigningKeyRequest) (*appraisal.SigningKeyResolution, error) {
+	if err := requireIdentity(ctx, "resolve signing key"); err != nil {
+		return nil, err
+	}
 	appraiser, tenant, err := s.attestationAppraiser(ctx)
 	if err != nil {
 		return nil, err

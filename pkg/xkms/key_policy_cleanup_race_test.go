@@ -45,7 +45,7 @@ func (s *afterSwapKV) CompareAndSwap(ctx context.Context, key string, expected, 
 // A metadata update that leaves the policy record empty must not erase a
 // revocation another instance saved after the update's swap.
 func TestKeyMetadataUpdate_EmptyRecordKeepsAConcurrentRevocation(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	shared := qrdbsdk.NewMemoryKVStore()
 	kv := &afterSwapKV{MemoryKVStore: shared}
 	storeA, err := keypolicy.NewStore(dao.NewStoreFactory(kv))

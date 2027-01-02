@@ -38,7 +38,7 @@ func TestKeyUseHelpers_PinnedEncryptCannotSpendAnOldVersionsAllowance(t *testing
 	svc := admissionService(t)
 	const keyID = "pinned-aead"
 	genKey(t, svc, "", keyID, "aes-256-gcm", 0)
-	_, err := svc.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxOperations: 1})
+	_, err := svc.SetKeySafety(systemCtx(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: keyID, MaxOperations: 1})
 	require.NoError(t, err)
 
 	// Version 1's backend key is named by the bare key ID, so the earlier

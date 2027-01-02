@@ -46,6 +46,7 @@ import (
 	unixtransport "github.com/jeremyhahn/go-xkms/pkg/api/transport/unix"
 	unixapi "github.com/jeremyhahn/go-xkms/pkg/api/unix"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -97,11 +98,11 @@ func setupDeriveService(t *testing.T) *xkms.XKMSService {
 	require.NoError(t, err)
 	svc.SetKeyVersionStore(versions)
 
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err = svc.GenerateKey(grpcCallerCtx(t), &transport.GenerateKeyRequest{
 		KeyID: deriveBaseKeyID, Backend: deriveKeyBackend, KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256, Exportable: true,
 	})
 	require.NoError(t, err)
-	rotated, err := svc.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: deriveKeyBackend, KeyID: deriveBaseKeyID})
+	rotated, err := svc.RotateKey(grpcCallerCtx(t), &transport.RotateKeyRequest{Backend: deriveKeyBackend, KeyID: deriveBaseKeyID})
 	require.NoError(t, err)
 	require.EqualValues(t, 2, rotated.KeyVersion)
 	return svc
@@ -143,6 +144,17 @@ func awaitSocket(path string, started <-chan error) error {
 				return probe.Close()
 			}
 		}
+	}
+}
+
+// callerInterceptor runs every call as grpcCallerCtx's identity, as the
+// identity interceptor of a whole server would: the bare gRPC and MCP servers
+// of these tests have none.
+func callerInterceptor(t *testing.T) grpc.UnaryServerInterceptor {
+	t.Helper()
+	identity := auth.GetIdentity(grpcCallerCtx(t))
+	return func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(auth.WithIdentity(ctx, identity), req)
 	}
 }
 
@@ -188,7 +200,8 @@ func deriveKeyTransports(t *testing.T, svc *xkms.XKMSService) map[string]deriveK
 	// gRPC over TCP.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	grpcServer := grpc.NewServer()
+	asCaller := callerInterceptor(t)
+	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(asCaller))
 	pb.RegisterKeystoreServiceServer(grpcServer, grpcapi.NewService(nil, nil, svc))
 	go func() { _ = grpcServer.Serve(listener) }()
 	t.Cleanup(grpcServer.Stop)
@@ -222,7 +235,7 @@ func deriveKeyTransports(t *testing.T, svc *xkms.XKMSService) map[string]deriveK
 	})
 	derivedmcp.Register(toolServer, func(r grpc.ServiceRegistrar) {
 		pb.RegisterKeystoreServiceServer(r, grpcapi.NewService(nil, nil, svc))
-	})
+	}, asCaller)
 	require.Contains(t, toolServer.ListTools(), "xkms_v1_KeystoreService_DeriveKey")
 	mcpHTTP := httptest.NewServer(mcpserver.NewStreamableHTTPServer(toolServer, mcpserver.WithEndpointPath("/mcp")))
 	t.Cleanup(mcpHTTP.Close)
@@ -275,25 +288,53 @@ func TestDeriveKey_EveryTransportAgrees(t *testing.T) {
 	// The version the stored-key case names must matter to its answer.
 	current := *cases["stored key"]
 	current.KeyVersion = 0
-	fromCurrent, err := svc.DeriveKey(context.Background(), &current)
+	fromCurrent, err := svc.DeriveKey(grpcCallerCtx(t), &current)
 	require.NoError(t, err)
-	fromFirst, err := svc.DeriveKey(context.Background(), cases["stored key"])
+	fromFirst, err := svc.DeriveKey(grpcCallerCtx(t), cases["stored key"])
 	require.NoError(t, err)
 	require.NotEqual(t, fromCurrent.DerivedKey, fromFirst.DerivedKey)
 
 	for name, req := range cases {
 		t.Run(name, func(t *testing.T) {
-			want, err := svc.DeriveKey(context.Background(), req)
+			want, err := svc.DeriveKey(grpcCallerCtx(t), req)
 			require.NoError(t, err)
 			require.Len(t, want.DerivedKey, req.KeyLength)
 
 			for transportName, derive := range transports {
 				t.Run(transportName, func(t *testing.T) {
-					got, err := derive(context.Background(), req)
+					got, err := derive(grpcCallerCtx(t), req)
 					require.NoError(t, err)
 					assert.Equal(t, want, got)
 				})
 			}
+		})
+	}
+}
+
+// TestDeriveKey_RawKeyMaterialNeedsAnIdentity proves a derivation from the
+// caller's own key material, which names no stored key, is refused all the same
+// when the context carries no identity (go-xkms#2664).
+func TestDeriveKey_RawKeyMaterialNeedsAnIdentity(t *testing.T) {
+	svc := setupDeriveService(t)
+	embeddedClient, err := embedded.NewWithService(svc)
+	embeddedClient = connected(t, embeddedClient, err)
+
+	req := &transport.DeriveKeyRequest{
+		Backend: deriveDefaultBackend, Algorithm: "HKDF", InputKeyMaterial: []byte("test-input-key-material-32bytes!"),
+		Salt: []byte("kdf-salt-0123456"), Info: []byte("kdf-info"), Hash: "SHA-256", KeyLength: 32,
+	}
+	for name, derive := range map[string]deriveKeyFunc{
+		"service":  svc.DeriveKey,
+		"embedded": embeddedClient.DeriveKey,
+	} {
+		t.Run(name, func(t *testing.T) {
+			resp, err := derive(grpcCallerCtx(t), req)
+			require.NoError(t, err, "the same request with an identity is served")
+			require.Len(t, resp.DerivedKey, 32)
+
+			resp, err = derive(context.Background(), req)
+			require.ErrorIs(t, err, auth.ErrUnauthenticated)
+			assert.Nil(t, resp)
 		})
 	}
 }

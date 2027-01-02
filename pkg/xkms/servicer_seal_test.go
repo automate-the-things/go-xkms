@@ -209,7 +209,7 @@ func sealableStore(t *testing.T, name string) *mockKeyStore {
 // a seal or unseal naming it resolves.
 func storeSealingKey(t *testing.T, name, cn string) {
 	t.Helper()
-	_, err := sealableStore(t, name).GenerateECDSA(context.Background(), &types.KeyAttributes{
+	_, err := sealableStore(t, name).GenerateECDSA(systemCtx(), &types.KeyAttributes{
 		CN:            cn,
 		KeyType:       types.KeyTypeEncryption,
 		StoreType:     types.StoreSoftware,
@@ -226,7 +226,7 @@ func TestSeal_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), nil)
+	_, err = svc.Seal(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -236,7 +236,7 @@ func TestSeal_EmptyData(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    nil,
 	})
@@ -249,7 +249,7 @@ func TestSeal_EmptyDataSlice(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte{},
 	})
@@ -262,7 +262,7 @@ func TestSeal_BackendNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "nonexistent",
 		Data:    []byte("seal me"),
 	})
@@ -276,7 +276,7 @@ func TestUnseal_NilRequest(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), nil)
+	_, err = svc.Unseal(systemCtx(), nil)
 	require.Error(t, err)
 	assert.True(t, errors.Is(err, ErrNilRequest))
 }
@@ -287,7 +287,7 @@ func TestUnseal_EmptyCiphertext(t *testing.T) {
 	require.NoError(t, err)
 
 	// No ciphertext, no TPM blobs -- should fail validation.
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: nil,
 	})
@@ -300,7 +300,7 @@ func TestServicerUnseal_BackendNotFound(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "nonexistent",
 		Ciphertext: []byte("sealed"),
 	})
@@ -314,7 +314,7 @@ func TestCanSeal_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.CanSeal(context.Background(), "")
+	resp, err := svc.CanSeal(systemCtx(), "")
 	require.NoError(t, err)
 	// Mock backend has no sealer, so CanSeal should be false
 	assert.False(t, resp.CanSeal)
@@ -326,7 +326,7 @@ func TestCanSeal_SpecificBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.CanSeal(context.Background(), "pkcs11")
+	resp, err := svc.CanSeal(systemCtx(), "pkcs11")
 	require.NoError(t, err)
 	assert.False(t, resp.CanSeal)
 	assert.Equal(t, "pkcs11", resp.Backend)
@@ -337,7 +337,7 @@ func TestCanSeal_NonExistentBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.CanSeal(context.Background(), "nonexistent")
+	_, err = svc.CanSeal(systemCtx(), "nonexistent")
 	require.Error(t, err)
 }
 
@@ -348,7 +348,7 @@ func TestSeal_DefaultBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Data: []byte("seal me"),
 	})
 	// Mock backend doesn't support sealing
@@ -360,7 +360,7 @@ func TestSeal_WithKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("seal me"),
 		KeyID:   "software:signing:ecdsa:P-256:my-key",
@@ -374,7 +374,7 @@ func TestSeal_InvalidKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("seal me"),
 		KeyID:   "invalid:::",
@@ -388,7 +388,7 @@ func TestUnseal_EmptyCiphertextSlice(t *testing.T) {
 	require.NoError(t, err)
 
 	// Empty ciphertext slice and no TPM blobs -- should fail validation.
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte{},
 	})
@@ -401,7 +401,7 @@ func TestUnseal_InvalidKeyID_TPM2_ReturnsError(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "tpm2",
 		Ciphertext: []byte("sealed"),
 		KeyID:      "invalid:::",
@@ -422,7 +422,7 @@ func TestUnseal_LegacyKeyIDFormat_SoftwareBackend_ReturnsError(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("sealed"),
 		KeyID:      "software:encryption:xkms-sealing-key-software:ecdsa",
@@ -444,7 +444,7 @@ func TestUnseal_NoKeyID_SoftwareBackend_UsesDefaultSealingKey(t *testing.T) {
 	// to unseal it.
 	storeSealingKey(t, "software", defaultSealingKeyAttributes(types.BackendTypeSoftware).CN)
 
-	resp, err := svc.Unseal(context.Background(), &transport.UnsealRequest{
+	resp, err := svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("sealed"),
 	})
@@ -457,7 +457,7 @@ func TestSeal_WithAAD(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("seal me"),
 		AAD:     []byte("additional-data"),
@@ -473,7 +473,7 @@ func TestSeal_AllFieldsPreservedInResponse(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.Seal(context.Background(), &transport.SealRequest{
+	resp, err := svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("secret"),
 	})
@@ -498,7 +498,7 @@ func TestSeal_SealOperationError(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("secret"),
 	})
@@ -520,7 +520,7 @@ func TestUnseal_AllFieldsPassedToSealedData(t *testing.T) {
 		"aws:encryption_context": []byte("ctx-val"),
 	}
 
-	resp, err := svc.Unseal(context.Background(), &transport.UnsealRequest{
+	resp, err := svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted"),
 		Nonce:      []byte("nonce"),
@@ -554,7 +554,7 @@ func TestUnseal_OperationError(t *testing.T) {
 	// to unseal it.
 	storeSealingKey(t, "software", defaultSealingKeyAttributes(types.BackendTypeSoftware).CN)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted"),
 	})
@@ -572,7 +572,7 @@ func TestUnseal_WithPassword(t *testing.T) {
 	// to unseal it.
 	storeSealingKey(t, "software", defaultSealingKeyAttributes(types.BackendTypeSoftware).CN)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted"),
 		Password:   []byte("my-tpm-auth"),
@@ -592,7 +592,7 @@ func TestUnseal_WithoutPassword(t *testing.T) {
 	// to unseal it.
 	storeSealingKey(t, "software", defaultSealingKeyAttributes(types.BackendTypeSoftware).CN)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted"),
 	})
@@ -608,7 +608,7 @@ func TestUnseal_WithKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted"),
 		KeyID:      "software:signing:ecdsa-p256:my-key",
@@ -628,7 +628,7 @@ func TestUnseal_WithAAD(t *testing.T) {
 	// to unseal it.
 	storeSealingKey(t, "software", defaultSealingKeyAttributes(types.BackendTypeSoftware).CN)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted"),
 		AAD:        []byte("extra-auth"),
@@ -648,7 +648,7 @@ func TestUnseal_TPMBlobsOnly_NoCiphertext(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.Unseal(context.Background(), &transport.UnsealRequest{
+	resp, err := svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "tpm2",
 		KeyID:      "vault",
 		TPMPublic:  []byte("tpm-public-blob"),
@@ -672,7 +672,7 @@ func TestUnseal_AllFieldsEmpty_ReturnsErrInvalidSealedData(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend: "software",
 	})
 	require.Error(t, err)
@@ -686,7 +686,7 @@ func TestUnseal_TPMPublicOnly_MissingPrivate_ReturnsError(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:   "software",
 		TPMPublic: []byte("tpm-public-only"),
 	})
@@ -701,7 +701,7 @@ func TestUnseal_TPMPrivateOnly_MissingPublic_ReturnsError(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		TPMPrivate: []byte("tpm-private-only"),
 	})
@@ -719,7 +719,7 @@ func TestUnseal_CiphertextWithTPMBlobs_Succeeds(t *testing.T) {
 	// to unseal it.
 	storeSealingKey(t, "software", defaultSealingKeyAttributes(types.BackendTypeSoftware).CN)
 
-	resp, err := svc.Unseal(context.Background(), &transport.UnsealRequest{
+	resp, err := svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted"),
 		TPMPublic:  []byte("pub"),
@@ -745,7 +745,7 @@ func TestSeal_TPMPolicyRefusedOffTPM(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend:   "software",
 		Data:      []byte("secret"),
 		TPMPolicy: "boot",
@@ -798,7 +798,7 @@ func TestSeal_PasswordMapping(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend:  "software",
 		Data:     []byte("secret"),
 		Password: []byte("my-seal-password"),
@@ -815,7 +815,7 @@ func TestSeal_NoPassword_NilInOpts(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("secret"),
 	})
@@ -832,7 +832,7 @@ func TestCanSeal_SealableBackend(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	resp, err := svc.CanSeal(context.Background(), "software")
+	resp, err := svc.CanSeal(systemCtx(), "software")
 	require.NoError(t, err)
 	assert.True(t, resp.CanSeal)
 	assert.Equal(t, "software", resp.Backend)
@@ -847,7 +847,7 @@ func TestSeal_SoftwareBackend_AutoGeneratesKey(t *testing.T) {
 
 	// Seal without providing a KeyID; the servicer should auto-generate
 	// a sealing key and populate opts.KeyAttributes.
-	resp, err := svc.Seal(context.Background(), &transport.SealRequest{
+	resp, err := svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("secret payload"),
 	})
@@ -867,7 +867,7 @@ func TestSeal_SoftwareBackend_AutoGeneratesKey(t *testing.T) {
 	assert.Equal(t, types.StoreSoftware, sealer.lastSealOpts.KeyAttributes.StoreType)
 
 	// Verify the sealing key was persisted in the backend's key store.
-	_, keyErr := sealableStore(t, "software").GetKey(context.Background(), &types.KeyAttributes{CN: expectedCN})
+	_, keyErr := sealableStore(t, "software").GetKey(systemCtx(), &types.KeyAttributes{CN: expectedCN})
 	assert.NoError(t, keyErr)
 }
 
@@ -878,7 +878,7 @@ func TestSeal_SoftwareBackend_AutoKeyReusedOnSecondCall(t *testing.T) {
 	require.NoError(t, err)
 
 	// First seal creates the auto-generated key.
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("first"),
 	})
@@ -888,7 +888,7 @@ func TestSeal_SoftwareBackend_AutoKeyReusedOnSecondCall(t *testing.T) {
 	keyCountAfterFirst := len(store.keys)
 
 	// Second seal should reuse the existing key (GetKey succeeds).
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("second"),
 	})
@@ -904,7 +904,7 @@ func TestSeal_SoftwareBackend_AutoGenerateKeyFailure(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("secret"),
 	})
@@ -920,7 +920,7 @@ func TestSeal_WithExplicitKeyID_SkipsAutoGenerate(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Seal(context.Background(), &transport.SealRequest{
+	_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 		Backend: "software",
 		Data:    []byte("secret"),
 		KeyID:   "software:signing:ecdsa-p256:my-explicit-key",
@@ -933,7 +933,7 @@ func TestSeal_WithExplicitKeyID_SkipsAutoGenerate(t *testing.T) {
 	assert.Equal(t, "my-explicit-key", sealer.lastSealOpts.KeyAttributes.CN)
 
 	// Verify no auto-generated key was created.
-	_, keyErr := sealableStore(t, "software").GetKey(context.Background(), &types.KeyAttributes{CN: "xkms-sealing-key-software"})
+	_, keyErr := sealableStore(t, "software").GetKey(systemCtx(), &types.KeyAttributes{CN: "xkms-sealing-key-software"})
 	assert.Error(t, keyErr)
 }
 
@@ -947,7 +947,7 @@ func TestUnseal_SoftwareBackend_AutoResolvesKey(t *testing.T) {
 
 	// Unseal without a KeyID; the servicer should auto-resolve the
 	// well-known sealing key CN.
-	resp, err := svc.Unseal(context.Background(), &transport.UnsealRequest{
+	resp, err := svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted-payload"),
 	})
@@ -971,7 +971,7 @@ func TestUnseal_WithExplicitKeyID_SkipsAutoResolve(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "software",
 		Ciphertext: []byte("encrypted"),
 		KeyID:      "software:signing:ecdsa-p256:my-unseal-key",
@@ -994,7 +994,7 @@ func TestSeal_TPM2Backend_NoAutoGenerate(t *testing.T) {
 
 	names := make([]string, 0, 2)
 	for range 2 {
-		_, err = svc.Seal(context.Background(), &transport.SealRequest{
+		_, err = svc.Seal(systemCtx(), &transport.SealRequest{
 			Backend:   "tpm2",
 			Data:      []byte("secret"),
 			TPMPolicy: "boot",
@@ -1019,7 +1019,7 @@ func TestUnseal_TPM2Backend_RequiresKeyID(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "tpm2",
 		TPMPublic:  []byte("pub"),
 		TPMPrivate: []byte("priv"),
@@ -1027,7 +1027,7 @@ func TestUnseal_TPM2Backend_RequiresKeyID(t *testing.T) {
 	require.ErrorIs(t, err, ErrTPMSealedObjectKeyIDRequired)
 	assert.Nil(t, sealer.lastUnsealOpts, "a refused request never reaches the backend")
 
-	_, err = svc.Unseal(context.Background(), &transport.UnsealRequest{
+	_, err = svc.Unseal(systemCtx(), &transport.UnsealRequest{
 		Backend:    "tpm2",
 		KeyID:      "vault",
 		TPMPublic:  []byte("pub"),
@@ -1070,13 +1070,13 @@ func TestEnsureSealingKey_KeyAlreadyExists(t *testing.T) {
 	attrs := defaultSealingKeyAttributes(types.BackendTypeSoftware)
 
 	// Pre-populate the key.
-	_, err := store.GenerateECDSA(context.Background(), attrs)
+	_, err := store.GenerateECDSA(systemCtx(), attrs)
 	require.NoError(t, err)
 
 	keyCountBefore := len(store.keys)
 
 	// ensureSealingKey should succeed without generating a new key.
-	err = ensureSealingKey(context.Background(), store, attrs)
+	err = ensureSealingKey(systemCtx(), store, attrs)
 	require.NoError(t, err)
 	assert.Equal(t, keyCountBefore, len(store.keys))
 }
@@ -1085,11 +1085,11 @@ func TestEnsureSealingKey_GeneratesNewKey(t *testing.T) {
 	store := newMockKeyStore("software")
 	attrs := defaultSealingKeyAttributes(types.BackendTypeSoftware)
 
-	err := ensureSealingKey(context.Background(), store, attrs)
+	err := ensureSealingKey(systemCtx(), store, attrs)
 	require.NoError(t, err)
 
 	// Verify the key was generated.
-	_, keyErr := store.GetKey(context.Background(), attrs)
+	_, keyErr := store.GetKey(systemCtx(), attrs)
 	assert.NoError(t, keyErr)
 }
 
@@ -1098,7 +1098,7 @@ func TestEnsureSealingKey_GenerateFailure(t *testing.T) {
 	store.generateErr = errors.New("hardware not available")
 	attrs := defaultSealingKeyAttributes(types.BackendTypeSoftware)
 
-	err := ensureSealingKey(context.Background(), store, attrs)
+	err := ensureSealingKey(systemCtx(), store, attrs)
 	require.Error(t, err)
 
 	var sealErr *ErrSealOperation

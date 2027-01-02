@@ -17,7 +17,6 @@ package kmsplugin
 
 import (
 	"bytes"
-	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/fips140"
@@ -93,7 +92,7 @@ func (g ciphertextGolden) read(t *testing.T) []byte {
 // import protocol.
 func (k *keyService) importKey(t *testing.T, name string, material []byte) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	params, err := k.client.GetImportParameters(ctx, &transport.GetImportParametersRequest{
 		KeyID: name, KeyType: "aes", KeySize: 256, Algorithm: goldenWrapAlgorithm,
 	})
@@ -126,7 +125,7 @@ func TestCiphertextGolden_EncryptWritesTheGoldenShape(t *testing.T) {
 	}
 	ks := newKeyService(t)
 	ks.importKey(t, goldenKeyName, goldenKey())
-	enc, err := ks.plugin(t, goldenKeyName).Encrypt(context.Background(), "uid", seed())
+	enc, err := ks.plugin(t, goldenKeyName).Encrypt(systemCallerCtx(), "uid", seed())
 	if err != nil {
 		t.Fatalf("Encrypt: %v", err)
 	}
@@ -220,7 +219,7 @@ func TestCiphertextGolden_FramingAndAdditionalData(t *testing.T) {
 // explicit nonce, so there that fixture must be refused.
 func TestCiphertextGolden_DecryptOpensTheCommittedCiphertext(t *testing.T) {
 	const sameKeyOtherName = "golden-kek-2"
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	ks := newKeyService(t)
 	ks.importKey(t, goldenKeyName, goldenKey())
 	ks.importKey(t, sameKeyOtherName, goldenKey())
@@ -282,7 +281,7 @@ func TestCiphertextGolden_NeedsItsKey(t *testing.T) {
 	p := ks.plugin(t, goldenKeyName)
 	for _, g := range ciphertextGoldens {
 		t.Run(g.name, func(t *testing.T) {
-			if _, err := p.Decrypt(context.Background(), "uid", &service.DecryptRequest{Ciphertext: g.read(t), KeyID: goldenKeyID}); err == nil {
+			if _, err := p.Decrypt(systemCallerCtx(), "uid", &service.DecryptRequest{Ciphertext: g.read(t), KeyID: goldenKeyID}); err == nil {
 				t.Fatal("Decrypt opened the golden under other key material")
 			}
 		})

@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"encoding/hex"
 	"testing"
 
@@ -142,7 +141,7 @@ func TestDeriveKey_GoldenVectorsSurviveTheCollapse(t *testing.T) {
 
 	for _, tc := range deriveKeyGolden {
 		t.Run(tc.name, func(t *testing.T) {
-			resp, err := service.DeriveKey(context.Background(), tc.req)
+			resp, err := service.DeriveKey(systemCallerCtx(), tc.req)
 			require.NoError(t, err)
 			require.NotNil(t, resp)
 			assert.Equal(t, tc.golden, hex.EncodeToString(resp.DerivedKey))
@@ -165,10 +164,10 @@ func TestDeriveKey_TransportAndServiceLayerAgree(t *testing.T) {
 
 	for _, tc := range deriveKeyGolden {
 		t.Run(tc.name, func(t *testing.T) {
-			overGRPC, grpcErr := service.DeriveKey(context.Background(), tc.req)
+			overGRPC, grpcErr := service.DeriveKey(systemCallerCtx(), tc.req)
 			require.NoError(t, grpcErr)
 
-			direct, svcErr := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+			direct, svcErr := svc.DeriveKey(systemCallerCtx(), &transport.DeriveKeyRequest{
 				Algorithm:        tc.req.Algorithm,
 				InputKeyMaterial: tc.req.InputKeyMaterial,
 				Salt:             tc.req.Salt,
@@ -197,7 +196,7 @@ func TestDeriveKey_SaltIsKZeroInFeedbackModeOnly(t *testing.T) {
 	service := setupServiceTest(t)
 	defer xkms.Reset()
 
-	withIV, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+	withIV, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 		Algorithm:        "SP800-108-Feedback",
 		InputKeyMaterial: deriveKeyIKM,
 		Label:            deriveKeyLabel,
@@ -208,7 +207,7 @@ func TestDeriveKey_SaltIsKZeroInFeedbackModeOnly(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	withoutIV, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+	withoutIV, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 		Algorithm:        "SP800-108-Feedback",
 		InputKeyMaterial: deriveKeyIKM,
 		Label:            deriveKeyLabel,
@@ -223,7 +222,7 @@ func TestDeriveKey_SaltIsKZeroInFeedbackModeOnly(t *testing.T) {
 
 	for _, algorithm := range []string{"SP800-108-Counter", "SP800-108-Double-Pipeline"} {
 		t.Run("salt refused by "+algorithm, func(t *testing.T) {
-			resp, saltErr := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+			resp, saltErr := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 				Algorithm:        algorithm,
 				InputKeyMaterial: deriveKeyIKM,
 				Label:            deriveKeyLabel,
@@ -239,7 +238,7 @@ func TestDeriveKey_SaltIsKZeroInFeedbackModeOnly(t *testing.T) {
 	}
 
 	t.Run("label refused by HKDF", func(t *testing.T) {
-		resp, labelErr := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+		resp, labelErr := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 			Algorithm:        "HKDF",
 			InputKeyMaterial: deriveKeyIKM,
 			Label:            deriveKeyLabel,
@@ -262,7 +261,7 @@ func TestDeriveKey_UnresolvableHashIsRefused(t *testing.T) {
 
 	for _, hash := range []string{"SHA-999", "not-a-hash", "MD5", "SHA-1"} {
 		t.Run(hash, func(t *testing.T) {
-			resp, err := service.DeriveKey(context.Background(), &pb.DeriveKeyRequest{
+			resp, err := service.DeriveKey(systemCallerCtx(), &pb.DeriveKeyRequest{
 				Algorithm:        "HKDF",
 				InputKeyMaterial: deriveKeyIKM,
 				Salt:             deriveKeySalt,

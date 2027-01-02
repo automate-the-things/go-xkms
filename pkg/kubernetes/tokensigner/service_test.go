@@ -84,7 +84,7 @@ func newKeyService(t *testing.T) transport.Client {
 func generateKey(t *testing.T, client transport.Client, req *transport.GenerateKeyRequest) {
 	t.Helper()
 	req.Backend = "software"
-	if _, err := client.GenerateKey(context.Background(), req); err != nil {
+	if _, err := client.GenerateKey(systemCallerCtx(), req); err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
 }
@@ -96,14 +96,14 @@ func generateECDSA(t *testing.T, client transport.Client, keyID, curve string) {
 
 func rotateKey(t *testing.T, client transport.Client, keyID string) {
 	t.Helper()
-	if _, err := client.RotateKey(context.Background(), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID}); err != nil {
+	if _, err := client.RotateKey(systemCallerCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: keyID}); err != nil {
 		t.Fatalf("RotateKey: %v", err)
 	}
 }
 
 func newSigner(t *testing.T, client tokensigner.Client, keyID string) *tokensigner.Service {
 	t.Helper()
-	svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+	svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 		Client: client, Backend: "software", KeyID: keyID, MaxTokenLifetime: time.Hour,
 	})
 	if err != nil {
@@ -132,7 +132,7 @@ func claims(t *testing.T) string {
 // signToken signs payload through the service and assembles the JWT.
 func signToken(t *testing.T, svc *tokensigner.Service, payload string) string {
 	t.Helper()
-	resp, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: payload})
+	resp, err := svc.Sign(systemCallerCtx(), &externaljwtv1.SignJWTRequest{Claims: payload})
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -148,7 +148,7 @@ func verifyWithFetchedKeys(t *testing.T, svc *tokensigner.Service, token, payloa
 		t.Fatalf("go-jose cannot parse the token: %v", err)
 	}
 	kid := jws.Signatures[0].Header.KeyID
-	keys, err := svc.FetchKeys(context.Background(), &externaljwtv1.FetchKeysRequest{})
+	keys, err := svc.FetchKeys(systemCallerCtx(), &externaljwtv1.FetchKeysRequest{})
 	if err != nil {
 		t.Fatalf("FetchKeys: %v", err)
 	}
@@ -176,7 +176,7 @@ func verifyWithFetchedKeys(t *testing.T, svc *tokensigner.Service, token, payloa
 
 func fetchedKeyIDs(t *testing.T, svc *tokensigner.Service) []string {
 	t.Helper()
-	keys, err := svc.FetchKeys(context.Background(), &externaljwtv1.FetchKeysRequest{})
+	keys, err := svc.FetchKeys(systemCallerCtx(), &externaljwtv1.FetchKeysRequest{})
 	if err != nil {
 		t.Fatalf("FetchKeys: %v", err)
 	}
@@ -260,7 +260,7 @@ func TestSign_RotationBetweenHeaderAndSignature(t *testing.T) {
 		client.signs.Store(0)
 
 		client.rotations.Store(100)
-		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+		_, err := svc.Sign(systemCallerCtx(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
 		if !errors.Is(err, tokensigner.ErrKeyRotating) {
 			t.Fatalf("Sign error %v, want ErrKeyRotating", err)
 		}
@@ -278,7 +278,7 @@ func TestSign_HeaderFields(t *testing.T) {
 	generateECDSA(t, client, "sa-signer", "P-384")
 	svc := newSigner(t, client, "sa-signer")
 
-	resp, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+	resp, err := svc.Sign(systemCallerCtx(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
 	if err != nil {
 		t.Fatalf("Sign: %v", err)
 	}
@@ -323,7 +323,7 @@ func TestSign_InvalidClaimsRefused(t *testing.T) {
 		"\n", "\r\n", "\n\n\n\n",
 		payload[:8] + "\n" + payload[8:], payload[:8] + "\r" + payload[8:], payload + "\n", " " + payload,
 	} {
-		_, err := svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: bad})
+		_, err := svc.Sign(systemCallerCtx(), &externaljwtv1.SignJWTRequest{Claims: bad})
 		if !errors.Is(err, tokensigner.ErrClaimsInvalid) || status.Code(err) != codes.InvalidArgument {
 			t.Fatalf("claims %q: error %v (code %v), want ErrClaimsInvalid InvalidArgument", bad, err, status.Code(err))
 		}
@@ -378,14 +378,14 @@ func TestSign_AlgorithmPolicyDenies(t *testing.T) {
 			req.KeyID = "sa-signer"
 			generateKey(t, inner, &req)
 			client := &rotatingClient{Client: inner, t: t}
-			svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+			svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 				Client: client, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour,
 				OperatorPolicy: tc.operator, TenantPolicy: tc.tenant,
 			})
 			if err != nil {
 				t.Fatalf("New: %v", err)
 			}
-			_, err = svc.Sign(context.Background(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
+			_, err = svc.Sign(systemCallerCtx(), &externaljwtv1.SignJWTRequest{Claims: claims(t)})
 			if !tc.denied {
 				if err != nil {
 					t.Fatalf("Sign: %v", err)
@@ -407,7 +407,7 @@ func TestSign_AlgorithmPolicyDenies(t *testing.T) {
 }
 
 func TestFetchKeys_DisabledVersionGone(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeyService(t)
 	generateECDSA(t, client, "sa-signer", "P-256")
 	svc := newSigner(t, client, "sa-signer")
@@ -449,7 +449,7 @@ func TestFetchKeys_DisabledVersionGone(t *testing.T) {
 // enabled versions, so tokens already issued still verify, while Sign
 // refuses to sign with it.
 func TestFetchKeys_DisabledKeyKeepsEnabledVersions(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	inner := newKeyService(t)
 	generateECDSA(t, inner, "sa-signer", "P-256")
 	rotateKey(t, inner, "sa-signer")
@@ -516,7 +516,7 @@ func TestFetchKeys_KeyParametersAgainstMinimums(t *testing.T) {
 			req := tc.key
 			req.KeyID = "sa-signer"
 			generateKey(t, inner, &req)
-			svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+			svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 				Client: inner, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: time.Hour,
 				OperatorPolicy: tc.operator, TenantPolicy: tc.tenant,
 			})
@@ -554,7 +554,7 @@ func TestMetadata_LifetimeBounds(t *testing.T) {
 		{lifetime: 2 * 365 * 24 * time.Hour, ok: true},
 		{lifetime: 10*time.Minute + 500*time.Millisecond},
 	} {
-		svc, err := tokensigner.New(context.Background(), &tokensigner.Config{
+		svc, err := tokensigner.New(systemCallerCtx(), &tokensigner.Config{
 			Client: client, Backend: "software", KeyID: "sa-signer", MaxTokenLifetime: tc.lifetime,
 		})
 		if !tc.ok {
@@ -566,7 +566,7 @@ func TestMetadata_LifetimeBounds(t *testing.T) {
 		if err != nil {
 			t.Fatalf("lifetime %v: %v", tc.lifetime, err)
 		}
-		meta, err := svc.Metadata(context.Background(), &externaljwtv1.MetadataRequest{})
+		meta, err := svc.Metadata(systemCallerCtx(), &externaljwtv1.MetadataRequest{})
 		if err != nil {
 			t.Fatalf("Metadata: %v", err)
 		}
@@ -577,7 +577,7 @@ func TestMetadata_LifetimeBounds(t *testing.T) {
 }
 
 func TestNew_UnsupportedAlgorithmRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeyService(t)
 	generateKey(t, client, &transport.GenerateKeyRequest{KeyID: "ed", KeyType: "signing", Algorithm: "ed25519"})
 	_, err := tokensigner.New(ctx, &tokensigner.Config{Client: client, Backend: "software", KeyID: "ed", MaxTokenLifetime: time.Hour})
@@ -620,7 +620,7 @@ func (p pssLister) ListKeyVersions(ctx context.Context, req *transport.ListKeyVe
 // signs PS256, which the API server does not accept, so the signer refuses
 // it at startup instead of publishing it as RS256.
 func TestNew_RSAPSSKeyRefused(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	client := newKeyService(t)
 	generateKey(t, client, &transport.GenerateKeyRequest{KeyID: "pss", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
 	_, err := tokensigner.New(ctx, &tokensigner.Config{Client: pssLister{client}, Backend: "software", KeyID: "pss", MaxTokenLifetime: time.Hour})
@@ -698,7 +698,7 @@ func TestFetchKeys_UnsupportedKeyTypeRefused(t *testing.T) {
 			}
 		}
 	}
-	_, err = svc.FetchKeys(context.Background(), &externaljwtv1.FetchKeysRequest{})
+	_, err = svc.FetchKeys(systemCallerCtx(), &externaljwtv1.FetchKeysRequest{})
 	if !errors.Is(err, tokensigner.ErrAlgorithmUnsupported) || status.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("FetchKeys with an Ed25519 version: error %v (code %v), want ErrAlgorithmUnsupported FailedPrecondition", err, status.Code(err))
 	}

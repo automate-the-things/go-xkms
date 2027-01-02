@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -29,7 +28,7 @@ import (
 // charged. With a limit of three uses, a mixed batch of one refused and one
 // admitted item leaves two uses.
 func TestKeyUseAudit_MixedBatchChargesAdmittedItemsOnly(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := admissionService(t)
 	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)

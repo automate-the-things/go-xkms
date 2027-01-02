@@ -34,10 +34,10 @@ import (
 // ===========================================================================
 
 // tenantContext returns a context carrying an authenticated identity that
-// belongs to tenantID. An empty tenantID returns a context with no identity.
+// belongs to tenantID. An empty tenantID returns a context with the system identity.
 func tenantContext(tenantID string) context.Context {
 	if tenantID == "" {
-		return context.Background()
+		return systemCallerCtx()
 	}
 	return auth.WithIdentity(context.Background(),
 		&auth.Identity{Subject: "svc", TenantID: tenantID})
@@ -219,9 +219,10 @@ func TestHandler_ExportKeyMaterial_UsesAuthenticatedTenant(t *testing.T) {
 	_, err = export("sym-key", "tenant-b")
 	require.Error(t, err, "another tenant must not export this key's material")
 
-	// An unauthenticated caller acts as the system tenant (row 2233): it
-	// exports the system tenant's own keys, so single-tenant deployments,
-	// whose keys are all system-tenant keys, are unaffected ...
+	// An empty tenant selects the authenticated system identity
+	// (tenantContext), not a caller with no identity: it exports the system
+	// tenant's own keys, so single-tenant deployments, whose keys are all
+	// system-tenant keys, are unaffected ...
 	result, err = export("sys-key", "")
 	require.NoError(t, err, "the system caller must export a system-tenant key")
 	resp, ok = result.(*transport.ExportKeyMaterialResponse)

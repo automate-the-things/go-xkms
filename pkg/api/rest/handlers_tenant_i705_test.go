@@ -47,7 +47,7 @@ func TestUpdateTenantEntitlementsHandler_Success(t *testing.T) {
 		Entitlements: transport.TenantEntitlements{AllowedIsolationModes: []string{"prefix"}, AllowVolumeStorage: true},
 	})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/entitlements", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/entitlements", bytes.NewReader(body)).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -61,7 +61,7 @@ func TestUpdateTenantEntitlementsHandler_Success(t *testing.T) {
 
 func TestUpdateTenantEntitlementsHandler_MissingTenantID(t *testing.T) {
 	_, router := setupTenantEntitlementsRouter(t)
-	req := httptest.NewRequest(http.MethodPut, "/tenants//entitlements", bytes.NewReader([]byte("{}")))
+	req := httptest.NewRequest(http.MethodPut, "/tenants//entitlements", bytes.NewReader([]byte("{}"))).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusBadRequest, rec.Code, "an empty tenantID segment is a bad request, never an empty-ID update")
@@ -71,7 +71,7 @@ func TestUpdateTenantEntitlementsHandler_InvalidBody(t *testing.T) {
 	_, router := setupTenantEntitlementsRouter(t)
 	createTenantViaAPI(t, router, "acme", "Acme")
 
-	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/entitlements", bytes.NewReader([]byte("not-json")))
+	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/entitlements", bytes.NewReader([]byte("not-json"))).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -79,7 +79,7 @@ func TestUpdateTenantEntitlementsHandler_InvalidBody(t *testing.T) {
 
 func TestUpdateTenantEntitlementsHandler_NotFound(t *testing.T) {
 	_, router := setupTenantEntitlementsRouter(t)
-	req := httptest.NewRequest(http.MethodPut, "/tenants/ghost/entitlements", bytes.NewReader([]byte("{}")))
+	req := httptest.NewRequest(http.MethodPut, "/tenants/ghost/entitlements", bytes.NewReader([]byte("{}"))).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	assert.NotEqual(t, http.StatusOK, rec.Code)
@@ -94,7 +94,7 @@ func TestUpdateTenantEntitlementsHandler_ServiceNotConfigured(t *testing.T) {
 	router := chi.NewRouter()
 	router.Put("/tenants/{tenantID}/entitlements", handlers.UpdateTenantEntitlementsHandler)
 
-	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/entitlements", bytes.NewReader([]byte("{}")))
+	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/entitlements", bytes.NewReader([]byte("{}"))).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)
@@ -108,7 +108,7 @@ func TestUpdateTenantQuotasHandler_Success(t *testing.T) {
 		Quotas: transport.TenantQuotas{MaxKeys: 100},
 	})
 	require.NoError(t, err)
-	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/quotas", bytes.NewReader(body))
+	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/quotas", bytes.NewReader(body)).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 
@@ -124,7 +124,7 @@ func TestUpdateTenantQuotasHandler_InvalidBody(t *testing.T) {
 	_, router := setupTenantEntitlementsRouter(t)
 	createTenantViaAPI(t, router, "acme", "Acme")
 
-	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/quotas", bytes.NewReader([]byte("not-json")))
+	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/quotas", bytes.NewReader([]byte("not-json"))).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusBadRequest, rec.Code)
@@ -135,7 +135,7 @@ func TestUpdateTenantQuotasHandler_ServiceNotConfigured(t *testing.T) {
 	router := chi.NewRouter()
 	router.Put("/tenants/{tenantID}/quotas", handlers.UpdateTenantQuotasHandler)
 
-	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/quotas", bytes.NewReader([]byte("{}")))
+	req := httptest.NewRequest(http.MethodPut, "/tenants/acme/quotas", bytes.NewReader([]byte("{}"))).WithContext(systemCallerCtx())
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	assert.Equal(t, http.StatusServiceUnavailable, rec.Code)

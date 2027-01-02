@@ -83,7 +83,7 @@ func newAuditBackedHandlers(t *testing.T, events ...*audit.AuditEvent) *Handlers
 func listAuditLogs(t *testing.T, h *Handlers, query string) (*httptest.ResponseRecorder, ListResponse) {
 	t.Helper()
 
-	req := httptest.NewRequest(http.MethodGet, "/admin/audit"+query, nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/audit"+query, nil).WithContext(platformCtx())
 	w := httptest.NewRecorder()
 	h.ListAuditLogs(w, req)
 
@@ -238,7 +238,7 @@ func TestHandlers_ListAuditLogs_EmptyTrailIsGenuine(t *testing.T) {
 func TestHandlers_ListAuditLogs_NotConfigured(t *testing.T) {
 	h := NewHandlers(nil, slog.Default())
 
-	req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil).WithContext(platformCtx())
 	w := httptest.NewRecorder()
 	h.ListAuditLogs(w, req)
 
@@ -267,7 +267,7 @@ func TestHandlers_ListAuditLogs_BadRequests(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, "/admin/audit"+tt.query, nil)
+			req := httptest.NewRequest(http.MethodGet, "/admin/audit"+tt.query, nil).WithContext(platformCtx())
 			w := httptest.NewRecorder()
 			h.ListAuditLogs(w, req)
 
@@ -295,20 +295,22 @@ func TestHandlers_ListAuditLogs_QueryFailure(t *testing.T) {
 	h := NewHandlers(nil, slog.Default(),
 		WithAuditQuerier(&failingQuerier{err: errors.New("audit: disk failure")}))
 
-	req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/audit", nil).WithContext(platformCtx())
 	w := httptest.NewRecorder()
 	h.ListAuditLogs(w, req)
 
 	require.Equal(t, http.StatusInternalServerError, w.Code)
 }
 
-// countingQuerier records the query it received.
+// countingQuerier counts the queries it received and records the last one.
 type countingQuerier struct {
+	calls    int
 	received audit.Query
 	result   *audit.QueryResult
 }
 
 func (c *countingQuerier) Query(_ context.Context, q audit.Query) (*audit.QueryResult, error) {
+	c.calls++
 	c.received = q
 	return c.result, nil
 }
@@ -328,13 +330,42 @@ func TestHandlers_ListAuditLogs_ReportsDamagedRecords(t *testing.T) {
 
 	h := NewHandlers(nil, slog.Default(), WithAuditQuerier(querier))
 
-	req := httptest.NewRequest(http.MethodGet, "/admin/audit?event_type=ORDER_CREATED&actor=actor", nil)
+	req := httptest.NewRequest(http.MethodGet, "/admin/audit?event_type=ORDER_CREATED&actor=actor", nil).WithContext(platformCtx())
 	w := httptest.NewRecorder()
 	h.ListAuditLogs(w, req)
 
 	require.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, audit.EventOrderCreated, querier.received.EventType)
 	assert.Equal(t, "actor", querier.received.Actor)
+}
+
+// TestHandlers_ListAuditLogs_RefusesTenantCaller verifies a caller of a tenant
+// other than the system tenant gets the gate's permission refusal over a
+// working trail, and the trail is never read for it.
+func TestHandlers_ListAuditLogs_RefusesTenantCaller(t *testing.T) {
+	querier := &countingQuerier{
+		result: &audit.QueryResult{
+			Events:  []*audit.AuditEvent{auditTestEvent(0, audit.EventOrderCreated, "other-actor", audit.ResultSuccess)},
+			Total:   1,
+			Page:    1,
+			PerPage: 25,
+		},
+	}
+	h := NewHandlers(nil, slog.Default(), WithAuditQuerier(querier))
+
+	denied := httptest.NewRecorder()
+	writePermissionDenied(denied)
+
+	w := httptest.NewRecorder()
+	h.ListAuditLogs(w, httptest.NewRequest(http.MethodGet, "/admin/audit", nil).WithContext(callerCtx(boundTenantA)))
+	require.Equal(t, http.StatusForbidden, w.Code)
+	assert.Equal(t, denied.Body.String(), w.Body.String(), "the refusal must read as the gate's denial")
+	assert.Zero(t, querier.calls, "a refused caller must not reach the trail")
+
+	w, resp := listAuditLogs(t, h, "")
+	require.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, 1, resp.Total)
+	assert.Equal(t, 1, querier.calls)
 }
 
 // TestWithAuditQuerier_NilOptions verifies option handling is defensive.

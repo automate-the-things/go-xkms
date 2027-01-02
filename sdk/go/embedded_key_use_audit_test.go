@@ -36,7 +36,7 @@ func embeddedKeyUseEvents(rec *audittest.Recorder) []*audit.Event {
 }
 
 // TestEmbeddedKeyUseAudit_ActorIsTheLocalService proves a key use through
-// the embedded client, which carries no network identity, is audited with
+// the embedded client by an identity that names no subject is audited with
 // the explicit local service principal rather than an empty actor.
 func TestEmbeddedKeyUseAudit_ActorIsTheLocalService(t *testing.T) {
 	rec := &audittest.Recorder{}
@@ -45,7 +45,7 @@ func TestEmbeddedKeyUseAudit_ActorIsTheLocalService(t *testing.T) {
 		t.Fatalf("NewEmbeddedClient: %v", err)
 	}
 	t.Cleanup(pkgxkms.Reset)
-	ctx := context.Background()
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{})
 	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "embedded-signer", Algorithm: "ecdsa"}); err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
@@ -67,7 +67,8 @@ func TestEmbeddedKeyUseAudit_ActorIsTheLocalService(t *testing.T) {
 
 // TestEmbeddedKeyUseAudit_ServicerActorIsTheLocalService proves a key use
 // made straight on the servicer NewEmbeddedService returns, with no
-// transport in between, is audited under the local service principal too.
+// transport in between, by an identity that names no subject is audited under
+// the local service principal too.
 func TestEmbeddedKeyUseAudit_ServicerActorIsTheLocalService(t *testing.T) {
 	rec := &audittest.Recorder{}
 	svc, err := NewEmbeddedService(EmbeddedServiceConfig{KeyDir: t.TempDir(), KeyUseAudit: rec})
@@ -75,7 +76,7 @@ func TestEmbeddedKeyUseAudit_ServicerActorIsTheLocalService(t *testing.T) {
 		t.Fatalf("NewEmbeddedService: %v", err)
 	}
 	t.Cleanup(pkgxkms.Reset)
-	ctx := context.Background()
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{})
 	if _, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "embedded-signer", Algorithm: "ecdsa"}); err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
@@ -122,7 +123,7 @@ func TestEmbeddedKeyUseAudit_NoSinkFailsClosed(t *testing.T) {
 		t.Fatalf("NewEmbeddedClient: %v", err)
 	}
 	t.Cleanup(pkgxkms.Reset)
-	ctx := context.Background()
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{})
 	if _, err := client.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "embedded-signer", Algorithm: "ecdsa"}); err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}
@@ -147,7 +148,7 @@ func TestEmbeddedKeyUseAudit_ConcurrentFirstUseHasTheSink(t *testing.T) {
 		t.Fatalf("NewEmbeddedService: %v", err)
 	}
 	t.Cleanup(pkgxkms.Reset)
-	ctx := context.Background()
+	ctx := auth.WithIdentity(context.Background(), &auth.Identity{})
 	if _, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: "software", KeyID: "embedded-signer", Algorithm: "ecdsa"}); err != nil {
 		t.Fatalf("GenerateKey: %v", err)
 	}

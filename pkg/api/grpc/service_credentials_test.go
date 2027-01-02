@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"log/slog"
 	"testing"
 
@@ -45,14 +44,14 @@ func newCredentialStrategyGRPCService(t *testing.T) (*Service, *xkms.XKMSService
 func TestServiceGetCredentialStrategy_BackendPINStrategy(t *testing.T) {
 	svc, xkmsSvc := newCredentialStrategyGRPCService(t)
 
-	resp, err := svc.GetCredentialStrategy(context.Background(), &pb.GetCredentialStrategyRequest{})
+	resp, err := svc.GetCredentialStrategy(systemCallerCtx(), &pb.GetCredentialStrategyRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "manual", resp.Strategy)
 	assert.False(t, resp.AutoUnseal)
 	assert.Empty(t, resp.BackendPinStrategy)
 
 	xkmsSvc.SetBackendPINStrategy(func() string { return "sealed" })
-	resp, err = svc.GetCredentialStrategy(context.Background(), &pb.GetCredentialStrategyRequest{})
+	resp, err = svc.GetCredentialStrategy(systemCallerCtx(), &pb.GetCredentialStrategyRequest{})
 	require.NoError(t, err)
 	assert.Equal(t, "manual", resp.Strategy)
 	assert.Equal(t, "sealed", resp.BackendPinStrategy)
@@ -60,12 +59,12 @@ func TestServiceGetCredentialStrategy_BackendPINStrategy(t *testing.T) {
 
 func TestServiceGetCredentialStrategy_NotConfigured(t *testing.T) {
 	svc := NewService(nil, nil, &xkms.XKMSService{})
-	_, err := svc.GetCredentialStrategy(context.Background(), &pb.GetCredentialStrategyRequest{})
+	_, err := svc.GetCredentialStrategy(systemCallerCtx(), &pb.GetCredentialStrategyRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }
 
 func TestServiceGetCredentialStrategy_Unavailable(t *testing.T) {
 	svc := NewService(nil, nil, nil)
-	_, err := svc.GetCredentialStrategy(context.Background(), &pb.GetCredentialStrategyRequest{})
+	_, err := svc.GetCredentialStrategy(systemCallerCtx(), &pb.GetCredentialStrategyRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 }

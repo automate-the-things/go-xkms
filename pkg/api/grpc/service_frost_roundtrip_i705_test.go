@@ -69,7 +69,7 @@ func importFrostPackage(t *testing.T, ctx context.Context, svc *Service, pkg *pb
 // generation, two participants' Round 1 nonce generation, their Round 2
 // signature shares, aggregation and verification.
 func TestFrostRoundTrip_GenerateSignAggregateVerify(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	message := []byte("go-xkms#705 frost round trip")
 	const keyID = "grpc-round-trip-key"
 
@@ -158,7 +158,7 @@ func TestFrostRoundTrip_GenerateSignAggregateVerify(t *testing.T) {
 // participant's key metadata, including the group public key, rather than
 // only being reachable through the authz-denial fixtures.
 func TestFrostGetKey_AfterImport(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	svc := NewService(nil, nil, setupFrostXKMS(t))
 	genResp, err := svc.FrostGenerateKey(ctx, &pb.FrostGenerateKeyRequest{
 		KeyId: "grpc-get-key", Threshold: 2, Total: 3, DealerMode: true,
@@ -174,7 +174,7 @@ func TestFrostGetKey_AfterImport(t *testing.T) {
 
 func TestFrostGetKey_NotFound(t *testing.T) {
 	svc := NewService(nil, nil, setupFrostXKMS(t))
-	_, err := svc.FrostGetKey(context.Background(), &pb.FrostGetKeyRequest{KeyId: "missing"})
+	_, err := svc.FrostGetKey(systemCallerCtx(), &pb.FrostGetKeyRequest{KeyId: "missing"})
 	assert.Equal(t, codes.NotFound, status.Code(err))
 }
 
@@ -182,7 +182,7 @@ func TestFrostGetKey_NotFound(t *testing.T) {
 // with its group public key resolved, and that the default page limit (no
 // offset/limit supplied) is applied rather than leaving the slice empty.
 func TestFrostListKeys_AfterImport(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	svc := NewService(nil, nil, setupFrostXKMS(t))
 	genResp, err := svc.FrostGenerateKey(ctx, &pb.FrostGenerateKeyRequest{
 		KeyId: "grpc-list-key", Threshold: 2, Total: 3, DealerMode: true,
@@ -201,7 +201,7 @@ func TestFrostListKeys_AfterImport(t *testing.T) {
 // TestFrostDeleteKey_Success proves a deleted key is actually gone rather
 // than merely reporting success.
 func TestFrostDeleteKey_Success(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	svc := NewService(nil, nil, setupFrostXKMS(t))
 	genResp, err := svc.FrostGenerateKey(ctx, &pb.FrostGenerateKeyRequest{
 		KeyId: "grpc-delete-key", Threshold: 2, Total: 3, DealerMode: true,
@@ -222,7 +222,7 @@ func TestFrostDeleteKey_Success(t *testing.T) {
 // RPC does, and Internal (the service's ErrFrostNotConfigured) with a service
 // that registers no FROST backend -- never a panic on a nil backend.
 func TestFrostRPCs_NoBackendConfigured(t *testing.T) {
-	_, err := NewService(nil, nil, nil).FrostListKeys(context.Background(), &pb.FrostListKeysRequest{})
+	_, err := NewService(nil, nil, nil).FrostListKeys(systemCallerCtx(), &pb.FrostListKeysRequest{})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 
 	xkms.Reset()
@@ -235,7 +235,7 @@ func TestFrostRPCs_NoBackendConfigured(t *testing.T) {
 	svc, err := xkms.Get()
 	require.NoError(t, err)
 
-	_, err = NewService(nil, nil, svc).FrostListKeys(context.Background(), &pb.FrostListKeysRequest{})
+	_, err = NewService(nil, nil, svc).FrostListKeys(systemCallerCtx(), &pb.FrostListKeysRequest{})
 	assert.Equal(t, codes.Internal, status.Code(err))
 	assert.Contains(t, status.Convert(err).Message(), xkms.ErrFrostNotConfigured.Error())
 }

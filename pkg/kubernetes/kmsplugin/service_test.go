@@ -514,7 +514,11 @@ func TestStatus_NoAllowedSetIsUnhealthy(t *testing.T) {
 	wantHealthy(t, caller(), ks.plugin(t, "cluster-kek"), "cluster-kek/1")
 
 	t.Run("caller without an identity", func(t *testing.T) {
-		wantUnhealthy(t, context.Background(), ks.plugin(t, "cluster-kek"), "no allowed algorithms", "certificate")
+		wantUnhealthy(t, context.Background(), ks.plugin(t, "cluster-kek"), "cluster-kek", "authentication required")
+	})
+	t.Run("no set for the caller", func(t *testing.T) {
+		client := &alteredClient{Client: ks.client, discovered: func(r *transport.AlgorithmsResponse) { r.Allowed = nil }}
+		wantUnhealthy(t, caller(), pluginOver(t, client, "cluster-kek"), "no allowed algorithms", "certificate")
 	})
 	t.Run("set without stored-secret", func(t *testing.T) {
 		client := &alteredClient{Client: ks.client, discovered: func(r *transport.AlgorithmsResponse) {

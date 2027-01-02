@@ -80,7 +80,7 @@ func NewSignEncodingKey(t *testing.T) (*ecdsa.PrivateKey, []byte) {
 // signEncodingPublicKey reads the public key of SignEncodingKeyID from svc.
 func signEncodingPublicKey(t *testing.T, svc *XKMSService, backend string) *ecdsa.PublicKey {
 	t.Helper()
-	info, err := svc.GetKey(context.Background(), backend, SignEncodingKeyID)
+	info, err := svc.GetKey(systemCtx(), backend, SignEncodingKeyID)
 	require.NoError(t, err)
 	block, _ := pem.Decode([]byte(info.PublicKeyPEM))
 	require.NotNil(t, block)
@@ -95,7 +95,7 @@ func signEncodingPublicKey(t *testing.T, svc *XKMSService, backend string) *ecds
 func TestSign_ECDSASignatureIsDER(t *testing.T) {
 	for _, tc := range SignEncodingCases {
 		t.Run(tc.Backend, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := systemCtx()
 			Reset()
 			t.Cleanup(Reset)
 			b, err := New(&BackendConfig{Backend: tc.Provider(t), CertStorage: storage.New()})
@@ -178,7 +178,7 @@ func TestSign_ECDSAReplyInAnotherEncodingRefused(t *testing.T) {
 	svc := setupWrappedProviderService(t, func(p types.KeyProvider) types.KeyProvider {
 		return reencodingProvider{KeyProvider: p, encode: &encode}
 	})
-	ctx := context.Background()
+	ctx := systemCtx()
 	_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		Backend: "software", KeyID: SignEncodingKeyID, KeyType: "signing", Algorithm: "ECDSA", Curve: "P-256",
 	})

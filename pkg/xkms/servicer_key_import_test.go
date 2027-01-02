@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
@@ -148,7 +147,7 @@ func TestImportKeyAsymmetricRoundTrip(t *testing.T) {
 	for _, tc := range importRoundTripCases() {
 		t.Run(tc.name, func(t *testing.T) {
 			svc := setupDeriveService(t)
-			ctx := context.Background()
+			ctx := systemCtx()
 			keyID := "imported-" + tc.name
 
 			priv, pub := tc.generate(t)
@@ -305,7 +304,7 @@ func TestImportKeyRejectsMisdescribedKeys(t *testing.T) {
 			}
 			tt.mutate(req)
 
-			_, err := svc.ImportKey(context.Background(), req)
+			_, err := svc.ImportKey(systemCtx(), req)
 			require.Error(t, err)
 			assert.ErrorIs(t, err, tt.wantErr)
 		})
@@ -321,7 +320,7 @@ func TestImportKeyRejectsMisdescribedKeys(t *testing.T) {
 // happily and record a size that is simply untrue.
 func TestImportKeyHonoursDeclaredRSAKeySize(t *testing.T) {
 	svc := setupDeriveService(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
@@ -382,7 +381,7 @@ func TestImportKeySymmetricStillWorks(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := setupDeriveService(t)
-			ctx := context.Background()
+			ctx := systemCtx()
 			keyID := "imported-secret"
 
 			_, err := rand.Read(tt.material)
@@ -464,7 +463,7 @@ func TestGetImportParametersUsesTheKeyTemplate(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			svc := setupDeriveService(t)
 
-			resp, err := svc.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{
+			resp, err := svc.GetImportParameters(systemCtx(), &transport.GetImportParametersRequest{
 				Backend:   "software",
 				KeyID:     "ceremony-key",
 				Algorithm: string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -508,7 +507,7 @@ func TestKeyTemplateRefusalNamesTheCallersField(t *testing.T) {
 func TestGetImportParametersRejectsAnUnusableTemplate(t *testing.T) {
 	svc := setupDeriveService(t)
 
-	_, err := svc.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{
+	_, err := svc.GetImportParameters(systemCtx(), &transport.GetImportParametersRequest{
 		Backend:   "software",
 		KeyID:     "ceremony-key",
 		Algorithm: string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
@@ -528,7 +527,7 @@ func TestGetImportParametersRejectsAnUnusableTemplate(t *testing.T) {
 func TestGetImportParametersRejectsUndersizedRSA(t *testing.T) {
 	svc := setupDeriveService(t)
 
-	_, err := svc.GetImportParameters(context.Background(), &transport.GetImportParametersRequest{
+	_, err := svc.GetImportParameters(systemCtx(), &transport.GetImportParametersRequest{
 		Backend:   "software",
 		KeyID:     "ceremony-key",
 		Algorithm: string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),

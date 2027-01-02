@@ -159,7 +159,7 @@ func TestE2E_CapabilityBoundaryIsUnimplemented(t *testing.T) {
 	backend, registry := newE2EBackendWithBarrier(t)
 	tr := connectInProcessToModule(t, backend, registry)
 
-	_, err := tr.AttestKey(context.Background(), &transport.AttestKeyRequest{
+	_, err := tr.AttestKey(systemCallerCtx(), &transport.AttestKeyRequest{
 		Backend: "software",
 		KeyID:   "does-not-matter",
 	})
@@ -179,7 +179,7 @@ func TestE2E_CapabilityBoundaryIsUnimplemented(t *testing.T) {
 func TestE2E_ValidationFailureIsInvalidArgument(t *testing.T) {
 	backend, registry := newE2EBackendWithBarrier(t)
 	tr := connectInProcessToModule(t, backend, registry)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 
 	genResp, err := tr.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		KeyID:     "mcp-e2e-rsa",
@@ -291,7 +291,7 @@ func TestE2E_MissingKeyIsClassifiedNotFound(t *testing.T) {
 	backend, registry := newE2EBackendWithBarrier(t)
 	tr := connectInProcessToModule(t, backend, registry)
 
-	_, err := tr.GetKey(context.Background(), "software", "does-not-exist")
+	_, err := tr.GetKey(systemCallerCtx(), "software", "does-not-exist")
 	require.Error(t, err)
 
 	var rpcErr *RPCError

@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 	"unicode"
 
@@ -84,7 +83,7 @@ func setupTwoBackendService(t *testing.T) *Service {
 func importCeremony(t *testing.T, service *Service, backendName, keyID string, keyMaterial []byte) *pb.WrapKeyResponse {
 	t.Helper()
 
-	params, err := service.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	params, err := service.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             keyID,
 		Backend:           backendName,
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -93,7 +92,7 @@ func importCeremony(t *testing.T, service *Service, backendName, keyID string, k
 	})
 	require.NoError(t, err)
 
-	wrapped, err := service.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	wrapped, err := service.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		Backend:           backendName,
 		KeyMaterial:       keyMaterial,
 		WrappingPublicKey: params.WrappingPublicKey,
@@ -131,7 +130,7 @@ func TestUnwrapKey_UsesOnlyTheNamedBackend(t *testing.T) {
 	betaWrapped := importCeremony(t, service, "beta", "shared-key-id", betaMaterial)
 
 	// Each backend answers with its own material, not the other's.
-	alphaResp, err := service.UnwrapKey(context.Background(), &pb.UnwrapKeyRequest{
+	alphaResp, err := service.UnwrapKey(systemCallerCtx(), &pb.UnwrapKeyRequest{
 		Backend:           "alpha",
 		WrappedKey:        alphaWrapped.WrappedKey,
 		Algorithm:         alphaWrapped.Algorithm,
@@ -141,7 +140,7 @@ func TestUnwrapKey_UsesOnlyTheNamedBackend(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, alphaMaterial, alphaResp.KeyMaterial)
 
-	betaResp, err := service.UnwrapKey(context.Background(), &pb.UnwrapKeyRequest{
+	betaResp, err := service.UnwrapKey(systemCallerCtx(), &pb.UnwrapKeyRequest{
 		Backend:           "beta",
 		WrappedKey:        betaWrapped.WrappedKey,
 		Algorithm:         betaWrapped.Algorithm,
@@ -154,7 +153,7 @@ func TestUnwrapKey_UsesOnlyTheNamedBackend(t *testing.T) {
 	// Naming beta with alpha's blob must fail. Under the old loop this
 	// succeeded -- alpha was tried too -- and returned alpha's material to a
 	// caller who named beta.
-	crossed, err := service.UnwrapKey(context.Background(), &pb.UnwrapKeyRequest{
+	crossed, err := service.UnwrapKey(systemCallerCtx(), &pb.UnwrapKeyRequest{
 		Backend:           "beta",
 		WrappedKey:        alphaWrapped.WrappedKey,
 		Algorithm:         alphaWrapped.Algorithm,
@@ -175,7 +174,7 @@ func TestUnwrapKey_RequiresBackend(t *testing.T) {
 	material := []byte("alpha-key-material-32-bytes-long")
 	wrapped := importCeremony(t, service, "alpha", "unnamed-backend-key", material)
 
-	resp, err := service.UnwrapKey(context.Background(), &pb.UnwrapKeyRequest{
+	resp, err := service.UnwrapKey(systemCallerCtx(), &pb.UnwrapKeyRequest{
 		WrappedKey:        wrapped.WrappedKey,
 		Algorithm:         wrapped.Algorithm,
 		ImportToken:       wrapped.ImportToken,
@@ -198,7 +197,7 @@ func TestUnwrapKey_RequiresBackend(t *testing.T) {
 func TestWrapKey_UsesOnlyTheNamedBackend(t *testing.T) {
 	service := setupTwoBackendService(t)
 
-	params, err := service.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	params, err := service.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "wrap-binding-key",
 		Backend:           "alpha",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -207,7 +206,7 @@ func TestWrapKey_UsesOnlyTheNamedBackend(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := service.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	resp, err := service.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		Backend:           "no-import",
 		KeyMaterial:       []byte("this-is-a-32-byte-key-material!!"),
 		WrappingPublicKey: params.WrappingPublicKey,
@@ -223,7 +222,7 @@ func TestWrapKey_UsesOnlyTheNamedBackend(t *testing.T) {
 
 	// The same request naming a capable backend succeeds, so the refusal above
 	// is about the named backend and nothing else.
-	resp, err = service.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	resp, err = service.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		Backend:           "alpha",
 		KeyMaterial:       []byte("this-is-a-32-byte-key-material!!"),
 		WrappingPublicKey: params.WrappingPublicKey,
@@ -238,7 +237,7 @@ func TestWrapKey_UsesOnlyTheNamedBackend(t *testing.T) {
 func TestWrapKey_RequiresBackend(t *testing.T) {
 	service := setupTwoBackendService(t)
 
-	params, err := service.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	params, err := service.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "wrap-unnamed-key",
 		Backend:           "alpha",
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -247,7 +246,7 @@ func TestWrapKey_RequiresBackend(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	resp, err := service.WrapKey(context.Background(), &pb.WrapKeyRequest{
+	resp, err := service.WrapKey(systemCallerCtx(), &pb.WrapKeyRequest{
 		KeyMaterial:       []byte("this-is-a-32-byte-key-material!!"),
 		WrappingPublicKey: params.WrappingPublicKey,
 		Algorithm:         params.Algorithm,
@@ -268,7 +267,7 @@ func TestWrapKey_RequiresBackend(t *testing.T) {
 // by the import token inside the named backend.
 func mustWrappingPub(t *testing.T, service *Service, backendName string) []byte {
 	t.Helper()
-	params, err := service.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+	params, err := service.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 		KeyId:             "throwaway-pub",
 		Backend:           backendName,
 		WrappingAlgorithm: "RSAES_OAEP_SHA_256",
@@ -294,7 +293,7 @@ func TestEncryptAsym_HashNONERefusedNotPanic(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:   "none-hash-key",
 		Backend: "software",
 		KeyType: "rsa", Algorithm: "rsa",
@@ -303,7 +302,7 @@ func TestEncryptAsym_HashNONERefusedNotPanic(t *testing.T) {
 	require.NoError(t, err)
 
 	for _, spelling := range []string{"NONE", "none", "None"} {
-		resp, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+		resp, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 			KeyId:     "none-hash-key",
 			Backend:   "software",
 			Plaintext: []byte("test data"),
@@ -321,7 +320,7 @@ func TestEncryptAsym_HashNONERefusedNotPanic(t *testing.T) {
 
 	// The service is still serving: the refusals returned, they did not unwind
 	// the goroutine.
-	resp, err := service.EncryptAsym(context.Background(), &pb.EncryptAsymRequest{
+	resp, err := service.EncryptAsym(systemCallerCtx(), &pb.EncryptAsymRequest{
 		KeyId:     "none-hash-key",
 		Backend:   "software",
 		Plaintext: []byte("test data"),
@@ -361,7 +360,7 @@ func TestGenerateKey_SymmetricAlgorithmNames(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.algorithm, func(t *testing.T) {
 			keyID := "sym-" + tc.algorithm
-			resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+			resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 				KeyId:     keyID,
 				Backend:   "software",
 				KeyType:   "secret",
@@ -372,7 +371,7 @@ func TestGenerateKey_SymmetricAlgorithmNames(t *testing.T) {
 			assert.Empty(t, resp.PublicKeyPem, "a symmetric key has no public half")
 
 			// The cipher the request named is the cipher that was created.
-			list, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{Backend: "software"})
+			list, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{Backend: "software"})
 			require.NoError(t, err)
 
 			var found bool
@@ -394,7 +393,7 @@ func TestGenerateKey_UnknownAlgorithmStillRefused(t *testing.T) {
 	defer xkms.Reset()
 
 	for _, algorithm := range []string{"aes-512-gcm", "chacha", "rot13", "aes"} {
-		resp, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+		resp, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 			KeyId:     "bad-" + algorithm,
 			Backend:   "software",
 			KeyType:   "secret",
@@ -420,7 +419,7 @@ func TestListKeys_KeyTypeRenderedAsName(t *testing.T) {
 	service := setupExtendedTest(t)
 	defer xkms.Reset()
 
-	_, err := service.GenerateKey(context.Background(), &pb.GenerateKeyRequest{
+	_, err := service.GenerateKey(systemCallerCtx(), &pb.GenerateKeyRequest{
 		KeyId:     "typed-key",
 		Backend:   "software",
 		KeyType:   "signing",
@@ -429,7 +428,7 @@ func TestListKeys_KeyTypeRenderedAsName(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	list, err := service.ListKeys(context.Background(), &pb.ListKeysRequest{Backend: "software"})
+	list, err := service.ListKeys(systemCallerCtx(), &pb.ListKeysRequest{Backend: "software"})
 	require.NoError(t, err)
 
 	var found bool
@@ -447,7 +446,7 @@ func TestListKeys_KeyTypeRenderedAsName(t *testing.T) {
 	require.True(t, found, "the generated key must be listed")
 
 	// GetKey renders it the same way.
-	got, err := service.GetKey(context.Background(), &pb.GetKeyRequest{
+	got, err := service.GetKey(systemCallerCtx(), &pb.GetKeyRequest{
 		KeyId:   "typed-key",
 		Backend: "software",
 	})

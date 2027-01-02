@@ -39,7 +39,7 @@ func TestWire_NoCompositionSinkKeepsHostSink(t *testing.T) {
 	require.Nil(t, st.KeyUseAudit, "no composition sink without a QRDB client")
 	st.Wire(svc)
 
-	ctx := context.Background()
+	ctx := platformCtx()
 	_, err = svc.GenerateKey(ctx, &transport.GenerateKeyRequest{
 		Backend: hostdeps.BackendName, KeyID: "signer", KeyType: "signing", Algorithm: "ecdsa",
 	})

@@ -140,7 +140,7 @@ func requireRSASizeRefusal(t *testing.T, err error, bits int) {
 func TestCopyKeyRefusesSubFloorRSASourceWithUnknownSize(t *testing.T) {
 	svc, dstKP := copyRSASourceWithUnknownSize(t, 1024)
 
-	_, err := svc.CopyKey(context.Background(), copyRSAKeyRequest())
+	_, err := svc.CopyKey(systemCtx(), copyRSAKeyRequest())
 	requireRSASizeRefusal(t, err, 1024)
 
 	_, imported := dstKP.importedKeys["rsa-key-copy"]
@@ -154,7 +154,7 @@ func TestCopyKeyRefusesSubFloorRSASourceWithUnknownSize(t *testing.T) {
 func TestCopyKeyRefusesSubFloorRSASourceListedAtDefault(t *testing.T) {
 	svc, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(1024)}, types.RSAKeySize2048)
 
-	_, err := svc.CopyKey(context.Background(), copyRSAKeyRequest())
+	_, err := svc.CopyKey(systemCtx(), copyRSAKeyRequest())
 	requireRSASizeRefusal(t, err, 1024)
 	assert.Empty(t, dstKP.importedKeys)
 }
@@ -186,7 +186,7 @@ func TestCopyKeyCopiesFloorRSASourceBetweenSoftwareBackends(t *testing.T) {
 	}))
 	svc, err := Get()
 	require.NoError(t, err)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	srcPriv, err := srcB.GenerateRSA(ctx, &types.KeyAttributes{
 		CN:            "rsa-key",
@@ -264,7 +264,7 @@ func TestCopyKeyRefusesRSASourceWithoutUsableRSAPublicKey(t *testing.T) {
 
 			var err error
 			require.NotPanics(t, func() {
-				_, err = svc.CopyKey(context.Background(), copyRSAKeyRequest())
+				_, err = svc.CopyKey(systemCtx(), copyRSAKeyRequest())
 			})
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, negotiated, "the copy must stop before destination negotiation")
@@ -279,7 +279,7 @@ func TestCopyKeyRefusesRSASourceWithoutUsableRSAPublicKey(t *testing.T) {
 func TestCopyKeyByKIDRefusesSubFloorRSASource(t *testing.T) {
 	_, dstKP := copyRSASource(t, publicOnlySigner{pub: rsaPublicOfBits(1024)}, types.RSAKeySize2048)
 
-	err := CopyKey(context.Background(), "pkcs11:::rsa-key", "software", nil)
+	err := CopyKey(systemCtx(), "pkcs11:::rsa-key", "software", nil)
 	requireRSASizeRefusal(t, err, 1024)
 	assert.Empty(t, dstKP.importedKeys)
 }
@@ -290,7 +290,7 @@ func TestCopyKeyByKIDRefusesSubFloorRSASource(t *testing.T) {
 func TestCopyKeyRSASizeRefusalIsOneDenial(t *testing.T) {
 	for name, call := range map[string]func(svc *XKMSService) error{
 		"service": func(svc *XKMSService) error {
-			_, err := svc.CopyKey(context.Background(), copyRSAKeyRequest())
+			_, err := svc.CopyKey(systemCtx(), copyRSAKeyRequest())
 			return err
 		},
 		"package": func(*XKMSService) error {
@@ -335,7 +335,7 @@ func TestCopyKeyByKIDCarriesMeasuredSize(t *testing.T) {
 	require.NoError(t, err)
 	_, dstKP := copyRSASource(t, key, 0)
 
-	require.NoError(t, CopyKey(context.Background(), "pkcs11:::rsa-key", "software", nil))
+	require.NoError(t, CopyKey(systemCtx(), "pkcs11:::rsa-key", "software", nil))
 	dstAttrs := dstKP.keyAttrs["rsa-key"]
 	require.NotNil(t, dstAttrs)
 	require.NotNil(t, dstAttrs.RSAAttributes)

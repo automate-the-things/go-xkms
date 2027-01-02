@@ -88,17 +88,17 @@ func TestListKeys_ConfinedToTheCallersTenant(t *testing.T) {
 	}
 }
 
-// TestListKeys_PlatformScopeSeesEveryTenant pins tenantScopes' rule: no
-// identity, and an identity in the reserved system tenant, are the platform
-// scope and list every tenant's keys.
+// TestListKeys_PlatformScopeSeesEveryTenant pins tenantScopes' rule: a
+// system identity, one in the reserved system tenant, is the platform scope
+// and lists every tenant's keys.
 func TestListKeys_PlatformScopeSeesEveryTenant(t *testing.T) {
 	svc := setupDeriveService(t)
 	storeExportableRSAKey(t, svc, "acme", "acme-key")
 	storeExportableRSAKey(t, svc, "globex", "globex-key")
 
 	for name, ctx := range map[string]context.Context{
-		"no identity":     context.Background(),
-		"system identity": identityCtx(qrdbsdk.SystemTenantID),
+		"system identity":             systemCtx(),
+		"caller in the system tenant": identityCtx(qrdbsdk.SystemTenantID),
 	} {
 		resp, err := svc.ListKeys(ctx, "software")
 		require.NoError(t, err, name)
@@ -112,7 +112,7 @@ func TestListKeys_PaginatesBeforeReadingPublicKeys(t *testing.T) {
 	storeExportableRSAKey(t, svc, "", "k2")
 	storeExportableRSAKey(t, svc, "", "k3")
 
-	resp, err := svc.ListKeys(context.Background(), "software",
+	resp, err := svc.ListKeys(systemCtx(), "software",
 		transport.WithPageRequest(transport.PageRequest{Page: 2, PageSize: 2}))
 	require.NoError(t, err)
 	require.Len(t, resp.Keys, 1)
@@ -160,7 +160,7 @@ func TestExportKey_NamesTheMissingHalf(t *testing.T) {
 	svc, err := Get()
 	require.NoError(t, err)
 
-	_, err = svc.ExportKey(context.Background(), &transport.ExportKeyRequest{
+	_, err = svc.ExportKey(systemCtx(), &transport.ExportKeyRequest{
 		Backend: "plain", KeyID: "k", Algorithm: string(backend.WrappingAlgorithmRSAES_OAEP_SHA_256),
 	})
 	require.Error(t, err)
@@ -194,7 +194,7 @@ func TestCopyKey_NamesTheMissingHalf(t *testing.T) {
 	require.NoError(t, err)
 	storeExportableRSAKey(t, svc, "", "src-key")
 
-	_, err = svc.CopyKey(context.Background(), &transport.CopyKeyRequest{
+	_, err = svc.CopyKey(systemCtx(), &transport.CopyKeyRequest{
 		SourceBackend: "software", SourceKeyID: "src-key",
 		DestBackend: "plain", DestKeyID: "copy",
 	})

@@ -199,8 +199,8 @@ func TestPackageSeal_ResolvesTheKeyInTheCallersTenant(t *testing.T) {
 	var binding *TenantBindingError
 	assert.ErrorAs(t, err, &binding, "attributes naming another tenant than the caller's are refused")
 
-	// A caller with no identity is the system tenant's, as XKMSService.Seal
-	// holds it: it cannot name a tenant's key (finding 2).
+	// A package-level call with no identity acts for the system tenant: it
+	// cannot name a tenant's key.
 	before := len(keyUseEvents(rec, "acme-only-seal"))
 	acmeAttrs := &types.KeyAttributes{CN: "acme-only-seal", TenantID: "acme"}
 	_, err = SealWithBackend(context.Background(), "software", data, &types.SealOptions{KeyAttributes: acmeAttrs})

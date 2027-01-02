@@ -99,6 +99,9 @@ func (s *XKMSService) cryptoPolicyState() (*policystore.Store, error) {
 
 // CryptoPolicyGet returns the operator policy or the caller's tenant's.
 func (s *XKMSService) CryptoPolicyGet(ctx context.Context, req *transport.CryptoPolicyRequest) (*transport.CryptoPolicy, error) {
+	if err := requireIdentity(ctx, "get crypto policy"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -140,6 +143,9 @@ func (s *XKMSService) CryptoPolicyGet(ctx context.Context, req *transport.Crypto
 // below what that tenant wrote, because the allowed set of every call
 // applies both (cryptoagility.Allowed).
 func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.CryptoPolicySetRequest) (*transport.CryptoPolicy, error) {
+	if err := requireIdentity(ctx, "set crypto policy"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, ErrNilRequest
 	}
@@ -225,6 +231,9 @@ func (s *XKMSService) CryptoPolicySet(ctx context.Context, req *transport.Crypto
 // ErrInvalidCryptoPolicy, so no caller decides from it whether a use is
 // restricted before Allowed would have refused it.
 func (s *XKMSService) CryptoPolicies(ctx context.Context) (operator, tenant *cryptoagility.Policy, err error) {
+	if err := requireIdentity(ctx, "read crypto policies"); err != nil {
+		return nil, nil, err
+	}
 	store, err := s.cryptoPolicyStore()
 	if err != nil {
 		return nil, nil, err

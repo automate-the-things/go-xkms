@@ -36,7 +36,7 @@ func restImportCapturingAttrs(t *testing.T, body map[string]any) (*types.KeyAttr
 	raw, err := json.Marshal(body)
 	require.NoError(t, err)
 
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(string(raw)))
+	req := systemCallerRequest(http.MethodPost, "/api/v1/keys/import", strings.NewReader(string(raw)))
 	w := httptest.NewRecorder()
 	ctx.ImportKeyHandler(w, req)
 	require.NotNil(t, captured, "the import must reach the backend: status %d body %s", w.Code, w.Body.String())

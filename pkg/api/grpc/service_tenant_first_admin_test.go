@@ -41,7 +41,10 @@ import (
 func dialTenantService(t *testing.T, grpcSvc *Service) *grpctransport.Transport {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer()
+	// Stands in for the auth interceptor: every call is the platform's.
+	srv := grpc.NewServer(grpc.UnaryInterceptor(func(_ context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		return handler(systemCallerCtx(), req)
+	}))
 	pb.RegisterKeystoreServiceServer(srv, grpcSvc)
 	go func() { _ = srv.Serve(lis) }()
 	conn, err := grpc.NewClient("passthrough:///bufconn",
@@ -74,7 +77,7 @@ func TestCreateTenant_GRPCTransportCarriesFirstAdmin(t *testing.T) {
 	svc, admins := newTenantServiceWiredXKMSAdmins(t)
 	tr := dialTenantService(t, NewService(nil, nil, svc))
 
-	resp, err := tr.CreateTenant(context.Background(), &transport.CreateTenantRequest{
+	resp, err := tr.CreateTenant(systemCallerCtx(), &transport.CreateTenantRequest{
 		ID:            "acme",
 		Name:          "Acme",
 		IsolationType: "prefix",
@@ -100,7 +103,7 @@ func TestCreateTenant_GRPCTransportCarriesFirstAdmin(t *testing.T) {
 // admin's key by fingerprint binds it with no end.
 func TestCreateTenant_GRPCFingerprintBindsWithNoEnd(t *testing.T) {
 	svc, admins := newTenantServiceWiredXKMSAdmins(t)
-	_, err := NewService(nil, nil, svc).CreateTenant(context.Background(), &pb.CreateTenantRequest{
+	_, err := NewService(nil, nil, svc).CreateTenant(systemCallerCtx(), &pb.CreateTenantRequest{
 		Id: "acme", Name: "Acme", IsolationType: "prefix",
 		AdminUsername: testutil.FirstBootTenantAdmin, AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),
 	})
@@ -132,18 +135,18 @@ func TestCreateTenant_GRPCFirstAdminRefusals(t *testing.T) {
 			grpcSvc := NewService(nil, nil, svc)
 			tr := dialTenantService(t, grpcSvc)
 
-			_, err := tr.CreateTenant(context.Background(), req)
+			_, err := tr.CreateTenant(systemCallerCtx(), req)
 			require.Error(t, err)
 			require.Equal(t, codes.InvalidArgument, status.Code(errorsUnwrapStatus(err)), "error: %v", err)
 			require.Zero(t, admins.Count())
-			_, getErr := grpcSvc.GetTenant(context.Background(), &pb.GetTenantRequest{TenantId: "acme"})
+			_, getErr := grpcSvc.GetTenant(systemCallerCtx(), &pb.GetTenantRequest{TenantId: "acme"})
 			require.Equal(t, codes.NotFound, status.Code(getErr))
 		})
 	}
 
 	t.Run("fingerprint and cert", func(t *testing.T) {
 		svc, admins := newTenantServiceWiredXKMSAdmins(t)
-		_, err := NewService(nil, nil, svc).CreateTenant(context.Background(), &pb.CreateTenantRequest{
+		_, err := NewService(nil, nil, svc).CreateTenant(systemCallerCtx(), &pb.CreateTenantRequest{
 			Id: "acme", Name: "Acme",
 			AdminUsername:       testutil.FirstBootTenantAdmin,
 			AdminKeyFingerprint: testutil.FirstAdminKeyFingerprint(),

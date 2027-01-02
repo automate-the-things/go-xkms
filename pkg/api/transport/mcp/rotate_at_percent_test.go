@@ -93,7 +93,7 @@ func connectWithSafetyKey(t *testing.T) (*Transport, *xkms.XKMSService, *toolCal
 	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 
 	tr := connectInProcessToModule(t, backend, registry)
-	_, err = tr.GenerateKey(context.Background(), &transport.GenerateKeyRequest{KeyID: "aead", Backend: "software", KeyType: "encryption", Algorithm: "aes-256-gcm"})
+	_, err = tr.GenerateKey(systemCallerCtx(), &transport.GenerateKeyRequest{KeyID: "aead", Backend: "software", KeyType: "encryption", Algorithm: "aes-256-gcm"})
 	require.NoError(t, err)
 
 	session, ok := tr.core.Conn().(*mcpclient.Client)
@@ -119,7 +119,7 @@ func storedSafety(t *testing.T, svc *xkms.XKMSService) *keypolicy.Safety {
 // out as decimal strings, the form protojson gives a uint64.
 func TestE2E_RotateAtPercentIsStored(t *testing.T) {
 	tr, svc, recorder := connectWithSafetyKey(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	const earlierPercent = 42 // no case sends it
 
 	for name, percent := range map[string]int32{"lowest": 1, "between": 85, "highest": 100, "absent": 0} {
@@ -145,7 +145,7 @@ func TestE2E_RotateAtPercentIsStored(t *testing.T) {
 // as they were.
 func TestE2E_RotateAtPercentOutOfRangeIsInvalidArgument(t *testing.T) {
 	tr, svc, recorder := connectWithSafetyKey(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err := tr.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 100, RotateAtPercent: 90})
 	require.NoError(t, err)
 

@@ -14,7 +14,6 @@
 package xkms
 
 import (
-	"context"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -32,7 +31,7 @@ import (
 // backend key, leaving a record whose current version has no material.
 func dropCurrentVersion(t *testing.T, svc *XKMSService, keyID string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := systemCtx()
 	rotate(t, svc, "", keyID)
 	b, err := svc.resolveTenantBackend("software", "")
 	require.NoError(t, err)
@@ -49,7 +48,7 @@ func dropCurrentVersion(t *testing.T, svc *XKMSService, keyID string) {
 // version_unavailable denial -- not an allow followed by a failure, and not
 // a refusal with no event.
 func TestKeyUseAudit_MissingCurrentVersionIsOneDenial(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := admissionService(t)
 	genKey(t, svc, "", "gone-sign", "ecdsa", 0)
 	storeSymmetricKey(t, svc, "gone-encrypt")
@@ -111,7 +110,7 @@ func TestKeyUseAudit_SignOnAMissingCurrentVersionIsOneDenial(t *testing.T) {
 
 			req := tc.request
 			req.Backend, req.KeyID, req.Data = "software", "gone-sign", []byte("d")
-			_, err := e.svc.Sign(context.Background(), &req)
+			_, err := e.svc.Sign(systemCtx(), &req)
 			var missing *KeyVersionMissingError
 			require.ErrorAs(t, err, &missing)
 
@@ -126,7 +125,7 @@ func TestKeyUseAudit_SignOnAMissingCurrentVersionIsOneDenial(t *testing.T) {
 }
 
 func TestKeyUseAudit_ServiceExportOfAnUnexportableKeyIsADenial(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := admissionService(t)
 	genKey(t, svc, "", "kept-export", "ecdsa", 0)
 	genKey(t, svc, "", "kept-copy", "ecdsa", 0)

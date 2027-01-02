@@ -127,7 +127,7 @@ func TestDeletionDuringScheduledRotation_OneSideWins(t *testing.T) {
 		hooked.afterList = func() { deletion = deleteMaterial(elsewhere, "k") }
 		here.rotationJudged = func(string) { hooked.armed = true }
 
-		rotated, err := here.RotateDueKeys(context.Background(), "", time.Now())
+		rotated, err := here.RotateDueKeys(systemCtx(), "", time.Now())
 		hooked.armed = false
 		if hooked.calls < at {
 			break // every listing of a rotation was tried
@@ -168,7 +168,7 @@ func TestDeletionUnderWay_ScheduledRotationIsSkipped(t *testing.T) {
 				go func() { done <- deleteMaterial(deleter, "k") }()
 				<-claimed
 			}
-			rotated, err := here.RotateDueKeys(context.Background(), "", time.Now())
+			rotated, err := here.RotateDueKeys(systemCtx(), "", time.Now())
 			close(resume)
 			require.NoError(t, <-done)
 			require.NoError(t, err)
@@ -202,7 +202,7 @@ func TestDeletionUnderWay_ManualRotationIsRefused(t *testing.T) {
 func TestUnresolvedDeletion_ManualRotationIsRefused(t *testing.T) {
 	svc, _ := twoNodes(t, nil)
 	genKey(t, svc, "", "k", "ed25519", 0)
-	k, err := svc.resolveKeyIn(context.Background(), "software", "k")
+	k, err := svc.resolveKeyIn(systemCtx(), "software", "k")
 	require.NoError(t, err)
 	_, err = svc.updatePolicyRecord(context.Background(), k, func(rec *keypolicy.Record, _ time.Time) error {
 		rec.Deleting, rec.DeletingOwner, rec.DeletingSince = true, "dead-deletion", 1

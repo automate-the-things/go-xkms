@@ -106,6 +106,16 @@ func TestTPMPolicyTools_MapErrors(t *testing.T) {
 	}
 }
 
+// TestTPMPolicyTools_NoIdentityIsUnauthorized proves a call with no caller
+// bound is answered with the unauthorized code, not served in any tenant.
+func TestTPMPolicyTools_NoIdentityIsUnauthorized(t *testing.T) {
+	s, _ := newTPMPolicyMCP(t)
+	_, err := s.InvokeMethod(context.Background(), "tpm.policy.list", json.RawMessage(`{}`))
+	var keyErr *KeyOpError
+	require.ErrorAs(t, err, &keyErr)
+	assert.Equal(t, ErrCodeUnauthorized, keyErr.Code, "%v", err)
+}
+
 // TestTPMPolicyTools_CarryBranchAndReferenceValues proves tpm.policy.update
 // hands the branch and its reference values to the service: each
 // combination draws the service's own answer, which a dropped field would

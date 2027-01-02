@@ -34,7 +34,7 @@ import (
 // refuses to export.
 func genUnexportableSymmetricKey(t *testing.T, svc *XKMSService, keyID string) {
 	t.Helper()
-	_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{
+	_, err := svc.GenerateKey(systemCtx(), &transport.GenerateKeyRequest{
 		KeyID: keyID, Backend: "software",
 		KeyType: "Symmetric", Algorithm: "Symmetric", KeySize: 256,
 	})
@@ -52,7 +52,7 @@ func requireOneDenial(t *testing.T, rec *audittest.Recorder, keyID, reason strin
 }
 
 func wrapTarget(svc *XKMSService, target string) error {
-	_, err := svc.WrapKeyByID(context.Background(), &transport.WrapKeyByIDRequest{
+	_, err := svc.WrapKeyByID(systemCtx(), &transport.WrapKeyByIDRequest{
 		WrappingKeyID: "kek", WrappingKeyBackend: "software",
 		TargetKeyID: target, TargetKeyBackend: "software", Algorithm: string(types.WrapAESKW),
 	})
@@ -71,7 +71,7 @@ func TestKeyUseAudit_UnexportableMaterialExportIsOneDenial(t *testing.T) {
 	rec := &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)
 
-	resp, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "kept-material"})
+	resp, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "kept-material"})
 	require.ErrorIs(t, err, backend.ErrKeyNotExportable)
 	require.Nil(t, resp)
 	require.ErrorIs(t, wrapTarget(svc, "kept-target"), backend.ErrKeyNotExportable)
@@ -94,7 +94,7 @@ func TestKeyUseAudit_UnauthenticatedUseOfAnAmbiguousKeyIsOneDenial(t *testing.T)
 	legacy := allowLegacyWrap(t)
 	rec := &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	_, err := svc.Decrypt(ctx, &transport.DecryptRequest{
 		Backend: "software", KeyID: "two-decrypt", Mode: string(types.CipherModeCBC),
@@ -138,7 +138,7 @@ func (f *failOnceSink) Emit(ctx context.Context, ev qrdbsdk.NodeAuditEvent) erro
 // error: the batch's own event is never written, so the failure is never
 // followed by an allow.
 func TestKeyUseAudit_BatchDenialAuditFailureIsTheBatchError(t *testing.T) {
-	ctx := context.Background()
+	ctx := systemCtx()
 	svc := admissionService(t)
 	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 	genKey(t, svc, "", "aead", "aes-256-gcm", 0)
@@ -184,7 +184,7 @@ func TestKeyUseAudit_MaterialExportOfAMissingCurrentVersionIsOneDenial(t *testin
 	rec := &audittest.Recorder{}
 	svc.SetKeyUseAuditLogger(rec)
 
-	_, err := svc.ExportKeyMaterial(context.Background(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "gone-material"})
+	_, err := svc.ExportKeyMaterial(systemCtx(), &transport.ExportKeyMaterialRequest{Backend: "software", KeyID: "gone-material"})
 	require.Error(t, err)
 	require.Error(t, wrapTarget(svc, "gone-target"))
 

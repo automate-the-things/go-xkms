@@ -14,7 +14,6 @@
 package grpc
 
 import (
-	"context"
 	"testing"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -77,7 +76,7 @@ func TestWrapKeyByID_Validation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := svc.WrapKeyByID(context.Background(), tt.req)
+			_, err := svc.WrapKeyByID(systemCallerCtx(), tt.req)
 			require.Error(t, err)
 			st, ok := status.FromError(err)
 			require.True(t, ok)
@@ -148,7 +147,7 @@ func TestUnwrapKeyByID_Validation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := svc.UnwrapKeyByID(context.Background(), tt.req)
+			_, err := svc.UnwrapKeyByID(systemCallerCtx(), tt.req)
 			require.Error(t, err)
 			st, ok := status.FromError(err)
 			require.True(t, ok)
@@ -210,7 +209,7 @@ func TestImportKey_Validation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := svc.ImportKey(context.Background(), tt.req)
+			_, err := svc.ImportKey(systemCallerCtx(), tt.req)
 			require.Error(t, err)
 			st, ok := status.FromError(err)
 			require.True(t, ok)
@@ -227,7 +226,7 @@ func TestExportKeyMaterial_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{Backend: "b"})
+		_, err := svc.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{Backend: "b"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -235,7 +234,7 @@ func TestExportKeyMaterial_Validation(t *testing.T) {
 	})
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{KeyId: "k"})
+		_, err := svc.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{KeyId: "k"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -243,7 +242,7 @@ func TestExportKeyMaterial_Validation(t *testing.T) {
 	})
 
 	t.Run("backend not found", func(t *testing.T) {
-		_, err := svc.ExportKeyMaterial(context.Background(), &pb.ExportKeyMaterialRequest{KeyId: "k", Backend: "nonexistent"})
+		_, err := svc.ExportKeyMaterial(systemCallerCtx(), &pb.ExportKeyMaterialRequest{KeyId: "k", Backend: "nonexistent"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -303,7 +302,7 @@ func TestCopyKey_Validation(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := svc.CopyKey(context.Background(), tt.req)
+			_, err := svc.CopyKey(systemCallerCtx(), tt.req)
 			require.Error(t, err)
 			st, ok := status.FromError(err)
 			require.True(t, ok)
@@ -320,7 +319,7 @@ func TestAttestKey_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.AttestKey(context.Background(), &pb.AttestKeyRequest{KeyId: "k"})
+		_, err := svc.AttestKey(systemCallerCtx(), &pb.AttestKeyRequest{KeyId: "k"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -328,7 +327,7 @@ func TestAttestKey_Validation(t *testing.T) {
 	})
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.AttestKey(context.Background(), &pb.AttestKeyRequest{Backend: "b"})
+		_, err := svc.AttestKey(systemCallerCtx(), &pb.AttestKeyRequest{Backend: "b"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -336,7 +335,7 @@ func TestAttestKey_Validation(t *testing.T) {
 	})
 
 	t.Run("backend not found", func(t *testing.T) {
-		_, err := svc.AttestKey(context.Background(), &pb.AttestKeyRequest{Backend: "nonexistent", KeyId: "k"})
+		_, err := svc.AttestKey(systemCallerCtx(), &pb.AttestKeyRequest{Backend: "nonexistent", KeyId: "k"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -344,7 +343,7 @@ func TestAttestKey_Validation(t *testing.T) {
 	})
 
 	t.Run("backend does not support attestation", func(t *testing.T) {
-		_, err := svc.AttestKey(context.Background(), &pb.AttestKeyRequest{Backend: "software", KeyId: "k"})
+		_, err := svc.AttestKey(systemCallerCtx(), &pb.AttestKeyRequest{Backend: "software", KeyId: "k"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -359,7 +358,7 @@ func TestSeal_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.Seal(context.Background(), &pb.SealRequest{Data: []byte("data")})
+		_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{Data: []byte("data")})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -367,7 +366,7 @@ func TestSeal_Validation(t *testing.T) {
 	})
 
 	t.Run("missing data", func(t *testing.T) {
-		_, err := svc.Seal(context.Background(), &pb.SealRequest{Backend: "software"})
+		_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{Backend: "software"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -375,7 +374,7 @@ func TestSeal_Validation(t *testing.T) {
 	})
 
 	t.Run("backend not found for key lookup", func(t *testing.T) {
-		_, err := svc.Seal(context.Background(), &pb.SealRequest{
+		_, err := svc.Seal(systemCallerCtx(), &pb.SealRequest{
 			Backend: "nonexistent", Data: []byte("data"), KeyId: "some-key",
 		})
 		require.Error(t, err)
@@ -392,7 +391,7 @@ func TestUnseal_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{Ciphertext: []byte("data")})
+		_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{Ciphertext: []byte("data")})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -400,7 +399,7 @@ func TestUnseal_Validation(t *testing.T) {
 	})
 
 	t.Run("missing ciphertext", func(t *testing.T) {
-		_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{Backend: "software"})
+		_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{Backend: "software"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -408,7 +407,7 @@ func TestUnseal_Validation(t *testing.T) {
 	})
 
 	t.Run("backend not found", func(t *testing.T) {
-		_, err := svc.Unseal(context.Background(), &pb.UnsealRequest{
+		_, err := svc.Unseal(systemCallerCtx(), &pb.UnsealRequest{
 			Backend: "nonexistent", Ciphertext: []byte("data"),
 		})
 		require.Error(t, err)
@@ -425,7 +424,7 @@ func TestDeriveKeyECDH_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+		_, err := svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 			Backend:       "software",
 			PeerPublicKey: []byte("key"),
 		})
@@ -436,7 +435,7 @@ func TestDeriveKeyECDH_Validation(t *testing.T) {
 	})
 
 	t.Run("missing peer_public_key", func(t *testing.T) {
-		_, err := svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+		_, err := svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 			KeyId:   "k",
 			Backend: "software",
 		})
@@ -447,7 +446,7 @@ func TestDeriveKeyECDH_Validation(t *testing.T) {
 	})
 
 	t.Run("backend not found", func(t *testing.T) {
-		_, err := svc.DeriveKeyECDH(context.Background(), &pb.DeriveKeyECDHRequest{
+		_, err := svc.DeriveKeyECDH(systemCallerCtx(), &pb.DeriveKeyECDHRequest{
 			KeyId:         "k",
 			Backend:       "nonexistent",
 			PeerPublicKey: []byte("key"),
@@ -465,7 +464,7 @@ func TestPasswordAdd_InputValidation(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 
 	t.Run("nil request", func(t *testing.T) {
-		_, err := svc.PasswordAdd(context.Background(), nil)
+		_, err := svc.PasswordAdd(systemCallerCtx(), nil)
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -473,7 +472,7 @@ func TestPasswordAdd_InputValidation(t *testing.T) {
 	})
 
 	t.Run("empty name", func(t *testing.T) {
-		_, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Password: "secret"})
+		_, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Password: "secret"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -481,7 +480,7 @@ func TestPasswordAdd_InputValidation(t *testing.T) {
 	})
 
 	t.Run("empty password", func(t *testing.T) {
-		_, err := svc.PasswordAdd(context.Background(), &pb.PasswordAddRequest{Name: "test"})
+		_, err := svc.PasswordAdd(systemCallerCtx(), &pb.PasswordAddRequest{Name: "test"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -493,7 +492,7 @@ func TestPasswordGet_InputValidation(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 
 	t.Run("nil request", func(t *testing.T) {
-		_, err := svc.PasswordGet(context.Background(), nil)
+		_, err := svc.PasswordGet(systemCallerCtx(), nil)
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -501,7 +500,7 @@ func TestPasswordGet_InputValidation(t *testing.T) {
 	})
 
 	t.Run("empty id", func(t *testing.T) {
-		_, err := svc.PasswordGet(context.Background(), &pb.PasswordGetRequest{})
+		_, err := svc.PasswordGet(systemCallerCtx(), &pb.PasswordGetRequest{})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -513,7 +512,7 @@ func TestPasswordUpdate_InputValidation(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 
 	t.Run("nil request", func(t *testing.T) {
-		_, err := svc.PasswordUpdate(context.Background(), nil)
+		_, err := svc.PasswordUpdate(systemCallerCtx(), nil)
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -521,7 +520,7 @@ func TestPasswordUpdate_InputValidation(t *testing.T) {
 	})
 
 	t.Run("empty id", func(t *testing.T) {
-		_, err := svc.PasswordUpdate(context.Background(), &pb.PasswordUpdateRequest{})
+		_, err := svc.PasswordUpdate(systemCallerCtx(), &pb.PasswordUpdateRequest{})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -533,7 +532,7 @@ func TestPasswordDelete_InputValidation(t *testing.T) {
 	svc := NewService(nil, nil, nil)
 
 	t.Run("nil request", func(t *testing.T) {
-		_, err := svc.PasswordDelete(context.Background(), nil)
+		_, err := svc.PasswordDelete(systemCallerCtx(), nil)
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -541,7 +540,7 @@ func TestPasswordDelete_InputValidation(t *testing.T) {
 	})
 
 	t.Run("empty id", func(t *testing.T) {
-		_, err := svc.PasswordDelete(context.Background(), &pb.PasswordDeleteRequest{})
+		_, err := svc.PasswordDelete(systemCallerCtx(), &pb.PasswordDeleteRequest{})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -556,7 +555,7 @@ func TestGetPIVCertificate_FieldValidation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.GetPIVCertificate(context.Background(), &pb.GetPIVCertificateRequest{Slot: "9a"})
+		_, err := svc.GetPIVCertificate(systemCallerCtx(), &pb.GetPIVCertificateRequest{Slot: "9a"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -564,7 +563,7 @@ func TestGetPIVCertificate_FieldValidation(t *testing.T) {
 	})
 
 	t.Run("missing slot", func(t *testing.T) {
-		_, err := svc.GetPIVCertificate(context.Background(), &pb.GetPIVCertificateRequest{Backend: "software"})
+		_, err := svc.GetPIVCertificate(systemCallerCtx(), &pb.GetPIVCertificateRequest{Backend: "software"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -577,7 +576,7 @@ func TestStorePIVCertificate_FieldValidation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.StorePIVCertificate(context.Background(), &pb.StorePIVCertificateRequest{Slot: "9a", Certificate: []byte("cert")})
+		_, err := svc.StorePIVCertificate(systemCallerCtx(), &pb.StorePIVCertificateRequest{Slot: "9a", Certificate: []byte("cert")})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -585,7 +584,7 @@ func TestStorePIVCertificate_FieldValidation(t *testing.T) {
 	})
 
 	t.Run("missing slot", func(t *testing.T) {
-		_, err := svc.StorePIVCertificate(context.Background(), &pb.StorePIVCertificateRequest{Backend: "software", Certificate: []byte("cert")})
+		_, err := svc.StorePIVCertificate(systemCallerCtx(), &pb.StorePIVCertificateRequest{Backend: "software", Certificate: []byte("cert")})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -593,7 +592,7 @@ func TestStorePIVCertificate_FieldValidation(t *testing.T) {
 	})
 
 	t.Run("missing certificate_data", func(t *testing.T) {
-		_, err := svc.StorePIVCertificate(context.Background(), &pb.StorePIVCertificateRequest{Backend: "software", Slot: "9a"})
+		_, err := svc.StorePIVCertificate(systemCallerCtx(), &pb.StorePIVCertificateRequest{Backend: "software", Slot: "9a"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -606,7 +605,7 @@ func TestImportPIVCertificate_FieldValidation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.ImportPIVCertificate(context.Background(), &pb.StorePIVCertificateRequest{
+		_, err := svc.ImportPIVCertificate(systemCallerCtx(), &pb.StorePIVCertificateRequest{
 			Slot: "9a", Certificate: []byte("cert"), Format: "PEM",
 		})
 		require.Error(t, err)
@@ -616,7 +615,7 @@ func TestImportPIVCertificate_FieldValidation(t *testing.T) {
 	})
 
 	t.Run("missing slot", func(t *testing.T) {
-		_, err := svc.ImportPIVCertificate(context.Background(), &pb.StorePIVCertificateRequest{
+		_, err := svc.ImportPIVCertificate(systemCallerCtx(), &pb.StorePIVCertificateRequest{
 			Backend: "software", Certificate: []byte("cert"), Format: "PEM",
 		})
 		require.Error(t, err)
@@ -626,7 +625,7 @@ func TestImportPIVCertificate_FieldValidation(t *testing.T) {
 	})
 
 	t.Run("missing certificate_data", func(t *testing.T) {
-		_, err := svc.ImportPIVCertificate(context.Background(), &pb.StorePIVCertificateRequest{
+		_, err := svc.ImportPIVCertificate(systemCallerCtx(), &pb.StorePIVCertificateRequest{
 			Backend: "software", Slot: "9a", Format: "PEM",
 		})
 		require.Error(t, err)
@@ -636,7 +635,7 @@ func TestImportPIVCertificate_FieldValidation(t *testing.T) {
 	})
 
 	t.Run("missing format", func(t *testing.T) {
-		_, err := svc.ImportPIVCertificate(context.Background(), &pb.StorePIVCertificateRequest{
+		_, err := svc.ImportPIVCertificate(systemCallerCtx(), &pb.StorePIVCertificateRequest{
 			Backend: "software", Slot: "9a", Certificate: []byte("cert"),
 		})
 		require.Error(t, err)
@@ -653,7 +652,7 @@ func TestGetTLSCertificate_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{Backend: "software"})
+		_, err := svc.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{Backend: "software"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -661,7 +660,7 @@ func TestGetTLSCertificate_Validation(t *testing.T) {
 	})
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{KeyId: "k"})
+		_, err := svc.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{KeyId: "k"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -669,7 +668,7 @@ func TestGetTLSCertificate_Validation(t *testing.T) {
 	})
 
 	t.Run("backend not found", func(t *testing.T) {
-		_, err := svc.GetTLSCertificate(context.Background(), &pb.GetTLSCertificateRequest{KeyId: "k", Backend: "nonexistent"})
+		_, err := svc.GetTLSCertificate(systemCallerCtx(), &pb.GetTLSCertificateRequest{KeyId: "k", Backend: "nonexistent"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -684,7 +683,7 @@ func TestGetImportParameters_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{Backend: "software"})
+		_, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{Backend: "software"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -692,7 +691,7 @@ func TestGetImportParameters_Validation(t *testing.T) {
 	})
 
 	t.Run("missing backend", func(t *testing.T) {
-		_, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{KeyId: "k"})
+		_, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{KeyId: "k"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -700,7 +699,7 @@ func TestGetImportParameters_Validation(t *testing.T) {
 	})
 
 	t.Run("backend not found", func(t *testing.T) {
-		_, err := svc.GetImportParameters(context.Background(), &pb.GetImportParametersRequest{
+		_, err := svc.GetImportParameters(systemCallerCtx(), &pb.GetImportParametersRequest{
 			KeyId: "k", Backend: "nonexistent", WrappingAlgorithm: "AES-WRAP", KeyType: "RSA",
 		})
 		require.Error(t, err)
@@ -717,7 +716,7 @@ func TestSaveCert_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.SaveCert(context.Background(), &pb.SaveCertRequest{CertPem: "cert"})
+		_, err := svc.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{CertPem: "cert"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -725,7 +724,7 @@ func TestSaveCert_Validation(t *testing.T) {
 	})
 
 	t.Run("missing cert_pem", func(t *testing.T) {
-		_, err := svc.SaveCert(context.Background(), &pb.SaveCertRequest{KeyId: "c"})
+		_, err := svc.SaveCert(systemCallerCtx(), &pb.SaveCertRequest{KeyId: "c"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -738,7 +737,7 @@ func TestGetCert_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.GetCert(context.Background(), &pb.GetCertRequest{})
+		_, err := svc.GetCert(systemCallerCtx(), &pb.GetCertRequest{})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -751,7 +750,7 @@ func TestDeleteCert_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.DeleteCert(context.Background(), &pb.DeleteCertRequest{})
+		_, err := svc.DeleteCert(systemCallerCtx(), &pb.DeleteCertRequest{})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -764,7 +763,7 @@ func TestListCerts_Success(t *testing.T) {
 	defer xkms.Reset()
 
 	// ListCerts uses the first available backend, should succeed
-	resp, err := svc.ListCerts(context.Background(), &pb.ListCertsRequest{})
+	resp, err := svc.ListCerts(systemCallerCtx(), &pb.ListCertsRequest{})
 	require.NoError(t, err)
 	assert.NotNil(t, resp)
 }
@@ -774,7 +773,7 @@ func TestCertExists_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.CertExists(context.Background(), &pb.CertExistsRequest{})
+		_, err := svc.CertExists(systemCallerCtx(), &pb.CertExistsRequest{})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -787,7 +786,7 @@ func TestSaveCertChain_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{CertChainPem: []string{"cert"}})
+		_, err := svc.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{CertChainPem: []string{"cert"}})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -795,7 +794,7 @@ func TestSaveCertChain_Validation(t *testing.T) {
 	})
 
 	t.Run("empty certs_pem", func(t *testing.T) {
-		_, err := svc.SaveCertChain(context.Background(), &pb.SaveCertChainRequest{KeyId: "c"})
+		_, err := svc.SaveCertChain(systemCallerCtx(), &pb.SaveCertChainRequest{KeyId: "c"})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)
@@ -808,7 +807,7 @@ func TestGetCertChain_Validation(t *testing.T) {
 	defer xkms.Reset()
 
 	t.Run("missing key_id", func(t *testing.T) {
-		_, err := svc.GetCertChain(context.Background(), &pb.GetCertChainRequest{})
+		_, err := svc.GetCertChain(systemCallerCtx(), &pb.GetCertChainRequest{})
 		require.Error(t, err)
 		st, ok := status.FromError(err)
 		require.True(t, ok)

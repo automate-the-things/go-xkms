@@ -15,7 +15,6 @@ package xkms
 
 import (
 	"bufio"
-	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -369,7 +368,7 @@ func androidAnchoredServiceOnTheRealClock(t *testing.T) *XKMSService {
 func TestSignCSR_AndroidEnterpriseCA_RefusesWithoutAPolicy(t *testing.T) {
 	svc := androidAnchoredService(t)
 
-	_, err := svc.SignCSR(context.Background(), &transport.SignCSRRequest{
+	_, err := svc.SignCSR(systemCtx(), &transport.SignCSRRequest{
 		CSRPEM:            csrForForeignKey(t),
 		AttestationFormat: AttestationFormatAndroidKey,
 		AttestationChain:  loadRealAndroidChain(t),
@@ -389,7 +388,7 @@ func TestSignCSR_AndroidEnterpriseCA_RefusesAReplayedAttestation(t *testing.T) {
 	svc := androidAnchoredService(t)
 	svc.SetAndroidEnrollmentPolicy(permissivePolicy())
 
-	_, err := svc.SignCSR(context.Background(), &transport.SignCSRRequest{
+	_, err := svc.SignCSR(systemCtx(), &transport.SignCSRRequest{
 		CSRPEM:            csrForForeignKey(t),
 		AttestationFormat: AttestationFormatAndroidKey,
 		AttestationChain:  loadRealAndroidChain(t),
@@ -410,7 +409,7 @@ func TestSignCSR_AndroidEnterpriseCA_RefusesACSRForADifferentKey(t *testing.T) {
 	svc := androidAnchoredService(t)
 	svc.SetAndroidEnrollmentPolicy(permissivePolicy())
 
-	_, err := svc.SignCSR(context.Background(), &transport.SignCSRRequest{
+	_, err := svc.SignCSR(systemCtx(), &transport.SignCSRRequest{
 		CSRPEM:            csrForForeignKey(t),
 		AttestationFormat: AttestationFormatAndroidKey,
 		AttestationChain:  loadRealAndroidChain(t),
@@ -593,7 +592,7 @@ func TestInvariants_RefuseAnUnsignedCSR(t *testing.T) {
 		}
 	}
 
-	resp, err := svc.SignCSR(context.Background(), &transport.SignCSRRequest{
+	resp, err := svc.SignCSR(systemCtx(), &transport.SignCSRRequest{
 		CSRPEM:            tampered,
 		AttestationFormat: "yubikey-piv",
 		AttestationChain:  genuine.wire(),

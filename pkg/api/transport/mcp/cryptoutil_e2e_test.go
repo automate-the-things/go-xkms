@@ -57,7 +57,7 @@ func newCryptoUtilE2E(t *testing.T) *cryptoUtilE2E {
 // generate creates an AES-256-GCM key.
 func (f *cryptoUtilE2E) generate(keyID string) {
 	f.t.Helper()
-	_, err := f.tr.GenerateKey(f.t.Context(), &transport.GenerateKeyRequest{
+	_, err := f.tr.GenerateKey(systemCallerCtx(), &transport.GenerateKeyRequest{
 		KeyID: keyID, Backend: "software", KeyType: "encryption", Algorithm: "aes-256-gcm",
 	})
 	require.NoError(f.t, err)
@@ -66,7 +66,7 @@ func (f *cryptoUtilE2E) generate(keyID string) {
 // seal encrypts plaintext under keyID through the service.
 func (f *cryptoUtilE2E) seal(keyID, plaintext, aad string) *transport.EncryptResponse {
 	f.t.Helper()
-	sealed, err := f.svc.Encrypt(f.t.Context(), &transport.EncryptRequest{
+	sealed, err := f.svc.Encrypt(systemCallerCtx(), &transport.EncryptRequest{
 		Backend: "software", KeyID: keyID, Plaintext: []byte(plaintext), AdditionalData: []byte(aad),
 	})
 	require.NoError(f.t, err)
@@ -77,7 +77,7 @@ func (f *cryptoUtilE2E) seal(keyID, plaintext, aad string) *transport.EncryptRes
 func (f *cryptoUtilE2E) open(keyID string, sealed *transport.EncryptResponse, aad string) []byte {
 	f.t.Helper()
 	require.NotNil(f.t, sealed)
-	opened, err := f.svc.Decrypt(f.t.Context(), &transport.DecryptRequest{
+	opened, err := f.svc.Decrypt(systemCallerCtx(), &transport.DecryptRequest{
 		Backend: "software", KeyID: keyID, Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce,
 		Tag: sealed.Tag, GCMNonceMode: sealed.GCMNonceMode, AdditionalData: []byte(aad),
 	})
@@ -88,7 +88,7 @@ func (f *cryptoUtilE2E) open(keyID string, sealed *transport.EncryptResponse, aa
 // mac computes the MAC of data under "aead" through the service.
 func (f *cryptoUtilE2E) mac(data, hash string) *transport.GenerateHMACResponse {
 	f.t.Helper()
-	mac, err := f.svc.GenerateHMAC(f.t.Context(), &transport.GenerateHMACRequest{
+	mac, err := f.svc.GenerateHMAC(systemCallerCtx(), &transport.GenerateHMACRequest{
 		Backend: "software", KeyID: "aead", Data: []byte(data), Hash: hash,
 	})
 	require.NoError(f.t, err)
@@ -102,7 +102,7 @@ func TestE2E_CryptoUtil_Rewrap(t *testing.T) {
 	f.generate("target")
 	sealed := f.seal("aead", "secret", "aad")
 
-	resp, err := f.tr.Rewrap(t.Context(), &transport.RewrapRequest{
+	resp, err := f.tr.Rewrap(systemCallerCtx(), &transport.RewrapRequest{
 		Source: &transport.DecryptRequest{
 			Backend: "software", KeyID: "aead", Ciphertext: sealed.Ciphertext, Nonce: sealed.Nonce,
 			Tag: sealed.Tag, GCMNonceMode: sealed.GCMNonceMode, AdditionalData: []byte("aad"),
@@ -118,7 +118,7 @@ func TestE2E_CryptoUtil_Rewrap(t *testing.T) {
 func TestE2E_CryptoUtil_EncryptBatch(t *testing.T) {
 	f := newCryptoUtilE2E(t)
 
-	resp, err := f.tr.EncryptBatch(t.Context(), &transport.EncryptBatchRequest{
+	resp, err := f.tr.EncryptBatch(systemCallerCtx(), &transport.EncryptBatchRequest{
 		Backend: "software", KeyID: "aead",
 		Items: []transport.EncryptBatchItem{{Plaintext: []byte("one")}, {Plaintext: []byte("two"), AdditionalData: []byte("aad")}},
 	})
@@ -136,7 +136,7 @@ func TestE2E_CryptoUtil_DecryptBatch(t *testing.T) {
 	f := newCryptoUtilE2E(t)
 	sealed := f.seal("aead", "one", "aad")
 
-	resp, err := f.tr.DecryptBatch(t.Context(), &transport.DecryptBatchRequest{
+	resp, err := f.tr.DecryptBatch(systemCallerCtx(), &transport.DecryptBatchRequest{
 		Backend: "software", KeyID: "aead",
 		Items: []transport.DecryptBatchItem{
 			{
@@ -160,7 +160,7 @@ func TestE2E_CryptoUtil_DecryptBatch(t *testing.T) {
 func TestE2E_CryptoUtil_GenerateDataKey(t *testing.T) {
 	f := newCryptoUtilE2E(t)
 
-	resp, err := f.tr.GenerateDataKey(t.Context(), &transport.GenerateDataKeyRequest{
+	resp, err := f.tr.GenerateDataKey(systemCallerCtx(), &transport.GenerateDataKeyRequest{
 		Backend: "software", KeyID: "aead", KeySize: 16, AdditionalData: []byte("aad"),
 	})
 	require.NoError(t, err)
@@ -173,7 +173,7 @@ func TestE2E_CryptoUtil_GenerateDataKey(t *testing.T) {
 func TestE2E_CryptoUtil_GenerateWrappedDataKey(t *testing.T) {
 	f := newCryptoUtilE2E(t)
 
-	resp, err := f.tr.GenerateWrappedDataKey(t.Context(), &transport.GenerateDataKeyRequest{
+	resp, err := f.tr.GenerateWrappedDataKey(systemCallerCtx(), &transport.GenerateDataKeyRequest{
 		Backend: "software", KeyID: "aead", KeySize: 24, AdditionalData: []byte("aad"),
 	})
 	require.NoError(t, err)
@@ -185,7 +185,7 @@ func TestE2E_CryptoUtil_GenerateWrappedDataKey(t *testing.T) {
 func TestE2E_CryptoUtil_GenerateHMAC(t *testing.T) {
 	f := newCryptoUtilE2E(t)
 
-	resp, err := f.tr.GenerateHMAC(t.Context(), &transport.GenerateHMACRequest{
+	resp, err := f.tr.GenerateHMAC(systemCallerCtx(), &transport.GenerateHMACRequest{
 		Backend: "software", KeyID: "aead", Data: []byte("message"), Hash: "SHA-512",
 	})
 	require.NoError(t, err)
@@ -201,13 +201,13 @@ func TestE2E_CryptoUtil_VerifyHMAC(t *testing.T) {
 	f := newCryptoUtilE2E(t)
 
 	req := &transport.VerifyHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message"), MAC: f.mac("message", "").MAC}
-	resp, err := f.tr.VerifyHMAC(t.Context(), req)
+	resp, err := f.tr.VerifyHMAC(systemCallerCtx(), req)
 	require.NoError(t, err)
 	assert.True(t, resp.Valid)
 	assert.Equal(t, uint32(1), resp.KeyVersion)
 
 	req.Data = []byte("other")
-	resp, err = f.tr.VerifyHMAC(t.Context(), req)
+	resp, err = f.tr.VerifyHMAC(systemCallerCtx(), req)
 	require.NoError(t, err)
 	assert.False(t, resp.Valid)
 }
@@ -219,18 +219,18 @@ func TestE2E_CryptoUtil_VerifyHMAC_KeyVersion(t *testing.T) {
 	f := newCryptoUtilE2E(t)
 	mac := f.mac("message", "")
 	require.Equal(t, uint32(1), mac.KeyVersion)
-	_, err := f.tr.RotateKey(t.Context(), &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
+	_, err := f.tr.RotateKey(systemCallerCtx(), &transport.RotateKeyRequest{Backend: "software", KeyID: "aead"})
 	require.NoError(t, err)
 	require.Equal(t, uint32(2), f.mac("message", "").KeyVersion)
 
 	req := &transport.VerifyHMACRequest{Backend: "software", KeyID: "aead", Data: []byte("message"), MAC: mac.MAC, KeyVersion: 1}
-	resp, err := f.tr.VerifyHMAC(t.Context(), req)
+	resp, err := f.tr.VerifyHMAC(systemCallerCtx(), req)
 	require.NoError(t, err)
 	assert.True(t, resp.Valid)
 	assert.Equal(t, uint32(1), resp.KeyVersion)
 
 	req.KeyVersion = 2
-	resp, err = f.tr.VerifyHMAC(t.Context(), req)
+	resp, err = f.tr.VerifyHMAC(systemCallerCtx(), req)
 	require.NoError(t, err)
 	assert.False(t, resp.Valid)
 }
@@ -240,9 +240,9 @@ func TestE2E_CryptoUtil_VerifyHMAC_KeyVersion(t *testing.T) {
 func TestE2E_CryptoUtil_GenerateRandom(t *testing.T) {
 	f := newCryptoUtilE2E(t)
 
-	first, err := f.tr.GenerateRandom(t.Context(), &transport.GenerateRandomRequest{Length: 32})
+	first, err := f.tr.GenerateRandom(systemCallerCtx(), &transport.GenerateRandomRequest{Length: 32})
 	require.NoError(t, err)
-	second, err := f.tr.GenerateRandom(t.Context(), &transport.GenerateRandomRequest{Length: 32})
+	second, err := f.tr.GenerateRandom(systemCallerCtx(), &transport.GenerateRandomRequest{Length: 32})
 	require.NoError(t, err)
 	assert.Len(t, first.Random, 32)
 	assert.Len(t, second.Random, 32)
@@ -255,13 +255,13 @@ func TestE2E_CryptoUtil_Hash(t *testing.T) {
 	f := newCryptoUtilE2E(t)
 	data := []byte("message")
 
-	resp, err := f.tr.Hash(t.Context(), &transport.HashRequest{Data: data})
+	resp, err := f.tr.Hash(systemCallerCtx(), &transport.HashRequest{Data: data})
 	require.NoError(t, err)
 	want256 := sha256.Sum256(data)
 	assert.Equal(t, want256[:], resp.Digest)
 	assert.Equal(t, "SHA-256", resp.Hash)
 
-	resp, err = f.tr.Hash(t.Context(), &transport.HashRequest{Data: data, Hash: "SHA-512"})
+	resp, err = f.tr.Hash(systemCallerCtx(), &transport.HashRequest{Data: data, Hash: "SHA-512"})
 	require.NoError(t, err)
 	want512 := sha512.Sum512(data)
 	assert.Equal(t, want512[:], resp.Digest)
@@ -311,7 +311,7 @@ func TestE2E_CryptoUtil_RefusalCodes(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var rpcErr *RPCError
-			require.ErrorAs(t, tt.call(t.Context()), &rpcErr)
+			require.ErrorAs(t, tt.call(systemCallerCtx()), &rpcErr)
 			assert.Equal(t, tt.code, rpcErr.Code, rpcErr.Message)
 			assert.Equal(t, tt.wireCode, rpcErr.WireCode, rpcErr.Message)
 			assert.Contains(t, rpcErr.Message, tt.message)

@@ -95,7 +95,7 @@ func TestServer_TenantLoginCANodeE2E_OnboardLoginRestart(t *testing.T) {
 	}()
 	require.NotNil(t, s.qrdbNode, "the embedded node must run")
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	const tenantID = "e2e-tenant"
 	_, err = s.xkmsService.CreateTenant(ctx, &transport.CreateTenantRequest{AdminUsername: testutil.FirstBootTenantAdmin, AdminCertPEM: testutil.FirstAdminCertPEM(), ID: tenantID, Name: "E2E Tenant"})
 	require.NoError(t, err)

@@ -27,7 +27,7 @@ func (t *Transport) SetSigningKeyBinding(ctx context.Context, req *transport.Set
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SetSigningKeyBinding(localCaller(ctx), req)
+	return t.service.SetSigningKeyBinding(t.callContext(ctx), req)
 }
 
 // GetSigningKeyBinding returns a repository's binding.
@@ -35,7 +35,7 @@ func (t *Transport) GetSigningKeyBinding(ctx context.Context, req *transport.Get
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.GetSigningKeyBinding(localCaller(ctx), req)
+	return t.service.GetSigningKeyBinding(t.callContext(ctx), req)
 }
 
 // ListSigningKeyBindings returns the caller's tenant's bindings.
@@ -43,7 +43,7 @@ func (t *Transport) ListSigningKeyBindings(ctx context.Context) (*transport.List
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ListSigningKeyBindings(localCaller(ctx))
+	return t.service.ListSigningKeyBindings(t.callContext(ctx))
 }
 
 // DeleteSigningKeyBinding removes a repository's binding.
@@ -51,7 +51,7 @@ func (t *Transport) DeleteSigningKeyBinding(ctx context.Context, req *transport.
 	if !t.connected {
 		return ErrNotConnected
 	}
-	return t.service.DeleteSigningKeyBinding(localCaller(ctx), req)
+	return t.service.DeleteSigningKeyBinding(t.callContext(ctx), req)
 }
 
 // ResolveSigningKey returns the key that signs a repository.
@@ -59,7 +59,7 @@ func (t *Transport) ResolveSigningKey(ctx context.Context, req *transport.Resolv
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.ResolveSigningKey(localCaller(ctx), req)
+	return t.service.ResolveSigningKey(t.callContext(ctx), req)
 }
 
 // SignReleaseCoRIM implements transport.ReleaseSigningService.
@@ -67,5 +67,5 @@ func (t *Transport) SignReleaseCoRIM(ctx context.Context, req *transport.SignRel
 	if !t.connected {
 		return nil, ErrNotConnected
 	}
-	return t.service.SignReleaseCoRIM(ctx, req)
+	return t.service.SignReleaseCoRIM(t.callContext(ctx), req)
 }

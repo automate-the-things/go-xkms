@@ -60,7 +60,7 @@ func TestTenantCAKeys_OneInstanceForACMEAndXKMSService(t *testing.T) {
 	require.NotNil(t, svc.TenantCAKeys(), "XKMSService holds the tenant CA key service")
 	assert.Same(t, keys, svc.TenantCAKeys(), "XKMSService holds the server's instance")
 
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	const tenantID = "tenant-one-instance"
 	// A tenant CA is made only in a tenant record it is listed in.
 	kv, err := kvadapter.New(storage.NewMemory())

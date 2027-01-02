@@ -33,6 +33,9 @@ import (
 // versions stay until PurgeDueKeys runs after the deletion date, and every
 // operation with the key is refused meanwhile.
 func (s *XKMSService) ScheduleKeyDeletionFor(ctx context.Context, backendName, keyID string, window time.Duration) (*keypolicy.Record, error) {
+	if err := requireIdentity(ctx, "schedule key deletion for"); err != nil {
+		return nil, err
+	}
 	return s.scheduleKeyDeletionIn(ctx, backendName, keyID, window)
 }
 
@@ -62,6 +65,9 @@ func (s *XKMSService) scheduleKeyDeletionIn(ctx context.Context, backendName, ke
 // CancelKeyDeletionFor returns a key pending deletion in the caller's tenant to
 // the state it had before the deletion was scheduled.
 func (s *XKMSService) CancelKeyDeletionFor(ctx context.Context, backendName, keyID string) (*keypolicy.Record, error) {
+	if err := requireIdentity(ctx, "cancel key deletion for"); err != nil {
+		return nil, err
+	}
 	return s.cancelKeyDeletionIn(ctx, backendName, keyID)
 }
 
@@ -95,6 +101,9 @@ const maxDeletionWindowSeconds = int64(math.MaxInt64 / int64(time.Second))
 // window, the default window when it is 0; a window over
 // maxDeletionWindowSeconds is refused.
 func (s *XKMSService) ScheduleKeyDeletion(ctx context.Context, req *transport.ScheduleKeyDeletionRequest) (*transport.KeyDeletionResponse, error) {
+	if err := requireIdentity(ctx, "schedule key deletion"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil schedule key deletion request"}
 	}
@@ -114,6 +123,9 @@ func (s *XKMSService) ScheduleKeyDeletion(ctx context.Context, req *transport.Sc
 // CancelKeyDeletion takes a key out of pending deletion; it returns to the
 // state it had before the deletion was scheduled.
 func (s *XKMSService) CancelKeyDeletion(ctx context.Context, req *transport.KeyManagementRequest) (*transport.KeyDeletionResponse, error) {
+	if err := requireIdentity(ctx, "cancel key deletion"); err != nil {
+		return nil, err
+	}
 	if req == nil {
 		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "nil cancel key deletion request"}
 	}
@@ -137,6 +149,9 @@ func keyDeletionResponseOf(keyID string, rec *keypolicy.Record) *transport.KeyDe
 // now, with all its versions and its record, and returns the purged key IDs.
 // The host calls it on a tick.
 func (s *XKMSService) PurgeDueKeys(ctx context.Context, tenant string, now time.Time) ([]string, error) {
+	if err := requireIdentity(ctx, "purge due keys"); err != nil {
+		return nil, err
+	}
 	store, err := s.requirePolicyStore()
 	if err != nil {
 		return nil, err
@@ -278,7 +293,7 @@ func (s *XKMSService) RunKeyPurge(ctx context.Context, ticks <-chan time.Time) {
 		case <-ctx.Done():
 			return
 		case now := <-ticks:
-			purged, err := s.PurgeAllDueKeys(ctx, now)
+			purged, err := s.PurgeAllDueKeys(sweepContext(ctx), now)
 			if errors.Is(err, ErrKeyPoliciesNotConfigured) {
 				continue
 			}

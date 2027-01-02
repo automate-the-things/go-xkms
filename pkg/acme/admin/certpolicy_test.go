@@ -20,7 +20,6 @@
 package admin
 
 import (
-	"context"
 	"crypto/x509"
 	"io"
 	"log/slog"
@@ -67,7 +66,7 @@ func newPolicyTestTenantService(t testing.TB) *TenantAwareAdminService {
 // returns the resulting certificates keyed by path name.
 func issueTenantCAPaths(t *testing.T) map[string]*x509.Certificate {
 	t.Helper()
-	ctx := context.Background()
+	ctx := platformCtx()
 	svc := newPolicyTestTenantService(t)
 
 	rootInfo, err := svc.CreateTenantRootCA(ctx, "tenant-a", CreateTenantRootCARequest{
@@ -165,7 +164,7 @@ func TestCertificatePolicy_PlatformProfileReachesTenantCAs(t *testing.T) {
 		"test",
 	)
 
-	ctx := context.Background()
+	ctx := platformCtx()
 	_, err := svc.CreateTenantRootCA(ctx, "tenant-strict", CreateTenantRootCARequest{
 		CommonName:    "Strict Tenant Root CA",
 		KeyAlgorithm:  "ECDSA",

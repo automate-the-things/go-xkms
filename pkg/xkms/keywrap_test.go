@@ -47,7 +47,7 @@ func newDEK(t *testing.T) []byte {
 // the DEK. go-qrdb resolves the provider by its ID.
 func TestKeyWrapProvider_WrapsUnderTheNamedKey(t *testing.T) {
 	p, _ := boundKeyWrapProvider(t)
-	ctx := context.Background()
+	ctx := systemCtx()
 	dek := newDEK(t)
 
 	wrapped, err := p.Wrap(ctx, "aead", dek)
@@ -66,7 +66,7 @@ func TestKeyWrapProvider_WrapsUnderTheNamedKey(t *testing.T) {
 func TestKeyWrapProvider_UnwrapFailsClosed(t *testing.T) {
 	p, svc := boundKeyWrapProvider(t)
 	genKey(t, svc, "", "other", "aes-256-gcm", 0)
-	ctx := context.Background()
+	ctx := systemCtx()
 
 	wrapped, err := p.Wrap(ctx, "aead", newDEK(t))
 	require.NoError(t, err)
