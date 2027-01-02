@@ -150,6 +150,30 @@ RFC 5246. TLS itself is RFC 9846.
       §7.6 Golden Measurements;
     - `pkg/tpm2/storagekey.go` SRK template: §7.5.1 Storage Primary Key
       (SRK) Templates; IDevID keys: §7.4.2.
+  - `TCG-Attestation-Framework-Part-1-v1.0.pdf` — TCG "TCG Attestation Framework,
+    Part 1: Terminology, Concepts, and Requirements", Version 1.0,
+    1 November 2025, PUBLISHED. PDF added under the licence above, from
+    https://cdn.trustedcomputinggroup.org/production/TCG_Attestation_Framework_Part_1_pub_29c50f4693.pdf.
+    The SPEC rows `attestation-verifier`, `attestation-results`,
+    `identity-standing` and `attestation-verifier-nodes` use its terms:
+    - §5.2 Attestation Roles: go-xkms is the Verifier; the tenant is the owner
+      of its appraisal policy. An entry of the kind `result-signer` is a trust
+      anchor for another Verifier's signature, which §3.1 gives to the relying
+      party's owner to supply, and no Endorsement;
+    - §5.3.4 Attestation Results: integrity-protected with the Verifier's
+      credentials. The document fixes no result format and no tiers; those are
+      the row `attestation-results`'s;
+    - §5.4.1: evidence is fresh while it describes the device as it is, and
+      where that cannot be known its recentness stands for it. The setting
+      `freshness` bounds the recentness;
+    - §6 Interaction Models, which may be combined: the signed result a device
+      shows a peer is the passport model (§6.1), and the rounds of continual
+      attestation are the periodic recheck (§6.3). A device hands its evidence
+      to the Verifier itself, and a relying party asks for the device's
+      standing, where the background check (§6.2) has the relying party
+      forward the evidence;
+    - §8 Attestation Requirements: a root of trust that is endorsed, and
+      evidence that is authenticated and integrity-protected by a key.
 - AMD's and Intel's specifications of confidential virtual machines. They are
   named here and not copied. AMD's two carry a Specification Agreement that
   forbids copying the text and giving it to others, and Intel's carry no

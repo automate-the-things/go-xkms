@@ -35,6 +35,7 @@ var tcgReferenceDocs = []struct {
 	{"TCG-Virtualized-Trusted-Platform-Architecture-v1.0-r0.26.pdf", "Version 1.0 Revision 0.26", "27 September 2011", ""},
 	{"TCG-Platform-Certificate-Profile-v2.1.pdf", "Version 2.1", "12 January 2026", ""},
 	{"TCG-TPM-v2.0-Provisioning-Guidance-v1.0-r1.0.pdf", "Version 1.0 Revision 1.0", "15 March 2017", tcgProvisioningGuidanceLicence},
+	{"TCG-Attestation-Framework-Part-1-v1.0.pdf", "Version 1.0", "1 November 2025", ""},
 }
 
 // readmeEntry returns the README list entry that names file, not a table row
