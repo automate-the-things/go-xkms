@@ -333,13 +333,13 @@ The requirement in full behind the `authz-xkey-uid0` row of [SPEC.md](../SPEC.md
   `BarrierSink`, which hash-chains each record over its plaintext and persists
   it through the barrier, so the audit trail is sealed under the barrier key
   at rest; with no barrier nothing is persisted.
-- Open decision: the production GUI never gets an enabled authorizer or
-  identity; `initLocalKeyStore` builds the service through `AutoInitialize`
-  (no RBAC authorizer) and the Wails context binds no go-qrdb identity, so the
-  desktop app refuses every audit read, until the identity the desktop user
-  carries is decided (signed-in go-qrdb user or a local system identity).
+- The desktop app's user carries a fixed local system identity (company ruling
+  2039). App init gives the audit services an enabled authorizer and binds that
+  identity to the context. That part is go-xkey's
+  ([plans/2188.md](../plans/2188.md), automate-the-things/go-xkey#106); until it
+  is built, the desktop app refuses every audit read.
 
-Test once decided:
+Test:
 
 - An authorized audit read through App init.
 
