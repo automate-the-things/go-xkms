@@ -561,12 +561,16 @@ func TestCapabilityReads_NoTransport(t *testing.T) {
 // TestClose_EndsAQueryInFlight: an answer a query publishes after Close is not
 // served when the TPM is used again.
 func TestClose_EndsAQueryInFlight(t *testing.T) {
-	tpm := bareTPM(fullProfileDevice())
+	device := fullProfileDevice()
+	tpm := bareTPM(device)
 	first, err := tpm.Capabilities()
 	require.NoError(t, err)
 	inFlight := tpm.deviceCaps.Load()
 	require.NoError(t, tpm.Close())
 	tpm.deviceCaps.Store(inFlight)
+	// Close let go of the transport. The device is put back without an Open,
+	// which would move the generation itself and hide that Close did.
+	tpm.transport = liveTransportFor(device)
 
 	again, err := tpm.Capabilities()
 	require.NoError(t, err)
