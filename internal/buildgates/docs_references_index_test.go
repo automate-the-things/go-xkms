@@ -71,6 +71,11 @@ var (
 	// start an HTML block of kind 7. listItems models neither.
 	textUnderline = regexp.MustCompile(`^(?:=+|-+|[-: |]*\|[-: |]*)$`)
 	otherTag      = regexp.MustCompile(`^</?[A-Za-z][A-Za-z0-9-]*(?:[ />]|$)`)
+	// linkDefinition is a link reference definition on one line (§4.7). One
+	// with a footnote's label, a backslash or a parenthesis in its bare target
+	// is taken for text.
+	linkDefinition = regexp.MustCompile(`^\[ *[^][\\^\s][^][\\]*\]: *(?:<[^<>\\]*>|[^\s<()\\[:cntrl:]][^\s()\\[:cntrl:]]*)` +
+		`(?: +(?:"[^"\\]*"|'[^'\\]*'|\([^()\\]*\)))?$`)
 	// htmlBlocks are the HTML blocks that end a paragraph, each with the line
 	// that starts it and the text that ends it, on that line or a later one
 	// (CommonMark 0.31.2 §4.6, kinds 1 to 6). A block tag's ends at a blank
@@ -119,7 +124,8 @@ func referenceFiles(root string) ([]string, error) {
 }
 
 // listItems returns the items of a page's lists, each with its own lines: a
-// line belongs to the innermost item that holds it. itemReader has the rules.
+// line belongs to the innermost item that holds it. An empty line parts the
+// paragraphs of an item. itemReader has the rules.
 func listItems(text string) []string {
 	return readItems(text).items
 }
@@ -157,7 +163,8 @@ type openItem struct {
 // continues a paragraph; an item is given only the text. A tab counts as
 // spaces to the next multiple of four.
 // The lines of a code block or an HTML block start no item, nor do those of a
-// block quote.
+// block quote. A thematic break of "-" under link definitions alone, each on
+// one line, underlines no text.
 //
 // Refused, with the line in refused: an underlined heading, a table whose
 // rows do not start with "|", a table row directly under text, text directly
@@ -169,10 +176,11 @@ type itemReader struct {
 	line    int        // the number of the line
 	open    []openItem // the innermost is the last
 
-	paragraph bool              // the line before was text of a paragraph
-	boxed     bool              // the line before was a block quote's or a table's
-	bare      bool              // the line before was an item's marker alone
-	ends      func(string) bool // finds the last line of the code or HTML block the line is in
+	paragraph   bool              // the line before was text of a paragraph
+	definitions bool              // that paragraph has only link definitions so far, so it is none
+	boxed       bool              // the line before was a block quote's or a table's
+	bare        bool              // the line before was an item's marker alone
+	ends        func(string) bool // finds the last line of the code or HTML block the line is in
 }
 
 func (r *itemReader) refuse(reason, body string) {
@@ -184,6 +192,12 @@ func (r *itemReader) add(body string) {
 	if n := len(r.open); n > 0 {
 		r.items[r.open[n-1].index] += "\n" + body
 	}
+}
+
+// addBlock is add for a line that continues no paragraph: an empty line
+// parts it from the text before, also where the page has none there.
+func (r *itemReader) addBlock(body string) {
+	r.add("\n" + body)
 }
 
 func (r *itemReader) read(line string) {
@@ -210,7 +224,7 @@ func (r *itemReader) read(line string) {
 		depth++
 	}
 	if r.ends != nil && depth == len(r.open) {
-		r.add(body)
+		r.addBlock(body)
 		if r.ends(line[column:]) {
 			r.ends = nil
 		}
@@ -230,7 +244,7 @@ func (r *itemReader) start(body string, indent, depth int, boxed bool) {
 	marker := itemMarker.FindString(body)
 	block, ends := blockStart(body)
 	switch {
-	case continues && textUnderline.MatchString(body):
+	case continues && textUnderline.MatchString(body) && (!r.definitions || !thematicBreak.MatchString(body)):
 		r.refuse("an underline of text", body)
 		r.add(body)
 		r.paragraph = false
@@ -239,7 +253,7 @@ func (r *itemReader) start(body string, indent, depth int, boxed bool) {
 			r.refuse("a table row under text", body)
 		}
 		r.open = r.open[:depth]
-		r.add(body)
+		r.addBlock(body)
 		r.paragraph, r.ends = false, ends
 		r.boxed = body[0] == '|' || body[0] == '>'
 	case marker != "" && (!continues || interruptingItem.MatchString(body)):
@@ -262,12 +276,14 @@ func (r *itemReader) text(body string, depth int, boxed, code bool) {
 			r.refuse("an HTML tag that may start a block", body)
 		}
 		r.open = r.open[:depth]
-		if code {
-			return
+		if !code {
+			r.addBlock(body)
+			r.paragraph, r.definitions = true, linkDefinition.MatchString(body)
 		}
-		r.paragraph = true
+		return
 	}
 	r.add(body)
+	r.definitions = r.definitions && linkDefinition.MatchString(body)
 }
 
 // item opens the item whose marker, with the spaces after it, starts body.
@@ -288,7 +304,7 @@ func (r *itemReader) item(body, marker string, indent int) {
 	}
 	r.items = append(r.items, body)
 	r.open = append(r.open, openItem{column: indent + width, index: len(r.items) - 1})
-	r.paragraph = text != ""
+	r.paragraph, r.definitions = text != "", linkDefinition.MatchString(text)
 }
 
 // expandTabs replaces each tab by the spaces to the next multiple of four.
@@ -335,8 +351,9 @@ func blockStart(line string) (bool, func(string) bool) {
 
 // indexEntries returns the names an index has an entry for: those in the
 // heading of a list item, before its dash, where the item starts with one. A
-// name is a file name in backticks or the target of a local link. A remote
-// link names no copy, whatever its text says.
+// name is a file name in backticks or the target of a local link, which starts
+// and ends in one paragraph. A remote link names no copy, whatever its text
+// says.
 func indexEntries(text string) map[string]bool {
 	entries := map[string]bool{}
 	for _, item := range listItems(text) {
@@ -347,13 +364,17 @@ func indexEntries(text string) map[string]bool {
 		if dash := entryDash.FindStringIndex(head); dash != nil {
 			head = head[:dash[0]]
 		}
-		head = entryLink.ReplaceAllStringFunc(strings.TrimSpace(head), func(link string) string {
-			m := entryLink.FindStringSubmatch(link)
-			if name, local := localPath(m[2]); local {
-				return m[1] + "`" + name + "`"
-			}
-			return m[1] + "link"
-		})
+		paragraphs := strings.Split(strings.TrimSpace(head), "\n\n")
+		for i, p := range paragraphs {
+			paragraphs[i] = entryLink.ReplaceAllStringFunc(p, func(link string) string {
+				m := entryLink.FindStringSubmatch(link)
+				if name, local := localPath(m[2]); local {
+					return m[1] + "`" + name + "`"
+				}
+				return m[1] + "link"
+			})
+		}
+		head = strings.Join(paragraphs, "\n\n")
 		if !strings.HasPrefix(head, "`") {
 			continue
 		}
@@ -1177,6 +1198,38 @@ func TestReferenceIndex_RefusesUnmodelledLines(t *testing.T) {
 	}
 }
 
+// TestReferenceIndex_BreakUnderDefinitions has a line of "-" under link
+// definitions: a thematic break, unless a line of text is there too.
+func TestReferenceIndex_BreakUnderDefinitions(t *testing.T) {
+	const ref = "[ref]: /target\n"
+	for text, want := range map[string]string{
+		ref + "---\n": "",
+		"[ref]: <a b> \"one\"\n[two]: https://example.org/#c 'd'\n-----\n": "",
+		"one\n\n" + ref + "---\n":                      "",
+		"- `a.txt`\n\n  " + ref + "  ---\n  `x.txt`\n": "",
+		"- " + ref + "  ---\n":                         "",
+
+		"one\n---\n":                        "2: an underline of text: ---",
+		ref + "one\n---\n":                  "3: an underline of text: ---",
+		"one\n" + ref + "---\n":             "3: an underline of text: ---",
+		"- " + ref + "  one\n  ---\n":       "3: an underline of text: ---",
+		ref + "\none\n---\n":                "4: an underline of text: ---",
+		ref + "===\n":                       "2: an underline of text: ===",
+		"[ref]: /target one\n---\n":         "2: an underline of text: ---",
+		"[ref]: /target \"one\" two\n---\n": "2: an underline of text: ---",
+		"[ref] /target\n---\n":              "2: an underline of text: ---",
+		"[ ]: /target\n---\n":               "2: an underline of text: ---",
+		"[^1]: one\n---\n":                  "2: an underline of text: ---",
+	} {
+		if got := strings.Join(refusedLines(text), "\n"); got != want {
+			t.Errorf("refused lines of %q = %q, want %q", text, got, want)
+		}
+	}
+	if got, want := entriesOf("- `a.txt`\n\n  "+ref+"  ---\n  `x.txt`\n"), []string{"a.txt", "x.txt"}; !slices.Equal(got, want) {
+		t.Errorf("entries beside a definition = %q, want %q", got, want)
+	}
+}
+
 // TestReferenceIndex_SrcsetDescriptors asserts a srcset candidate with
 // descriptors a browser does not take is no image of the page and is named as
 // a problem.
@@ -1245,6 +1298,34 @@ func TestReferenceIndex_EntryStartsWithALink(t *testing.T) {
 		sort.Strings(got)
 		if !slices.Equal(got, c.want) {
 			t.Errorf("%s: entries = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
+// TestReferenceIndex_LinkInOneParagraph has the start of a link and its end in
+// one item: they are a link only inside one paragraph.
+func TestReferenceIndex_LinkInOneParagraph(t *testing.T) {
+	const start, end = "- `a.txt` [extra\n", "  ](x.txt)\n"
+	a, both := []string{"a.txt"}, []string{"a.txt", "x.txt"}
+	for name, c := range map[string]struct {
+		text string
+		want []string
+	}{
+		"code example between":      {start + "\n      ]\n\n" + end, a},
+		"blank line between":        {start + "\n" + end, a},
+		"item between":              {start + "  - two\n\n" + end, a},
+		"fence between":             {start + "  ```\n  two\n  ```\n" + end, a},
+		"heading between":           {start + "  # two\n" + end, a},
+		"break in the section":      {"- `a.txt` [extra](x.txt#one\n\n  two)\n", a},
+		"next line":                 {start + end, both},
+		"text between":              {start + "  two\n" + end, both},
+		"link in a later paragraph": {"- `a.txt`\n\n  [extra\n" + end, both},
+	} {
+		if got := entriesOf(c.text); !slices.Equal(got, c.want) {
+			t.Errorf("%s: entries = %q, want %q", name, got, c.want)
+		}
+		if got := refusedLines(c.text); len(got) != 0 {
+			t.Errorf("%s: refused = %q", name, got)
 		}
 	}
 }

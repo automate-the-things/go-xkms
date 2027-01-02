@@ -46,17 +46,67 @@ func persistentHandle(attrs *types.KeyAttributes) tpm2.TPMHandle {
 	return attrs.TPMAttributes.PersistentHandle
 }
 
+// signsAtHandle reports whether pkg/tpm2 signs with a key of attrs' type at
+// TPMAttributes.Handle and never loads it from its blobs: the restricted keys,
+// and with no persistent handle of its own the IDevID.
+func signsAtHandle(attrs *types.KeyAttributes) bool {
+	return isRestrictedKey(attrs) || attrs.KeyType == types.KeyTypeIDevID
+}
+
+// isRestrictedKey reports whether attrs names a restricted signing key.
+func isRestrictedKey(attrs *types.KeyAttributes) bool {
+	return attrs.KeyType == types.KeyTypeLAK || attrs.KeyType == types.KeyTypeAttestation
+}
+
 // signingHandle returns the handle pkg/tpm2 signs at with the key of attrs, or
-// 0 for a key it loads from its blobs. It never loads an IDevID: without a
-// persistent handle of its own that key signs at the handle it was read from.
-func signingHandle(attrs *types.KeyAttributes) tpm2.TPMHandle {
-	if handle := persistentHandle(attrs); handle != 0 {
-		return handle
+// 0 for a key it loads from its blobs. A restricted key signs at
+// TPMAttributes.Handle whatever persistent handle attrs names. One without a
+// handle is ErrKeyNotFound: no object could be checked before it signs.
+func signingHandle(attrs *types.KeyAttributes) (tpm2.TPMHandle, error) {
+	if handle := persistentHandle(attrs); handle != 0 && !isRestrictedKey(attrs) {
+		return handle, nil
 	}
-	if attrs != nil && attrs.TPMAttributes != nil && attrs.KeyType == types.KeyTypeIDevID {
-		return attrs.TPMAttributes.Handle
+	if !signsAtHandle(attrs) {
+		return 0, nil
 	}
-	return 0
+	if attrs.TPMAttributes == nil || attrs.TPMAttributes.Handle == 0 {
+		return 0, &errs.Detail{Err: ErrKeyNotFound, Detail: attrs.CN + " names no handle to sign at"}
+	}
+	return attrs.TPMAttributes.Handle, nil
+}
+
+// signingObject reads the key at handle, the one signingHandle returned for
+// attrs, and returns its public key and its Name. persistentObject takes no
+// restricted key, so one is read here. Its caller compares the public key with
+// the one it expects.
+func (b *Backend) signingObject(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (crypto.PublicKey, tpm2.TPM2BName, error) {
+	if !isRestrictedKey(attrs) {
+		key, name, _, err := b.persistentObject(attrs, handle)
+		return key, name, err
+	}
+	name, pub, err := b.readObject(attrs, handle)
+	if err != nil {
+		return nil, name, err
+	}
+	key, err := b.tpm.ParsePublicKey(tpm2.Marshal(&pub))
+	if err != nil {
+		return nil, name, &errs.Detail{Err: ErrPersistentKeyMismatch, Detail: fmt.Sprintf("0x%08x: %v", uint32(handle), err)}
+	}
+	return key, name, nil
+}
+
+// readObject reads the Name and the public area of the object at handle. An
+// empty handle is ErrKeyNotFound.
+func (b *Backend) readObject(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPublic, error) {
+	name, pub, err := b.tpm.ReadHandle(handle)
+	switch {
+	case err == nil:
+		return name, pub, nil
+	case pkgtpm2.IsMissingHandle(err):
+		return tpm2.TPM2BName{}, pub, &errs.Detail{Err: ErrKeyNotFound, Detail: fmt.Sprintf("%s at 0x%08x", attrs.CN, uint32(handle))}
+	default:
+		return tpm2.TPM2BName{}, pub, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s at 0x%08x: %v", attrs.CN, uint32(handle), err)}
+	}
 }
 
 // refusePersistentTenant refuses a persistent handle on a tenant key. The
@@ -214,12 +264,9 @@ func (b *Backend) persistentPublicKey(attrs *types.KeyAttributes, handle tpm2.TP
 // name and public area, for the callers that act on the object itself.
 func (b *Backend) persistentObject(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (crypto.PublicKey, tpm2.TPM2BName, tpm2.TPMTPublic, error) {
 	var none tpm2.TPM2BName
-	name, pub, err := b.tpm.ReadHandle(handle)
+	name, pub, err := b.readObject(attrs, handle)
 	if err != nil {
-		if pkgtpm2.IsMissingHandle(err) {
-			return nil, none, pub, &errs.Detail{Err: ErrKeyNotFound, Detail: fmt.Sprintf("%s at 0x%08x", attrs.CN, uint32(handle))}
-		}
-		return nil, none, pub, &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s at 0x%08x: %v", attrs.CN, uint32(handle), err)}
+		return nil, none, pub, err
 	}
 	mismatch := func(why string) (crypto.PublicKey, tpm2.TPM2BName, tpm2.TPMTPublic, error) {
 		return nil, none, pub, &errs.Detail{Err: ErrPersistentKeyMismatch, Detail: fmt.Sprintf("0x%08x: %s", uint32(handle), why)}
