@@ -26,34 +26,9 @@ export interface BarrierStatusResponse {
   shares_total: number;
 }
 
-/** BarrierInitializeRequest is the request body for POST /admin/barrier/initialize. */
-export interface BarrierInitializeRequest {
-  secret: string;
-}
-
 /** BarrierUnsealRequest is the request body for POST /admin/barrier/unseal. */
 export interface BarrierUnsealRequest {
   secret: string;
-}
-
-/** BarrierInitializeShamirRequest is the request body for POST /admin/barrier/shamir/initialize. */
-export interface BarrierInitializeShamirRequest {
-  secret: string;
-  threshold: number;
-  total: number;
-}
-
-/**
- * BarrierInitializeShamirResponse is the response body for POST /admin/barrier/shamir/initialize.
- *
- * Share-free contract: the response carries Shamir metadata only. Shares are
- * sealed to enrolled Security Officers via the ceremony distributor and are
- * never returned over the wire.
- */
-export interface BarrierInitializeShamirResponse {
-  threshold: number;
-  total_shares: number;
-  share_count: number;
 }
 
 /** BarrierUnsealShareRequest is the request body for POST /admin/barrier/shamir/unseal-share. */
@@ -66,56 +41,4 @@ export interface BarrierUnsealShareResponse {
   required: number;
   submitted: number;
   complete: boolean;
-}
-
-/** BarrierRekeyRequest is the request body for POST /admin/barrier/rekey. */
-export interface BarrierRekeyRequest {
-  threshold: number;
-  total: number;
-}
-
-/**
- * BarrierRekeyResponse is the response body for POST /admin/barrier/rekey.
- *
- * Share-free contract: the response carries Shamir metadata only. New shares
- * are sealed to enrolled Security Officers and are never returned over the wire.
- */
-export interface BarrierRekeyResponse {
-  threshold: number;
-  total_shares: number;
-  share_count: number;
-}
-
-/** BarrierGenerateRecoveryKeysRequest is the request body for POST /admin/barrier/recovery/generate. */
-export interface BarrierGenerateRecoveryKeysRequest {
-  threshold: number;
-  total: number;
-}
-
-/**
- * BarrierRecoveryKeysResponse is the response body for POST /admin/barrier/recovery/generate.
- *
- * Share-free contract: the response carries recovery-key metadata only.
- * Recovery shares are sealed to enrolled recovery officers and are never
- * returned over the wire.
- */
-export interface BarrierRecoveryKeysResponse {
-  threshold: number;
-  total: number;
-  share_count: number;
-}
-
-/** BarrierRecoverWithKeysRequest is the request body for POST /admin/barrier/recovery/recover. */
-export interface BarrierRecoverWithKeysRequest {
-  keys: string[];
-}
-
-/** BarrierGenerateRootTokenRequest is the request body for POST /admin/barrier/root-token. */
-export interface BarrierGenerateRootTokenRequest {
-  shares: string[];
-}
-
-/** BarrierRootTokenResponse is the response body for POST /admin/barrier/root-token. */
-export interface BarrierRootTokenResponse {
-  token: string;
 }

@@ -14,6 +14,10 @@
 package datastore
 
 import (
+	"context"
+	"errors"
+	"log/slog"
+	"path/filepath"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -176,7 +180,181 @@ func TestResolveDatabaseBackend(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, resolveDatabaseBackend(tc.cfg, "oidc"))
+			assert.Equal(t, tc.want, resolveDatabaseBackend(tc.cfg, false, "oidc"))
 		})
 	}
+}
+
+// TestResolveDatabaseBackend_ClusteredIsRaft proves a clustered node places
+// every named database on Raft, whatever the engine and the entries say.
+func TestResolveDatabaseBackend_ClusteredIsRaft(t *testing.T) {
+	for _, engine := range []string{"", "memory", "file", "pebble"} {
+		cfg := config.DatastoreConfig{
+			Engine:    engine,
+			Databases: []qrdbsdk.DaemonDatabaseConfig{{Name: "oidc", Backend: "file"}, {Name: "ssh"}},
+		}
+		for _, name := range []string{"oidc", "ssh", "ca"} {
+			assert.Equal(t, "raft", resolveDatabaseBackend(cfg, true, name), "engine %q, database %q", engine, name)
+		}
+	}
+}
+
+// TestResolveDatabaseBackend_StandaloneKeepsTheEngine proves a node that is
+// not clustered keeps datastore.engine for every database without an entry.
+func TestResolveDatabaseBackend_StandaloneKeepsTheEngine(t *testing.T) {
+	for _, engine := range []string{"memory", "file", "pebble"} {
+		assert.Equal(t, engine, resolveDatabaseBackend(config.DatastoreConfig{Engine: engine}, false, "ca"))
+	}
+}
+
+// openClustered returns a datastore under the clustered rule over the client
+// of ds, a node that is not a member itself.
+func openClustered(t *testing.T, ds *Datastore) *Datastore {
+	t.Helper()
+	clustered, err := New(ds.Client(), config.DatastoreConfig{Engine: "memory"},
+		WithCallContext(ds.bind), WithClustered(true))
+	require.NoError(t, err)
+	return clustered
+}
+
+// TestEnsureDatabase_ClusteredRefusesALocalRecord proves a clustered node
+// refuses, by name, a database recorded on a local backend, and serves
+// nothing for it. The same record is accepted when the node is not clustered.
+func TestEnsureDatabase_ClusteredRefusesALocalRecord(t *testing.T) {
+	ctx := t.Context()
+	local := openTestDatastore(t, memoryConfig(t))
+	_, err := local.DatabaseKVStore(ctx, "trust_roots")
+	require.NoError(t, err)
+
+	clustered := openClustered(t, local)
+	kv, err := clustered.DatabaseKVStore(ctx, "trust_roots")
+	assert.Nil(t, kv)
+	var refused *ErrDatabaseNotClustered
+	require.ErrorAs(t, err, &refused)
+	assert.Equal(t, "trust_roots", refused.Name)
+	assert.Equal(t, "memory", refused.Backend)
+	assert.ErrorContains(t, err, `"trust_roots"`)
+	assert.Nil(t, clustered.databaseStore("trust_roots", 0))
+}
+
+// TestEnsureDatabase_ClusteredCreatesOnRaft proves a database created under
+// the clustered rule is recorded on Raft and not on the node's engine, and
+// that a second datastore opens the recorded one.
+func TestEnsureDatabase_ClusteredCreatesOnRaft(t *testing.T) {
+	ctx := t.Context()
+	local := openTestDatastore(t, memoryConfig(t))
+
+	_, err := openClustered(t, local).DatabaseKVStore(ctx, "ca")
+	require.NoError(t, err)
+	callCtx, err := local.callContext(ctx)
+	require.NoError(t, err)
+	info, err := local.Client().Database().GetDatabase(callCtx, "ca")
+	require.NoError(t, err)
+	assert.Equal(t, "raft", info.Backend)
+
+	_, err = openClustered(t, local).DatabaseKVStore(ctx, "ca")
+	assert.NoError(t, err)
+}
+
+// TestCreateDatabase_ClusteredRefusesALocalBackend proves a create on a local
+// backend is refused under the clustered rule with a typed error that does not
+// call the database recorded, and leaves no record. A node that is not
+// clustered creates the same database.
+func TestCreateDatabase_ClusteredRefusesALocalBackend(t *testing.T) {
+	local := openTestDatastore(t, memoryConfig(t))
+	ctx, err := local.callContext(t.Context())
+	require.NoError(t, err)
+
+	for _, backend := range []string{"memory", "file", "pebble", ""} {
+		err = createDatabase(ctx, local.Client(), true, "one-member", backend)
+		var refused *ErrDatabaseNotClustered
+		require.ErrorAs(t, err, &refused, "backend %q", backend)
+		assert.Equal(t, "one-member", refused.Name)
+		assert.Equal(t, backend, refused.Backend)
+		assert.NotContains(t, err.Error(), "is recorded")
+		_, err = local.Client().Database().GetDatabase(ctx, "one-member")
+		assert.Error(t, err, "backend %q left a record", backend)
+	}
+
+	require.NoError(t, createDatabase(ctx, local.Client(), false, "one-member", "memory"))
+	info, err := local.Client().Database().GetDatabase(ctx, "one-member")
+	require.NoError(t, err)
+	assert.Equal(t, "memory", info.Backend)
+}
+
+// TestOpen_RefusesClustering proves Open, which never builds a clustered node,
+// refuses a configuration with clustering on in either mode, names the entry
+// point that builds one, and leaves nothing behind.
+func TestOpen_RefusesClustering(t *testing.T) {
+	for _, mode := range []string{"", "standalone", "remote"} {
+		t.Run("mode "+mode, func(t *testing.T) {
+			cfg := memoryConfig(t)
+			cfg.Datastore.Mode = mode
+			cfg.Datastore.Path = filepath.Join(t.TempDir(), "datastore")
+			cfg.Cluster.Enabled = true
+
+			ds, err := Open(t.Context(), cfg, slog.New(slog.DiscardHandler))
+			if ds != nil {
+				require.NoError(t, ds.Close())
+			}
+			require.ErrorIs(t, err, errOpenClustered)
+			assert.ErrorContains(t, err, "embeddednode.NewNode")
+			assert.NoDirExists(t, cfg.Datastore.Path)
+		})
+	}
+}
+
+// racedDatabases is a database plane on which another member creates the
+// database between the first read and the create: the first GetDatabase finds
+// nothing and CreateDatabase finds it there.
+type racedDatabases struct {
+	qrdbtransport.DatabaseClient
+
+	record  *qrdbtransport.DatabaseInfo
+	readErr error
+	reads   int
+}
+
+func (r *racedDatabases) GetDatabase(context.Context, string) (*qrdbtransport.DatabaseInfo, error) {
+	r.reads++
+	if r.reads == 1 {
+		return nil, errors.New("not found")
+	}
+	return r.record, r.readErr
+}
+
+func (r *racedDatabases) CreateDatabase(context.Context, qrdbtransport.CreateDatabaseRequest) (*qrdbtransport.DatabaseInfo, error) {
+	return nil, &qrdbsdk.DBAlreadyExistsError{}
+}
+
+// racedTransport is the fake transport with a racedDatabases plane.
+type racedTransport struct {
+	*testutil.QRDBFakeTransport
+	*racedDatabases
+}
+
+// TestEnsureDatabase_CreateRace proves the record of a lost create race is
+// held to the clustered rule, and that one that cannot be read is refused.
+func TestEnsureDatabase_CreateRace(t *testing.T) {
+	unreadable := errors.New("no leader")
+	ensure := func(t *testing.T, clustered bool, databases *racedDatabases) error {
+		t.Helper()
+		client, err := qrdbsdk.NewClient(&racedTransport{QRDBFakeTransport: testutil.NewQRDBFakeTransport(), racedDatabases: databases})
+		require.NoError(t, err)
+		return ensureDatabase(t.Context(), client, config.DatastoreConfig{}, clustered, "ca")
+	}
+
+	assert.NoError(t, ensure(t, true, &racedDatabases{record: &qrdbtransport.DatabaseInfo{Backend: "raft"}}))
+	assert.NoError(t, ensure(t, false, &racedDatabases{record: &qrdbtransport.DatabaseInfo{Backend: "pebble"}}))
+
+	var refused *ErrDatabaseNotClustered
+	require.ErrorAs(t, ensure(t, true, &racedDatabases{record: &qrdbtransport.DatabaseInfo{Backend: "pebble"}}), &refused)
+	assert.Equal(t, "ca", refused.Name)
+	require.ErrorAs(t, ensure(t, true, &racedDatabases{record: &qrdbtransport.DatabaseInfo{}}), &refused)
+	assert.Empty(t, refused.Backend)
+
+	err := ensure(t, true, &racedDatabases{readErr: unreadable})
+	var ensureErr *ErrEnsureDatabase
+	require.ErrorAs(t, err, &ensureErr)
+	assert.ErrorIs(t, err, unreadable)
 }

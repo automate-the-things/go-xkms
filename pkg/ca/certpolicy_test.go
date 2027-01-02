@@ -69,7 +69,7 @@ var caPolicyGoldens = map[string]string{
 	// into the standard ExtKeyUsage extension's unknown_ext_key_usage, where
 	// RFC 5280 section 4.2.1.12 puts extended key usage purposes and where
 	// requireTCGEKCertificateEKU already looked for it.
-	// tcg_ek changed 2026-12-15 (#2873): TCG EK Credential Profile v2.6
+	// tcg_ek changed 2026-12-15 (#2873): TCG EK Credential Profile v2.7
 	// §3.2.15 makes an ECC EK keyAgreement only, and §3.2.16 leaves
 	// tcg-kp-EKCertificate as its only EKU (serverAuth and clientAuth dropped).
 	// It changed again the same day: §3.2.9 puts the TPM manufacturer, model

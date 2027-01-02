@@ -143,7 +143,7 @@ type keyScope struct {
 	release func() error
 }
 
-// close releases the scope's loaded parent.
+// close releases the scope's parent.
 func (s *keyScope) close() error {
 	if s.release == nil {
 		return nil
@@ -179,9 +179,8 @@ func (b *Backend) scope(ctx context.Context, tenant string) (*keyScope, error) {
 // bind returns the attributes an operation in s presents to the TPM. In the
 // system scope they are attrs itself, parented to the Platform SRK when the
 // caller named no parent, exactly as before scopes existed. In a tenant scope
-// they are a copy parented to the scope's storage parent, whose handle is
-// only valid while the scope is open, so the caller's attributes never keep
-// it.
+// they are a copy parented to the scope's storage parent, which authorizes
+// only while the scope is open, so the caller's attributes never keep it.
 func (s *keyScope) bind(attrs *types.KeyAttributes) *types.KeyAttributes {
 	if s.tenant == "" {
 		if attrs.Parent == nil {

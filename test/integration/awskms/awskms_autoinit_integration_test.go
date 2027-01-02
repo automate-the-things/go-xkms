@@ -24,7 +24,6 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -44,17 +43,10 @@ import (
 // (#3492).
 func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 	ctx := context.Background()
-	endpoint := os.Getenv("AWS_ENDPOINT_URL")
-	if endpoint == "" {
-		endpoint = os.Getenv("FLOCI_ENDPOINT")
-	}
-	if endpoint == "" {
-		endpoint = "http://localhost:4566"
-	}
-	region := os.Getenv("AWS_REGION")
-	if region == "" {
-		region = "us-east-1"
-	}
+	endpoint, region := flociEndpoint(t)
+
+	secretKey, err := types.NewLiteralSecretValue(ctx, []byte(flociCredential))
+	require.NoError(t, err)
 
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
@@ -65,10 +57,10 @@ func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 		DefaultBackend: string(xkms.BackendAWSKMS),
 		BackendConfigs: map[xkms.BackendType]map[string]interface{}{
 			xkms.BackendAWSKMS: {
-				"region":            region,
-				"endpoint":          endpoint,
-				"access_key_id":     "test",
-				"secret_access_key": "test",
+				"region":     region,
+				"endpoint":   endpoint,
+				"access_key": flociCredential,
+				"secret_key": secretKey,
 			},
 		},
 	}))

@@ -59,11 +59,11 @@ var unwrapSymmetricAlgorithms = map[int]types.SymmetricAlgorithm{
 // delegates to the appropriate generation method (RSA, ECDSA, Ed25519, or symmetric).
 func (s *XKMSService) GenerateKey(ctx context.Context, req *transport.GenerateKeyRequest) (resp *transport.GenerateKeyResponse, err error) {
 	start := time.Now()
-	backendName := ""
+	backendName, metricsBackend := "", ""
 	if req != nil {
-		backendName = s.metricsBackendName(req.Backend)
+		backendName, metricsBackend = s.operationBackend(req.Backend)
 	}
-	defer func() { recordServiceOp(metrics.OpGenerate, backendName, start, err) }()
+	defer func() { recordServiceOp(metrics.OpGenerate, metricsBackend, start, err) }()
 
 	if req == nil {
 		return nil, ErrNilConfig
@@ -787,11 +787,11 @@ func (s *XKMSService) GetImportParameters(ctx context.Context, req *transport.Ge
 // lookup) are not separately metered here.
 func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest) (resp *transport.CopyKeyResponse, err error) {
 	start := time.Now()
-	destBackend := ""
+	destBackend, metricsBackend := "", ""
 	if req != nil {
-		destBackend = s.metricsBackendName(req.DestBackend)
+		destBackend, metricsBackend = s.operationBackend(req.DestBackend)
 	}
-	defer func() { recordServiceOp(metrics.OpCopyKey, destBackend, start, err) }()
+	defer func() { recordServiceOp(metrics.OpCopyKey, metricsBackend, start, err) }()
 
 	if req == nil {
 		return nil, ErrNilConfig
@@ -807,8 +807,8 @@ func (s *XKMSService) CopyKey(ctx context.Context, req *transport.CopyKeyRequest
 	if sourceBackend == "" {
 		sourceBackend = s.defaultBackendName()
 	}
-	// destBackend was already resolved above, before the guard clauses, for
-	// the metrics label -- s.metricsBackendName applies the same
+	// destBackend was already resolved above, before the guard clauses, with
+	// its metrics label -- s.operationBackend applies the same
 	// empty-string-to-default resolution used here.
 
 	srcB, err := s.resolveTenantBackend(sourceBackend, scopedTenantIDFromContext(ctx))
