@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -26,6 +27,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -310,7 +313,7 @@ func TestStoreWritesARecordStoredInAnotherSpelling(t *testing.T) {
 		require.NoError(t, kv.Put(ctx, "k", []byte(stored())))
 		enc, err := json.Marshal(json.RawMessage(stored()))
 		require.NoError(t, err)
-		swapped, err := storedBytesStore{kv}.CompareAndSwap(ctx, "k", enc, []byte("next"))
+		swapped, err := storedBytesStore{kv}.CompareAndSwap(ctx, "k", enc, enc)
 		require.NoError(t, err)
 		assert.False(t, swapped)
 		got, err := kv.Get(ctx, "k")
@@ -332,6 +335,106 @@ func TestStoreWritesARecordStoredInAnotherSpelling(t *testing.T) {
 		assert.False(t, swapped)
 		assert.Equal(t, before, stored())
 	})
+}
+
+// A caller that writes the record it loaded twice, without loading it again,
+// holds a condition with the bytes that were stored: the first write must
+// store the same ones, or the second is refused as a change of a condition
+// this build cannot check.
+func TestStoreDisablesThenRevokesWithoutReloading(t *testing.T) {
+	const condition = `{ "min_firmware": "<7", "limits": { "n": 1.10e2, "n": 12345678901234567890 },`
+	for _, first := range []string{"put", "compare and put"} {
+		for _, second := range []string{"put", "compare and put"} {
+			t.Run(first+" then "+second, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				s, stored := newRawRecordStore(t, func(raw string) string {
+					return strings.Replace(raw, `{ "min_firmware": "<7",`, condition, 1)
+				})
+				require.Contains(t, stored(), condition)
+				rec, found, err := s.Load(ctx, "acme", "software", "k")
+				require.NoError(t, err)
+				require.True(t, found)
+				write := func(how string, status Status) {
+					t.Helper()
+					read := rec.Clone()
+					rec.Status = status
+					if how == "put" {
+						require.NoError(t, s.Put(ctx, "acme", rec))
+						return
+					}
+					swapped, err := s.CompareAndPut(ctx, "acme", read, rec)
+					require.NoError(t, err)
+					require.True(t, swapped)
+				}
+				write(first, StatusDisabled)
+				assert.Contains(t, stored(), condition)
+				write(second, StatusRevoked)
+				assert.Contains(t, stored(), condition)
+
+				got, _, err := s.Load(ctx, "acme", "software", "k")
+				require.NoError(t, err)
+				assert.Equal(t, rec, got)
+			})
+		}
+	}
+}
+
+// A record deleted between the first swap and the read that follows it is a
+// lost swap, not a storage failure, on a store that answers an absent key
+// with an error as on one that answers with no value. Any other read error is
+// returned.
+func TestStoredBytesStoreRecordDeletedBeforeTheRead(t *testing.T) {
+	ctx := context.Background()
+	backend, err := storage.NewFile(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, backend.Close()) })
+	file, err := kvadapter.New(backend)
+	require.NoError(t, err)
+	unreadable := errors.New("disk failure")
+	for name, tc := range map[string]struct {
+		kv      qrdbsdk.KVStore
+		readErr error
+	}{
+		"absent key is an error":  {file, nil},
+		"absent key has no value": {qrdbsdk.NewMemoryKVStore(), nil},
+		"read fails":              {qrdbsdk.NewMemoryKVStore(), unreadable},
+	} {
+		t.Run(name, func(t *testing.T) {
+			atomic, ok := tc.kv.(qrdbsdk.AtomicKVStore)
+			require.True(t, ok)
+			require.NoError(t, atomic.Put(ctx, "k", []byte(`{ "name": "other" }`)))
+			swapped, err := storedBytesStore{&deletedStore{AtomicKVStore: atomic, readErr: tc.readErr}}.
+				CompareAndSwap(ctx, "k", []byte("expected"), []byte("next"))
+			assert.False(t, swapped)
+			require.ErrorIs(t, err, tc.readErr)
+			got, err := atomic.Exists(ctx, "k")
+			require.NoError(t, err)
+			assert.False(t, got)
+		})
+	}
+}
+
+// deletedStore deletes a key right after a swap of it fails, and answers a
+// read with readErr when it is set.
+type deletedStore struct {
+	qrdbsdk.AtomicKVStore
+	readErr error
+}
+
+func (d *deletedStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	swapped, err := d.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+	if err == nil && !swapped {
+		err = d.Delete(ctx, key)
+	}
+	return swapped, err
+}
+
+func (d *deletedStore) Get(ctx context.Context, key string) ([]byte, error) {
+	if d.readErr != nil {
+		return nil, d.readErr
+	}
+	return d.AtomicKVStore.Get(ctx, key)
 }
 
 // racedStore stores another value right after the first read of a key.
@@ -437,6 +540,108 @@ func TestStoreLimitsWritesUnderAnUnknownCondition(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Under a release condition this build does not know, the counters move only
+// as uses, a given-back release and a new key version move them, so a key at
+// its limit stays there: setting the limits it already has is refused.
+func TestStoreLimitsCountersUnderAnUnknownCondition(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	giveBack := func(r *Record) {
+		r.Usage.Uses--
+		r.OperationCounts[OpReleaseKey]--
+	}
+	for name, tc := range map[string]struct {
+		edit    func(*Record)
+		allowed bool
+	}{
+		"identical limits set again": {func(r *Record) {
+			r.Safety = &Safety{MaxOperations: 10, MaxBytes: 100}
+			r.Usage.RestartSafety()
+		}, false},
+		"limits set again after a use": {func(r *Record) { r.Use(OpEncrypt, 1, now); r.Usage.RestartSafety() }, false},
+		"disable that restarts the limits": {func(r *Record) {
+			r.Status = StatusDisabled
+			r.Usage.RestartSafety()
+		}, false},
+		"raised operations base":            {func(r *Record) { r.Usage.OperationsBase++ }, false},
+		"raised bytes base":                 {func(r *Record) { r.Usage.BytesBase++ }, false},
+		"fewer operations":                  {func(r *Record) { r.Usage.Operations-- }, false},
+		"fewer bytes":                       {func(r *Record) { r.Usage.Bytes-- }, false},
+		"cleared counters":                  {func(r *Record) { r.Usage, r.OperationCounts = Usage{Version: 2}, nil }, false},
+		"older version":                     {func(r *Record) { r.Usage.Version = 1 }, false},
+		"use taken off alone":               {func(r *Record) { r.Usage.Uses-- }, false},
+		"operation counted for no use":      {func(r *Record) { r.OperationCounts[OpEncrypt]++ }, false},
+		"operation count moved":             {func(r *Record) { r.OperationCounts[OpEncrypt]--; r.OperationCounts[OpSign]++ }, false},
+		"two releases given back":           {func(r *Record) { giveBack(r); giveBack(r) }, false},
+		"release given back and fewer uses": {func(r *Record) { giveBack(r); r.Usage.Operations-- }, false},
+		"encryption given back": {func(r *Record) {
+			r.Usage.Uses--
+			r.OperationCounts[OpEncrypt]--
+		}, false},
+		"new version that raises its base": {func(r *Record) { r.Material(3); r.Usage.OperationsBase = 5 }, false},
+		"new version that drops uses":      {func(r *Record) { r.Material(3); r.Usage.Uses -= 5 }, false},
+
+		"charge":                         {func(r *Record) { r.Use(OpEncrypt, 7, now) }, true},
+		"use counted for no operation":   {func(r *Record) { r.Usage.Uses++ }, true},
+		"charge of a counted use":        {func(r *Record) { r.ChargeSafety(7) }, true},
+		"charges of several operations":  {func(r *Record) { r.Use(OpEncrypt, 7, now); r.Use(OpSign, 0, now); r.Use(OpSign, 0, now) }, true},
+		"release":                        {func(r *Record) { r.UseMetered(OpReleaseKey, false, 0, now) }, true},
+		"release given back":             {giveBack, true},
+		"new version":                    {func(r *Record) { r.Material(3) }, true},
+		"charge of a new version":        {func(r *Record) { r.Material(3); r.Use(OpEncrypt, 7, now) }, true},
+		"disable that changes no number": {func(r *Record) { r.Status = StatusDisabled }, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			for _, write := range []string{"put", "compare and put"} {
+				s, err := NewStore(testutil.NewMemoryDAOFactory())
+				require.NoError(t, err)
+				rec := Implicit("k", "software")
+				rec.CreatedAt = 1
+				rec.Policy = &Policy{Version: 1, Release: &ReleaseCondition{}}
+				require.NoError(t, json.Unmarshal([]byte(storedConditions["unknown field"]), rec.Policy.Release))
+				rec.Safety = &Safety{MaxOperations: 10, MaxBytes: 100}
+				rec.Usage = Usage{Uses: 14, Operations: 12, Bytes: 120, Version: 2, OperationsBase: 2, BytesBase: 20}
+				rec.OperationCounts = map[Operation]uint64{OpEncrypt: 12, OpReleaseKey: 2}
+				recName, err := recordName("acme", rec.Backend, rec.KeyID)
+				require.NoError(t, err)
+				require.NoError(t, s.records.Save(ctx, &Entity{Name: recName, Record: *rec}))
+
+				read, _, err := s.Load(ctx, "acme", "software", "k")
+				require.NoError(t, err)
+				next := read.Clone()
+				tc.edit(next)
+				if write == "put" {
+					err = s.Put(ctx, "acme", next)
+				} else {
+					var swapped bool
+					swapped, err = s.CompareAndPut(ctx, "acme", read, next)
+					assert.Equal(t, tc.allowed, swapped, write)
+				}
+				got, _, loadErr := s.Load(ctx, "acme", "software", "k")
+				require.NoError(t, loadErr)
+				if tc.allowed {
+					require.NoError(t, err, write)
+					assert.Equal(t, next, got, write)
+					continue
+				}
+				var invalid *InvalidReleaseConditionError
+				require.ErrorAs(t, err, &invalid, write)
+				assert.Equal(t, read, got, write)
+			}
+		})
+	}
+}
+
+// The last counted release given back leaves no count of it behind.
+func TestAccountsUseGivesBackTheLastRelease(t *testing.T) {
+	before := Implicit("k", "software")
+	counted := before.Clone()
+	counted.UseMetered(OpReleaseKey, false, 0, time.Unix(1_700_000_000, 0))
+	assert.True(t, accountsUse(before, counted))
+	assert.True(t, accountsUse(counted, before))
+	assert.False(t, accountsUse(before, &Record{OperationCounts: map[Operation]uint64{OpReleaseKey: 1}}))
 }
 
 // Field names compare without regard to case, as encoding/json compares

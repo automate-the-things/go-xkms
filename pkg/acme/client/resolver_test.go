@@ -16,6 +16,7 @@ package client
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -849,6 +850,148 @@ func TestResolverCleanup_AfterFailedCleanup(t *testing.T) {
 				t.Errorf("%d challenges outstanding, want 0", n)
 			}
 		})
+	}
+}
+
+// TestResolverCleanup_EverySolverUsed: a challenge that was solved by two
+// solvers is cleaned up by both, and a retry goes only to the one that failed.
+func TestResolverCleanup_EverySolverUsed(t *testing.T) {
+	ctx := context.Background()
+	resolver := NewChallengeResolver()
+	cleanupErr := errors.New("provider unavailable")
+	failing := true
+	var cleaned []string
+	var challenge *acme.Challenge
+	for _, name := range []string{"first", "second"} {
+		solver := newMockSolver("dns-01")
+		solver.cleanupFunc = func(context.Context, string, *acme.Challenge) error {
+			cleaned = append(cleaned, name)
+			if name == "first" && failing {
+				return cleanupErr
+			}
+			return nil
+		}
+		if err := resolver.RegisterSolver(solver); err != nil {
+			t.Fatal(err)
+		}
+		var err error
+		if challenge, err = resolver.Solve(ctx, cleanupTestAuthz(), "keyAuth"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := resolver.Cleanup(ctx, "example.com", challenge); !errors.Is(err, cleanupErr) {
+		t.Errorf("Cleanup = %v, want the failure of the first solver", err)
+	}
+	failing = false
+	if err := resolver.Cleanup(ctx, "example.com", challenge); err != nil {
+		t.Errorf("second Cleanup: %v", err)
+	}
+	if want := []string{"second", "first", "first"}; !slices.Equal(cleaned, want) {
+		t.Errorf("cleaned up by %q, want %q", cleaned, want)
+	}
+	if n := len(resolver.outstanding); n != 0 {
+		t.Errorf("%d challenges outstanding, want 0", n)
+	}
+}
+
+// valueSolver is a solver of a type that cannot be compared.
+type valueSolver struct {
+	*mockSolver
+	_ []string
+}
+
+// TestResolverCleanup_SolvedAgainBySameSolver: a solver that solved a
+// challenge twice is asked to clean up each setup, so that both resources are
+// released, also when the first attempt failed.
+func TestResolverCleanup_SolvedAgainBySameSolver(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		wrap func(*mockSolver) ChallengeSolver
+	}{
+		{"comparable", func(s *mockSolver) ChallengeSolver { return s }},
+		{"not comparable", func(s *mockSolver) ChallengeSolver { return valueSolver{mockSolver: s} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			solver := newMockSolver("dns-01")
+			// Each Solve creates one resource, and each Cleanup releases one.
+			resources, cleanups := 0, 0
+			failing := true
+			solver.solveFunc = func(context.Context, string, *acme.Challenge, string) error { resources++; return nil }
+			solver.cleanupFunc = func(context.Context, string, *acme.Challenge) error {
+				cleanups++
+				if failing {
+					return errors.New("provider unavailable")
+				}
+				resources--
+				return nil
+			}
+			resolver := NewChallengeResolver()
+			if err := resolver.RegisterSolver(tc.wrap(solver)); err != nil {
+				t.Fatal(err)
+			}
+			authz := cleanupTestAuthz()
+			for range 2 {
+				if _, err := resolver.Solve(ctx, authz, "keyAuth"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := resolver.Cleanup(ctx, "example.com", authz.Challenges[0]); err == nil {
+				t.Error("the failed cleanups were not reported")
+			}
+			failing = false
+			if err := resolver.Cleanup(ctx, "example.com", authz.Challenges[0]); err != nil {
+				t.Fatal(err)
+			}
+			if resources != 0 {
+				t.Errorf("%d resources left, want 0", resources)
+			}
+			if cleanups != 4 {
+				t.Errorf("the solver was asked %d times, want twice for each setup", cleanups)
+			}
+			if n := len(resolver.outstanding); n != 0 {
+				t.Errorf("%d challenges outstanding, want 0", n)
+			}
+		})
+	}
+}
+
+// TestResolverCleanup_SolverChangesPayload: a solver that changes the payload
+// and fails gets the original bytes at the next attempt.
+func TestResolverCleanup_SolverChangesPayload(t *testing.T) {
+	ctx := context.Background()
+	const payload = `{"key":"value"}`
+	solver := newMockSolver("dns-01")
+	var got []string
+	solver.cleanupFunc = func(_ context.Context, _ string, challenge *acme.Challenge) error {
+		got = append(got, string(challenge.Payload))
+		for i := range challenge.Payload {
+			challenge.Payload[i] = 'x'
+		}
+		if len(got) == 1 {
+			return errors.New("provider unavailable")
+		}
+		return nil
+	}
+	resolver := NewChallengeResolver()
+	if err := resolver.RegisterSolver(solver); err != nil {
+		t.Fatal(err)
+	}
+	authz := cleanupTestAuthz()
+	authz.Challenges[0].Payload = []byte(payload)
+	challenge, err := resolver.Solve(ctx, authz, "keyAuth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := resolver.Cleanup(ctx, "example.com", challenge); err == nil {
+		t.Error("the failed cleanup was not reported")
+	}
+	if err := resolver.Cleanup(ctx, "example.com", challenge); err != nil {
+		t.Errorf("second Cleanup: %v", err)
+	}
+	if want := []string{payload, payload}; !slices.Equal(got, want) {
+		t.Errorf("payloads = %q, want %q", got, want)
 	}
 }
 

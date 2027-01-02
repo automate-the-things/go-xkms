@@ -17,7 +17,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -99,15 +102,22 @@ type storedBytesStore struct {
 
 // CompareAndSwap stores next while the record under key is the one expected
 // encodes, in whatever bytes it is stored: the guard of the write is the
-// bytes read back, so a write that lands in between still fails it. A
-// record with a member this build has no field for is refused with an error,
-// since next would drop the member.
+// bytes read back, so a write that lands in between still fails it, and a
+// deletion that does too. A record with a member this build has no field
+// for is refused with an error, since next would drop the member. A release
+// condition next leaves as it was is stored in the bytes it had
+// (keepReleaseBytes).
 func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
 	swapped, err := s.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
 	if swapped || err != nil {
 		return swapped, err
 	}
 	stored, err := s.Get(ctx, key)
+	if qrdbsdk.IsNotFound(err) {
+		// Deleted since the first swap. Some stores answer an absent key
+		// with this error, others with no value.
+		return false, nil
+	}
 	if err != nil || stored == nil || bytes.Equal(stored, expected) {
 		return false, err
 	}
@@ -125,7 +135,69 @@ func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expect
 	if err := dec.Decode(new(plain)); err != nil {
 		return false, err
 	}
+	if next, err = keepReleaseBytes(&e, next); err != nil {
+		return false, err
+	}
 	return s.AtomicKVStore.CompareAndSwap(ctx, key, stored, next)
+}
+
+// keepReleaseBytes returns next, the encoding of the record that replaces
+// stored, with stored's release condition in the bytes it was read in when
+// next holds the same condition. json.Marshal respells those bytes: it drops
+// whitespace and escapes <, > and &. A member this build has no field for is
+// compared by its bytes (ReleaseCondition.equal), so a respelled one would be
+// another condition to a caller that still holds the record it read.
+func keepReleaseBytes(stored *Entity, next []byte) ([]byte, error) {
+	if stored.Policy == nil || stored.Policy.Release == nil || stored.Policy.Release.stored == nil {
+		return next, nil
+	}
+	enc, err := json.Marshal(stored)
+	if err != nil {
+		return nil, err
+	}
+	// Both are read from an encoding, so both spell an unknown member as
+	// json.Marshal does.
+	var was, is Entity
+	if err := errors.Join(json.Unmarshal(enc, &was), json.Unmarshal(next, &is)); err != nil {
+		return nil, err
+	}
+	if is.Policy == nil || !was.Policy.Release.equal(is.Policy.Release) {
+		return next, nil
+	}
+	start, end, err := memberSpan(next, "policy", "release")
+	if err != nil {
+		return nil, err
+	}
+	return slices.Concat(next[:start], stored.Policy.Release.stored, next[end:]), nil
+}
+
+// memberSpan returns where the value at path, a chain of member names, starts
+// and ends in doc, a JSON object json.Marshal encoded that has it.
+func memberSpan(doc []byte, path ...string) (start, end int, err error) {
+	dec := json.NewDecoder(bytes.NewReader(doc))
+	var value json.RawMessage
+	for _, name := range path {
+		if _, err := dec.Token(); err != nil { // the opening brace
+			return 0, 0, err
+		}
+		for {
+			member, err := dec.Token()
+			if err != nil {
+				return 0, 0, err
+			}
+			if member == name {
+				break
+			}
+			if err := dec.Decode(&value); err != nil {
+				return 0, 0, err
+			}
+		}
+	}
+	if err := dec.Decode(&value); err != nil {
+		return 0, 0, err
+	}
+	end = int(dec.InputOffset())
+	return end - len(value), end, nil
 }
 
 // TenantSegment returns the tenant segment records of tenant are stored
@@ -291,8 +363,9 @@ func validRelease(prev, next *Record) error {
 // condition of prev, differs from it only in what may still be written under
 // a condition that does not validate:
 //
-//   - usage accounting: the counters, the rotation schedule that uses and
-//     rotations move, and the usage base a given-back release lowers;
+//   - usage accounting: the counters as a use, a given-back release or a new
+//     key version moves them (accountsUse), the rotation schedule that uses
+//     and rotations move, and the usage base a given-back release lowers;
 //   - the claim of a deletion, which only takes the key out of use;
 //   - the state of a key next retires (disabled, revoked, pending deletion);
 //   - the creation time and owner of a record that had none.
@@ -301,7 +374,9 @@ func validRelease(prev, next *Record) error {
 func keepsUnderCondition(prev, next *Record) bool {
 	want := prev.Clone()
 	want.UpdatedAt, want.LastUsedAt = next.UpdatedAt, next.LastUsedAt
-	want.Usage, want.OperationCounts = next.Usage, next.OperationCounts
+	if accountsUse(prev, next) {
+		want.Usage, want.OperationCounts = next.Usage, next.OperationCounts
+	}
 	want.Deleting, want.DeletingOwner = next.Deleting, next.DeletingOwner
 	want.DeletingSince, want.DeletingVersion = next.DeletingSince, next.DeletingVersion
 	want.Policy.UsesBase = min(prev.Policy.UsesBase, next.Policy.UsesBase)
@@ -322,6 +397,49 @@ func keepsUnderCondition(prev, next *Record) bool {
 		want.Tags = next.Tags
 	}
 	return reflect.DeepEqual(want, next)
+}
+
+// accountsUse reports whether the counters of next are those of prev after
+// uses of the key (Record.UseMetered, ChargeSafety), after one release given
+// back, or after either under a newer version of the key material, which
+// starts the safety counters from zero (Record.Material). Any other change
+// lets a key at its limit be used again: moving the base the safety limit
+// counts from (Usage.RestartSafety), lowering a counter, or going back to an
+// older version.
+func accountsUse(prev, next *Record) bool {
+	was, is := prev.Usage, next.Usage
+	if is.Version > was.Version {
+		was = Usage{Uses: was.Uses, Version: is.Version}
+	}
+	if is.Version != was.Version || is.OperationsBase != was.OperationsBase || is.BytesBase != was.BytesBase ||
+		is.Operations < was.Operations || is.Bytes < was.Bytes {
+		return false
+	}
+	counts := maps.Clone(prev.OperationCounts)
+	if is.Uses < was.Uses {
+		if was.Uses--; is != was || counts[OpReleaseKey] == 0 {
+			return false
+		}
+		if counts[OpReleaseKey]--; counts[OpReleaseKey] == 0 {
+			delete(counts, OpReleaseKey)
+		}
+		return maps.Equal(counts, next.OperationCounts)
+	}
+	// No operation may be counted beyond the uses. A use counted for no
+	// operation only spends the limit.
+	uses := is.Uses - was.Uses
+	for op, n := range counts {
+		if next.OperationCounts[op] < n {
+			return false
+		}
+	}
+	for op, n := range next.OperationCounts {
+		if n-counts[op] > uses {
+			return false
+		}
+		uses -= n - counts[op]
+	}
+	return true
 }
 
 // postpones reports whether next moves the deadline rotation_required
