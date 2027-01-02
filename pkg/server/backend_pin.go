@@ -814,7 +814,10 @@ func (s *Server) UnsealBackendPIN(ctx context.Context, pin []byte) error {
 
 // openPKCS11WithHeldPIN opens the token with the held PIN and registers it.
 func (s *Server) openPKCS11WithHeldPIN() error {
-	if _, ok := s.keyProviders["pkcs11"]; ok {
+	s.mu.RLock()
+	_, open := s.keyProviders["pkcs11"]
+	s.mu.RUnlock()
+	if open {
 		return nil
 	}
 	pin, err := s.backendPIN.PIN()
@@ -832,10 +835,19 @@ func (s *Server) openPKCS11WithHeldPIN() error {
 	if err != nil {
 		return &ErrBackendInit{Backend: "PKCS#11", Err: err}
 	}
-	if s.keyProviders == nil {
-		s.keyProviders = map[string]types.KeyProvider{}
+	s.mu.Lock()
+	// A shutdown no longer closes a provider registered this late.
+	stopping := s.shutdownCalled.Load()
+	if !stopping {
+		if s.keyProviders == nil {
+			s.keyProviders = map[string]types.KeyProvider{}
+		}
+		s.keyProviders["pkcs11"] = provider
 	}
-	s.keyProviders["pkcs11"] = provider
+	s.mu.Unlock()
+	if stopping {
+		return errors.Join(ErrServerShutdown, provider.Close())
+	}
 	return nil
 }
 
@@ -847,8 +859,7 @@ func (s *Server) SealBackendPIN() error {
 	}
 	var closeErr error
 	if s.backendPIN.StopsAtSeal() {
-		if provider, ok := s.keyProviders["pkcs11"]; ok {
-			delete(s.keyProviders, "pkcs11")
+		for _, provider := range s.takeKeyProviders(isPKCS11Provider) {
 			closeErr = provider.Close()
 		}
 	}

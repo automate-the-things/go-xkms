@@ -4936,7 +4936,7 @@ func (s *Server) shutdown() error {
 			// The node can sign a Raft handshake with a key on this token.
 			continue
 		}
-		if s.heldTPM.holds(s.keyProviders[name]) {
+		if s.heldTPM.holds(ks.KeyProvider()) {
 			// A cloud node seal reads its credential over this TPM.
 			continue
 		}
@@ -4999,13 +4999,10 @@ func (s *Server) closeBackends() {
 	if err := s.SealBackendPIN(); err != nil {
 		s.logger.Error("Error sealing the backend PIN", slog.Any("error", err))
 	}
-	for name, backend := range s.keyProviders {
-		if name == string(xkms.BackendPKCS11) {
-			continue // closeFailedStart closes it, after the node
-		}
-		if s.heldTPM.holds(backend) {
-			continue // closeHeldTPM closes it, after the node
-		}
+	for name, backend := range s.takeKeyProviders(func(name string, provider types.KeyProvider) bool {
+		// closeFailedStart and closeHeldTPM close these two, after the node.
+		return name != string(xkms.BackendPKCS11) && !s.heldTPM.holds(provider)
+	}) {
 		s.logger.Info("Closing key provider...", "key_provider", name)
 		if err := backend.Close(); err != nil {
 			s.logger.Error("Error closing backend", slog.Any("error", err), "backend", name)
@@ -5028,6 +5025,23 @@ func (s *Server) closeBackends() {
 	s.closeOwnedAuditLogger()
 }
 
+// takeKeyProviders removes the key providers pick names from keyProviders and
+// returns them for the caller to close. The node and the transports can still
+// register and remove a provider while the server is torn down, so each is
+// taken under the lock and closed by whoever took it, without the lock.
+func (s *Server) takeKeyProviders(pick func(name string, provider types.KeyProvider) bool) map[string]types.KeyProvider {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	taken := make(map[string]types.KeyProvider)
+	for name, provider := range s.keyProviders {
+		if pick(name, provider) {
+			taken[name] = provider
+			delete(s.keyProviders, name)
+		}
+	}
+	return taken
+}
+
 // closeFailedStart closes the node with its storage, then the PKCS#11
 // provider, which may have been opened before the node
 // (openPreNodePKCS11Backend). The provider goes second, because a clustered
@@ -5039,15 +5053,17 @@ func (s *Server) closeBackends() {
 // whoever runs it once one of them can be open runs closeHeldTPM after it.
 func (s *Server) closeFailedStart() error {
 	err := s.closeQRDBStorage()
-	provider, ok := s.keyProviders["pkcs11"]
-	if !ok {
-		return err
-	}
-	delete(s.keyProviders, "pkcs11")
-	if closeErr := provider.Close(); closeErr != nil {
-		return errors.Join(err, fmt.Errorf("server: close the PKCS#11 provider: %w", closeErr))
+	for _, provider := range s.takeKeyProviders(isPKCS11Provider) {
+		if closeErr := provider.Close(); closeErr != nil {
+			err = errors.Join(err, fmt.Errorf("server: close the PKCS#11 provider: %w", closeErr))
+		}
 	}
 	return err
+}
+
+// isPKCS11Provider picks the PKCS#11 provider for takeKeyProviders.
+func isPKCS11Provider(name string, _ types.KeyProvider) bool {
+	return name == string(xkms.BackendPKCS11)
 }
 
 // closeOwnedAuditLogger closes the audit file this server opened itself (see
@@ -5069,10 +5085,9 @@ func (s *Server) closeOwnedAuditLogger() {
 // closeFailedStart: a cloud node seal reads its credential over that TPM until
 // the node has closed. Idempotent.
 func (s *Server) closeHeldTPM() {
-	for name, backend := range s.keyProviders {
-		if !s.heldTPM.holds(backend) {
-			continue
-		}
+	for name, backend := range s.takeKeyProviders(func(_ string, provider types.KeyProvider) bool {
+		return s.heldTPM.holds(provider)
+	}) {
 		s.logger.Info("Closing key provider...", "key_provider", name)
 		if err := s.heldTPM.close(backend, backend.Close); err != nil {
 			s.logger.Error("Error closing backend", slog.Any("error", err), "backend", name)

@@ -338,6 +338,8 @@ type providerKeystore struct {
 
 func (k *providerKeystore) Close() error { return k.provider.Close() }
 
+func (k *providerKeystore) KeyProvider() types.KeyProvider { return k.provider }
+
 // TestHeldTPM_ClosesAfterTheNodeAndThePKCS11Provider proves the order of a
 // shutdown and of a failed start: the node, the PKCS#11 provider, the held TPM,
 // each closed once.
