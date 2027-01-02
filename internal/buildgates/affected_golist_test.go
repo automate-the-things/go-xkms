@@ -96,7 +96,8 @@ func multiOutput(t *testing.T, file, key string) string {
 }
 
 // runSelection runs ci.yml's "Affected packages" step in dir on a short pull
-// request run whose changed files are changed.
+// request run whose changed files are changed. Without any it runs the step as
+// it is, on the last commit of dir.
 func runSelection(t *testing.T, dir string, changed []string) (scope, tags string, pkgs []string, log string) {
 	t.Helper()
 	wf := readCI(t)
@@ -116,7 +117,10 @@ func runSelection(t *testing.T, dir string, changed []string) (scope, tags strin
 	} {
 		env[k] = v
 	}
-	script := strings.TrimSpace(renderExprs(t, run, short)) + " --changed-file '" + list + "'"
+	script := strings.TrimSpace(renderExprs(t, run, short))
+	if len(changed) > 0 {
+		script += " --changed-file '" + list + "'"
+	}
 	log, err := runStep(t, dir, script, env)
 	if err != nil {
 		t.Fatalf("the selection step failed: %v\n%s", err, log)
@@ -154,6 +158,45 @@ func TestAffectedSelectionSeesEveryImporter(t *testing.T) {
 	}
 }
 
+// commitFiles makes dir a repository whose last commit adds the files names.
+func commitFiles(t *testing.T, dir, data string, names ...string) {
+	t.Helper()
+	gitIn(t, dir, "init", "-q")
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
+	for _, name := range names {
+		writeFixture(t, dir, name, data, 0o600)
+	}
+	gitIn(t, dir, "add", "-A")
+	gitIn(t, dir, "commit", "-q", "-m", "change")
+}
+
+// A path that git quotes in its plain output is placed like any other, and one
+// that no output line can carry selects every package.
+func TestAffectedSelectionPlacesAPathGitQuotes(t *testing.T) {
+	for _, tc := range []struct {
+		files []string
+		scope string
+		want  []string
+	}{
+		{[]string{"apart/ü.go"}, "scoped", []string{"./apart"}},
+		{[]string{"apart/b.go", "sdk/ts/ü.ts"}, "scoped", []string{"./apart"}},
+		{[]string{"apart/b.go", "scripts/ü.sh"}, "full", []string{"./..."}},
+		{[]string{"apart/b.go", "sdk/ts/\xff.ts"}, "full", []string{"./..."}},
+		{[]string{"apart/b.go", "sdk/ts/a\nb.ts"}, "full", []string{"./..."}},
+	} {
+		dir := t.TempDir()
+		for name, data := range fixtureModule {
+			writeFixture(t, dir, name, data, 0o600)
+		}
+		copyScripts(t, dir)
+		commitFiles(t, dir, "package apart\n", tc.files...)
+		if scope, _, pkgs, log := runSelection(t, dir, nil); scope != tc.scope || !slices.Equal(pkgs, tc.want) {
+			t.Errorf("%q: %s %v, want %s %v\n%s", tc.files, scope, pkgs, tc.scope, tc.want, log)
+		}
+	}
+}
+
 // Any error of the listing command selects every package.
 func TestAffectedSelectionFailsToEverything(t *testing.T) {
 	for _, tc := range []struct{ name, file, data string }{
@@ -165,6 +208,9 @@ func TestAffectedSelectionFailsToEverything(t *testing.T) {
 		{"nested go.mod unreadable", "sdk/go/go.mod", "modul x\n"},
 		{"nested module gone", "sdk/go/go.mod", ""},
 		{"a package that does not parse", "above/above.go", "package above\n\nimport (\n"},
+		{"an import nothing provides", "above/above.go", "package above\n\nimport _ \"example.com/m/gone\"\n"},
+		{"an import nothing provides, behind a unit tag", "tagged/tagged.go", "//go:build tagged\n\npackage tagged\n\nimport _ \"example.com/m/gone\"\n"},
+		{"an import nothing provides, in the nested module", "sdk/go/apart/apart.go", "package apart\n\nimport _ \"example.com/m/sdk/go/gone\"\n"},
 		{"the container does not start", "scripts/in-toolchain-image.sh", "#!/bin/sh\nexit 1\n"},
 		{"the container prints nothing", "scripts/in-toolchain-image.sh", "#!/bin/sh\nexit 0\n"},
 	} {

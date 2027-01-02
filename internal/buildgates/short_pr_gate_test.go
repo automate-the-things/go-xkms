@@ -832,6 +832,94 @@ func TestPreflightNamesTheNestedUnitTarget(t *testing.T) {
 	}
 }
 
+// TestPreflightPlacesAPathGitQuotes checks the classification of a change that
+// has a path git quotes in its plain output. Each class is anchored at the
+// start or the end of the path, so a quoted path is in none of them.
+func TestPreflightPlacesAPathGitQuotes(t *testing.T) {
+	wf := readCI(t)
+	_, run, _ := stepWithScript(t, wf, scheduleGuardJob, "unit_nested=")
+	for _, tc := range []struct {
+		files []string
+		full  string // CI_FULL_TIER
+		want  map[string]string
+	}{
+		{[]string{"pkg/a/a.go", "sdk/ts/ü.ts"}, "false", map[string]string{"components": ",sdkts,go,", "go_paths": "true", "docs_only": "false"}},
+		{[]string{"pkg/a/a.go", "sdk/ts/a\"b.ts"}, "false", map[string]string{"components": ",sdkts,go,"}},
+		{[]string{"foo.md\ndocs/a.go"}, "false", map[string]string{"components": ",all,", "docs_only": "false", "gomod": "true", "unit_nested": "test-sdk-go"}},
+		{[]string{"pkg/a/a.go", "sdk/ts/\xff.ts"}, "false", map[string]string{"components": ",sdkts,go,"}},
+		{[]string{"sdk/ts/ü.ts"}, "false", map[string]string{"components": ",sdkts,", "go_paths": "false"}},
+		{[]string{"pkg/a/a.go", "scripts/ü.sh"}, "false", map[string]string{"components": ",all,", "unit_nested": "test-sdk-go"}},
+		{[]string{"pkg/a/a.go", "build/Dockerfile.\xff"}, "false", map[string]string{"components": ",all,", "unit_nested": "test-sdk-go"}},
+		{[]string{"pkg/ü/go.mod"}, "false", map[string]string{"gomod": "true", "components": ",all,"}},
+		{[]string{"pkg/ü.go"}, "true", map[string]string{"integration_paths": "true", "code_paths": "true"}},
+		{[]string{"docs/ü.md"}, "false", map[string]string{"docs_only": "true"}},
+		{[]string{"docs/ü.md", "pkg/ü.go"}, "false", map[string]string{"docs_only": "false", "components": ",all,"}},
+	} {
+		dir := t.TempDir()
+		gitIn(t, dir, "init", "-q")
+		gitIn(t, dir, "commit", "-q", "--allow-empty", "-m", "base")
+		base := gitIn(t, dir, "rev-parse", "HEAD")
+		for _, name := range tc.files {
+			path := filepath.Join(dir, name)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte("x\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		gitIn(t, dir, "add", "-A")
+		gitIn(t, dir, "commit", "-q", "-m", "change")
+		output := filepath.Join(t.TempDir(), "output")
+		env := map[string]string{
+			"BASE": base, "HEAD": gitIn(t, dir, "rev-parse", "HEAD"), "EVENT": "pull_request",
+			"MERGE_QUEUE": "true", "GITHUB_OUTPUT": output, "LC_ALL": "C.UTF-8",
+		}
+		for k, v := range wf.Env {
+			if !strings.Contains(v, "${{") {
+				env[k] = v
+			}
+		}
+		env["CI_FULL_TIER"] = tc.full
+		out, err := runStep(t, dir, run, env)
+		if err != nil {
+			t.Fatalf("%q: %v\n%s", tc.files, err, out)
+		}
+		for key, want := range tc.want {
+			if got, _ := stepOutput(t, output, key); got != want {
+				t.Errorf("%q: %s %q, want %q\n%s", tc.files, key, got, want, out)
+			}
+		}
+	}
+}
+
+// TestNestedScopeListHoldsAPathGitQuotes checks the changed-file list that
+// decides, on a pull request with ci:full, whether the sdk/go tests run: the
+// paths as they are, and no list, which runs the tests, when one has a newline.
+func TestNestedScopeListHoldsAPathGitQuotes(t *testing.T) {
+	_, run, _ := stepWithScript(t, readCI(t), "nested-module-test", "git diff")
+	for _, tc := range []struct {
+		files []string
+		want  string
+	}{
+		{[]string{"pkg/a.go", "sdk/go/ü/a\"b.go"}, "pkg/a.go\nsdk/go/ü/a\"b.go\n"},
+		{[]string{"pkg/a.go", "sdk/go/a\nb.go"}, ""},
+	} {
+		dir := t.TempDir()
+		commitFiles(t, dir, "x\n", tc.files...)
+		if out, err := runStep(t, dir, run, nil); err != nil {
+			t.Fatalf("%q: %v\n%s", tc.files, err, out)
+		}
+		got, err := os.ReadFile(filepath.Join(dir, "build/ci/nested-scope-changed.txt"))
+		if err != nil && (tc.want != "" || !os.IsNotExist(err)) {
+			t.Fatal(err)
+		}
+		if string(got) != tc.want {
+			t.Errorf("%q: the list is %q, want %q", tc.files, got, tc.want)
+		}
+	}
+}
+
 // TestShortPRKnowsEveryNestedModule fails when the repository gains a Go
 // module that preflight's unit_nested, the unit test step and the import
 // graph's listing do not know.

@@ -448,11 +448,16 @@ def changed_files(args):
     if args.changed_file:
         with open(args.changed_file, encoding="utf-8") as fh:
             return [l.strip() for l in fh if l.strip()]
-    r = subprocess.run(["git", "diff", "--name-only", "--no-renames", "HEAD^1", "HEAD"],
-                       cwd=args.workdir, capture_output=True, text=True)
+    # Without -z git puts a path with a special character in quotes, and no
+    # pattern or package directory matches it.
+    r = subprocess.run(["git", "diff", "-z", "--name-only", "--no-renames", "HEAD^1", "HEAD"],
+                       cwd=args.workdir, capture_output=True)
     if r.returncode != 0:
         raise All("the pull request diff could not be read (HEAD^1..HEAD)")
-    files = [l for l in r.stdout.splitlines() if l]
+    files = [os.fsdecode(f) for f in r.stdout.split(b"\0") if f]
+    odd = [f for f in files if not f.isprintable()]
+    if odd:   # its name would break the annotation and the outputs
+        raise All(f"a changed path with a character that cannot be printed: {odd[0]!a}")
     if not files:
         raise All("the pull request diff is empty")
     return files

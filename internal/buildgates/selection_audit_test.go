@@ -18,7 +18,7 @@ import (
 const auditScript = "scripts/ci-selection-audit.py"
 
 // auditConstant matches a string constant of auditScript.
-var auditConstant = regexp.MustCompile(`(?m)^(SELECT_STEP|UNHELD_JOB) = "([^"]+)"$`)
+var auditConstant = regexp.MustCompile(`(?m)^([A-Z]+_[A-Z_]+) = "([^"]+)"$`)
 
 // ciNames holds the display names of ci.yml, which the audit finds jobs and
 // steps by, and the checkout input it depends on.
@@ -76,6 +76,8 @@ func TestSelectionAuditNamesTheJobs(t *testing.T) {
 		{"FULL_JOB", env["FULL_JOB"], "coverage"},
 		{"SELECTION_JOB", env["SELECTION_JOB"], "image"},
 		{"UNHELD_JOB", constants["UNHELD_JOB"], "lint"},
+		{"GATE_JOB", constants["GATE_JOB"], gateJob},
+		{"SDK_JOB", constants["SDK_JOB"], "nested-module-test"},
 	} {
 		if tc.prefix == "" {
 			t.Errorf("%s is empty", tc.what)
@@ -88,14 +90,35 @@ func TestSelectionAuditNamesTheJobs(t *testing.T) {
 
 	// The full job runs the race shards, the selection job the selector.
 	stepWithScript(t, readCI(t), "image", affectedScript+" select")
-	selecting := 0
-	for _, st := range names.Jobs["image"].Steps {
-		if constants["SELECT_STEP"] != "" && strings.HasPrefix(st.Name, constants["SELECT_STEP"]) {
-			selecting++
+	for _, key := range []string{"SELECT_STEP", "TEST_STEP"} {
+		steps := 0
+		for _, st := range names.Jobs["image"].Steps {
+			if constants[key] != "" && strings.HasPrefix(st.Name, constants[key]) {
+				steps++
+			}
+		}
+		if steps != 1 {
+			t.Errorf("%s %q names %d steps of the image job, want 1", key, constants[key], steps)
 		}
 	}
-	if selecting != 1 {
-		t.Errorf("SELECT_STEP %q names %d steps of the image job, want 1", constants["SELECT_STEP"], selecting)
+
+	// The nightly's own failures are judged, so the audit waits for both jobs.
+	for _, need := range []string{"coverage", "nested-module-test"} {
+		if !slices.Contains(readCI(t).Jobs["affected-audit"].Needs, need) {
+			t.Errorf("the audit job does not wait for %s", need)
+		}
+	}
+	// The log lines that tell whether a pull request run had the sdk/go suite.
+	for _, tc := range []struct{ key, file string }{
+		{"SDK_RAN", "Makefile"}, {"SDK_LEFT_OUT", "scripts/nested-module-scope.sh"},
+	} {
+		data, err := os.ReadFile(filepath.Join(repoRoot, tc.file))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if constants[tc.key] == "" || strings.Count(string(data), constants[tc.key]) != 1 {
+			t.Errorf("%s %q is not in one line of %s", tc.key, constants[tc.key], tc.file)
+		}
 	}
 
 	// The job checks out these files and nothing else.

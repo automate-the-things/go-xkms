@@ -18,7 +18,7 @@ set, as the selector's own listing does, with two additions its graph needs:
 With TOOLCHAIN_IMAGE set, one container of that image makes every listing;
 without it, they run in place. Every doubt is an error (exit 1), on which the
 selector runs every package: a listing that is empty or that holds a package
-go could not load, or tags the Makefile does not print on one line.
+go could not load, itself or a dependency, or tags the Makefile does not print on one line.
 """
 import json
 import os
@@ -28,7 +28,7 @@ import sys
 
 MODULES = (".", "sdk/go")
 FIELDS = ",".join((
-    "Dir", "ImportPath", "Root", "Module", "Error", "Imports", "TestImports", "XTestImports",
+    "Dir", "ImportPath", "Root", "Module", "Error", "DepsErrors", "Imports", "TestImports", "XTestImports",
     "CgoFiles", "CFiles", "CXXFiles", "MFiles", "HFiles", "FFiles", "SFiles", "SwigFiles",
     "SwigCXXFiles", "SysoFiles", "EmbedFiles", "TestEmbedFiles", "XTestEmbedFiles"))
 MARK = "@@golist "
@@ -75,6 +75,10 @@ def listing(text, mod, where):
         name = p.get("ImportPath")
         if p.get("Error"):
             fail(f"{where}: {name}: {p['Error'].get('Err')}")
+        # An import go cannot resolve is an error of the dependency, and
+        # go list -e ends with 0.
+        if p.get("DepsErrors"):
+            fail(f"{where}: {name}: a dependency: {(p['DepsErrors'][0] or {}).get('Err')}")
         root = (p.get("Module") or {}).get("Dir") or ""
         if mod != ".":
             if not root.endswith("/" + mod):

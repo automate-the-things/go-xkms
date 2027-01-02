@@ -109,10 +109,13 @@ make test-affected AFFECTED_PKGS="./pkg/acme/..."   # run them
 The job `affected-audit` looks for a failure that a short run should have found.
 `scripts/ci-selection-audit.py` reads two sets of failed packages:
 
-- the packages that failed in the `coverage` job of a merge group in the last
-  24 hours, compared with the selections of the pull requests in that group;
-- the packages that failed in the `coverage` job of the same nightly run,
-  compared with the selections of the pull requests merged in the last 24 hours.
+- the packages that failed in a merge group in the last 24 hours, compared with
+  the selections of the pull requests in that group;
+- the packages that failed in the same nightly run, compared with the selections
+  of the pull requests merged in the last 24 hours.
+
+It reads the failures from the `coverage` job, and those of `sdk/go` from the
+`nested-module-test` job. The nightly audit waits for both jobs.
 
 Each part of the `coverage` matrix is a job of its own: four shards, the
 packages outside the shards, the core profile build, the backend stubs in four
@@ -120,13 +123,23 @@ shards, the tag lanes, and the extras. The audit reads all of them by the start
 of the name they share.
 
 The `image` job of each pull request run records its selection. A run that
-tested every package covers every failure. A docs-only run covers none. The
-audit opens one issue, or adds a comment to it, for the packages that no
+tested every package covers every failure, and so does a run with an empty
+selection, which tests every package. A docs-only run covers none. A failure in
+`sdk/go` is covered when the pull request run ran the `sdk/go` suite.
+
+A pull request can get a new commit after its group failed. The audit therefore
+uses the newest run of the pull request's branch whose `CI Gate` job passed
+before the group was created.
+
+The audit opens one issue, or adds a comment to it, for the packages that no
 selection had. Such a package is a gap in the selection or a flaky test.
 
-The audit fails when it cannot read a run, and when a run has no job with the
-expected name. It does not cover the suites outside the `coverage` job: the
-`sdk/go` tests, the integration suites, the raft builds and the lint gates.
+When the audit cannot read the selection of a pull request, it reports that pull
+request as incomplete and the job fails. It lists the failed packages that this
+pull request leaves open as undecided, and still reports the other misses. The
+audit also fails when it cannot read a full run, and when a full run has no job
+with the expected name. It does not cover the integration suites, the raft
+builds and the lint gates.
 
 ## Run the skipped suites on a pull request
 
