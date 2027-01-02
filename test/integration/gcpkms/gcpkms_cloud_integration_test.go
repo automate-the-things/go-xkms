@@ -63,7 +63,8 @@ const (
 // (XKMS_CLOUD_TEST_SPENDING_CEILING_USD), which project both statements are about
 // (XKMS_CLOUD_TEST_GCP_PROJECT_ID) and which existing ML-DSA keys the test may
 // sign with (XKMS_CLOUD_TEST_GCP_MLDSA_KEYS). The provider enforces the ceiling;
-// the test does not measure what it spends. An empty or malformed value refuses.
+// the test does not measure what it spends. The project to use (GCP_PROJECT_ID)
+// has no default and must be named too. An empty or malformed value refuses.
 func cloudRunRefusal(getenv func(string) string) string {
 	freeTier, err := strconv.ParseBool(getenv(freeTierVar))
 	if err != nil || !freeTier {
@@ -72,6 +73,9 @@ func cloudRunRefusal(getenv func(string) string) string {
 	ceiling, err := strconv.ParseFloat(getenv(ceilingVar), 64)
 	if err != nil || !(ceiling > 0) || math.IsInf(ceiling, 0) {
 		return ceilingVar + " is not a positive amount: the live test runs only on an account with a configured spending ceiling"
+	}
+	if getenv(resolvedProjectVar) == "" {
+		return resolvedProjectVar + " is not set: the live test needs the project that holds the keys"
 	}
 	if strings.TrimSpace(getenv(projectVar)) == "" {
 		return projectVar + " is not set: name the project the opt-in and the spending ceiling are for"
@@ -147,6 +151,8 @@ func TestCloudRunRefusal(t *testing.T) {
 	}{
 		{"allowed", nil, ""},
 		{"allowed-fraction", map[string]string{freeTierVar: "1", ceilingVar: "0.50"}, ""},
+		{"unset", map[string]string{freeTierVar: "", ceilingVar: "", projectVar: "", keysVar: "", resolvedProjectVar: ""}, freeTierVar},
+		{"only-project-set", map[string]string{freeTierVar: "", ceilingVar: "", projectVar: "", keysVar: ""}, freeTierVar},
 		{"opt-in-unset", map[string]string{freeTierVar: ""}, freeTierVar},
 		{"opt-in-false", map[string]string{freeTierVar: "false"}, freeTierVar},
 		{"opt-in-malformed", map[string]string{freeTierVar: "yes please"}, freeTierVar},
@@ -156,15 +162,16 @@ func TestCloudRunRefusal(t *testing.T) {
 		{"ceiling-malformed", map[string]string{ceilingVar: "$5"}, ceilingVar},
 		{"ceiling-nan", map[string]string{ceilingVar: "NaN"}, ceilingVar},
 		{"ceiling-infinite", map[string]string{ceilingVar: "Inf"}, ceilingVar},
-		{"project-unset", map[string]string{projectVar: ""}, projectVar},
-		{"project-blank", map[string]string{projectVar: " "}, projectVar},
+		{"project-unset", map[string]string{resolvedProjectVar: ""}, resolvedProjectVar},
+		{"approved-project-unset", map[string]string{projectVar: ""}, projectVar},
+		{"approved-project-blank", map[string]string{projectVar: " "}, projectVar},
 		{"keys-unset", map[string]string{keysVar: ""}, keysVar},
 		{"keys-blank", map[string]string{keysVar: " , "}, keysVar},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			env := map[string]string{freeTierVar: "true", ceilingVar: "5", projectVar: approvedProject, keysVar: keyRing + "/cryptoKeys/a/cryptoKeyVersions/1"}
+			env := map[string]string{freeTierVar: "true", ceilingVar: "5", projectVar: approvedProject, resolvedProjectVar: approvedProject, keysVar: keyRing + "/cryptoKeys/a/cryptoKeyVersions/1"}
 			for name, value := range tt.env {
 				env[name] = value
 			}
@@ -173,7 +180,7 @@ func TestCloudRunRefusal(t *testing.T) {
 				assert.Empty(t, refusal)
 				return
 			}
-			assert.Contains(t, refusal, tt.names+" is not")
+			assert.True(t, strings.HasPrefix(refusal, tt.names+" is not"), refusal)
 		})
 	}
 }
@@ -225,35 +232,51 @@ func TestCloudAccountRefusal(t *testing.T) {
 //     versions, each its key's newest enabled version, as
 //     projects/P/locations/L/keyRings/R/cryptoKeys/K/cryptoKeyVersions/N
 //
-// Without these variables, or for another project, the test skips before the
-// first Cloud KMS call and says why.
+// Without these variables, or for another project, the test fails before it
+// loads a credential, and the message names the variable to set.
 //
 // Run with: make integration-test-cloud-gcp
 func TestGCPKMSCloudIntegration(t *testing.T) {
 	runLiveTest(t, gcpkms.NewBackend)
 }
 
+// backendOpener starts a backend of the live test.
+type backendOpener func(context.Context, *gcpkms.Config) (*gcpkms.Backend, error)
+
 // runLiveTest is the live test on the backends open starts.
-func runLiveTest(t *testing.T, open func(context.Context, *gcpkms.Config) (*gcpkms.Backend, error)) {
+func runLiveTest(t *testing.T, open backendOpener) {
 	t.Helper()
+	sign, err := prepareLiveTest(open)
+	if err != nil {
+		t.Fatal("the live GCP KMS test did not run: " + err.Error())
+	}
+	sign(t)
+}
+
+// prepareLiveTest returns the part of the live test that signs with the named
+// keys on the backends open starts, or an error that says why the test must not
+// run. It starts no backend itself, so it loads no credential.
+func prepareLiveTest(open backendOpener) (func(*testing.T), error) {
 	if refusal := cloudRunRefusal(os.Getenv); refusal != "" {
-		t.Skip("skipping live GCP KMS tests: " + refusal)
+		return nil, errors.New(refusal)
 	}
 	keys := namedKeys(os.Getenv(keysVar))
 	if refusal := projectRefusal(os.Getenv(projectVar), os.Getenv(resolvedProjectVar), keys); refusal != "" {
-		t.Skip("skipping live GCP KMS tests: " + refusal)
+		return nil, errors.New(refusal)
 	}
-	for i, key := range keys {
-		t.Run(fmt.Sprintf("RealGCP/NamedKey%d", i+1), func(t *testing.T) {
-			signWithNamedKey(t, open, key)
-		})
-	}
+	return func(t *testing.T) {
+		for i, key := range keys {
+			t.Run(fmt.Sprintf("RealGCP/NamedKey%d", i+1), func(t *testing.T) {
+				signWithNamedKey(t, open, key)
+			})
+		}
+	}, nil
 }
 
 // signWithNamedKey starts a backend that probes the key version called name, and
 // signs and verifies with its key under the parameter set the backend then
 // declares.
-func signWithNamedKey(t *testing.T, open func(context.Context, *gcpkms.Config) (*gcpkms.Backend, error), name string) {
+func signWithNamedKey(t *testing.T, open backendOpener, name string) {
 	t.Helper()
 	key, ok := parseKeyVersion(name)
 	require.True(t, ok)
@@ -347,41 +370,44 @@ func setCloudEnv(t *testing.T, env map[string]string) {
 	}
 }
 
-// liveTestSkips runs live and reports whether it skipped.
-func liveTestSkips(t *testing.T, live func(*testing.T)) bool {
-	t.Helper()
-	var skipped bool
-	t.Run("live", func(t *testing.T) {
-		defer func() { skipped = t.Skipped() }()
-		live(t)
-	})
-	return skipped
-}
-
-// TestGCPKMSCloudIntegration_SkipsWithoutOptIn proves found credentials and a
-// project alone do not reach Google Cloud: the credentials file does not exist,
-// so a live test that ran would fail instead of skipping.
-func TestGCPKMSCloudIntegration_SkipsWithoutOptIn(t *testing.T) {
+// TestGCPKMSCloudIntegration_RefusesWithoutOptIn proves found credentials and a
+// project alone do not reach Google Cloud: the live test is refused with the
+// variable to set, and starts no backend.
+func TestGCPKMSCloudIntegration_RefusesWithoutOptIn(t *testing.T) {
 	const key = keyRing + "/cryptoKeys/a/cryptoKeyVersions/1"
 	// Each case leaves one statement out, or names another project.
 	complete := map[string]string{
 		freeTierVar: "true", ceilingVar: "5", projectVar: approvedProject, keysVar: key, resolvedProjectVar: approvedProject,
 	}
 	tests := []struct {
-		name string
-		env  map[string]string
+		name  string
+		env   map[string]string
+		names string
 	}{
-		{"opt-in", map[string]string{freeTierVar: ""}},
-		{"ceiling", map[string]string{ceilingVar: ""}},
-		{"approved-project", map[string]string{projectVar: ""}},
-		{"keys", map[string]string{keysVar: ""}},
-		{"project", map[string]string{resolvedProjectVar: ""}},
-		{"same-project", map[string]string{resolvedProjectVar: otherProject}},
+		{"opt-in", map[string]string{freeTierVar: ""}, freeTierVar},
+		{"ceiling", map[string]string{ceilingVar: ""}, ceilingVar},
+		{"approved-project", map[string]string{projectVar: ""}, projectVar},
+		{"keys", map[string]string{keysVar: ""}, keysVar},
+		{"project", map[string]string{resolvedProjectVar: ""}, resolvedProjectVar},
+		{"same-project", map[string]string{resolvedProjectVar: otherProject}, projectVar},
+		{"key-of-same-project", map[string]string{keysVar: strings.Replace(key, approvedProject, otherProject, 1)}, projectVar},
+	}
+	refuses := func(t *testing.T, names string) {
+		t.Helper()
+		opened := 0
+		sign, err := prepareLiveTest(func(context.Context, *gcpkms.Config) (*gcpkms.Backend, error) {
+			opened++
+			return nil, errors.New("the live test must not start a backend")
+		})
+		require.Error(t, err)
+		assert.True(t, strings.HasPrefix(err.Error(), names+" is not"), err.Error())
+		assert.Nil(t, sign)
+		assert.Zero(t, opened, "no backend, and so no Cloud KMS call, without the opt-in")
 	}
 
 	t.Run("nothing-set", func(t *testing.T) {
 		setCloudEnv(t, nil)
-		assert.True(t, liveTestSkips(t, TestGCPKMSCloudIntegration), "the live test must skip")
+		refuses(t, freeTierVar)
 	})
 	for _, tt := range tests {
 		t.Run("without-"+tt.name, func(t *testing.T) {
@@ -389,7 +415,7 @@ func TestGCPKMSCloudIntegration_SkipsWithoutOptIn(t *testing.T) {
 			for name, value := range tt.env {
 				t.Setenv(name, value)
 			}
-			assert.True(t, liveTestSkips(t, TestGCPKMSCloudIntegration), "the live test must skip")
+			refuses(t, tt.names)
 		})
 	}
 }
@@ -420,12 +446,12 @@ func TestGCPKMSCloudIntegration_UsesNamedKeysOnly(t *testing.T) {
 	})
 
 	client := &readOnlyKMS{KMSClient: mock}
-	skipped := liveTestSkips(t, func(t *testing.T) {
+	ran := t.Run("live", func(t *testing.T) {
 		runLiveTest(t, func(_ context.Context, cfg *gcpkms.Config) (*gcpkms.Backend, error) {
 			return gcpkms.NewBackendWithClient(cfg, client)
 		})
 	})
-	assert.False(t, skipped, "the live test must run")
+	assert.True(t, ran, "the live test must run")
 	assert.Empty(t, client.refused)
 	assert.Subset(t, keys, client.signed)
 	assert.Subset(t, client.signed, keys)
@@ -449,12 +475,20 @@ func runMake(t *testing.T, target, goCommand string) (string, error) {
 	return string(out), err
 }
 
-// TestCloudTargetLeavesSkipToTest proves the GCP target reaches the Go test with
-// no variable set, so an unconfigured run skips with the test's reason.
-func TestCloudTargetLeavesSkipToTest(t *testing.T) {
+// TestCloudTargetLeavesRefusalToTest proves the GCP target reaches the Go test
+// with no variable set, so an unconfigured run fails with the test's reason.
+func TestCloudTargetLeavesRefusalToTest(t *testing.T) {
 	out, err := runMake(t, "integration-test-cloud-gcp", "echo")
 	require.NoError(t, err, out)
 	assert.Contains(t, out, "./test/integration/gcpkms/")
+
+	// This test binary stands in for the go command and runs only the live test;
+	// "--" makes it ignore the arguments the target gives to go.
+	setCloudEnv(t, nil)
+	out, err = runMake(t, "integration-test-cloud-gcp", os.Args[0]+" -test.run=^TestGCPKMSCloudIntegration$$ --")
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, out)
+	assert.Contains(t, out, "the live GCP KMS test did not run: "+freeTierVar+" is not true")
 }
 
 // TestCloudOptInTargetNeedsMatch proves the target CI runs fails when go test

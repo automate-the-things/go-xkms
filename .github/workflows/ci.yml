@@ -5769,9 +5769,9 @@ jobs:
           go test -timeout 20m -run "^\$" -tags "gui production webkit2_41" ./cmd/acme-client
           go test -timeout 20m -tags "gui codec_json" ./cmd/acme-client/... ./pkg/acme/gui/...
 
-      # #3515: when the live AWS and GCP KMS tests skip, and that they create no
-      # key. No credentials and no cloud call; the target fails when a test it
-      # names does not run. A pool runner has no Docker and runs it natively.
+      # #3515: when the live AWS and GCP KMS tests refuse to run, and that they
+      # create no key. No credentials and no cloud call; the target fails when a
+      # test it names does not run. A pool runner has no Docker and runs it natively.
       - name: Opt-in of the live cloud KMS tests
         env:
           GOTOOLCHAIN: local
