@@ -17,7 +17,8 @@ import "time"
 
 // Tenant record states, as a TenantRecord reports them. They are the CA
 // record's own marker, not the tenant's status: that is go-qrdb's
-// (TenantStatus: active, suspended, disabled) on TenantDetail.Tenant.
+// (TenantStatus: active, suspended, disabled, provisioning) on
+// TenantDetail.Tenant.
 // A record is written active; suspended and deleted are read from records
 // kept by earlier releases and still stop the tenant, and nothing writes
 // them.

@@ -21,6 +21,7 @@ import (
 	"strings"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	adminfe "github.com/jeremyhahn/go-xkms/pkg/acme/web/packages/admin"
 )
 
@@ -66,6 +67,24 @@ func listRuleIndex(bundle string) int {
 		}
 	}
 	return -1
+}
+
+// tenantStatusOptions matches the option values of the tenant list's status
+// filter in the minified bundle, from the active one to the end of the select.
+var tenantStatusOptions = regexp.MustCompile(`__value="active";.{0,120}?__value="suspended";.{0,80}?__value="(\w+)"`)
+
+// TestShippedBundle_TenantFilterOffersQRDBStatuses proves the embedded bundle
+// offers go-qrdb's third tenant status in the tenant list's filter, and not
+// "deleted", which go-qrdb does not know and the list answers 400.
+func TestShippedBundle_TenantFilterOffersQRDBStatuses(t *testing.T) {
+	match := tenantStatusOptions.FindStringSubmatch(shippedBundle(t))
+	if match == nil {
+		t.Fatal("the embedded admin bundle has no tenant status filter")
+	}
+	if want := string(qrdbsdk.TenantStatusDisabled); match[1] != want {
+		t.Fatalf("the tenant status filter offers %q after suspended, want %q. "+
+			"Rebuild it with `npm run build:admin` in pkg/acme/web", match[1], want)
+	}
 }
 
 func TestShippedBundle_ListResponseKeepsItsEnvelope(t *testing.T) {
