@@ -4,11 +4,15 @@
 package tpm2
 
 import (
+	"bytes"
 	"context"
+	"crypto/x509"
 	"path/filepath"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -225,6 +229,154 @@ func TestPlatformKeyStore_ChangeAuth_RotatesPIN(t *testing.T) {
 		"the rotated PIN must authorize after the change")
 	assert.ErrorIs(t, pks.VerifyAuth(oldPIN), ErrAuthFailed,
 		"the superseded PIN must no longer authorize")
+}
+
+// useSRKAlgorithm sets the algorithm the Platform SRK takes from the harness's
+// Shared SRK configuration.
+func useSRKAlgorithm(algorithm x509.PublicKeyAlgorithm) func(*Config) {
+	return func(c *Config) {
+		c.SSRK.HierarchyAuth = nil
+		c.EK.HierarchyAuth = nil
+		if algorithm == x509.ECDSA {
+			c.SSRK.KeyAlgorithm = x509.ECDSA.String()
+			c.SSRK.RSAConfig = nil
+			c.SSRK.ECCConfig = &store.ECCConfig{Curve: "P-256"}
+		}
+	}
+}
+
+// TestPlatformKeyStore_ChangeAuth_KeepsSRKNameAndChildren proves a PIN change
+// changes the PIN and nothing else (#3974). The Platform SRK is the parent of
+// the barrier's sealed data and of the platform's TPM keys: the change
+// recreates it, and a recreated key with other key material can load none of
+// them.
+func TestPlatformKeyStore_ChangeAuth_KeepsSRKNameAndChildren(t *testing.T) {
+	for _, tc := range []struct {
+		algorithm x509.PublicKeyAlgorithm
+		tpmType   tpm2.TPMAlgID
+	}{
+		{x509.RSA, tpm2.TPMAlgRSA},
+		{x509.ECDSA, tpm2.TPMAlgECC},
+	} {
+		t.Run(tc.algorithm.String(), func(t *testing.T) {
+			h := newSimHarness(t, useSRKAlgorithm(tc.algorithm))
+			pks := newPlatformKeyStore(t, h)
+
+			const oldPIN = "original-pin-1111"
+			const newPIN = "rotated-pin-2222"
+			require.NoError(t, pks.EnrollPlatformSRK("", oldPIN))
+			h.TPM.SetPlatformKeyStore(pks)
+			t.Cleanup(func() { h.TPM.SetPlatformKeyStore(nil) })
+
+			srkHandle := tpm2.TPMHandle(h.TPM.config.PlatformSRK.SRKHandle)
+			nameBefore, pub, err := h.TPM.ReadHandle(srkHandle)
+			require.NoError(t, err)
+			require.Equal(t, tc.tpmType, pub.Type, "precondition: the SRK has the algorithm under test")
+
+			secret := []byte("sealed-before-the-pin-change")
+			ctx := context.Background()
+			sealed, err := h.TPM.Seal(ctx, secret, nil)
+			require.NoError(t, err)
+
+			child := childKeyAttrs(t, h, "child-before-pin-change", x509.ECDSA, types.KeyTypeSigning)
+			child.Parent = pks.SRKAttributes()
+			_, err = h.TPM.CreateECDSA(child, h.Backend, false)
+			require.NoError(t, err)
+
+			require.NoError(t, pks.ChangeAuth(oldPIN, newPIN))
+
+			nameAfter, _, err := h.TPM.ReadHandle(srkHandle)
+			require.NoError(t, err)
+			assert.Equal(t, nameBefore.Buffer, nameAfter.Buffer,
+				"a PIN change must keep the platform SRK's key")
+			assert.NoError(t, pks.VerifyAuth(newPIN))
+			assert.ErrorIs(t, pks.VerifyAuth(oldPIN), ErrAuthFailed)
+
+			recovered, err := h.TPM.Unseal(ctx, sealed, nil)
+			assert.NoError(t, err, "data sealed before the PIN change must unseal with the new PIN")
+			assert.Equal(t, secret, recovered)
+
+			child.Parent = pks.SRKAttributes()
+			loaded, err := h.TPM.LoadKeyPair(child, nil, h.Backend)
+			require.NoError(t, err, "a child key made before the PIN change must load with the new PIN")
+			h.TPM.Flush(loaded.ObjectHandle)
+		})
+	}
+}
+
+// TestPlatformKeyStore_ChangeAuth_UnreproducibleSRKRefused covers an SRK the
+// zero-unique template does not derive, such as one left by the PIN change
+// that put the live public key into the template (#3974). Recreating it would
+// orphan its children, so the change is refused and the key is left as it was.
+func TestPlatformKeyStore_ChangeAuth_UnreproducibleSRKRefused(t *testing.T) {
+	for _, algorithm := range []x509.PublicKeyAlgorithm{x509.RSA, x509.ECDSA} {
+		t.Run(algorithm.String(), func(t *testing.T) {
+			h := newSimHarness(t, useSRKAlgorithm(algorithm))
+
+			const oldPIN = "original-pin-1111"
+			const newPIN = "rotated-pin-2222"
+			attrs, err := PlatformSRKAttributesFromConfig(h.TPM.config)
+			require.NoError(t, err)
+			attrs.Password, err = types.NewPasswordFromString(oldPIN)
+			require.NoError(t, err)
+			if algorithm == x509.RSA {
+				attrs.TPMAttributes.Template.Unique = tpm2.NewTPMUPublicID(tpm2.TPMAlgRSA,
+					&tpm2.TPM2BPublicKeyRSA{Buffer: bytes.Repeat([]byte{0x5a}, 256)})
+			} else {
+				other := bytes.Repeat([]byte{0x5a}, 32)
+				attrs.TPMAttributes.Template.Unique = tpm2.NewTPMUPublicID(tpm2.TPMAlgECC,
+					&tpm2.TPMSECCPoint{
+						X: tpm2.TPM2BECCParameter{Buffer: other},
+						Y: tpm2.TPM2BECCParameter{Buffer: other},
+					})
+			}
+			require.NoError(t, h.TPM.CreateSRK(attrs))
+
+			pks := newPlatformKeyStore(t, h)
+			require.NoError(t, pks.VerifyAuth(oldPIN), "precondition: the SRK carries the old PIN")
+			nameBefore, _, err := h.TPM.ReadHandle(attrs.TPMAttributes.Handle)
+			require.NoError(t, err)
+
+			err = pks.ChangeAuth(oldPIN, newPIN)
+			require.ErrorIs(t, err, ErrAuthChangeRecreate)
+			assert.ErrorContains(t, err, "an earlier PIN change",
+				"the refusal must say why this key cannot be recreated")
+
+			nameAfter, _, err := h.TPM.ReadHandle(attrs.TPMAttributes.Handle)
+			require.NoError(t, err, "a refused PIN change must leave the SRK at its handle")
+			assert.Equal(t, nameBefore.Buffer, nameAfter.Buffer)
+			assert.True(t, pks.IsInitialized())
+			assert.NoError(t, pks.VerifyAuth(oldPIN), "the old PIN must stay in force")
+			assert.ErrorIs(t, pks.VerifyAuth(newPIN), ErrAuthFailed)
+		})
+	}
+}
+
+// TestPlatformKeyStore_ChangeAuth_FailedRecreateKeepsSRK proves the old SRK is
+// evicted only once its replacement exists: a TPM that fails to create the
+// replacement keeps the key it had (#3974).
+func TestPlatformKeyStore_ChangeAuth_FailedRecreateKeepsSRK(t *testing.T) {
+	h := newEnrollHarness(t)
+	pks := newPlatformKeyStore(t, h)
+
+	const oldPIN = "original-pin-1111"
+	require.NoError(t, pks.EnrollPlatformSRK("", oldPIN))
+	srkHandle := tpm2.TPMHandle(h.TPM.config.PlatformSRK.SRKHandle)
+	nameBefore, _, err := h.TPM.ReadHandle(srkHandle)
+	require.NoError(t, err)
+
+	healthy := h.TPM.transport
+	faulty := &createFaultyTransport{inner: healthy, failCC: tpm2.TPMCCCreatePrimary}
+	h.TPM.transport = faulty
+	err = pks.ChangeAuth(oldPIN, "rotated-pin-2222")
+	h.TPM.transport = healthy
+	require.ErrorIs(t, err, ErrAuthChangeRecreate)
+	require.Equal(t, 1, faulty.failCount, "precondition: the fault hit the SRK's recreation")
+
+	nameAfter, _, err := h.TPM.ReadHandle(srkHandle)
+	require.NoError(t, err, "a failed PIN change must leave the SRK at its handle")
+	assert.Equal(t, nameBefore.Buffer, nameAfter.Buffer)
+	assert.NoError(t, pks.VerifyAuth(oldPIN))
 }
 
 // TestPlatformKeyStore_ChangeAuth_WrongCurrentPIN_Rejected proves a PIN change

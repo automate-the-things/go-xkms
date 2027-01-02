@@ -51,12 +51,24 @@ func (b *Backend) VerifyAuth(pinValue string) error {
 // current SRK, recreates it with the same template and the new auth value,
 // and re-persists it at the same handle. The current PIN must be verified
 // before the change is applied.
+//
+// A TPM with a platform key store attached changes the PIN through it: the
+// store holds the parent auth this backend presents and the credential state
+// the PIN backends rely on, and a change made on the TPM alone would leave
+// both on the old PIN.
 func (b *Backend) ChangeAuth(currentPIN, newPIN string) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
 	if b.closed {
 		return ErrNotInitialized
+	}
+
+	if pks := b.tpm.PlatformKeyStore(); pks != nil {
+		if err := pks.ChangeAuth(currentPIN, newPIN); err != nil {
+			return errors.Join(ErrAuthChangeFailed, err)
+		}
+		return nil
 	}
 
 	handle := b.srkAttrs.TPMAttributes.Handle

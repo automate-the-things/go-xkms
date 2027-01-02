@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/tpmblobtest"
@@ -167,17 +168,13 @@ func TestPlatformSRK_AutodetectWithoutPlatformPolicyConfigStillBindsAuthPolicy(t
 		"the Platform SRK must always carry a PCR-policy AuthPolicy, even with a bare-minimum simulator config")
 }
 
-// TestBackend_SealUnseal_PINEnrolledPlatformSRK proves key operations under
-// the Platform SRK still work through the password (PIN) branch once it
-// carries a real operator PIN -- the PolicyOR compound policy CreateSRK bakes
-// in (pkg/tpm2/key.go's CreateSession) offers both a PCR branch and a
-// password branch, and go-xkms#997's fix must not have broken the latter
-// while fixing the former. The Platform SRK is enrolled here exactly as
-// production enrollment does (PlatformKeyStore.EnrollPlatformSRK), then a
-// *Backend is built over that same TPM (NewBackendWithTPM) and used to seal
-// and unseal data, presenting the enrolled PIN as the parent's auth on both
-// calls.
-func TestBackend_SealUnseal_PINEnrolledPlatformSRK(t *testing.T) {
+// newPINEnrolledBackend enrolls the Platform SRK of a fresh simulator under
+// userPIN exactly as production enrollment does
+// (PlatformKeyStore.EnrollPlatformSRK), attaches the PlatformKeyStore to the
+// TPM and returns a *Backend built over that TPM with the store.
+func newPINEnrolledBackend(t *testing.T, userPIN string) (*Backend, *pkgtpm2.PlatformKeyStore) {
+	t.Helper()
+
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	keyBackend := tpmblobtest.New(t)
 
@@ -201,15 +198,13 @@ func TestBackend_SealUnseal_PINEnrolledPlatformSRK(t *testing.T) {
 		require.ErrorIs(t, err, pkgtpm2.ErrNotInitialized)
 	}
 	require.NotNil(t, tpmIface)
-	defer func() { require.NoError(t, tpmIface.Close()) }()
+	t.Cleanup(func() { require.NoError(t, tpmIface.Close()) })
 
 	pks, err := pkgtpm2.NewPlatformKeyStore(
 		logger, tpmIface, keyBackend, tpmConfig,
 		filepath.Join(t.TempDir(), "pin-state.json"),
 	)
 	require.NoError(t, err)
-
-	const userPIN = "backend-pin-branch-test-9137"
 	require.NoError(t, pks.EnrollPlatformSRK("", userPIN))
 
 	// Attaching the PlatformKeyStore is what makes TPM2.PlatformSRKAttributes
@@ -227,7 +222,22 @@ func TestBackend_SealUnseal_PINEnrolledPlatformSRK(t *testing.T) {
 		Logger:     logger,
 	})
 	require.NoError(t, err)
-	defer func() { require.NoError(t, backend.Close()) }()
+	t.Cleanup(func() { require.NoError(t, backend.Close()) })
+	return backend, pks
+}
+
+// TestBackend_SealUnseal_PINEnrolledPlatformSRK proves key operations under
+// the Platform SRK still work through the password (PIN) branch once it
+// carries a real operator PIN -- the PolicyOR compound policy CreateSRK bakes
+// in (pkg/tpm2/key.go's CreateSession) offers both a PCR branch and a
+// password branch, and go-xkms#997's fix must not have broken the latter
+// while fixing the former. The Platform SRK is enrolled here exactly as
+// production enrollment does (PlatformKeyStore.EnrollPlatformSRK), then a
+// *Backend is built over that same TPM (NewBackendWithTPM) and used to seal
+// and unseal data, presenting the enrolled PIN as the parent's auth on both
+// calls.
+func TestBackend_SealUnseal_PINEnrolledPlatformSRK(t *testing.T) {
+	backend, _ := newPINEnrolledBackend(t, "backend-pin-branch-test-9137")
 
 	require.NotNil(t, backend.SRKAttributes().Password,
 		"precondition: the backend's resolved Platform SRK must carry the enrolled PIN")
@@ -257,4 +267,51 @@ func TestBackend_SealUnseal_PINEnrolledPlatformSRK(t *testing.T) {
 	})
 	require.NoError(t, err, "Unseal must succeed via the password branch of a PIN-enrolled Platform SRK")
 	require.Equal(t, plaintext, got)
+}
+
+// TestBackend_ChangeAuth_PINEnrolledPlatformSRK proves a PIN change made
+// through the backend is recorded by the attached PlatformKeyStore: its
+// credential generation advances by one, which is what makes the PIN backends
+// over it drop the old PIN, and the parent auth the backend seals and unseals
+// under is the new PIN. No VerifyAuth runs before the unseal, because a
+// successful one would record the new PIN by itself.
+func TestBackend_ChangeAuth_PINEnrolledPlatformSRK(t *testing.T) {
+	const oldPIN, newPIN = "backend-change-old-4471", "backend-change-new-8206"
+	backend, pks := newPINEnrolledBackend(t, oldPIN)
+
+	ctx := context.Background()
+	plaintext := []byte("sealed-before-the-pin-change")
+	objectAuth, err := types.NewPasswordFromString("pin-change-object-auth")
+	require.NoError(t, err)
+	sealed, err := backend.Seal(ctx, plaintext, &types.SealOptions{
+		KeyAttributes: &types.KeyAttributes{
+			CN:     "pin-change-seal-test",
+			Parent: backend.SRKAttributes(),
+		},
+		Password: objectAuth,
+	})
+	require.NoError(t, err)
+
+	generation := pks.CredentialGeneration()
+	err = backend.ChangeAuth("not-the-current-pin", newPIN)
+	require.ErrorIs(t, err, ErrAuthChangeFailed)
+	require.ErrorIs(t, err, pkgtpm2.ErrAuthFailed)
+	require.Equal(t, generation, pks.CredentialGeneration(), "a refused change must not advance the generation")
+
+	require.NoError(t, backend.ChangeAuth(oldPIN, newPIN))
+	assert.Equal(t, generation+1, pks.CredentialGeneration(), "a change must advance the generation by one")
+
+	got, err := backend.Unseal(ctx, sealed, &types.UnsealOptions{
+		KeyAttributes: &types.KeyAttributes{
+			CN:     "pin-change-seal-test",
+			Parent: backend.SRKAttributes(),
+		},
+		Password: objectAuth,
+	})
+	if assert.NoError(t, err, "the backend must present the new PIN as the parent auth") {
+		assert.Equal(t, plaintext, got)
+	}
+
+	require.ErrorIs(t, pks.VerifyAuth(oldPIN), pkgtpm2.ErrAuthFailed)
+	require.NoError(t, pks.VerifyAuth(newPIN))
 }

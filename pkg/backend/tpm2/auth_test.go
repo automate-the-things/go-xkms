@@ -32,6 +32,24 @@ type authMockTPM struct {
 	fixedPropsErr    error
 	fixedPropsResult *pkgtpm2.PropertiesFixed
 	lockoutResetErr  error
+	platformStore    pkgtpm2.PlatformKeyStorer
+	changeAuthCalls  int
+}
+
+func (m *authMockTPM) PlatformKeyStore() pkgtpm2.PlatformKeyStorer {
+	return m.platformStore
+}
+
+// changeAuthStore is a platform key store that records its PIN changes.
+type changeAuthStore struct {
+	pkgtpm2.PlatformKeyStorer
+	err     error
+	changes [][2]string
+}
+
+func (s *changeAuthStore) ChangeAuth(currentPIN, newPIN string) error {
+	s.changes = append(s.changes, [2]string{currentPIN, newPIN})
+	return s.err
 }
 
 func (m *authMockTPM) VerifyAuth(handle tpm2.TPMHandle, authValue []byte) error {
@@ -39,6 +57,7 @@ func (m *authMockTPM) VerifyAuth(handle tpm2.TPMHandle, authValue []byte) error 
 }
 
 func (m *authMockTPM) ChangeAuth(handle tpm2.TPMHandle, currentAuth, newAuth []byte) error {
+	m.changeAuthCalls++
 	return m.changeAuthErr
 }
 
@@ -176,6 +195,34 @@ func TestBackend_ChangeAuth_TPMError(t *testing.T) {
 	}
 	if !errors.Is(err, tpmErr) {
 		t.Fatalf("expected wrapped tpm error, got: %v", err)
+	}
+}
+
+// TestBackend_ChangeAuth_UsesAttachedPlatformStore proves a PIN change goes to
+// the platform key store when the TPM has one, whose failure path probes the
+// SRK again, and never to the TPM behind its back.
+func TestBackend_ChangeAuth_UsesAttachedPlatformStore(t *testing.T) {
+	storeErr := errors.New("platform key store: change failed")
+	for name, wantErr := range map[string]error{"success": nil, "failure": storeErr} {
+		t.Run(name, func(t *testing.T) {
+			store := &changeAuthStore{err: wantErr}
+			mock := &authMockTPM{platformStore: store}
+			b := newAuthTestBackend(mock)
+
+			err := b.ChangeAuth("old-pin", "new-pin")
+			if !errors.Is(err, wantErr) {
+				t.Fatalf("expected %v, got: %v", wantErr, err)
+			}
+			if wantErr != nil && !errors.Is(err, ErrAuthChangeFailed) {
+				t.Fatalf("expected ErrAuthChangeFailed, got: %v", err)
+			}
+			if len(store.changes) != 1 || store.changes[0] != [2]string{"old-pin", "new-pin"} {
+				t.Fatalf("expected one change through the platform key store, got: %v", store.changes)
+			}
+			if mock.changeAuthCalls != 0 {
+				t.Fatalf("the TPM was called directly %d times", mock.changeAuthCalls)
+			}
+		})
 	}
 }
 
