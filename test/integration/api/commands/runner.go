@@ -189,7 +189,7 @@ func (r *TestRunner) IsCLIAvailable(t *testing.T) bool {
 		return false
 	}
 
-	_, _, err := r.runBinary("version")
+	_, _, err := r.runBinary("", "version")
 	if err != nil {
 		t.Logf("CLI version check: %v", err)
 	}
@@ -214,7 +214,14 @@ func (r *TestRunner) RequireCLI(t *testing.T) {
 func (r *TestRunner) RunCommand(t testing.TB, args ...string) (string, string, error) {
 	t.Helper()
 
-	stdout, stderr, err := r.runBinary(args...)
+	return r.runCommandInput(t, "", args...)
+}
+
+// runCommandInput is RunCommand for a command that reads stdin.
+func (r *TestRunner) runCommandInput(t testing.TB, stdin string, args ...string) (string, string, error) {
+	t.Helper()
+
+	stdout, stderr, err := r.runBinary(stdin, args...)
 
 	if r.Verbose {
 		t.Logf("Command: %s %s", r.CLIBinPath, strings.Join(redactArgs(args), " "))
@@ -225,9 +232,9 @@ func (r *TestRunner) RunCommand(t testing.TB, args ...string) (string, string, e
 	return stdout, stderr, err
 }
 
-// runBinary runs the CLI binary under the runner's deadline and returns what
-// it printed, also when it was ended.
-func (r *TestRunner) runBinary(args ...string) (string, string, error) {
+// runBinary runs the CLI binary under the runner's deadline, with stdin as its
+// standard input, and returns what it printed, also when it was ended.
+func (r *TestRunner) runBinary(stdin string, args ...string) (string, string, error) {
 	limit := r.Timeout
 	if limit <= 0 {
 		limit = defaultCommandTimeout
@@ -237,6 +244,9 @@ func (r *TestRunner) runBinary(args ...string) (string, string, error) {
 
 	cmd := exec.CommandContext(ctx, r.CLIBinPath, args...)
 	cmd.WaitDelay = commandWaitDelay
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 
 	var stdout, stderr outputCapture
 	cmd.Stdout = &stdout
@@ -506,7 +516,7 @@ func (r *TestRunner) ExecuteCommand(t *testing.T, cmd CommandDefinition, overrid
 	t.Helper()
 
 	args := r.BuildCommandArgs(cmd, overrides)
-	return r.RunCommand(t, args...)
+	return r.runCommandInput(t, cmd.stdin, args...)
 }
 
 // ExecuteCommandWithProtocol runs a command with a specific protocol
@@ -514,7 +524,7 @@ func (r *TestRunner) ExecuteCommandWithProtocol(t testing.TB, protocol ProtocolT
 	t.Helper()
 
 	args := r.BuildCommandArgs(cmd, overrides)
-	return r.RunCommandWithProtocol(t, protocol, args...)
+	return r.runCommandInput(t, cmd.stdin, r.protocolArgs(protocol, args)...)
 }
 
 // TestResult represents the result of running a command test
@@ -549,6 +559,16 @@ func (r *TestRunner) RunCommandTest(t testing.TB, protocol ProtocolType, cmd Com
 	}
 
 	switch {
+	case cmd.refusal != "":
+		if other := Refusal(err); other != nil {
+			result.Passed = false
+			result.Message = fmt.Sprintf("Command was not refused: %v", other)
+			break
+		}
+		result.Passed = strings.Contains(stdout+stderr, cmd.refusal)
+		if !result.Passed {
+			result.Message = fmt.Sprintf("Refusal missing expected content: %s", cmd.refusal)
+		}
 	case err != nil:
 		result.Message = fmt.Sprintf("Command failed: %v", err)
 	case cmd.RequiresServer && printedHelp(stdout+stderr):
