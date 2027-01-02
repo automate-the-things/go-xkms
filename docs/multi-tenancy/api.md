@@ -8,8 +8,8 @@ Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 Tenant routes are registered under `/api/v1/tenants` on the `hasTenants`
 predicate. An authenticated session alone reaches none of them. gRPC and MCP
 demand the permission in the **Permission** column, and so do the REST
-entitlement and quota routes (`RouteAuthPermission`). The REST create, list,
-get and delete routes are `RouteAuthTenant`: `TenantGate`
+entitlement and quota routes (`RouteAuthPermission`). For create, list, get and
+delete that column is the gRPC and MCP permission only; the REST routes are `RouteAuthTenant`: `TenantGate`
 (`pkg/api/rest/rbac_middleware.go:116`) picks the permission by the tenant the
 request reaches.
 
@@ -22,7 +22,16 @@ request reaches.
 | create | `tenants:create:cross` |
 
 `TenantGate` runs whether or not RBAC is enabled for the other routes. Without
-a qrdb-backed authorizer it answers **503**.
+a qrdb-backed authorizer it answers **503**. A request it refuses never reaches
+the service, so REST answers it as follows:
+
+| Refused REST request | Status |
+|---|---|
+| no identity | 401 |
+| create or list, any caller | 403 |
+| get or delete the caller's own tenant | 403 |
+| get or delete another tenant, tenant-scoped caller | 404, as for a tenant that does not exist |
+| get or delete another tenant, system-tenant caller | 403 |
 
 qrdb's built-in Admin role holds all of these permissions. The cross
 permissions, `tenants:create`, `tenants:set_entitlements` and
@@ -40,7 +49,8 @@ permissions, `tenants:create`, `tenants:set_entitlements` and
 | Update quotas | `PUT /api/v1/tenants/{tenantID}/quotas` | `UpdateTenantQuotas` | same as REST | `xkms.updateTenantQuotas` | `UpdateTenantQuotas` | `tenants:set_quotas` |
 
 **MCP carries the full tenant administration surface** (go-xkms#773), with
-the same permissions as gRPC and REST (`pkg/api/mcp/server.go:432-437`).
+the same permissions as gRPC (`pkg/api/mcp/server.go:431-436`). REST differs for
+create, list, get and delete: see the table of REST requests above.
 
 **The tenant a request names is bound to the caller in `XKMSService`, once,
 for every transport** (go-xkms#1112; `pkg/xkms/tenant_binding.go`). The RBAC
@@ -55,7 +65,8 @@ system tenant's, so a system-tenant caller may read, list and delete any
 tenant record — and nothing more: the record grants no reach into that
 tenant's keys, certificates or other objects (go-xkms#1406). No handler
 carries a check of its own. `CreateTenant` admits only a system-tenant
-caller (`pkg/xkms/servicer_tenant.go:151`); any other gets the not-found answer.
+caller (`pkg/xkms/servicer_tenant.go:151`); any other that reaches the service gets
+the not-found answer. On REST the gate refuses such a caller first, with 403.
 
 **Plan changes are system-only** (go-xkms#1113). `UpdateTenantEntitlements`
 and `UpdateTenantQuotas` require qrdb's dedicated `tenants:set_entitlements` /

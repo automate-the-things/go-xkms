@@ -33,7 +33,8 @@ router does not serve, or the router serves a path the app never calls.
 Two app calls have no route on the desktop router, because the SDK client
 has no operation for them: `GET /admin/audit` (Audit Log view) and
 `PUT /api/v1/tenants/{id}/default-intermediate-ca`. On the desktop they
-answer 404; `xkmsd` serves both.
+answer 404. `xkmsd` serves the second; it has the audit route, but configures no
+audit source for it, so the route answers 501.
 
 ### Status
 
@@ -196,24 +197,29 @@ router over TCP and TLS. Both pass no workflow.
 | POST | `/account/register` | Register through the workflow; 400 in both hosts, which have none |
 
 Add account request (`name`, `email` and `directory` are required, 400
-without them; the rest are optional):
+without them):
 
 ```json
 {
   "name": "prod",
   "email": "admin@example.com",
   "directory": "https://kms.example.com/acme/directory",
-  "key": { },
-  "eab": { },
+  "key": { "algorithm": "ECDSA", "store": "software", "ecc": { "curve": "P-256" } },
   "transport": "",
   "server_addr": "",
-  "trusted_roots": [],
+  "trusted_roots": ["-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"],
   "request_server_bundle": false
 }
 ```
 
 A created account answers 201; a name that is already configured answers 409.
 The account is not written to the config file, so it is gone after a restart.
+
+`key` is needed, with `algorithm` and `store`. Send
+`eab` only when the CA requires external account binding: `{ "kid": "...",
+"hmac_key": "<base64url>" }`, both required. `trusted_roots` holds PEM text; the
+client does not use the system's trusted roots. A `key` that is
+missing, or a `key` or `eab` that is not valid, answers 409.
 
 Register request and response:
 
@@ -276,7 +282,9 @@ The `pkg/acme/gui/guard` middleware wraps both routers:
 - A refused origin gets 403 in the router's own envelope: code
   `FORBIDDEN_ORIGIN` from the admin router, the error string
   `gui/guard: forbidden origin: <origin>` from the client router.
-- After the check, `OPTIONS` answers 204.
+- The client router registers `OPTIONS` on each of its routes and answers it
+  with 204 after the check. The admin router registers no `OPTIONS` route: such
+  a request matches no route, does not reach the guard and gets no 204.
 - Allowed methods: `GET, POST, PUT, DELETE, OPTIONS`. Allowed headers:
   `Content-Type, Authorization`. A response to a request with an `Origin`
   carries `Vary: Origin`.

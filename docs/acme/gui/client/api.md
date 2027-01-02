@@ -22,26 +22,30 @@ nil workflow (`cmd/acme-client/serve.go:99`). The desktop app passes a nil workf
 | DELETE | `/accounts/{name}` | Remove an account |
 | POST | `/account/register` | Register through the workflow; 400 in both shipped hosts, which have none |
 
-**Add account request** (`addAccountRequest`, `acme_handlers.go:84`):
+**Add account request** (`addAccountRequest`, `acme_handlers.go:85`):
 ```json
 {
   "name": "prod",
   "email": "admin@example.com",
   "directory": "https://kms.example.com/acme/directory",
-  "key": { },
-  "eab": { },
+  "key": { "algorithm": "ECDSA", "store": "software", "ecc": { "curve": "P-256" } },
   "transport": "",
   "server_addr": "",
-  "trusted_roots": [],
+  "trusted_roots": ["-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n"],
   "request_server_bundle": false
 }
 ```
-`name`, `email` and `directory` are required (400 without them); the rest are
-optional. A created account answers 201. A name that is already configured
+`name`, `email` and `directory` are required (400 without them). A created account answers 201. A name that is already configured
 answers 409. The account is added to the running process only: it is not
 written to the config file.
 
-**Register request / response** (`acme_handlers.go:28`, `:33`):
+`key` is needed, with `algorithm` and `store`. Send
+`eab` only when the CA requires external account binding: `{ "kid": "...",
+"hmac_key": "<base64url>" }`, both required. `trusted_roots` holds PEM text; the
+client does not use the system's trusted roots. A `key` that is
+missing, or a `key` or `eab` that is not valid, answers 409.
+
+**Register request / response** (`acme_handlers.go:29`, `:34`):
 ```json
 { "email": "admin@example.com" }
 { "data": { "accountUrl": "...", "status": "valid", "contact": ["mailto:admin@example.com"] } }
@@ -58,9 +62,9 @@ written to the config file.
 | POST | `/certificate/renew` | Renew a certificate by spec name |
 | POST | `/certificate/revoke` | Revoke a certificate |
 
-Request and renew take `{ "name": "<spec>" }` (`acme_handlers.go:179`) and
+Request and renew take `{ "name": "<spec>" }` (`acme_handlers.go:180`) and
 return `{ subject, notBefore, notAfter }`. Revoke takes
-`{ "name", "reason": <int> }` (`acme_handlers.go:238`). The request type also
+`{ "name", "reason": <int> }` (`acme_handlers.go:239`). The request type also
 has `certificate`, used only with a workflow, and `certFile`, which nothing
 reads.
 

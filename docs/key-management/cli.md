@@ -65,8 +65,10 @@ xkmsctl key generate web-tls --key-algorithm ecdsa --curve P-384 --backend tpm2
 ### `key list` / `key get <key-id>` / `key delete <key-id>`
 
 `get` and `delete` take `--key-type` (default `tls`). `delete` schedules the
-deletion: the key can no longer be used, and its material is destroyed when
-the default window of 30 days ends. There is no verb to cancel a deletion; use
+deletion: the key can no longer be used, and its material can be destroyed once
+the default window of 30 days has ended. The server purges due keys once an
+hour; a key with deletion protection, or one whose purge fails, keeps its
+material until a later run succeeds. There is no verb to cancel a deletion; use
 the API ([`../key-policy-and-crypto/engineering.md`](../key-policy-and-crypto/engineering.md#scheduled-deletion)).
 
 ```
@@ -271,7 +273,7 @@ The flags are defined at `key_ota_image.go:184-188`.
   prints the `key_id`, `board_id`, `version`, `raw` and `cose_key` fields
   (`key_ota_image.go:73-91`, `:160-169`). A board without a key exits 1
   with `failed to export the OTA image public key` and the server's
-  not-found reason (`errors.go:877`).
+  not-found reason (`errors.go:871`).
 - `sign` signs the file with the current version and prints the base64
   ES256 signature and the version. The signature is the RFC 9053 §2.1
   fixed-width `r || s`, 64 bytes; `key sign` and every other
@@ -288,9 +290,9 @@ xkmsctl key ota-image sign cm4 firmware.bin --backend software
 xkmsd validates the board id and the algorithm. When it refuses a request,
 the verb exits 1 and prints the typed error: `failed to create the OTA
 image key`, `failed to rotate the OTA image key` or `failed to sign the OTA
-image`, followed by the server's reason (`cmd/xkmsctl/errors.go:865`,
-`:869`, `:881`). When `sign` cannot read the image file, it exits 1 with
-`failed to read data file` and sends nothing (`errors.go:786`,
+image`, followed by the server's reason (`cmd/xkmsctl/errors.go:859`,
+`:863`, `:875`). When `sign` cannot read the image file, it exits 1 with
+`failed to read data file` and sends nothing (`errors.go:783`,
 `key_ota_image.go:110-114`).
 
 ## Exit codes

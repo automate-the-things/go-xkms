@@ -98,8 +98,10 @@ key has more than one enabled version. See
 xkmsctl key delete signing-key
 ```
 
-The key stops working at once. Its material is destroyed 30 days later; until
-then the deletion can be cancelled through the API. See
+The key stops working at once. Its material can be destroyed 30 days later at
+the earliest. The server looks for due keys once an hour; a key with deletion
+protection, or one whose purge fails, keeps its material until a later run
+succeeds. Until the purge starts, the deletion can be cancelled through the API. See
 [`../key-policy-and-crypto/engineering.md`](../key-policy-and-crypto/engineering.md#scheduled-deletion).
 
 **Move a key into the service without ever writing it to disk in the clear**

@@ -86,4 +86,6 @@ stores serve requests. Sessions and profiles under a tenant prefix are
 counted as skipped and left in place, because these catalogs have no tenant
 partition. `legacy` must be the unpartitioned backend: a tenant-scoped
 `*storage.PrefixBackend` is refused with `ErrMigratePartitionedSource` before
-anything moves. A record already stored under the same ID is kept. A second call migrates nothing and reports zero.
+anything moves. A record already stored under the same ID is kept. A second
+call migrates nothing: `Migrated` is zero. `Skipped` counts the records under a
+tenant prefix again, so it can be nonzero.

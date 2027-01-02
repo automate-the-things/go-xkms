@@ -215,7 +215,7 @@ scrub; only the text is.
 
 | Transport | Client-facing (text kept) | Internal (text withheld) | Where it is decided |
 |---|---|---|---|
-| REST | every 4xx, plus `501` (capability boundary) and `503` (unconfigured subsystem, sealed barrier) | `500` and every other 5xx: the body's `error` is `internal server error` | `clientErrorText`, `pkg/api/rest/errors.go:188`, called by `writeError`/`writeErrorWithMessage` (`errors.go:139`, `errors.go:146`); status rule `isInternalStatus`, `errors.go:172` |
+| REST | every 4xx, plus `501` (capability boundary), `503` (unconfigured subsystem, sealed barrier) and `507` (no NV space left in the TPM) | `500` and every other 5xx: the body's `error` is `internal server error` | `clientErrorText`, `pkg/api/rest/errors.go:188`, called by `writeError`/`writeErrorWithMessage` (`errors.go:139`, `errors.go:146`); status rule `isInternalStatus`, `errors.go:172` |
 | MCP (unified server tools) | every classified `*KeyOpError`: InvalidParams, NotFound, Forbidden, ServiceUnavailable, MethodNotFound, and classified conditions JSON-RPC can only put on the Internal code (sealed barrier, PIN lockout, quota) | an unclassified `*KeyOpError` on the Internal code, or any error nobody classified: the message is `xkms: internal error` | `ClientError`, `pkg/api/mcp/errors_keyops.go:78`, rendered by `pkg/apimodule/module_mcp.go:148`; classification flag `KeyOpError.Classified`, `errors_keyops.go:49` |
 | ACME admin JSON-RPC | Not found, Unauthorized, Invalid params, Conflict and platform-scope Forbidden results keep their text in `error.data` | an internal fault, and a denial by the permission gate or the tenant reach check, carries no `data` | `handleMCP`, `pkg/acme/api/server/server.go:1154`, `server.go:1219` |
 

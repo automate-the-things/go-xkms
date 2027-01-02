@@ -20,7 +20,7 @@ make docker-build-server
 ```
 
 This tags `go-xkms-server:<VERSION>` and `go-xkms-server:latest`
-(`Makefile:4421`). Build through Make rather than with a bare `docker build`:
+(`Makefile:4495`). Build through Make rather than with a bare `docker build`:
 the target stages the private-module credential and hands it to BuildKit as
 the `gomodauth` secret (see [docker.md](docker.md#building-images)).
 
@@ -173,8 +173,10 @@ The `xkms-data` volume stays, and with it the initialized node.
 
 ### 1. Create the Production Config
 
-Start from the configuration above or from `configs/xkmsd.yaml`. Set
-`tls.server_cn` to the host name clients dial. The files in `examples/config/`
+Start from the configuration above, saved as `configs/config.yaml`. Set
+`tls.server_cn` to the host name clients dial. `configs/xkmsd.yaml` is for a
+local run and does not fit the images: it listens on `127.0.0.1`, turns REST off
+and uses relative data paths. The files in `examples/config/`
 have no `barrier` and no `ca` section, so `xkmsd` refuses them until you add
 both.
 
@@ -187,18 +189,30 @@ cannot be loaded.
 `docker-compose.production.yml` runs images the Make targets built; it has no
 `compose-*` Make targets of its own. It mounts `./configs` at `/etc/xkms` and
 gives each service its own data volume, so initialize each service you use
-once:
+once. These volumes are not the `xkms-data` volume of the quick start. Remove
+the quick start's container first (`docker rm -f xkms`): both publish port 8443.
 
 ```bash
 # Build the images the compose file references
 make docker-build-all
 
 # Initialize the node (once)
+export XKMS_SO_PIN='<a long passphrase>'
 docker compose -f docker-compose.production.yml run --rm -e XKMS_SO_PIN \
   xkms-server init --config /etc/xkms/config.yaml --admin-factor mtls
 
-# Start, then unseal as in the quick start
+# Start
 docker compose -f docker-compose.production.yml up -d
+
+# Unseal (after each start)
+docker cp xkms-server:/var/lib/xkms/unified-tls/cert.pem bootstrap.pem
+printf '{"secret":"%s"}' "$(printf '%s' "$XKMS_SO_PIN" | base64 -w0)" |
+  curl --cacert bootstrap.pem -H 'Content-Type: application/json' \
+    --data-binary @- https://localhost:8443/v1/barrier/unseal
+
+# Check; the CA bundle is written moments after the unseal
+docker cp xkms-server:/var/lib/xkms/unified-tls/ca-bundle.pem server-ca.pem
+curl --cacert server-ca.pem https://localhost:8443/health
 
 # View logs
 docker compose -f docker-compose.production.yml logs -f
@@ -217,42 +231,88 @@ sealed (see [Init Ceremony](../init-ceremony/user.md)).
 
 ```bash
 make docker-build-rest
+
+# Initialize the node (once)
+export XKMS_SO_PIN='<a long passphrase>'
+docker compose -f docker-compose.production.yml run --rm -e XKMS_SO_PIN \
+  xkms-rest init --config /etc/xkms/config.yaml --admin-factor mtls
+
+# Start; published at https://localhost:8445
 docker compose -f docker-compose.production.yml up -d xkms-rest
 
-# Published at https://localhost:8445; answers 503 until the node is unsealed
-curl -k https://localhost:8445/health
+# Unseal (after each start)
+docker cp xkms-rest:/var/lib/xkms/unified-tls/cert.pem bootstrap.pem
+printf '{"secret":"%s"}' "$(printf '%s' "$XKMS_SO_PIN" | base64 -w0)" |
+  curl --cacert bootstrap.pem -H 'Content-Type: application/json' \
+    --data-binary @- https://localhost:8445/v1/barrier/unseal
+
+# Check; the CA bundle is written moments after the unseal
+docker cp xkms-rest:/var/lib/xkms/unified-tls/ca-bundle.pem server-ca.pem
+curl --cacert server-ca.pem https://localhost:8445/health
 ```
 
 `xkms-rest` sits behind the `rest-only` compose profile; naming the service
 starts it. Its `KEYSTORE_CONFIG=/etc/xkms/config-rest.yaml` is not read (see
 [Configuration File](#configuration-file)), so it loads
-`/etc/xkms/config.yaml`: put a REST-only config there.
+`/etc/xkms/config.yaml`: put a REST-only config there. The quick start's
+configuration is one.
 
 ### gRPC Only
 
-Set `protocols.grpc: true` and `protocols.rest: false` in the config, and
-initialize the volume as above. With REST off there is no REST port, so the
-`curl` unseal does not work: use a hardware barrier strategy, or keep REST on.
+Set these keys in `configs/config.yaml`. `server.grpc_port` has no default, and
+`xkmsd` refuses to start with gRPC on and no port:
+
+```yaml
+server:
+  grpc_port: 9443
+
+protocols:
+  grpc: true
+```
+
+With a `passphrase` barrier, keep `protocols.rest: true`: the unseal below uses
+the REST port, which is published on loopback only. With a hardware barrier
+strategy the node unseals unattended; you can then set `protocols.rest: false`
+and leave out the 8447 port and the unseal.
 
 ```bash
 make docker-build-grpc
+
+# Initialize the node (once)
+export XKMS_SO_PIN='<a long passphrase>'
+docker run --rm \
+  -e XKMS_SO_PIN \
+  -v "$PWD/configs:/etc/xkms:ro" \
+  -v xkms-grpc-data:/var/lib/xkms \
+  go-xkms-grpc:latest \
+  init --config /etc/xkms/config.yaml --admin-factor mtls
+
+# Start; gRPC is published at localhost:9445
 docker run -d --name xkms-grpc \
   -p 9445:9443 \
+  -p 127.0.0.1:8447:8443 \
   -v "$PWD/configs:/etc/xkms:ro" \
   -v xkms-grpc-data:/var/lib/xkms \
   go-xkms-grpc:latest
 
-# Published at localhost:9445
+# Unseal (after each start)
+docker cp xkms-grpc:/var/lib/xkms/unified-tls/cert.pem bootstrap.pem
+printf '{"secret":"%s"}' "$(printf '%s' "$XKMS_SO_PIN" | base64 -w0)" |
+  curl --cacert bootstrap.pem -H 'Content-Type: application/json' \
+    --data-binary @- https://localhost:8447/v1/barrier/unseal
 ```
 
 ### All Protocols (Unified Server)
+
+Initialize and unseal this service as in
+[Run with Docker Compose](#2-run-with-docker-compose).
 
 ```bash
 make docker-build-server
 docker compose -f docker-compose.production.yml up -d xkms-server
 
 # REST:  https://localhost:8443
-# gRPC:  localhost:9443 (protocols.grpc: true)
+# gRPC:  localhost:9443 (protocols.grpc: true and server.grpc_port: 9443)
 # MCP:   localhost:9444 (protocols.mcp: true)
 ```
 

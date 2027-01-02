@@ -5,9 +5,11 @@
 ## Prerequisites
 
 - An `xkmsd` with a CA and the ACME server enabled, and its directory URL.
-- The CA bundle in your trust store — see
+- The CA bundle of the server — see
   [`../trust-bootstrap/user.md`](../trust-bootstrap/user.md). ACME will not save
   you here: you must already trust the server you are asking for certificates.
+  Most ACME clients read the system's trust store. `trusted-acme-client` does
+  not: it takes the CA certificate from the account's `trusted_roots`.
 - `trusted-acme-client` on your PATH, or any standard ACME client.
 
 ## You can use any ACME client
@@ -48,8 +50,8 @@ accounts:
         -----END CERTIFICATE-----
 ```
 
-`trusted_roots` is needed for an `https://` directory: the client does not use
-the system's trusted roots.
+`trusted_roots` holds PEM text, not file paths. It is needed for an `https://`
+directory: the client does not use the system's trusted roots.
 
 `trusted-acme-client account add` checks the same settings given as flags, but
 it does not save them. `trusted-acme-client account list` shows the accounts the
@@ -114,8 +116,13 @@ trusted-acme-client service status
 Revocation is done by the CA operator, by serial number:
 
 ```
-xkmsctl acme --acme-server https://ca.example.com:8443 cert revoke <serial>
+xkmsctl --tls-cert admin-cert.pem --tls-key admin-key.pem --tls-ca server-ca.pem \
+  acme --acme-server https://kms.example.com:8443 cert revoke <serial>
 ```
+
+The address is `xkmsd`'s REST listener (`server.rest_port`), not the ACME
+listener. The client certificate must be bound to an administrator. These
+commands do not use `--token`.
 
 `trusted-acme-client cert revoke`, run as a command of its own, finds the
 record but fails. The account key is not kept, so the command signs with a new
@@ -280,7 +287,7 @@ behind admin authentication ([api.md](api.md#interactive-documentation-swagger-u
 | `incorrectResponse` `"Challenge validation failed: invalid validation target"` | the identifier the server would contact is not a bare hostname or IP: it carries a path, query, `@`, port or whitespace | use the device's hostname or IP as the `permanent-identifier`; the port is fixed: 8080 for challenges that contact a device, 80 for `http-01` |
 | joining node hangs during enrollment | the server cannot reach port 8080 on the node, or 8080 does not lead to `challenge_port` | open or forward it, or fix the advertised address |
 | `incorrectResponse` on challenge validation, right away instead of after a timeout | the `http01`/`dns01` circuit breaker is open — the verifier failed enough times recently that the server is failing fast instead of retrying a target it already knows is unreachable | fix or wait out whatever is unreachable (the target host, DNS); check `GET /acme/health` for the breaker's state and when it last tripped. Challenges the server refuses to send (a private or loopback target, an invalid host) never count toward it |
-| a tenant administrator gets `404 Tenant not found` for another tenant's `/api/v1/tenants/{id}/...`, `404` for its accounts or certificates, or `403` on `POST /api/v1/tenants` and `GET /admin/audit` | the admin plane confines a tenant-scoped caller to its own tenant, and answers a foreign resource exactly as a missing one; creating tenants and reading the audit trail are platform operations (go-xkms#1225) | administer other tenants, create tenants and read the audit trail as a system-tenant (platform) administrator |
+| a tenant administrator gets `404 Tenant not found` for another tenant's `/api/v1/tenants/{id}/...`, `404` for its accounts or certificates, or `403` on `POST /api/v1/tenants` and `GET /admin/audit` | the admin plane confines a tenant-scoped caller to its own tenant, and answers a foreign resource exactly as a missing one; creating tenants and reading the audit trail are platform operations (go-xkms#1225) | administer other tenants and create tenants as a system-tenant (platform) administrator. On `xkmsd`, `GET /admin/audit` answers such an administrator `501`: `xkmsd` configures no audit source for it |
 | finalize fails for a tenant-CA order specifically, other orders unaffected | the `kms` circuit breaker is open — the tenant KMS signer is unreachable | check the KMS backend; `GET /acme/health` reports the `kms` breaker |
 | `GET /acme/directory` or `GET /acme/ca-bundle` returns a `Warning: 110 - "Response is stale"` header | the `storage` breaker (CA/keystore access) is open and the server is serving its last known-good response instead of failing the request | check `GET /acme/health`'s `degradation.active`; `POST /acme/new-order` and the rest of the protocol are unaffected by this — only these two GET endpoints degrade |
 

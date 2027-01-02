@@ -46,8 +46,12 @@ precedence order as the `xkey auth` verbs (`xkey`'s equivalent has no
 | `--pin` | 3 | visible in `ps`; local development only |
 
 ```
-printf '%s' "$PIN" | xkmsctl user login admin@example.com --pin-stdin
+printf '%s' "$PIN" | xkmsctl user login admin@example.com --pin-stdin \
+  --origin https://kms.example.com:8443
 ```
+
+Over the default unix socket there is no address to take the origin from, so
+`--origin` is required there.
 
 `xkmsctl user register` and `xkmsctl admin create --method fido2` drive no
 local ceremony: they create the account and print a one-time activation
