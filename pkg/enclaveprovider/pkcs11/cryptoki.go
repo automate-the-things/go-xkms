@@ -166,14 +166,18 @@ const (
 	ckrCantLock                   ulong = 0x00A
 	ckrAttributeSensitive         ulong = 0x011
 	ckrAttributeTypeInvalid       ulong = 0x012
+	ckrDeviceRemoved              ulong = 0x032
 	ckrFunctionNotSupported       ulong = 0x054
+	ckrKeyHandleInvalid           ulong = 0x060
 	ckrMechanismInvalid           ulong = 0x070
+	ckrObjectHandleInvalid        ulong = 0x082
 	ckrSessionClosed              ulong = 0x0B0
 	ckrSessionCount               ulong = 0x0B1
 	ckrSessionHandleInvalid       ulong = 0x0B3
 	ckrTokenNotPresent            ulong = 0x0E0
 	ckrTokenNotRecognized         ulong = 0x0E1
 	ckrUserAlreadyLoggedIn        ulong = 0x100
+	ckrUserNotLoggedIn            ulong = 0x101
 	ckrCryptokiNotInitialized     ulong = 0x190
 	ckrCryptokiAlreadyInitialized ulong = 0x191
 
@@ -184,6 +188,9 @@ const (
 	ckfProtectedAuthenticationPath ulong = 0x100
 	ckfEncrypt                     ulong = 0x100
 	ckfDecrypt                     ulong = 0x200
+
+	cksROUserFunctions ulong = 1
+	cksRWUserFunctions ulong = 3
 
 	ckuUser      ulong = 1
 	ckoSecretKey ulong = 0x04
@@ -251,6 +258,13 @@ type tokenInfo struct {
 	hardwareVersion    version
 	firmwareVersion    version
 	utcTime            [16]byte
+}
+
+// sessionInfo is CK_SESSION_INFO. Its last member holds the place of the
+// device's error, which the provider does not read.
+type sessionInfo struct {
+	slot, state, flags ulong
+	_                  ulong
 }
 
 // mechanismInfo is CK_MECHANISM_INFO.

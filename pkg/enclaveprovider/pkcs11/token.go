@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"sync"
+	"sync/atomic"
 	"unsafe"
 
 	enclave "github.com/jeremyhahn/go-enclave"
@@ -89,10 +91,20 @@ type Token struct {
 	module   cryptoki
 	slot     ulong
 	sessions *sessions
-	key      *key
+	key      *key // the one that seals
+	keyBits  int
 	// loggedIn is whether this Token's C_Login made the login, which it did
 	// not where the process was logged in already.
 	loggedIn bool
+	// authenticated is whether the Token works under a login at all, whoever
+	// made it, and lost whether that login is gone.
+	authenticated bool
+	lost          atomic.Bool
+
+	mu sync.Mutex
+	// handles holds the objects of the keys that passed the checks, by their
+	// CKA_ID.
+	handles map[string]ulong
 }
 
 // opening is held by the one [Open] that runs. A refused Open ends the login
@@ -107,6 +119,10 @@ var opening = make(chan struct{}, 1)
 // object, is not private, is extractable or not sensitive, or does not both
 // encrypt and decrypt ([KeyRefusedError]). An attribute the token does not
 // disclose counts as not met.
+//
+// It seals and opens a random value under the key. A token that refuses the
+// 96-bit nonce or the 128-bit tag, or insists on a nonce of its own, is
+// refused with [MechanismRefusedError].
 //
 // It calls C_Login once at most, and never again after a wrong PIN, which
 // counts against the token's limit. A process that is logged in already stays
@@ -126,7 +142,7 @@ func Open(ctx context.Context, config Config) (*Token, error) {
 }
 
 func openToken(ctx context.Context, config Config, load func(path string) (cryptoki, error)) (*Token, error) {
-	t := &Token{}
+	t := &Token{handles: map[string]ulong{}}
 	select {
 	case opening <- struct{}{}:
 		defer func() { <-opening }()
@@ -186,6 +202,7 @@ func (t *Token) open(ctx context.Context, config Config, load func(path string) 
 		if err := t.sessions.use(ctx, func(session ulong) error { return t.login(session, config.PIN) }); err != nil {
 			return err
 		}
+		t.authenticated = true
 	}
 	err = t.sessions.use(ctx, func(session ulong) error {
 		t.key, err = findKey(t.module, session, config.KeyID, config.KeyBits)
@@ -194,7 +211,12 @@ func (t *Token) open(ctx context.Context, config Config, load func(path string) 
 	if err != nil {
 		return err
 	}
-	return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	t.keyBits = config.KeyBits
+	t.handles[string(t.key.id)] = t.key.object
+	return t.tryMechanism(ctx)
 }
 
 // find takes the slot of the one token with the label and the serial number,

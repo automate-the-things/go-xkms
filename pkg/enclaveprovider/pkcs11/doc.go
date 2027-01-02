@@ -1,11 +1,12 @@
-// Package pkcs11 is the base of an enclave provider that keeps the sealer's
-// keys under a secure element or an HSM through PKCS#11.
+// Package pkcs11 is an enclave provider that keeps the sealer's keys under a
+// secure element or an HSM through PKCS#11.
 //
 // It holds the loader: a PKCS#11 module is loaded by its absolute path into
 // the process, without cgo and without a helper process, and called through
 // the function list that C_GetFunctionList returns. Over it, [Open] finds a
-// token, logs in and checks the key it is to use. The sealer's key protector
-// is not part of the package yet (docs/plans/4157.md), so nothing is sealed.
+// token, logs in and checks the key it is to use. [Token.KeyProtector] serves
+// [enclave.ModePerOperation], and [Token.RootUnsealer], with a root that
+// [Token.ProvisionRoot] made, [enclave.ModeRootKey].
 //
 // # The module
 //
@@ -50,6 +51,25 @@
 // The calls share a bounded number of sessions, no more than the token allows.
 // A call waits for a free one until its context ends. A session whose call
 // failed is replaced.
+//
+// # Sealing
+//
+// The token seals with AES-GCM and a nonce of 96 random bits. A blob names its
+// key by CKA_ID, so it opens after [Open] was given another key, for as long
+// as its own is in the token and passes the checks. The purpose of a blob, a
+// protected key or a root, is part of what is authenticated.
+//
+// No more than 2^32 values may be sealed under one key (NIST SP 800-38D,
+// section 8.2.2), by all its users together. The package keeps no count. Each
+// Open seals one value too, to see that the token takes the nonce.
+//
+// Only what is about the blob matches [enclave.ErrSealedAuthentication]: its
+// form, the key it names, and the four answers of C_Decrypt that name the
+// ciphertext. SoftHSM before 2.7.0 answers CKR_GENERAL_ERROR to an altered
+// ciphertext, which is a [TokenError] here.
+//
+// A login that is gone is not made again, since the PIN is destroyed: every
+// later call answers [ErrLoginLost] and the program calls Open anew.
 //
 // # The programs that import it
 //

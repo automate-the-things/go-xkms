@@ -3,6 +3,9 @@ package pkcs11
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/binary"
 	"slices"
 	"sync"
@@ -24,7 +27,9 @@ var fakeKeyID = []byte{0xa1, 0x00, 0xb2}
 
 // fakeModule is a PKCS#11 module in Go. It keeps the rules of the standard a
 // provider can break: a session has one search at a time, the login is the
-// process's and ends with its last session, and keys show only after it.
+// process's and ends with its last session, and keys show only after it. It
+// seals with AES-GCM under a key made from the CKA_ID, and keeps plaintext
+// nowhere but in the memory it is handed.
 type fakeModule struct {
 	mu       sync.Mutex
 	tokens   []*fakeToken
@@ -37,6 +42,20 @@ type fakeModule struct {
 	answers map[function]ulong
 	// before runs before a function does, without the lock.
 	before func(function)
+	// after runs on the way out of C_Encrypt and C_Decrypt, with the output
+	// and its length written, and gives their answer.
+	after func(f function, call *fakeCrypt) ulong
+}
+
+// fakeCrypt is an operation between its Init and its end.
+type fakeCrypt struct {
+	f          function // the one that ends it
+	aead       cipher.AEAD
+	nonce, aad []byte
+
+	// Memory of the caller: where the nonce came from, and the output.
+	iv, out []byte
+	outLen  *ulong
 }
 
 type fakeToken struct {
@@ -58,6 +77,7 @@ type fakeSession struct {
 	token  *fakeToken
 	search []ulong // object handles still to be found
 	active bool
+	crypt  *fakeCrypt
 }
 
 // newFake is a module with one token that holds one key as Open wants it.
@@ -228,10 +248,99 @@ func (m *fakeModule) inSession(session *fakeSession, f function, args []uintptr)
 		*at[ulong](args[3]) = ulong(n)
 	case fnFindObjectsFinal:
 		session.active = false
+	case fnGetSessionInfo:
+		info := sessionInfo{slot: token.slot, flags: ckfSerialSession}
+		if token.loggedIn {
+			info.state = cksROUserFunctions
+		}
+		*at[sessionInfo](args[1]) = info
+	case fnEncryptInit, fnDecryptInit:
+		return session.start(f+1, at[mechanism](args[1]), token.object(args[2]))
+	case fnEncrypt, fnDecrypt:
+		return m.finish(session, f, unsafe.Slice(at[byte](args[1]), args[2]), at[byte](args[3]), at[ulong](args[4]))
 	case fnGetAttributeValue:
-		return token.objects[args[1]-100].read(unsafe.Slice(at[attribute](args[2]), args[3]))
+		object := token.object(args[1])
+		if object == nil {
+			return ckrObjectHandleInvalid
+		}
+		return object.read(unsafe.Slice(at[attribute](args[2]), args[3]))
 	default:
 		return ckrFunctionNotSupported
+	}
+	return ckrOK
+}
+
+// object is the object behind a handle, or nil when there is none that shows.
+func (token *fakeToken) object(handle uintptr) fakeObject {
+	i := int(handle) - 100
+	if i < 0 || i >= len(token.objects) || !token.loggedIn && token.info.flags&ckfLoginRequired != 0 {
+		return nil
+	}
+	return token.objects[i]
+}
+
+// start is C_EncryptInit or C_DecryptInit. As the standard allows, it reads
+// the parameters now and not at the call that ends the operation.
+func (session *fakeSession) start(f function, m *mechanism, object fakeObject) ulong {
+	switch params := at[gcmParams](m.parameter); {
+	case session.crypt != nil:
+		return 0x90 // CKR_OPERATION_ACTIVE
+	case object == nil:
+		return ckrKeyHandleInvalid
+	case m.mechanism != ckmAESGCM:
+		return ckrMechanismInvalid
+	case m.parameterLen != ulong(unsafe.Sizeof(*params)) || params.ivLen != 12 || params.ivBits != 96 || params.tagBits != 128:
+		return 0x71 // CKR_MECHANISM_PARAM_INVALID
+	default:
+		iv := unsafe.Slice(at[byte](params.iv), params.ivLen)
+		session.crypt = &fakeCrypt{
+			f: f, aead: fakeAEAD(object[ckaID]), nonce: bytes.Clone(iv), iv: iv,
+			aad: bytes.Clone(unsafe.Slice(at[byte](params.aad), params.aadLen)),
+		}
+		return ckrOK
+	}
+}
+
+// fakeAEAD seals under the key of the fake token with the CKA_ID.
+func fakeAEAD(id []byte) cipher.AEAD {
+	key := sha256.Sum256(id)
+	block, err := aes.NewCipher(key[:])
+	if err != nil {
+		panic(err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		panic(err)
+	}
+	return aead
+}
+
+// finish is C_Encrypt or C_Decrypt.
+func (m *fakeModule) finish(session *fakeSession, f function, in []byte, out *byte, outLen *ulong) ulong {
+	crypt := session.crypt
+	session.crypt = nil
+	if crypt == nil || crypt.f != f {
+		return 0x91 // CKR_OPERATION_NOT_INITIALIZED
+	}
+	room := unsafe.Slice(out, *outLen)
+	if f == fnEncrypt {
+		if len(room) < len(in)+16 {
+			return 0x150 // CKR_BUFFER_TOO_SMALL
+		}
+		*outLen = ulong(len(crypt.aead.Seal(room[:0], crypt.nonce, in, crypt.aad)))
+	} else {
+		if len(room) < len(in) { // as strict as a module may be
+			return 0x150
+		}
+		plain, err := crypt.aead.Open(room[:0], crypt.nonce, in, crypt.aad)
+		if err != nil {
+			return 0x40 // CKR_ENCRYPTED_DATA_INVALID
+		}
+		*outLen = ulong(len(plain))
+	}
+	if m.after != nil {
+		crypt.out, crypt.outLen = room, outLen
+		return m.after(f, crypt)
 	}
 	return ckrOK
 }

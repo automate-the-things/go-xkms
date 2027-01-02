@@ -88,6 +88,53 @@ Confirm on the device side that the private half is genuinely not readable:
 pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --type privkey
 ```
 
+## A key for a go-enclave sealer
+
+`pkg/enclaveprovider/pkcs11` keeps the keys of a go-enclave `Sealer` under an
+AES key in a token ([how a program uses it](../sealing-and-barrier/user.md#straight-from-a-pkcs11-token-without-cgo)).
+It needs neither `xkmsd` nor the `pkcs11` build tag. It never makes the key:
+you do, with the token's own tool. With OpenSC's, for example:
+
+```bash
+pkcs11-tool --module /path/to/vendor.so --token-label sealer --login \
+  --keygen --key-type AES:32 --id 2026 --label sealer-2026 \
+  --private --sensitive --usage-decrypt
+```
+
+Tools and tokens differ in the attributes they set by themselves, so compare the
+key with this table. The program refuses a key that does not match and names
+the attribute; one the token does not disclose counts as not matching.
+
+| Attribute | Value |
+|---|---|
+| `CKA_CLASS`, `CKA_KEY_TYPE` | `CKO_SECRET_KEY`, `CKK_AES` |
+| `CKA_VALUE_LEN` | 32, or 16 or 24 if the program sets `KeyBits` |
+| `CKA_TOKEN` | true: the key stays when the session ends |
+| `CKA_PRIVATE` | true: the key cannot be used without a login |
+| `CKA_SENSITIVE` | true |
+| `CKA_EXTRACTABLE` | false |
+| `CKA_ENCRYPT`, `CKA_DECRYPT` | true |
+| `CKA_ID` | 1 to 255 bytes that no other secret key in the token has |
+
+A key that was imported is accepted if it matches the table, but it was outside
+the token once: its `CKA_ALWAYS_SENSITIVE` and `CKA_NEVER_EXTRACTABLE` are
+false.
+
+**Make the next key before 2^32 values are sealed under this one.** That is the
+limit of NIST SP 800-38D for random nonces, for all programs that use the key
+together. Nothing counts them for you. In per-operation mode every sealed value
+is one, in root-key mode every provisioned root, and every start of a program
+adds one. Choose a date that is well before the limit, and then:
+
+1. Make a key with a new `CKA_ID`.
+2. Give the programs the new `CKA_ID` and restart them. They seal with the new
+   key.
+3. Leave the older key in the token for as long as any blob names it, a stored
+   sealed root included. Each blob names its key, and older ones open as before.
+
+Once the older key is deleted its blobs are lost: opening one fails, and the
+error names the `CKA_ID` that is missing.
+
 ## Things that will surprise you
 
 - **Ed25519 doesn't work on every token.** It needs PKCS#11 v3.0 Edwards

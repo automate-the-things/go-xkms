@@ -237,7 +237,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **ca-ek-anchors** — the CA's EK chain check reads its trust anchors from the trust store on every check; consumer go-quicbaas — [#3549](../../issues/3549), [docs/plans/3549.md](docs/plans/3549.md) — open
 - **measurement-register** — one register interface with four backends (`tpm`, `svsm-vtpm`, `report-bound`, `tdx-rtmr`), each naming its boundary; go-quicbaas's launch path drives it — [#3797](../../issues/3797), [docs/plans/3797.md](docs/plans/3797.md) — open
 - **ca** — standalone xkey CA, local or remote-only; the local CA is a user CA and keeps no transparency log — [go-xkey #120](../../../go-xkey/issues/120) — open
-- **pkcs11-key-protector** — go-enclave's sealing keys under a secure element or an HSM, with a pure-Go PKCS#11 loader and `providertest` run in full on SoftHSM — [#4157](../../issues/4157) — open
+- **pkcs11-key-protector** — go-enclave's sealing keys under a secure element or an HSM, with a pure-Go PKCS#11 loader and `providertest` run in full on SoftHSM — [#4157](../../issues/4157) — done
 - **enrollment-ek-required** — the inherited go-qrdb setting that enroll-01 and endorse-01 require a TPM EK — [SPEC](docs/SPEC.md#features) — open
 - **password-vault-usb** — the five per-user vault verbs over the USB transport to the paired phone's `pkg/staticpw` vault, called by the xkey CLI over `usb://`, consumed by xkey-android #15 and #55 — [SPEC](docs/SPEC.md#features) — open
 - **phone-vault-read** — one entry of a paired phone's own vault read by its name over the USB transport — [#4131](../../issues/4131) — blocked: `password-vault-usb`

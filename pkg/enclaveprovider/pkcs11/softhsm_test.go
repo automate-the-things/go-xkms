@@ -23,7 +23,6 @@ import (
 const (
 	softUserSO           ulong = 0
 	softTokenInitialized ulong = 0x400
-	softRWUser           ulong = 3
 	softRWPublic         ulong = 2
 	softAESKeyGen        ulong = 0x1080
 	softGenericKeyGen    ulong = 0x350
@@ -154,7 +153,7 @@ func (s *softToken) open(t *testing.T) (session ulong, err error) {
 // in to the token.
 func (s *softToken) state(t *testing.T) (state ulong) {
 	t.Helper()
-	require.NoError(t, withLocked(func(info *struct{ slot, state, flags, deviceError ulong }) error {
+	require.NoError(t, withLocked(func(info *sessionInfo) error {
 		s.must(t, fnGetSessionInfo, uintptr(s.session), addressOf(info))
 		state = info.state
 		return nil
@@ -246,7 +245,7 @@ func TestOpen_OnSoftHSM(t *testing.T) {
 		require.NoError(t, err)
 		requireWiped(t, first.PIN)
 		require.Equal(t, s.slot, one.slot)
-		require.Equal(t, softRWUser, s.state(t))
+		require.Equal(t, cksRWUserFunctions, s.state(t))
 
 		second := s.config(t)
 		second.TokenLabel, second.TokenSerial = "", s.serial
@@ -256,7 +255,7 @@ func TestOpen_OnSoftHSM(t *testing.T) {
 		require.Equal(t, one.key, two.key)
 
 		require.NoError(t, one.Close())
-		require.Equal(t, softRWUser, s.state(t), "Close ended the login of the other Token")
+		require.Equal(t, cksRWUserFunctions, s.state(t), "Close ended the login of the other Token")
 		require.NoError(t, two.sessions.use(context.Background(), func(session ulong) error {
 			_, err := findKey(two.module, session, fakeKeyID, 256)
 			return err
@@ -328,7 +327,7 @@ func TestOpen_OtherKeysRefused_OnSoftHSM(t *testing.T) {
 		s := newSoft(t)
 		s.generateLoggedIn(t, softAESKeyGen, fakeObject{ckaToken: {0}})
 		requireKeyRefused(t, s.refuseAnyLogin(t, s.config(t)), "CKA_TOKEN")
-		require.Equal(t, softRWUser, s.state(t), "a refused Open ended the login of another")
+		require.Equal(t, cksRWUserFunctions, s.state(t), "a refused Open ended the login of another")
 		s.must(t, fnLogout, uintptr(s.session))
 	})
 	t.Run("two keys", func(t *testing.T) {

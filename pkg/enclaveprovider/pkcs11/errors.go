@@ -4,6 +4,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"strconv"
+
+	enclave "github.com/jeremyhahn/go-enclave"
 )
 
 // ErrUnsupportedPlatform reports that the provider cannot load a PKCS#11
@@ -210,6 +212,75 @@ func (e *KeyRefusedError) Error() string {
 
 // Is reports whether target is [ErrKeyRefused].
 func (e *KeyRefusedError) Is(target error) bool { return target == ErrKeyRefused }
+
+// ErrMechanismRefused reports a token that offers the mechanism and does not
+// use it as the provider needs: it wants a nonce of its own, or another tag.
+var ErrMechanismRefused = errors.New("pkcs11: the token does not use the mechanism as the provider needs")
+
+// MechanismRefusedError is the error behind [ErrMechanismRefused].
+type MechanismRefusedError struct {
+	// Reason says what the token did.
+	Reason string
+	// Err is the token's answer, or nil.
+	Err error
+}
+
+// Error implements error.
+func (e *MechanismRefusedError) Error() string {
+	s := ErrMechanismRefused.Error() + ": " + e.Reason
+	if e.Err != nil {
+		s += ": " + e.Err.Error()
+	}
+	return s
+}
+
+// Is reports whether target is [ErrMechanismRefused].
+func (e *MechanismRefusedError) Is(target error) bool { return target == ErrMechanismRefused }
+
+// Unwrap returns the token's answer.
+func (e *MechanismRefusedError) Unwrap() error { return e.Err }
+
+// ErrKeySize reports a key that Protect does not seal.
+var ErrKeySize = errors.New("pkcs11: a key to seal is 1 to 128 bytes long")
+
+// KeySizeError is the error behind [ErrKeySize].
+type KeySizeError struct {
+	// Len is the length of the key.
+	Len int
+}
+
+// Error implements error.
+func (e *KeySizeError) Error() string {
+	return ErrKeySize.Error() + ": got " + strconv.Itoa(e.Len)
+}
+
+// Is reports whether target is [ErrKeySize].
+func (e *KeySizeError) Is(target error) bool { return target == ErrKeySize }
+
+// authError refuses a blob. It matches [enclave.ErrSealedAuthentication] and
+// what showed that the blob does not open.
+type authError struct {
+	reason string
+	err    error
+}
+
+func (e *authError) Error() string {
+	s := enclave.ErrSealedAuthentication.Error() + ": pkcs11: " + e.reason
+	if e.err != nil {
+		s += ": " + e.err.Error()
+	}
+	return s
+}
+
+func (e *authError) Is(target error) bool { return target == enclave.ErrSealedAuthentication }
+
+func (e *authError) Unwrap() error { return e.err }
+
+// ErrLoginLost reports that the token was reset or removed, or that another
+// part of the program logged out. The [Token] is of no more use: it does not
+// have the PIN, and never logs in again. The program calls [Open] anew. The
+// first error after the loss joins it with the token's answer.
+var ErrLoginLost = errors.New("pkcs11: the login to the token is gone")
 
 // ErrClosed reports a [Token] that was closed.
 var ErrClosed = errors.New("pkcs11: the token is closed")

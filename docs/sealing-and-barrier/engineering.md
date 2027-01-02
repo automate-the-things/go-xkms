@@ -388,6 +388,48 @@ A backend failure that is not `types.ErrSealedDataAuthentication` is never
 reported as `enclave.ErrSealedAuthentication`, so the PKCS#11 ambiguity below
 (SoftHSM before 2.7.0) carries through unchanged.
 
+### go-enclave provider over a PKCS#11 token — `pkg/enclaveprovider/pkcs11` (go-xkms#4157)
+
+This one calls the token's module itself, through a loader in pure Go. It
+needs Linux and glibc; the package documentation says what was tried.
+
+```go
+func Open(ctx context.Context, config Config) (*Token, error)
+func (*Token) KeyProtector() *KeyProtector
+func (*Token) ProvisionRoot(ctx) (sealedRoot []byte, err error)
+func (*Token) RootUnsealer(sealedRoot []byte) (*RootUnsealer, error)
+func (*Token) Close() error
+```
+
+**Blob** (`blob.go`). Version `1` ‖ mechanism, 4 bytes big-endian ‖ length of
+the `CKA_ID` ‖ `CKA_ID` ‖ nonce, 12 bytes ‖ ciphertext and 16-byte tag. The
+additional data is the label of the purpose and every byte before the nonce, so
+no byte of a blob can change and neither seam opens the other's blob.
+
+Invariants:
+
+- **Everything handed to the module lies in locked memory** outside the Go heap
+  and is wiped on every path. A refused call does not write its destination.
+- **The nonce is 96 random bits for each seal.** Nothing counts them; the limit
+  of 2^32 seals for one key is the operator's ([`user.md`](user.md)).
+- **`Open` seals and opens a random value.** A token that puts its own nonce in
+  place of the given one is refused there, and again at every seal.
+- **The key a blob names passes the checks of `Open`.** Its handle is kept, and
+  looked up once more when the token no longer knows it.
+- **A call into the module runs to its end.** If the context ended meanwhile,
+  the call answers the context's error.
+
+Errors (`errors.go`):
+
+| Error | When |
+|---|---|
+| `ErrMechanismRefused` | the token refuses the nonce or the tag, or uses a nonce of its own |
+| `ErrKeySize` | `Protect` given a key that is not 1 to 128 bytes |
+| `ErrTokenFailed` (`*TokenError`: function and return value) | any answer of the token that is not about the blob, `CKR_GENERAL_ERROR` included |
+| `ErrLoginLost` | the token was reset or removed, or another part of the program logged out; every later call answers it too, and the program calls `Open` anew |
+| `enclave.ErrSealedAuthentication` | the blob is malformed, its destination has another length, or `C_Decrypt` answered `CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE`, `CKR_AEAD_DECRYPT_FAILED` or `CKR_SIGNATURE_INVALID` (OP-TEE's token) |
+| `enclave.ErrSealedAuthentication` with `ErrKeyNotFound`, `ErrKeyAmbiguous` or `ErrKeyRefused` | the key the blob names is gone, not the only one, or not fit; the text has its `CKA_ID` |
+
 ### Process hardening — `sdk/go/secure.HardenProcess`
 
 Locked, guard-paged memory does not stop a debugger or another process
@@ -878,6 +920,14 @@ so this is the one compatibility rule in the repo with no workaround.
   its decrypt registers on the Go-allocated signal stack; no copy is found
   under `GODEBUG=asyncpreemptoff=1`). The PKCS#11 tampered-blob property
   needs SoftHSM 2.7.0.
+- **go-enclave provider over a PKCS#11 token** — the unit tests of
+  `pkg/enclaveprovider/pkcs11` run on a token in Go that does real AES-GCM and
+  can answer, change or refuse any call; they cover the class of each return
+  value, a lost login, an ended context and the wipe on every path.
+  `make test-enclaveprovider-pkcs11` adds SoftHSM, without cgo and under the
+  race detector: go-enclave's `providertest` in both modes with nothing
+  skipped, the residue sweep included. It sets `GODEBUG=asyncpreemptoff=1`,
+  and the suite fails without it, since SoftHSM decrypts inside the process.
 - **Integration** — `test/integration/tpm2`, `awskms`, `gcpkms`, `azurekv`,
   `vault`, `pkcs11`, `storage`.
 

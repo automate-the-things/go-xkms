@@ -117,6 +117,19 @@ It is a Go library seam over an already-constructed `types.Sealer`:
 Errors and the envelope format: [`engineering.md`](engineering.md)
 §"go-enclave provider bridge".
 
+`pkg/enclaveprovider/pkcs11` serves the same two modes straight from a PKCS#11
+token, without cgo and without a `types.Sealer`:
+
+| Capability | Go |
+|---|---|
+| Open a token and check its key | `pkcs11.Open(ctx, pkcs11.Config{...})` → `*pkcs11.Token` |
+| Per-operation provider | `token.KeyProtector()` → `enclave.WithKeyProtector` |
+| Provision a sealed root | `token.ProvisionRoot(ctx)` |
+| Root-key provider | `token.RootUnsealer(sealedRoot)` → `enclave.WithRootUnsealer` |
+
+Its blob and errors: [`engineering.md`](engineering.md) §"go-enclave provider
+over a PKCS#11 token".
+
 ## TPM policies
 
 Named TPM policies that TPM2 keys and sealed objects are bound to

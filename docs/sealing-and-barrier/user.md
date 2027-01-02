@@ -176,6 +176,39 @@ blob is not one this provider wrote under that key: do not retry. Any other
 failure keeps the backend's own error — unreachable, refused, or a PCR policy
 the machine no longer satisfies — and may succeed later.
 
+### Straight from a PKCS#11 token, without cgo
+
+A program built with `CGO_ENABLED=0` uses `pkg/enclaveprovider/pkcs11` instead.
+It runs on Linux with glibc, and needs a token that does AES-GCM; many smart
+cards do not, and are refused.
+
+First make the key: [the PKCS#11 guide](../pkcs11-backend/user.md#a-key-for-a-go-enclave-sealer)
+says how, which attributes it needs and when to make the next one. Then:
+
+```go
+token, err := pkcs11.Open(ctx, pkcs11.Config{
+	Module:     "/usr/lib/softhsm/libsofthsm2.so",
+	TokenLabel: "sealer",
+	KeyID:      []byte{0x20, 0x26},
+	PIN:        pin, // an enclave.ByteAccess; Open destroys it
+})
+if err != nil {
+	return err
+}
+defer token.Close()
+
+// Per operation:
+sealer, err := enclave.NewSealer(enclave.WithKeyProtector(token.KeyProtector()))
+```
+
+For a root key, `token.ProvisionRoot(ctx)` makes the sealed root once, and
+`token.RootUnsealer(sealedRoot)` goes to `enclave.WithRootUnsealer` at every
+start.
+
+An open that fails with `pkcs11.ErrLoginLost` means that the token was reset or
+removed, or that another part of the program logged out. The provider does not
+have the PIN any more: close the `Token` and call `Open` with the PIN again.
+
 ## Troubleshooting
 
 | What you see | What it means | What to do |

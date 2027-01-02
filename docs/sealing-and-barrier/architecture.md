@@ -100,6 +100,7 @@ Rejected alternatives:
 | Seal audit | `pkg/seal/audit.go` | go-xkms |
 | Sealed blob store | `pkg/sealblobstore` | go-xkms |
 | go-enclave `KeyProtector` / `RootUnsealer` over `types.Sealer` | `pkg/enclaveprovider` | go-xkms (the seam is go-enclave's) |
+| go-enclave `KeyProtector` / `RootUnsealer` over a PKCS#11 token, without cgo | `pkg/enclaveprovider/pkcs11` | go-xkms (the seam is go-enclave's) |
 
 Capability row: **"Hardware / cloud `SealingStrategy` impls (TPM2, PKCS#11,
 AWS-KMS, GCP-KMS, Azure-KV, Vault)" (tier 2)** — composer-only, registered into
@@ -321,7 +322,8 @@ Rejected alternatives:
 
 - **One provider per backend.** Rejected: `types.Sealer` already absorbs the
   backend differences, including the authentication-versus-outage
-  classification, so a per-backend provider would repeat it six times.
+  classification, so a per-backend provider would repeat it six times. The
+  PKCS#11 token has one of its own as well, for the reason below.
 - **Serialising `types.SealedData` as JSON.** Rejected: JSON matches field
   names case-insensitively and ignores unknown ones, so a flipped bit can leave
   a blob that still opens. The binary envelope is strict and fully tagged.
@@ -329,6 +331,32 @@ Rejected alternatives:
   backends authenticate their ciphertext, not the metadata beside it.
 - **A provider in go-enclave or in a consumer.** Rejected by ownership:
   hardware crypto is go-xkms's, and go-enclave's owner placed the bridge here.
+
+### Straight over a PKCS#11 token (go-xkms#4157)
+
+The PKCS#11 backend needs cgo, and its keys pass through the Go heap. A program
+that is built without cgo, or that must not leave a key anywhere but in locked memory,
+uses `pkg/enclaveprovider/pkcs11`:
+
+```
+Open:              load the module → find the token → C_Login (once) → check the key
+                     → seal and open a random value
+ModePerOperation:  enclave.Sealer → KeyProtector.Protect(DEK)
+                     → C_Encrypt(AES-GCM, random nonce, AAD = purpose ‖ header)
+                     → header (version, mechanism, CKA_ID) ‖ nonce ‖ ciphertext and tag
+ModeRootKey:       ProvisionRoot → root drawn into locked pages → sealed the same way
+                   at start: RootUnsealer.UnsealRoot(dst) → C_Decrypt → dst (locked)
+```
+
+- **The operator owns the key.** The provider never makes or changes one. It
+  refuses a key that can leave the token or whose attributes the token does not
+  disclose.
+- **A blob names its key.** A new key under a new `CKA_ID` takes over sealing,
+  and older blobs open for as long as their key stays in the token.
+- **Only the token's verdict on the ciphertext is one on the blob.** Any other
+  answer is the token's failure, so an outage is never reported as tampering.
+- **A lost login stays lost.** Making it again takes the PIN, which is wiped
+  after the one `C_Login`.
 
 ## What this feature deliberately does not do
 
