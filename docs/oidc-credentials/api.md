@@ -106,7 +106,9 @@ DataLoss answer the JSON-RPC internal-error code with the message).
   `BuildOIDCCredentialService` and `OIDCCredentialService` serve an
   embedding host.
 - **Go, embedded** (`sdk/go/oidc/credential`): `New` builds the credential
-  service in process; `RegistryBarriers` supplies the tenant barriers.
+  service in process; `RegistryBarriers` supplies the tenant barriers, as the
+  `OIDCCredentialBarriers` of `sdk/go`. `New` does not start the refresh
+  scheduler.
 
 - **TypeScript** (`sdk/ts`): `client.oidcCredentials.{list, create, get,
   delete, importTokens, refresh, getAccessToken, startDeviceLogin,

@@ -1,0 +1,1 @@
+- **added: sdk/go OIDC credential barrier type.** `sdk/go` exports `OIDCCredentialBarriers`, the type `RegistryBarriers` of `sdk/go/oidc/credential` returns and its `New` takes, so a program that builds the server-side OIDC credential service over a tenant barrier registry names every type through the SDK alone.
