@@ -147,6 +147,7 @@ func gateEvents() []ciEvent {
 			"needs.preflight.outputs.docs_only":         "true",
 			"needs.preflight.outputs.lint_gates":        "false",
 			"needs.preflight.outputs.integration_paths": "false",
+			"needs.preflight.outputs.pkcs11_optee":      "false",
 		}), []string{"ci-gate", "lint", "preflight"}, false},
 		// pkcs11-optee runs by its paths (#4147). An empty answer runs it.
 		{shortOffOPTEE, withContext(withContext(base, pr), offOPTEE), withoutOPTEE(shortPRJobs), false},
