@@ -129,10 +129,10 @@ the factors, PRF and the recovery code) is in
 [architecture.md](architecture.md#design-decisions-15-the-vault-over-usb).
 
 The USB transport carries the five vault verbs that `transport.Client`
-declares (`pkg/api/transport/client.go:512`-`528`), as every other transport
-does (`pkg/api/transport/usb/transport_password_vault.go:71`-`127`). They use
+declares (`pkg/api/transport/client.go:509`-`525`), as every other transport
+does (`pkg/api/transport/usb/transport_password_vault.go:88`-`146`). They use
 the same envelope as `PasswordStoreUnlock`
-(`pkg/api/transport/usb/transport.go:855`-`857`). The method name is the
+(`pkg/api/transport/usb/transport.go:852`-`854`). The method name is the
 servicer verb verbatim, the params are the `transport` request type, and the
 result decodes into the `transport` response type
 (`pkg/api/transport/types.go`), as the table shows. This is the desktop side
@@ -141,11 +141,11 @@ does not serve a verb refuses it with an error.
 
 | Verb | JSON-RPC method | Params | Result |
 |---|---|---|---|
-| Vault status | `PasswordVaultStatus` | none (`client.go:512`) | `PasswordVaultStatusResponse` (`types.go:2073`) |
-| Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2086`) | `PasswordVaultEnrollResponse` (`types.go:2092`) |
-| Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2099`) | `PasswordVaultEnrollResponse` |
-| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2105`) | an empty object; the call returns only an error (`client.go:524`) |
-| Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2111`) | `PasswordVaultEnrollResponse` |
+| Vault status | `PasswordVaultStatus` | none (`client.go:509`) | `PasswordVaultStatusResponse` (`types.go:2059`) |
+| Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2072`) | `PasswordVaultEnrollResponse` (`types.go:2078`) |
+| Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2085`) | `PasswordVaultEnrollResponse` |
+| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2091`) | an empty object; the call returns only an error (`client.go:521`) |
+| Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2097`) | `PasswordVaultEnrollResponse` |
 
 The phone may ask its user first, for at most 60 seconds, so these five verbs
 and `PasswordStoreUnlock` have 120 seconds, for sending the request and
@@ -154,12 +154,17 @@ with. Every other verb keeps the configured timeout, for each of the two. An
 earlier deadline or cancel of the caller ends any call that holds the
 transport. The transport carries one call at a time: a call that waits behind
 another one does not notice its deadline or cancel until it holds the transport
-itself, and its 120 seconds start only then.
+itself, and its 120 seconds start only then. If its deadline or cancel came
+while it waited, it still tries to send its request. That send fails, the call
+returns `transport.ErrConnectionFailed`, and the transport is disconnected:
+later calls return `usb.ErrNotConnected` until the caller closes it and
+connects again.
 
-A reply must carry the `id` of its request. One with another `id`, or whose
-`id` cannot be read, is refused with `transport.ErrInvalidResponse` before its
-result or error is read, and the transport is then disconnected: close it and
-connect again.
+A reply must carry the `id` of its request, once and spelled exactly so. One
+with another `id`, without one, with an `id` that is null or cannot be read,
+that names it twice, or that has it in another spelling such as `ID`, is
+refused with `transport.ErrInvalidResponse` before its result or error is
+read, and the transport is then disconnected: close it and connect again.
 
 A success carries a `result` that is a JSON object. For enroll, rotate and
 recover it holds the `factor` with its `id` and type, and for recover also the
@@ -167,7 +172,11 @@ recover it holds the `factor` with its `id` and type, and for recover also the
 lacks any of these is `transport.ErrInvalidResponse`. So is a recovery whose
 new code is the spent one, and a recovery or enrollment whose code is not in
 [the format the vault issues](architecture.md#design-decisions-15-the-vault-over-usb):
-the user would be left with a code that opens nothing.
+the user would be left with a code that opens nothing. An enrollment may omit
+`recovery_code`, as every one after the first does, but an empty or null one is
+refused like any other that is not in that format. A result of enroll, rotate
+or recover that names `recovery_code` twice, in any mix of upper and lower
+case, is refused whatever the values are.
 
 The params are the JSON shapes above: a `PasswordVaultCredential` embedded
 flat, with `factor_id` on rotate and remove and `recovery_code` on recover.
@@ -191,8 +200,8 @@ holds the exact JSON-RPC request and response plaintext the desktop and the
 phone exchange inside the Noise session, the error response for each vault
 code, and a key factor (fingerprint, challenge, check) built from the RFC 5903
 section 8.1 P-256 test keys. The file holds no secret: only the RFC keys'
-public halves, and fake passphrases, recovery code and PRF output. It is
-generated by `pkg/pairingproto/usb_vault_vectors_test.go` from the production
+public halves, and fake passphrases, recovery codes and PRF output; the
+recovery reply has a code of its own, not the spent one. It is generated by `pkg/pairingproto/usb_vault_vectors_test.go` from the production
 encoders, error codes and `pkg/vaultkey`. The test fails when the committed
 file differs from what they produce, so a wire change shows up as a
 regeneration (`-update-usb-vault-vectors`). xkey-android copies the file into

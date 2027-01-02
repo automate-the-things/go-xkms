@@ -388,11 +388,20 @@ func EncodeRequest(req *Request) ([]byte, error) {
 	return json.Marshal(req)
 }
 
-// DecodeResponse decodes a JSON response into Response struct.
+// DecodeResponse decodes a JSON response into Response struct. The ID counts
+// only as one member spelled exactly "id": a response that lacks it, has a null
+// one, repeats it or spells it otherwise is an error. An explicit zero is an
+// ID like any other. Only white space may follow the object. When the ID can
+// be read and the rest does not decode, the error comes with a Response that
+// holds only the ID, so the caller can still tell which request was answered.
 func DecodeResponse(data []byte) (*Response, error) {
+	id, err := decodeResponseID(data)
+	if err != nil {
+		return nil, err
+	}
 	var resp Response
 	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, err
+		return &Response{ID: id}, err
 	}
 	return &resp, nil
 }

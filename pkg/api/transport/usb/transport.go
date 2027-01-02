@@ -384,20 +384,17 @@ func (t *Transport) exchange(ctx context.Context, bus phoneTransport, method str
 	return bus.Receive(ctx)
 }
 
-// decodeReply decodes the reply to the request with the given ID. The ID is
-// compared before the rest is decoded, so matched is right even when a reply
-// that belongs to the request fails to decode.
+// decodeReply decodes the reply to the request with the given ID. matched
+// reports whether the reply has that ID, and is right even when the rest of
+// a reply that belongs to the request fails to decode.
 func decodeReply(plaintext []byte, id uint64) (resp *pairingproto.Response, matched bool, err error) {
-	var envelope struct {
-		ID uint64 `json:"id"`
-	}
-	if err := json.Unmarshal(plaintext, &envelope); err != nil {
+	resp, err = pairingproto.DecodeResponse(plaintext)
+	if resp == nil {
 		return nil, false, fmt.Errorf("failed to decode response: %w", err)
 	}
-	if envelope.ID != id {
-		return nil, false, fmt.Errorf("response has ID %d, the request has %d", envelope.ID, id)
+	if resp.ID != id {
+		return nil, false, fmt.Errorf("response has ID %d, the request has %d", resp.ID, id)
 	}
-	resp, err = pairingproto.DecodeResponse(plaintext)
 	if err != nil {
 		return nil, true, fmt.Errorf("failed to decode response: %w", err)
 	}
