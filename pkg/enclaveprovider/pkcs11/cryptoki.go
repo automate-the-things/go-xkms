@@ -217,11 +217,24 @@ type version struct {
 	major, minor byte
 }
 
-// functionList is CK_FUNCTION_LIST. Its first member holds the place of the
-// list's version, which the provider does not read.
+// functionList is CK_FUNCTION_LIST. A module of another version may return a
+// shorter one, so its version is read, and [version.hasFunctionList] asked,
+// before the functions are.
 type functionList struct {
-	_         version
+	version   version
 	functions [functionCount]uintptr
+}
+
+// hasFunctionList reports whether a list of the version v begins with the
+// functions of [functionList].
+//
+// PKCS#11 3.2 has C_GetFunctionList return a list of version 2.40, also from a
+// module of a later version. Two others hold the same functions in the same
+// places: that of a module older than 2.40, since 2.01 added the last
+// function, and that of 3.x, which adds its functions at the end and which
+// some modules return here.
+func (v version) hasFunctionList() bool {
+	return v.major == 2 && v.minor >= 1 || v.major == 3
 }
 
 // initializeArgs is CK_C_INITIALIZE_ARGS.

@@ -21,6 +21,20 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestNVWrite_NilParent: a missing parent is an error, not a panic.
+func TestNVWrite_NilParent(t *testing.T) {
+	for name, parent := range map[string]*types.KeyAttributes{
+		"no parent":                {},
+		"parent without TPM attrs": {Parent: &types.KeyAttributes{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			parent.SealData = types.NewSealData([]byte("secret"))
+			parent.TPMAttributes = &types.TPMAttributes{Handle: tpm2.TPMHandle(nvramOwnerIndex)}
+			require.ErrorIs(t, (&TPM2{}).NVWrite(parent), store.ErrInvalidParentAttributes)
+		})
+	}
+}
+
 func TestNVWithAuthNoPolicy(t *testing.T) {
 
 	policyOpts := map[string]bool{

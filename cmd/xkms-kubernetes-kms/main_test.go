@@ -20,6 +20,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -318,8 +319,13 @@ type slowLink struct {
 	// gate is read-locked to pass bytes and write-locked to hold them.
 	gate sync.RWMutex
 
-	// waiting receives a value when bytes meet a held link.
-	waiting chan struct{}
+	// mu guards missing and reached.
+	mu sync.Mutex
+
+	// missing is how many more bytes from the plugin the held link must meet
+	// before it closes reached, which is nil when nobody waits.
+	missing int
+	reached chan struct{}
 }
 
 func newSlowLink(t *testing.T, target string) *slowLink {
@@ -329,10 +335,7 @@ func newSlowLink(t *testing.T, target string) *slowLink {
 		t.Fatalf("listen: %v", err)
 	}
 	t.Cleanup(func() { _ = l.Close() })
-	s := &slowLink{
-		addr:    fmt.Sprintf("localhost:%d", l.Addr().(*net.TCPAddr).Port),
-		waiting: make(chan struct{}, 1),
-	}
+	s := &slowLink{addr: fmt.Sprintf("localhost:%d", l.Addr().(*net.TCPAddr).Port)}
 	go func() {
 		for {
 			near, err := l.Accept()
@@ -344,45 +347,72 @@ func newSlowLink(t *testing.T, target string) *slowLink {
 				_ = near.Close()
 				continue
 			}
-			go s.pass(far, near)
-			go s.pass(near, far)
+			go s.pass(far, near, s.count)
+			go s.pass(near, far, func(int) {})
 		}
 	}()
 	return s
 }
 
-// pass copies src to dst until either closes, waiting while the link is held.
-func (s *slowLink) pass(dst, src net.Conn) {
-	defer func() { _ = dst.Close(); _ = src.Close() }()
-	buf := make([]byte, 32<<10)
-	for {
-		n, err := src.Read(buf)
-		if err != nil {
-			return
-		}
-		if !s.gate.TryRLock() {
-			select {
-			case s.waiting <- struct{}{}:
-			default:
+// pass copies src to dst until either closes. It reads on while the link is
+// held, so read is called for all bytes that src sent, passed or not.
+func (s *slowLink) pass(dst, src net.Conn, read func(n int)) {
+	chunks := make(chan []byte, 64)
+	go func() {
+		defer close(chunks)
+		for {
+			buf := make([]byte, 32<<10)
+			n, err := src.Read(buf)
+			if err != nil {
+				return
 			}
-			s.gate.RLock()
+			read(n)
+			chunks <- buf[:n]
 		}
-		_, err = dst.Write(buf[:n])
+	}()
+	for chunk := range chunks {
+		s.gate.RLock()
+		_, err := dst.Write(chunk)
 		s.gate.RUnlock()
 		if err != nil {
-			return
+			break
 		}
+	}
+	_ = dst.Close()
+	_ = src.Close()
+	// Let the reader end if it still has a chunk to hand over.
+	for range chunks {
 	}
 }
 
-// hold stops the link and returns the function that lets it pass again,
-// which the end of the test calls too.
-func (s *slowLink) hold(t *testing.T) (release func()) {
+// count notes n bytes from the plugin.
+func (s *slowLink) count(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.reached == nil {
+		return
+	}
+	if s.missing -= n; s.missing <= 0 {
+		close(s.reached)
+		s.reached = nil
+	}
+}
+
+// hold stops the link. reached is closed when the held link has met size
+// bytes from the plugin. The connection has traffic of its own, such as
+// window updates and ping answers of earlier calls, so size must be more than
+// that traffic: the plaintext of a call is. release lets the link pass again;
+// the end of the test calls it too.
+func (s *slowLink) hold(t *testing.T, size int) (reached <-chan struct{}, release func()) {
 	t.Helper()
 	s.gate.Lock()
 	release = sync.OnceFunc(s.gate.Unlock)
 	t.Cleanup(release)
-	return release
+	met := make(chan struct{})
+	s.mu.Lock()
+	s.missing, s.reached = size, met
+	s.mu.Unlock()
+	return met, release
 }
 
 func rpcContext(t *testing.T) context.Context {
@@ -577,7 +607,9 @@ socket: "/run/xkms/kms.sock"
 func TestRun_StopWaitsForCall(t *testing.T) {
 	x := startXkmsd(t)
 	newKey(t, x.client(t, tenantA), "cluster-kek")
-	seed := []byte("0123456789abcdef0123456789abcdef")
+	// Far more bytes than the connection sends without a call, so a held link
+	// that met as many has met the call.
+	plaintext := bytes.Repeat([]byte("0123456789abcdef"), 32)
 
 	// start runs a plugin behind a link and holds one Encrypt on it.
 	start := func(t *testing.T, timeout string) (p *runningPlugin, socket string, release func(), result chan error) {
@@ -591,20 +623,15 @@ func TestRun_StopWaitsForCall(t *testing.T) {
 		if st, err := p.kms.Status(rpcContext(t), &kmsapi.StatusRequest{}); err != nil || st.Healthz != kmsplugin.Healthy {
 			t.Fatalf("Status before the link is held: %v %v", st, err)
 		}
-		release = link.hold(t)
-		// Drop a mark from before, so the next one is of the held call.
-		select {
-		case <-link.waiting:
-		default:
-		}
+		reached, release := link.hold(t, len(plaintext))
 		result = make(chan error, 1)
 		ctx := rpcContext(t)
 		go func() {
-			_, err := p.kms.Encrypt(ctx, &kmsapi.EncryptRequest{Uid: "1", Plaintext: seed})
+			_, err := p.kms.Encrypt(ctx, &kmsapi.EncryptRequest{Uid: "1", Plaintext: plaintext})
 			result <- err
 		}()
 		select {
-		case <-link.waiting:
+		case <-reached:
 		case <-time.After(5 * time.Second):
 			t.Fatal("the call did not reach the held link")
 		}
@@ -657,6 +684,86 @@ func TestRun_StopWaitsForCall(t *testing.T) {
 	})
 }
 
+// A held link closes reached at the byte that completes the size and at none
+// before it, so traffic below the size is never taken for the call.
+func TestSlowLink_ReachedAtTheThreshold(t *testing.T) {
+	const wait = 5 * time.Second
+	target, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = target.Close() })
+	if err := target.(*net.TCPListener).SetDeadline(time.Now().Add(wait)); err != nil {
+		t.Fatalf("set the accept deadline: %v", err)
+	}
+
+	link := newSlowLink(t, target.Addr().String())
+	near, err := net.Dial("tcp", link.addr)
+	if err != nil {
+		t.Fatalf("dial the link: %v", err)
+	}
+	t.Cleanup(func() { _ = near.Close() })
+	far, err := target.Accept()
+	if err != nil {
+		t.Fatalf("the link did not dial its target: %v", err)
+	}
+	t.Cleanup(func() { _ = far.Close() })
+
+	sent := bytes.Repeat([]byte("0123456789abcdef"), 4)
+	below := len(sent) - 1
+	reached, release := link.hold(t, len(sent))
+
+	if _, err := near.Write(sent[:below]); err != nil {
+		t.Fatalf("write below the threshold: %v", err)
+	}
+	// Until the link has counted these bytes, an open reached proves nothing.
+	missing := func() int {
+		link.mu.Lock()
+		defer link.mu.Unlock()
+		return link.missing
+	}
+	for deadline := time.Now().Add(wait); missing() != len(sent)-below; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the link misses %d bytes, want %d", missing(), len(sent)-below)
+		}
+	}
+	select {
+	case <-reached:
+		t.Fatalf("reached closed after %d of %d bytes", below, len(sent))
+	default:
+	}
+
+	if _, err := near.Write(sent[below:]); err != nil {
+		t.Fatalf("write up to the threshold: %v", err)
+	}
+	select {
+	case <-reached:
+	case <-time.After(wait):
+		t.Fatalf("reached is still open after %d bytes", len(sent))
+	}
+
+	// The link has met every byte by now, so one that leaked from either write
+	// is at the target or on its way there.
+	got := make([]byte, len(sent))
+	if err := far.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
+	}
+	if n, err := far.Read(got); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("the target read %d bytes over a held link: %v", n, err)
+	}
+
+	release()
+	if err := far.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		t.Fatalf("set the read deadline: %v", err)
+	}
+	if n, err := io.ReadFull(far, got); err != nil {
+		t.Fatalf("the target read %d of %d bytes after the release: %v", n, len(sent), err)
+	}
+	if !bytes.Equal(got, sent) {
+		t.Fatalf("the target read %q, want %q", got, sent)
+	}
+}
+
 // The configured timeout ends a call go-xkms does not answer while the plugin
 // keeps running: no stop closes the connection for it.
 func TestRun_TimeoutBoundsACall(t *testing.T) {
@@ -672,8 +779,9 @@ func TestRun_TimeoutBoundsACall(t *testing.T) {
 		t.Fatalf("Status before the link is held: %v %v", st, err)
 	}
 
-	link.hold(t)
-	_, err := p.kms.Encrypt(rpcContext(t), &kmsapi.EncryptRequest{Uid: "1", Plaintext: []byte("seed")})
+	plaintext := []byte("seed")
+	link.hold(t, len(plaintext))
+	_, err := p.kms.Encrypt(rpcContext(t), &kmsapi.EncryptRequest{Uid: "1", Plaintext: plaintext})
 	if err == nil {
 		t.Fatal("a call over a held link succeeded")
 	}

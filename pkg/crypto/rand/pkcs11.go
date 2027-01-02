@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/miekg/pkcs11"
@@ -31,6 +32,7 @@ import (
 // generation from HSM devices.
 type pkcs11Resolver struct {
 	ctx     *pkcs11.Ctx
+	hold    *pkcs11module.Hold
 	session pkcs11.SessionHandle
 	config  *PKCS11Config
 	mu      sync.RWMutex
@@ -53,8 +55,17 @@ func newPKCS11Resolver(config *PKCS11Config) (Resolver, error) {
 		return nil, &errs.Message{Msg: fmt.Sprintf("failed to load PKCS#11 module: %s", config.Module)}
 	}
 
-	err := ctx.Initialize()
+	// Other parts of the program may use the same module: the last one to give
+	// its hold back finalizes it.
+	hold, err := pkcs11module.Acquire(config.Module, func() (bool, error) {
+		err := ctx.Initialize()
+		if errors.Is(err, pkcs11.Error(pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED)) {
+			return false, nil
+		}
+		return err == nil, err
+	}, ctx.Finalize)
 	if err != nil {
+		ctx.Destroy()
 		return nil, &errs.Wrapped{Msg: "failed to initialize PKCS#11", Err: err}
 	}
 
@@ -62,17 +73,17 @@ func newPKCS11Resolver(config *PKCS11Config) (Resolver, error) {
 	// This is required by some PKCS#11 implementations (e.g., YubiKey)
 	_, err = ctx.GetSlotList(true)
 	if err != nil {
-		finalizeErr := ctx.Finalize()
+		releaseErr := hold.Release()
 		ctx.Destroy()
-		return nil, errors.Join(&errs.Wrapped{Msg: "failed to get PKCS#11 slot list", Err: err}, finalizeErr)
+		return nil, errors.Join(&errs.Wrapped{Msg: "failed to get PKCS#11 slot list", Err: err}, releaseErr)
 	}
 
 	// Open session
 	session, err := ctx.OpenSession(config.SlotID, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
 	if err != nil {
-		finalizeErr := ctx.Finalize()
+		releaseErr := hold.Release()
 		ctx.Destroy()
-		return nil, errors.Join(&errs.Wrapped{Msg: "failed to open PKCS#11 session", Err: err}, finalizeErr)
+		return nil, errors.Join(&errs.Wrapped{Msg: "failed to open PKCS#11 session", Err: err}, releaseErr)
 	}
 
 	// Login if PIN is required
@@ -80,9 +91,9 @@ func newPKCS11Resolver(config *PKCS11Config) (Resolver, error) {
 		buf, openErr := config.PIN.Open(context.Background())
 		if openErr != nil {
 			closeErr := ctx.CloseSession(session)
-			finalizeErr := ctx.Finalize()
+			releaseErr := hold.Release()
 			ctx.Destroy()
-			return nil, errors.Join(&errs.Wrapped{Msg: "failed to open PKCS#11 PIN", Err: openErr}, closeErr, finalizeErr)
+			return nil, errors.Join(&errs.Wrapped{Msg: "failed to open PKCS#11 PIN", Err: openErr}, closeErr, releaseErr)
 		}
 		// miekg/pkcs11's Login takes a Go string, so this converts the
 		// opened buffer into an unwipeable copy for the duration of the
@@ -91,16 +102,19 @@ func newPKCS11Resolver(config *PKCS11Config) (Resolver, error) {
 			return ctx.Login(session, pkcs11.CKU_USER, string(pin))
 		})
 		buf.Destroy()
-		if loginErr != nil {
+		// A login belongs to the process: another user of the token may have
+		// made it.
+		if loginErr != nil && !errors.Is(loginErr, pkcs11.Error(pkcs11.CKR_USER_ALREADY_LOGGED_IN)) {
 			closeErr := ctx.CloseSession(session)
-			finalizeErr := ctx.Finalize()
+			releaseErr := hold.Release()
 			ctx.Destroy()
-			return nil, errors.Join(&errs.Wrapped{Msg: "failed to authenticate with PKCS#11", Err: loginErr}, closeErr, finalizeErr)
+			return nil, errors.Join(&errs.Wrapped{Msg: "failed to authenticate with PKCS#11", Err: loginErr}, closeErr, releaseErr)
 		}
 	}
 
 	return &pkcs11Resolver{
 		ctx:     ctx,
+		hold:    hold,
 		session: session,
 		config:  config,
 	}, nil
@@ -158,16 +172,14 @@ func (p *pkcs11Resolver) Close() error {
 		return nil
 	}
 
-	var logoutErr error
-	if p.config.PINRequired {
-		logoutErr = p.ctx.Logout(p.session)
-	}
+	// No logout: it would end the login of every other user of the token. The
+	// token ends the login itself with the last session of the process.
 	closeErr := p.ctx.CloseSession(p.session)
-	finalizeErr := p.ctx.Finalize()
+	releaseErr := p.hold.Release()
 	p.ctx.Destroy()
 	p.ctx = nil
 
-	return errors.Join(logoutErr, closeErr, finalizeErr)
+	return errors.Join(closeErr, releaseErr)
 }
 
 type pkcs11Source struct {

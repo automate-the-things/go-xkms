@@ -15,10 +15,19 @@
 // operating system's locks, since a provider is called from several
 // goroutines.
 //
-// A module is initialized once in the process and finalized by its last user,
-// and only if this package initialized it: another part of the program may
-// use the same module, and finalizing it would end that use too. A module
-// that was loaded stays mapped until the process ends.
+// A module is initialized once in the process, and one C_Finalize ends it for
+// everybody. Its users in go-xkms are therefore counted together, by the
+// module's file: this package, the pkcs11 backend, the module manager, the
+// PKCS#11 random source and the PIV certificate storage. Whichever came first,
+// the last one finalizes the module.
+//
+// Code outside that count may have initialized the module before all of them.
+// Then none of them finalizes it, and since it may not have asked for locks,
+// this package calls the module one call at a time. That does not order its
+// calls with those of the others. Code outside the count that finalizes the
+// module ends it under every user.
+//
+// A module that this package loaded stays mapped until the process ends.
 //
 // Everything handed to a module lies in locked memory outside the Go heap.
 //
@@ -59,8 +68,8 @@
 // and is no longer static. No program of go-xkms imports it, and a build gate
 // holds that.
 //
-// The provider needs Linux and glibc. Elsewhere than on Linux the package
-// compiles and opens no module ([ErrUnsupportedPlatform]). What was tried with
+// The provider needs Linux and glibc. Elsewhere than on Linux, and on Android,
+// the package compiles and opens no module ([ErrUnsupportedPlatform]). What was tried with
 // Go 1.27.5 and CGO_ENABLED=0:
 //
 //   - The linker accepts the loader for linux/amd64 and linux/arm64, and go vet

@@ -268,19 +268,8 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	}
 
 	// Initialize low-level PKCS#11 context if not already done
-	if b.p11ctx == nil {
-		p := pkcs11.New(b.config.Library)
-		if p == nil {
-			return &errs.Message{Msg: fmt.Sprintf("failed to load PKCS#11 library: %s", b.config.Library)}
-		}
-
-		if err := p.Initialize(); err != nil {
-			if !isCKR(err, pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED) {
-				return &errs.Wrapped{Msg: "failed to initialize PKCS#11", Err: err}
-			}
-		}
-
-		b.p11ctx = p
+	if err := b.ensureP11Context(); err != nil {
+		return err
 	}
 
 	// Resolve the token slot by configured Slot/TokenLabel. Using slots[0]
@@ -777,19 +766,8 @@ func (b *Backend) ExportKey(ctx context.Context, attrs *types.KeyAttributes, alg
 	}
 
 	// Initialize low-level PKCS#11 context if not already done
-	if b.p11ctx == nil {
-		p := pkcs11.New(b.config.Library)
-		if p == nil {
-			return nil, &errs.Message{Msg: fmt.Sprintf("failed to load PKCS#11 library: %s", b.config.Library)}
-		}
-
-		if err := p.Initialize(); err != nil {
-			if !isCKR(err, pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED) {
-				return nil, &errs.Wrapped{Msg: "failed to initialize PKCS#11", Err: err}
-			}
-		}
-
-		b.p11ctx = p
+	if err := b.ensureP11Context(); err != nil {
+		return nil, err
 	}
 
 	// Resolve the token slot by configured Slot/TokenLabel. Using slots[0]

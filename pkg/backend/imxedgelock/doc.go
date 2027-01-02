@@ -19,5 +19,8 @@
 // a configuration that names the backend fails closed instead of falling
 // back to a software key store under the ELE's name.
 //
+// No driver for the ELE is in the package yet, so with the tag New refuses
+// too, with ErrDeviceUnsupported.
+//
 // The implementation lands in slices; see docs/plans/2227.md.
 package imxedgelock

@@ -31,9 +31,9 @@ export GO_IMAGE
 # GO_BUILD_TAGS: the extra tag set ci-template passes to every stage (#1603).
 include scripts/go-build-tags.mk
 
-# Optional features (handbook conventions/build-tags.md). Every feature is
-# compiled in by default; opt out with WITH_X=0 to drop it, and its SDKs, from
-# the build. A binary built without a feature fails closed when a
+# Optional features (handbook conventions/build-tags.md). Every feature but
+# WITH_IMX_EDGELOCK is compiled in by default; opt out with WITH_X=0 to drop
+# it, and its SDKs, from the build. A binary built without a feature fails closed when a
 # configuration names it (xkms.FeatureNotCompiledError).
 WITH_PKCS8 ?= 1
 WITH_TPM2 ?= 1
@@ -42,6 +42,9 @@ WITH_GCP_KMS ?= 1
 WITH_AZURE_KV ?= 1
 WITH_VAULT ?= 1
 WITH_PKCS11 ?= 1
+# Off by default and not in FEATURE_TOGGLES: no driver for the i.MX EdgeLock
+# Enclave is in the binary yet (docs/plans/2227.md).
+WITH_IMX_EDGELOCK ?= 0
 
 # Object-storage (go-objstore) backends used by the embedded qrdb datastore for
 # object-store KV and backup/restore targets. The tag names match go-objstore
@@ -124,6 +127,9 @@ ifeq ($(WITH_VAULT),1)
 endif
 ifeq ($(WITH_PKCS11),1)
 	BUILD_TAGS += pkcs11
+endif
+ifeq ($(WITH_IMX_EDGELOCK),1)
+	BUILD_TAGS += imx_edgelock
 endif
 ifeq ($(WITH_FROST),1)
 	BUILD_TAGS += frost
@@ -937,6 +943,7 @@ test:
 	@$(MAKE) --no-print-directory test-nofrost
 	@$(MAKE) --no-print-directory test-noui
 	@$(MAKE) --no-print-directory test-runtimesecret
+	@$(MAKE) --no-print-directory test-fips140-on
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
@@ -1186,6 +1193,17 @@ test-runtimesecret:
 	done
 	@echo "$(GREEN)✓ runtimesecret unit tests complete$(RESET)"
 
+.PHONY: test-fips140-on
+## test-fips140-on: Run the pkg/crypto/fips and pkg/cryptoagility unit tests
+## under GODEBUG=fips140=on. Their defaults follow the FIPS state the process
+## started in, and test-go runs only the other state. coverage-fips runs both
+## for the per-package report, which is advisory; a failure here fails make
+## test and coverage-extras.
+test-fips140-on:
+	@echo "$(CYAN)$(BOLD)→ Running the FIPS state unit tests under GODEBUG=fips140=on...$(RESET)"
+	@GODEBUG=fips140=on $(GOTEST) -count=1 -timeout $(UNIT_TEST_TIMEOUT) ./pkg/crypto/fips/... ./pkg/cryptoagility/...
+	@echo "$(GREEN)✓ FIPS state unit tests complete$(RESET)"
+
 .PHONY: test-all
 ## test-all: Run ALL unit tests including hardware backends and import/export
 test-all: test test-importexport
@@ -1232,9 +1250,9 @@ COVERAGE_SHARDS ?= 4
 COVERAGE_SHARD ?= 1
 COVERAGE_SHARD_DIR := $(COVERAGE_DIR)/shards
 
-coverage-unit-shard coverage-extras coverage-race-rest test-backend-stubs: export XKMS_DENY_HARDWARE_TPM := 1
-coverage-unit-shard coverage-extras coverage-total coverage-lanes coverage-race-rest test-backend-stubs: export GOMEMLIMIT := 10GiB
-coverage-unit-shard coverage-extras coverage-total coverage-lanes coverage-race-rest test-backend-stubs: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
+coverage-unit-shard coverage-extras coverage-race-rest test-backend-stubs test-affected: export XKMS_DENY_HARDWARE_TPM := 1
+coverage-unit-shard coverage-extras coverage-total coverage-lanes coverage-race-rest test-backend-stubs test-affected: export GOMEMLIMIT := 10GiB
+coverage-unit-shard coverage-extras coverage-total coverage-lanes coverage-race-rest test-backend-stubs test-affected: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
 
 .PHONY: coverage-unit-shard
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
@@ -1364,18 +1382,19 @@ test-backend-stubs: check-insecure-tls
 
 .PHONY: coverage-extras
 ## coverage-extras: Run make test's lanes other than test-go (shell, !frost,
-## noui, runtimesecret, pkcs11, web), as make coverage does
+## noui, runtimesecret, fips140=on, pkcs11, web), as make coverage does
 coverage-extras:
 	@$(MAKE) --no-print-directory test-scripts
 	@$(MAKE) --no-print-directory test-nofrost
 	@$(MAKE) --no-print-directory test-noui
 	@$(MAKE) --no-print-directory test-runtimesecret
+	@$(MAKE) --no-print-directory test-fips140-on
 	@$(MAKE) --no-print-directory test-pkcs11
 	@$(MAKE) --no-print-directory test-web
 	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
 		git status --porcelain; echo "make coverage-extras left the tree dirty (#454)"; exit 1; \
 	fi
-	@echo "$(GREEN)$(BOLD)✓ Coverage extras passed (shell + !frost + noui + runtimesecret + pkcs11 + web)$(RESET)"
+	@echo "$(GREEN)$(BOLD)✓ Coverage extras passed (shell + !frost + noui + runtimesecret + fips140=on + pkcs11 + web)$(RESET)"
 
 .PHONY: coverage-total
 ## coverage-total: Merge the COVERAGE_SHARDS shard coverprofiles in
@@ -1955,8 +1974,7 @@ test-enclaveprovider-swtpm:
 # against C on each architecture: amd64 as it is, arm64 with the cross compiler
 # and under qemu's user-mode emulation. A missing compiler or emulator fails the
 # target. The CI job `hsm-device`, which has both, calls it.
-# `ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES=amd64` runs the one half.
-ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES ?= amd64 arm64
+# `make test-enclaveprovider-pkcs11-layout-amd64` runs the one half.
 ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT ?= 10m
 ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_amd64 ?= gcc
 ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_arm64 ?= $(HSM_DEVICE_CC)
@@ -1965,8 +1983,8 @@ ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_arm64 ?= qemu-aarch64 -L /usr/aarch64-linux-g
 
 .PHONY: test-enclaveprovider-pkcs11-layout
 ## test-enclaveprovider-pkcs11-layout: Prove the PKCS#11 loader's layout against C without cgo (amd64, and arm64 under qemu)
-test-enclaveprovider-pkcs11-layout: $(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES:%=test-enclaveprovider-pkcs11-layout-%)
-	@echo "$(GREEN)✓ enclaveprovider/pkcs11 layout tests passed ($(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES))$(RESET)"
+test-enclaveprovider-pkcs11-layout: test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64
+	@echo "$(GREEN)✓ enclaveprovider/pkcs11 layout tests passed (amd64 arm64)$(RESET)"
 
 .PHONY: test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64
 test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64: test-enclaveprovider-pkcs11-layout-%:
@@ -2173,6 +2191,13 @@ test-xkmsctl:
 	@echo "$(CYAN)→ Testing xkmsctl CLI...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS) ./cmd/xkmsctl/...
 	@echo "$(GREEN)✓ Xkmsctl CLI tests complete$(RESET)"
+
+.PHONY: test-xkms-kubernetes-signer
+## test-xkms-kubernetes-signer: Run the Kubernetes token signer's unit tests
+test-xkms-kubernetes-signer:
+	@echo "$(CYAN)→ Testing xkms-kubernetes-signer...$(RESET)"
+	@$(GO) test $(TEST_FLAGS) ./cmd/xkms-kubernetes-signer/...
+	@echo "$(GREEN)✓ Kubernetes token signer tests complete$(RESET)"
 
 .PHONY: test-seal
 ## test-seal: Run seal package unit tests
@@ -5660,10 +5685,11 @@ help:
 		sed 's/^## //'
 	@echo ""
 	@echo "$(BOLD)Feature Build Variables:$(RESET)"
-	@echo "  Every feature is compiled in by default; opt out with WITH_X=0:"
+	@echo "  Every feature but WITH_IMX_EDGELOCK is compiled in by default; opt out with WITH_X=0:"
 	@echo "  $(GREEN)WITH_PKCS8=1/0$(RESET)          PKCS#8 software keys (default: $(WITH_PKCS8))"
 	@echo "  $(GREEN)WITH_TPM2=1/0$(RESET)           TPM 2.0 hardware keys (default: $(WITH_TPM2))"
 	@echo "  $(GREEN)WITH_PKCS11=1/0$(RESET)         PKCS#11 HSM keys (default: $(WITH_PKCS11))"
+	@echo "  $(GREEN)WITH_IMX_EDGELOCK=1/0$(RESET)   i.MX EdgeLock Enclave keys, no driver yet (default: $(WITH_IMX_EDGELOCK))"
 	@echo "  $(GREEN)WITH_AWS_KMS=1/0$(RESET)        AWS KMS cloud keys (default: $(WITH_AWS_KMS))"
 	@echo "  $(GREEN)WITH_GCP_KMS=1/0$(RESET)        GCP KMS cloud keys (default: $(WITH_GCP_KMS))"
 	@echo "  $(GREEN)WITH_AZURE_KV=1/0$(RESET)       Azure Key Vault keys (default: $(WITH_AZURE_KV))"
@@ -5964,7 +5990,7 @@ integration-test-api-parity:
 ## integration-test-sdk-go: Run Go SDK embedded integration tests in devcontainer
 integration-test-sdk-go:
 	@echo "$(CYAN)$(BOLD)→ Running Go SDK embedded integration tests...$(RESET)"
-	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/sdk/go/... -run 'TestSDKMultiProtocol$$|TestMultiProtocolKeyOperationsConcurrent|TestMultiProtocolDataIntegrity' -timeout 15m,integration-test-sdk-go)
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/sdk/go/... -run 'TestSDKMultiProtocol$$|TestMultiProtocolKeyOperationsConcurrent|TestMultiProtocolDataIntegrity|TestSDK_Embedded_Algorithms$$' -timeout 15m,integration-test-sdk-go)
 	@echo "$(GREEN)✓ Go SDK embedded integration tests complete$(RESET)"
 
 .PHONY: integration-test-sshagent
@@ -6057,7 +6083,7 @@ integration-test-threshold-ca:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration $(BUILD_TAGS))' ./test/integration/threshold-ca/... -timeout 10m,integration-test-threshold-ca)
 
 .PHONY: integration-test-dispersal-key-provider
-## integration-test-dispersal-key-provider: Run the dispersal key provider suite over a PKCS#11 token: shred leaves an object unreadable, wraps use the configured suite, the manifest key never leaves the token (runs in devcontainer)
+## integration-test-dispersal-key-provider: Run the dispersal key provider suite over a PKCS#11 token: a manifest key without verified custody claims is refused, and the private key never leaves the token (runs in devcontainer)
 integration-test-dispersal-key-provider:
 	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration pkcs11 $(BUILD_TAGS))' ./test/integration/dispersal-key-provider/... -timeout 10m,integration-test-dispersal-key-provider)
 
@@ -6121,6 +6147,7 @@ show-backends:
 	@echo "  $(BOLD)Hardware Backends:$(RESET)"
 	@if [ "$(WITH_PKCS11)" = "1" ]; then echo "    ✓ PKCS11 (HSM)"; else echo "    ✗ PKCS11"; fi
 	@if [ "$(WITH_TPM2)" = "1" ]; then echo "    ✓ TPM2 (Trusted Platform Module)"; else echo "    ✗ TPM2"; fi
+	@if [ "$(WITH_IMX_EDGELOCK)" = "1" ]; then echo "    ✓ i.MX EdgeLock"; else echo "    ✗ i.MX EdgeLock"; fi
 	@echo ""
 	@echo "  $(BOLD)Cloud Backends:$(RESET)"
 	@if [ "$(WITH_AWS_KMS)" = "1" ]; then echo "    ✓ AWS KMS"; else echo "    ✗ AWS KMS"; fi
@@ -6509,3 +6536,57 @@ deps-latest:
 	  V=$$(go list -m -versions "$$m" 2>/dev/null | tr " " "\n" | tail -1); \
 	  if [ -n "$$V" ] && [ "$$V" != "$$m" ]; then go get "$$m@$$V" || exit 1; fi; \
 	done; go mod tidy'
+
+# AFFECTED_PKGS is the selection of affected-pkgs and test-affected: package
+# patterns separated by spaces (./pkg/a ./cmd/b).
+AFFECTED_PKGS ?=
+# affected_pkg_list prints affected-pkgs' list. $(1) is race_rest_pkg_list's
+# directory, whose module.pkgs is what the shards and race-rest run together.
+# Discovery fails closed, and a selection with no package of the module lists
+# every package, never none.
+affected_pkg_list = { $(call race_rest_pkg_list,$(1)); } > /dev/null; _af_pkgs=; \
+	case " $(strip $(AFFECTED_PKGS)) " in "  " | *" ./... "*) ;; *) \
+		_af_sel=$$($(GO) list -e -tags="$(call go_tags,$(COVERAGE_UNIT_TAGS))" $(AFFECTED_PKGS)) || { echo "go list $(AFFECTED_PKGS) failed" >&2; exit 1; }; \
+		_af_pkgs=$$(printf "%s\n" "$$_af_sel" | LC_ALL=C sort -u | LC_ALL=C comm -12 - $(1)/module.pkgs); \
+		[ -n "$$_af_pkgs" ] || echo "no package of $(AFFECTED_PKGS) is in the module: every package runs" >&2 ;; \
+	esac; \
+	if [ -n "$$_af_pkgs" ]; then printf "%s\n" "$$_af_pkgs"; else cat $(1)/module.pkgs; fi
+.PHONY: affected-pkgs test-affected
+## affected-pkgs: Print the packages test-affected runs: those of AFFECTED_PKGS
+## that the coverage shards or coverage-race-rest run, or every one of them
+## when AFFECTED_PKGS is empty, holds ./... or names none of them
+affected-pkgs:
+	@mkdir -p $(COVERAGE_SHARD_DIR)
+	@$(call affected_pkg_list,$(COVERAGE_SHARD_DIR))
+
+## test-affected: Run the packages of AFFECTED_PKGS (affected-pkgs) under -race
+## with the coverage shards' tags, flags and environment, without a
+## coverprofile: a short pull request run's unit tests (#3841). test-go does
+## not fit: it runs without BACKEND_TAGS and leaves internal/... out. The pkcs11
+## tag needs a SoftHSM2 token at slot 0 (SOFTHSM2_CONF).
+test-affected: check-insecure-tls
+	@mkdir -p $(COVERAGE_SHARD_DIR)
+	@{ $(call affected_pkg_list,$(COVERAGE_SHARD_DIR)); } > $(COVERAGE_SHARD_DIR)/affected.pkgs
+	@if [ ! -s $(COVERAGE_SHARD_DIR)/affected.pkgs ]; then \
+		echo "$(RED)✗ test-affected lists no packages$(RESET)"; exit 1; \
+	fi
+	@echo "$(CYAN)$(BOLD)→ Unit tests of the touched packages: $$(wc -l < $(COVERAGE_SHARD_DIR)/affected.pkgs) packages$(RESET)"
+	@bash -c 'set -o pipefail; \
+	$(GO) test $(TEST_FLAGS_BACKENDS) $$(cat $(COVERAGE_SHARD_DIR)/affected.pkgs) \
+		2>&1 | tee $(COVERAGE_SHARD_DIR)/affected.log; \
+	EXIT_CODE=$${PIPESTATUS[0]}; \
+	if [ $$EXIT_CODE -ne 0 ]; then \
+		echo "$(RED)$(BOLD)✗ Unit tests of the touched packages failed with exit code $$EXIT_CODE$(RESET)"; \
+		grep -E "FAIL|panic" $(COVERAGE_SHARD_DIR)/affected.log | head -20; \
+		exit $$EXIT_CODE; \
+	fi'
+	@if [ -n "$$CI" ] && [ -n "$$(git status --porcelain)" ]; then \
+		git status --porcelain; echo "make test-affected left the tree dirty (#454)"; exit 1; \
+	fi
+	@echo "$(GREEN)$(BOLD)✓ Unit tests of the touched packages passed$(RESET)"
+
+.PHONY: print-coverage-unit-tags
+## print-coverage-unit-tags: Print the build tags of the coverage shards and
+## test-affected, for the import graph of CI's package selection (#3841)
+print-coverage-unit-tags:
+	@echo $(call go_tags,$(COVERAGE_UNIT_TAGS))

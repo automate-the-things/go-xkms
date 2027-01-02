@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -101,6 +102,48 @@ func TestSignPublisherCSR_KMSKeyWithoutScopes(t *testing.T) {
 	cert, err := issue("system")
 	require.NoError(t, err)
 	requireTenant(t, cert, "system")
+}
+
+// TestSignPublisherCSR_PersistentHandleOfAnotherKey: attributes that carry the
+// name of a listed key and the persistent handle of another open the other
+// key, which gets no certificate under the listed key's name.
+func TestSignPublisherCSR_PersistentHandleOfAnotherKey(t *testing.T) {
+	tpm, cleanup := newSimulatorCABackend(t)
+	defer cleanup()
+	c := setupTestCA(t)
+	c.keyStore = tpm
+	ctx := context.Background()
+	generate := func(cn string, handle uint32) types.KeyAttributes {
+		attrs := types.KeyAttributes{
+			CN: cn, StoreType: types.StoreTPM2, KeyType: types.KeyTypeSigning,
+			KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+		}
+		if handle != 0 {
+			attrs.TPMAttributes = &types.TPMAttributes{PersistentHandle: tpm2.TPMHandle(handle)}
+		}
+		generated := attrs
+		_, err := tpm.GenerateECDSA(ctx, &generated)
+		require.NoError(t, err)
+		return attrs
+	}
+	generate("publisher-tpm2-listed", 0)
+	persisted := generate("publisher-tpm2-persisted", 0x81010020)
+
+	issue := func(asked types.KeyAttributes) (*x509.Certificate, error) {
+		opened := asked
+		signer, err := tpm.Signer(ctx, &opened)
+		require.NoError(t, err)
+		csr := codeSigningCSR(t, signer, &x509.CertificateRequest{Subject: publisherSubject, DNSNames: []string{publisherName}})
+		return c.SignPublisherCSR(ctx, csr, &SignOptions{TenantID: "system", BoundKey: &asked})
+	}
+	_, err := issue(persisted)
+	require.NoError(t, err, "the handle of the listed key itself")
+
+	renamed := persisted
+	renamed.CN = "publisher-tpm2-listed"
+	cert, err := issue(renamed)
+	require.ErrorIs(t, err, ErrPublisherKeyResidency)
+	assert.Nil(t, cert)
 }
 
 // TestSignPublisherCSR_KMSKey: a key the tpm2 backend holds is certified

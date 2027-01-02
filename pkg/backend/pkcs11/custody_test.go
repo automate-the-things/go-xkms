@@ -258,12 +258,11 @@ func TestOneTokenForCustodyECDHAndDelete(t *testing.T) {
 	pubA := tokenECDHPublicKey(t, b, attrs)
 
 	// Inject a pool on token B; the configuration still names token A. The
-	// backend keeps finalizing the context it opened when it closes.
+	// backend still closes the module it opened itself.
 	own := b.Pool()
 	pool, err := NewSessionPool(b.p11ctx, tokB.Slot(t, b.p11ctx), tokB.UserPIN, 2)
 	require.NoError(t, err)
 	b.SetSessionPool(pool)
-	b.ownsP11ctx, b.ownsP11Init = true, true
 	t.Cleanup(func() { require.NoError(t, own.Close()) })
 
 	_ = provisionDerivableECKey(t, b, "shared-id", elliptic.P256())
