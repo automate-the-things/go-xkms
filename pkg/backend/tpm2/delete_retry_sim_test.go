@@ -48,6 +48,14 @@ func (kv *interruptedKV) Delete(ctx context.Context, key string) error {
 	return kv.AtomicKVStore.Delete(ctx, key)
 }
 
+func (kv *interruptedKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if kv.left == 0 {
+		return false, errRemovalFailed
+	}
+	kv.left--
+	return kv.AtomicKVStore.CompareAndDelete(ctx, key, expected)
+}
+
 // A deletion that fails between the private and the public blob leaves a key
 // the TPM can load no more: the next one removes the rest.
 func TestBackend_DeleteKey_FinishesHalfRemovedKey(t *testing.T) {

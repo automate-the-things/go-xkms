@@ -511,42 +511,79 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) (er
 	// Delete the key using TPM2 library
 	bound := scope.bind(attrs)
 	if err := scope.tpm.DeleteKey(bound, scope.keys); err != nil {
-		finished, finishErr := finishDeletion(scope.keys, bound, err)
+		finished, finishErr := finishDeletion(scope.keys, bound, err, func() error {
+			return b.unassign(ctx, scope, bound)
+		})
 		if finishErr != nil {
 			return &errs.Wrapped{Msg: "failed to finish the deletion of a key", Err: finishErr}
 		}
 		if !finished {
 			return &errs.Wrapped{Msg: "failed to delete key", Err: err}
 		}
+		return nil
 	}
 	return b.unassign(ctx, scope, bound)
 }
 
+// leftoverStore is a key store that can remove the blobs it has shown and no
+// others.
+type leftoverStore interface {
+	Leftovers(attrs *types.KeyAttributes) (remove func() error, err error)
+}
+
+var _ leftoverStore = (*store.BlobStore)(nil)
+
 // finishDeletion removes what an interrupted deletion left of the key attrs
-// names, and reports whether it did. A deletion takes the private blob first,
-// so a key that has only its public blob is one that is half removed: the TPM
-// can load it no more, and deleteErr says that its private blob is missing.
-func finishDeletion(keys store.KeyBackend, attrs *types.KeyAttributes, deleteErr error) (bool, error) {
+// names, with its policy assignment, and reports whether it did. A deletion
+// takes the private blob first, so a key that has only its public blob is one
+// that is half removed: the TPM can load it no more, and deleteErr says that
+// its private blob is missing.
+//
+// Other processes may work on the same store, so the steps are ordered:
+// observe the blobs, find the private blob missing, unassign, remove the
+// observed blobs with the public one last, look at what is stored.
+//   - A creation writes the private blob first. A public blob observed before
+//     the private one is found missing is therefore never that of a live key.
+//   - A creation that completes needs the old public blob gone, and records
+//     its assignment after its own blobs. While the observed public blob is
+//     stored, unassign meets only the assignment of the old key.
+//   - A creation between its two writes, or one that completed after the
+//     private blob was looked for, has blobs that were not observed. They
+//     stay, and the last step finds them: the key is not reported as deleted.
+//   - Another cleanup may remove the observed blobs first. Then nothing is
+//     left to remove, and the deletion is finished.
+func finishDeletion(keys store.KeyBackend, attrs *types.KeyAttributes, deleteErr error, unassign func() error) (bool, error) {
 	var missed, private *store.BlobReadError
 	if !errors.Is(deleteErr, store.ErrBlobNotFound) || !errors.As(deleteErr, &missed) {
 		return false, nil
 	}
-	// The blob missed may be the parent's: it says nothing of this key.
-	_, err := keys.Get(attrs, store.FSEXT_PRIVATE_BLOB)
-	if !errors.Is(err, store.ErrBlobNotFound) || !errors.As(err, &private) || private.Name != missed.Name {
+	leftovers, ok := keys.(leftoverStore)
+	if !ok {
 		return false, nil
 	}
-	_, err = keys.Get(attrs, store.FSEXT_PUBLIC_BLOB)
-	if errors.Is(err, store.ErrBlobNotFound) {
-		return false, nil
-	}
+	remove, err := leftovers.Leftovers(attrs)
 	if err != nil {
 		return false, err
 	}
-	if err := keys.Delete(attrs); err != nil {
+	// The blob missed may be the parent's: it says nothing of this key.
+	_, err = keys.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	if err == nil && strings.HasSuffix(missed.Name, "/"+attrs.CN+"/"+store.FSEXT_PRIVATE_BLOB) {
+		// It was this key's, and a new key has it now.
+		return false, &store.BlobDeleteError{Name: missed.Name, Cause: errBlobStillStored}
+	}
+	if !errors.Is(err, store.ErrBlobNotFound) || !errors.As(err, &private) || private.Name != missed.Name {
+		return false, nil
+	}
+	if remove == nil {
+		return false, nil
+	}
+	if err := unassign(); err != nil {
 		return false, err
 	}
-	for _, ext := range []types.FSExtension{store.FSEXT_PRIVATE_BLOB, store.FSEXT_PUBLIC_BLOB} {
+	if err := remove(); err != nil {
+		return false, err
+	}
+	for _, ext := range []types.FSExtension{store.FSEXT_PRIVATE_BLOB, store.FSEXT_PUBLIC_BLOB, store.FSEXT_PERSISTENT_HANDLE} {
 		_, err := keys.Get(attrs, ext)
 		if err == nil {
 			return false, &store.BlobDeleteError{Name: attrs.CN + string(ext), Cause: errBlobStillStored}
@@ -558,7 +595,8 @@ func finishDeletion(keys store.KeyBackend, attrs *types.KeyAttributes, deleteErr
 	return true, nil
 }
 
-// errBlobStillStored reports a blob that is found after its deletion.
+// errBlobStillStored reports a key that has a blob after its deletion: one
+// that was not removed, or one of a new key of the same name.
 var errBlobStillStored = errors.New("the blob is still stored")
 
 // keyStore returns the key store of tenant's objects for a read that loads

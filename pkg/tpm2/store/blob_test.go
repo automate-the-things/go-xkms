@@ -5,6 +5,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -282,6 +283,99 @@ func TestBlobStore_Delete(t *testing.T) {
 		err := blobs.Delete(&types.KeyAttributes{CN: "key"})
 		var deleteErr *BlobDeleteError
 		require.ErrorAs(t, err, &deleteErr)
+		assert.ErrorIs(t, err, errInjected)
+	})
+}
+
+func (f *failingKV) CompareAndDelete(ctx context.Context, key string, expected []byte) (bool, error) {
+	if f.broken {
+		return false, errInjected
+	}
+	return f.AtomicKVStore.CompareAndDelete(ctx, key, expected)
+}
+
+func TestBlobStore_Leftovers(t *testing.T) {
+	attrs := &types.KeyAttributes{CN: "half-removed"}
+	save := func(t *testing.T, blobs *BlobStore, exts ...types.FSExtension) {
+		t.Helper()
+		for _, ext := range exts {
+			require.NoError(t, blobs.Save(attrs, []byte(ext), ext, false))
+		}
+	}
+
+	t.Run("removes what was observed and keeps the handle record", func(t *testing.T) {
+		blobs := newTestBlobStore(t)
+		save(t, blobs, FSEXT_PUBLIC_BLOB, FSEXT_TPM_POLICY, FSEXT_PERSISTENT_HANDLE)
+		remove, err := blobs.Leftovers(attrs)
+		require.NoError(t, err)
+		require.NotNil(t, remove)
+		save(t, blobs, FSEXT_PRIVATE_BLOB)
+		require.NoError(t, remove())
+		for _, ext := range []types.FSExtension{FSEXT_PUBLIC_BLOB, FSEXT_TPM_POLICY} {
+			_, err := blobs.Get(attrs, ext)
+			assert.ErrorIs(t, err, ErrBlobNotFound, ext)
+		}
+		for _, ext := range []types.FSExtension{FSEXT_PRIVATE_BLOB, FSEXT_PERSISTENT_HANDLE} {
+			_, err := blobs.Get(attrs, ext)
+			assert.NoError(t, err, ext)
+		}
+		assert.NoError(t, remove(), "blobs that are gone are no error")
+	})
+
+	t.Run("keeps a replacement with the same data", func(t *testing.T) {
+		blobs := newTestBlobStore(t)
+		save(t, blobs, FSEXT_PUBLIC_BLOB, FSEXT_TPM_POLICY)
+		remove, err := blobs.Leftovers(attrs)
+		require.NoError(t, err)
+		require.NoError(t, blobs.Delete(attrs))
+		save(t, blobs, FSEXT_PUBLIC_BLOB, FSEXT_TPM_POLICY)
+		require.NoError(t, remove())
+		for _, ext := range []types.FSExtension{FSEXT_PUBLIC_BLOB, FSEXT_TPM_POLICY} {
+			_, err := blobs.Get(attrs, ext)
+			assert.NoError(t, err, ext)
+		}
+	})
+
+	t.Run("removes a blob written before the stamp existed", func(t *testing.T) {
+		blobs := newTestBlobStore(t)
+		key, err := blobs.blobKey(attrs.CN, FSEXT_PUBLIC_BLOB)
+		require.NoError(t, err)
+		old := &TPMBlob{Key: key, Tenant: SystemTenant, Name: attrs.CN, Ext: FSEXT_PUBLIC_BLOB, Data: []byte("old")}
+		encoded, err := json.Marshal(old)
+		require.NoError(t, err)
+		require.NotContains(t, string(encoded), "stamp")
+		require.NoError(t, blobs.blobs.Save(t.Context(), old))
+		remove, err := blobs.Leftovers(attrs)
+		require.NoError(t, err)
+		require.NoError(t, remove())
+		_, err = blobs.Get(attrs, FSEXT_PUBLIC_BLOB)
+		assert.ErrorIs(t, err, ErrBlobNotFound)
+	})
+
+	t.Run("a key without a public blob has none", func(t *testing.T) {
+		blobs := newTestBlobStore(t)
+		save(t, blobs, FSEXT_PRIVATE_BLOB)
+		remove, err := blobs.Leftovers(attrs)
+		require.NoError(t, err)
+		assert.Nil(t, remove)
+	})
+
+	t.Run("a key without a name is refused", func(t *testing.T) {
+		_, err := newTestBlobStore(t).Leftovers(nil)
+		assert.ErrorIs(t, err, ErrEmptyKeyCN)
+	})
+
+	t.Run("a store failure is reported", func(t *testing.T) {
+		blobs, kv := newFailingBlobStore(t)
+		save(t, blobs, FSEXT_PUBLIC_BLOB)
+		remove, err := blobs.Leftovers(attrs)
+		require.NoError(t, err)
+		kv.broken = true
+		var deleteErr *BlobDeleteError
+		err = remove()
+		require.ErrorAs(t, err, &deleteErr)
+		assert.ErrorIs(t, err, errInjected)
+		_, err = blobs.Leftovers(attrs)
 		assert.ErrorIs(t, err, errInjected)
 	})
 }

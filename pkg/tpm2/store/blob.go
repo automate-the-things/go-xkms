@@ -15,6 +15,8 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
+	"errors"
 	"log/slog"
 	"sort"
 	"strings"
@@ -64,7 +66,10 @@ var (
 
 // TPMBlob is one stored artifact of a TPM object: its public or private area,
 // saved context, policy record or certificate. Key is the natural key
-// "{tenant}/{name}/{ext}" its entity ID derives from.
+// "{tenant}/{name}/{ext}" its entity ID derives from. Stamp is new with every
+// write, so a stored blob differs from every other one that was ever stored
+// under its key, also from one with the same data; a blob written before the
+// stamp existed has none.
 type TPMBlob struct {
 	ID     uint64 `json:"id"`
 	Key    string `json:"key"`
@@ -72,6 +77,7 @@ type TPMBlob struct {
 	Name   string `json:"name"`
 	Ext    string `json:"ext"`
 	Data   []byte `json:"data"`
+	Stamp  string `json:"stamp,omitempty"`
 }
 
 // EntityID returns the blob's entity ID.
@@ -183,6 +189,52 @@ func (s *BlobStore) Delete(attrs *types.KeyAttributes) error {
 	return nil
 }
 
+// Leftovers reads the blobs that are stored of the key attrs names and returns
+// the removal of exactly those: a blob that was replaced since, or is gone, is
+// left alone. The removal is nil when the key has no public blob.
+//
+// The public blob is removed last. While it is stored no key of that name can
+// be created without overwriting, and a removal that stops part way can be
+// repeated. The record of a persistent handle is not touched: only evicting
+// the object at that handle makes it obsolete.
+func (s *BlobStore) Leftovers(attrs *types.KeyAttributes) (remove func() error, err error) {
+	name, err := attrsName(attrs)
+	if err != nil {
+		return nil, err
+	}
+	ctx := context.Background()
+	public, err := s.load(ctx, name, FSEXT_PUBLIC_BLOB)
+	if errors.Is(err, ErrBlobNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var observed []*TPMBlob
+	for _, ext := range blobExtensions {
+		if ext == FSEXT_PUBLIC_BLOB || ext == FSEXT_PERSISTENT_HANDLE {
+			continue
+		}
+		blob, err := s.load(ctx, name, ext)
+		if errors.Is(err, ErrBlobNotFound) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		observed = append(observed, blob)
+	}
+	observed = append(observed, public)
+	return func() error {
+		for _, blob := range observed {
+			if _, err := s.blobs.DeleteIfMatch(ctx, blob); err != nil {
+				return &BlobDeleteError{Name: blob.Key, Cause: err}
+			}
+		}
+		return nil
+	}, nil
+}
+
 // KeyNames returns, sorted, the names of this tenant's objects that have an
 // ext blob.
 func (s *BlobStore) KeyNames(ctx context.Context, ext types.FSExtension) ([]string, error) {
@@ -203,8 +255,17 @@ func (s *BlobStore) KeyNames(ctx context.Context, ext types.FSExtension) ([]stri
 	return names, nil
 }
 
-// read returns the ext blob of the object named name.
+// read returns the data of the ext blob of the object named name.
 func (s *BlobStore) read(ctx context.Context, name, ext string) ([]byte, error) {
+	blob, err := s.load(ctx, name, ext)
+	if err != nil {
+		return nil, err
+	}
+	return blob.Data, nil
+}
+
+// load returns the ext blob of the object named name as it is stored.
+func (s *BlobStore) load(ctx context.Context, name, ext string) (*TPMBlob, error) {
 	key, err := s.blobKey(name, ext)
 	if err != nil {
 		return nil, err
@@ -216,7 +277,7 @@ func (s *BlobStore) read(ctx context.Context, name, ext string) ([]byte, error) 
 	if err != nil {
 		return nil, &BlobReadError{Name: key, Cause: err}
 	}
-	return blob.Data, nil
+	return blob, nil
 }
 
 // write stores data as the ext blob of the object named name.
@@ -225,7 +286,7 @@ func (s *BlobStore) write(ctx context.Context, name, ext string, data []byte, ov
 	if err != nil {
 		return err
 	}
-	blob := &TPMBlob{Key: key, Tenant: s.tenant, Name: name, Ext: ext, Data: data}
+	blob := &TPMBlob{Key: key, Tenant: s.tenant, Name: name, Ext: ext, Data: data, Stamp: rand.Text()}
 	if overwrite {
 		if err := s.blobs.Save(ctx, blob); err != nil {
 			return &BlobWriteError{Name: key, Cause: err}
