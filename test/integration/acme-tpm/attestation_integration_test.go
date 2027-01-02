@@ -25,8 +25,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 	"time"
 
@@ -34,7 +36,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
+	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
+	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -971,8 +977,10 @@ func TestPreIssuanceHooks_IntegrationWithRealTPM(t *testing.T) {
 func TestPreIssuanceHook_PCRValidation_BlocksEnrollment(t *testing.T) {
 	RequireSwtpm(t)
 
-	service, cleanup := setupTestServiceWithRealCA(t)
+	realCA, cleanup := newTestCA(t)
 	defer cleanup()
+	signer := &signRecordingCA{TCGCA: realCA}
+	service := newTestServiceForCA(t, signer)
 
 	deviceID := fmt.Sprintf("pcr-block-%d", time.Now().Unix())
 
@@ -1040,6 +1048,75 @@ func TestPreIssuanceHook_PCRValidation_BlocksEnrollment(t *testing.T) {
 		fmt.Sprintf("Pre-issuance check failed: PCR[%d] mismatch: expected %x, got %x",
 			policyPCR, impossibleValue, quotedValue),
 		acmeError.Detail)
+
+	// The same answer reaches the client when the certificates are signed and
+	// stored first, so the CA and both stores must show that nothing was issued.
+	assert.Zero(t, signer.signCalls, "The CA must not be asked to sign a refused enrollment")
+
+	ctx := context.Background()
+	csr, err := xkmssdk.UnmarshalIDevIDCSR(packedCSR)
+	require.NoError(t, err)
+	model, serial := string(csr.CsrContents.ProdModel), string(csr.CsrContents.ProdSerial)
+	for name, cn := range map[string]string{
+		"IAK":    ca.IAKCommonName(model, serial),
+		"IDevID": model + "-" + serial,
+	} {
+		_, err = realCA.Certificate(ctx, &xkmssdk.KeyAttributes{CN: cn})
+		assert.ErrorIs(t, err, ca.ErrCertificateNotFound, "The CA must hold no %s certificate for the device", name)
+	}
+
+	certDAO, err := service.GetStorageFactory().CertificateDAO()
+	require.NoError(t, err)
+	stored, err := certDAO.Count(ctx)
+	require.NoError(t, err)
+	assert.Zero(t, stored, "No ACME certificate must be stored for a refused enrollment")
+
+	orderDAO, err := service.GetStorageFactory().OrderDAO(account.ID)
+	require.NoError(t, err)
+	refused, err := orderDAO.Get(ctx, order.ID)
+	require.NoError(t, err)
+	assert.Empty(t, refused.Certificate, "A refused order must name no certificate")
+	assert.NotEqual(t, common.StatusValid, refused.Status, "A refused order must not become valid")
+}
+
+// signRecordingCA is a CA that counts the TCG-CSR-IDEVID signing calls it
+// passes on.
+type signRecordingCA struct {
+	ca.TCGCA
+	signCalls int
+}
+
+func (c *signRecordingCA) SignTCGCSRIDevID(
+	ctx context.Context,
+	tcgCSR *tpm2.TCG_CSR_IDEVID,
+	request *ca.CertificateRequest,
+) (iakDER, idevidDER []byte, err error) {
+	c.signCalls++
+	return c.TCGCA.SignTCGCSRIDevID(ctx, tcgCSR, request)
+}
+
+// newTestServiceForCA creates a test ACME service with empty in-memory storage
+// that issues through issuer.
+func newTestServiceForCA(t *testing.T, issuer ca.TCGCA) *handlers.RestService {
+	t.Helper()
+
+	kv, err := kvadapter.New(xkmsstorage.NewMemory())
+	require.NoError(t, err)
+	storageFactory, err := acmeobjstore.NewFactoryFromKVStore(kv)
+	require.NoError(t, err)
+
+	service, err := handlers.NewRestService(&handlers.Params{
+		BaseRESTURI:    "https://acme.test.example.com",
+		CA:             issuer,
+		CAAIdentities:  []string{"acme.test.example.com"},
+		ChallengeMap:   make(map[string]common.ChallengeVerifierFunc),
+		Logger:         slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelError})),
+		StorageFactory: storageFactory,
+		TermsOfService: "https://acme.test.example.com/tos",
+	})
+	require.NoError(t, err)
+
+	return service.(*handlers.RestService)
 }
 
 // quotedSHA256PCR returns the SHA-256 value of one PCR from the attestation
