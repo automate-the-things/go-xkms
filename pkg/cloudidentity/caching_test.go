@@ -85,6 +85,68 @@ func TestCachingSource_RefreshGivenUp_KeepsHeldCredential(t *testing.T) {
 	})
 }
 
+// The caller's context ends during the exchange, but the source still has its
+// answer. That answer is for the waiters too.
+func TestCachingSource_AnswerAfterCallerGaveUp_ReachesWaiter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		source := &fakeSource{answer: func(_ context.Context, n int, scope string) (*Credential, error) {
+			if n == 2 {
+				time.Sleep(time.Second)
+				return nil, errGone
+			}
+			return issue(n, scope), nil
+		}}
+		s := newCachingSource(source, margin, func(err error) bool { return errors.Is(err, errOutage) })
+		wantToken(t, s, "a", "token-1-a")
+		time.Sleep(lifetime - margin)
+
+		ask := func(ctx context.Context) {
+			if cred, err := s.Credential(ctx, "a"); cred != nil || !errors.Is(err, errGone) {
+				t.Errorf("got %v, %v, want %v", cred, err, errGone)
+			}
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second/2)
+		defer cancel()
+		var wg sync.WaitGroup
+		wg.Go(func() { ask(ctx) })
+		synctest.Wait()
+		wg.Go(func() { ask(t.Context()) })
+		wg.Wait()
+		if n := source.calls.Load(); n != 2 {
+			t.Errorf("exchanges = %d, want 2", n)
+		}
+	})
+}
+
+// net/http fails a request with the cause of its context's end, which can be
+// any error.
+func TestCachingSource_RefreshGivenUpWithCause_WaiterAsksAgain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		errStopped := errors.New("stopped")
+		s := newCachingSource(&fakeSource{answer: func(ctx context.Context, n int, scope string) (*Credential, error) {
+			select {
+			case <-time.After(time.Second):
+				return issue(n, scope), nil
+			case <-ctx.Done():
+				return nil, context.Cause(ctx)
+			}
+		}}, margin, func(error) bool { return false })
+
+		ctx, cancel := context.WithCancelCause(t.Context())
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			if cred, err := s.Credential(ctx, "a"); cred != nil || !errors.Is(err, errStopped) {
+				t.Errorf("got %v, %v, want %v", cred, err, errStopped)
+			}
+		})
+		synctest.Wait()
+		wg.Go(func() { wantToken(t, s, "a", "token-2-a") })
+		synctest.Wait()
+		cancel(errStopped)
+		wg.Wait()
+	})
+}
+
 // Two callers share a failed refresh, and the held credential expires between
 // them. The source decides whether the first gets it; the second never does.
 func TestCachingSource_RefreshFailed_LateCallerGetsFailure(t *testing.T) {
