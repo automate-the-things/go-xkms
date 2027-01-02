@@ -66,8 +66,8 @@ func (tpm *TPM2) lockSessions() func() {
 // the function that ends the operation: it flushes the parent, hands the
 // attributes the operation filled in back to keyAttrs, frees the slots and
 // wipes the resolved passwords. A panic in the flush hands nothing back, but
-// the flush is tried once more, the slots are freed and the passwords wiped
-// all the same. On an error nothing is reserved.
+// the slots are freed and the passwords wiped all the same. On an error
+// nothing is reserved.
 func (tpm *TPM2) lockForKey(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(), error) {
 	return tpm.lockResolved(keyAttrs, resolveSealAuth)
 }
@@ -182,32 +182,15 @@ func (tpm *TPM2) loadParentLocked(keyAttrs, parent *types.KeyAttributes) (*types
 	loadedParent.TPMAttributes = &parentTPM
 	bound := *keyAttrs
 	bound.Parent = &loadedParent
-	return &bound, func() { tpm.flushParentLocked(loaded.ObjectHandle) }, nil
-}
-
-// flushParentLocked flushes a parent loadParentLocked loaded. When the flush
-// panics, it is tried once more before the panic goes on to the caller: the
-// transport may have panicked before the command reached the TPM, and nothing
-// else would free the slot. A panic in the second try is dropped, so the
-// caller sees the first one and its deferred unlock and wipes run.
-//
-// When the first command did reach the TPM, the second one is harmless. The
-// caller still holds the operation lock, so no other operation has loaded an
-// object that could have been given the freed handle. The TPM answers
-// TPM_RC_HANDLE and changes nothing, and Flush logs that answer.
-func (tpm *TPM2) flushParentLocked(handle tpm2.TPMHandle) {
-	flushed := false
-	defer func() {
-		if flushed {
-			return
-		}
-		// Recovers a panic of the second flush only: the first one began
-		// outside this function and goes on once it returns.
-		defer func() { _ = recover() }()
-		tpm.Flush(handle)
-	}()
-	tpm.Flush(handle)
-	flushed = true
+	return &bound, func() {
+		// Sent once, also when it panics. The panic does not tell whether the
+		// flush took effect, and the TPM gives a freed handle to the next
+		// object: one created without the operation lock (CreateActivationKey,
+		// a command on Transport) could hold it by now, and a second flush
+		// would evict that object. A parent whose flush never reached the TPM
+		// therefore stays loaded.
+		tpm.Flush(loaded.ObjectHandle)
+	}, nil
 }
 
 // resolveOwnAuth is resolveSealAuth for an operation that proves only the
