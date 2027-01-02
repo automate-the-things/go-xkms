@@ -23,6 +23,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"math/big"
+	"net/url"
 	"testing"
 	"time"
 
@@ -192,15 +193,17 @@ func TestIssuerCertificates_KeyRollover(t *testing.T) {
 	rolled := issue(3, "cluster", previous, &currentKey.PublicKey, oldKey)
 	require.Equal(t, rolled.RawSubject, rolled.RawIssuer)
 
+	nodeURI, err := url.Parse("spiffe://test.cluster/node/127.0.0.1:8301")
+	require.NoError(t, err)
 	want := []*x509.Certificate{rolled, previous, root}
-	path, err := issuerCertificates(context.Background(), storedCertificate{cert: rolled}, rolled, certsToPEM(previous, root))
+	path, err := issuerCertificates(context.Background(), storedCertificate{cert: rolled}, rolled, certsToPEM(previous, root), nodeURI)
 	require.NoError(t, err)
 	assert.Equal(t, want, path, "parent in the bundle")
-	path, err = issuerCertificates(context.Background(), storedCertificate{cert: previous}, rolled, certsToPEM(root))
+	path, err = issuerCertificates(context.Background(), storedCertificate{cert: previous}, rolled, certsToPEM(root), nodeURI)
 	require.NoError(t, err)
 	assert.Equal(t, want, path, "parent in the store")
 
-	path, err = issuerCertificates(context.Background(), storedCertificate{cert: rolled}, rolled, certsToPEM(root))
+	path, err = issuerCertificates(context.Background(), storedCertificate{cert: rolled}, rolled, certsToPEM(root), nodeURI)
 	require.ErrorContains(t, err, "cluster")
 	assert.Nil(t, path)
 }
@@ -320,6 +323,82 @@ func TestProvisionFirstNode_ParentChoice(t *testing.T) {
 			assert.Equal(t, certsToPEM(root.cert), res.MTLS.CACert)
 		})
 	}
+}
+
+// TestProvisionFirstNode_NameConstraints founds a cluster below certificates
+// that constrain URI names. When every path excludes the node's SPIFFE URI the
+// CA is never asked to sign; a path that permits it is used.
+func TestProvisionFirstNode_NameConstraints(t *testing.T) {
+	both := func(c *x509.Certificate) { c.ExtKeyUsage = bothTLSUsages }
+	otherDomain := func(c *x509.Certificate) { both(c); c.PermittedURIDomains = []string{"other.cluster"} }
+	excluded := func(c *x509.Certificate) { both(c); c.ExcludedURIDomains = []string{"test.cluster"} }
+	sameDomain := func(c *x509.Certificate) { both(c); c.PermittedURIDomains = []string{"test.cluster"} }
+
+	type restrict = func(*x509.Certificate)
+	for name, tc := range map[string]struct {
+		root, cluster restrict
+		groups        []restrict // the certificates of the parent's key
+		usable        int        // the index in groups of the presented one
+		refused       bool
+	}{
+		"root permits another domain":            {root: otherDomain, groups: []restrict{both}, cluster: both, refused: true},
+		"parent permits another domain":          {root: both, groups: []restrict{otherDomain}, cluster: both, refused: true},
+		"parent excludes the domain":             {root: both, groups: []restrict{excluded}, cluster: both, refused: true},
+		"cluster CA excludes the domain":         {root: both, groups: []restrict{both}, cluster: excluded, refused: true},
+		"every certificate of the parent does":   {root: both, groups: []restrict{excluded, otherDomain}, cluster: both, refused: true},
+		"another certificate of the parent fits": {root: both, groups: []restrict{excluded, both}, cluster: both, usable: 1},
+		"all permit the domain":                  {root: sameDomain, groups: []restrict{sameDomain}, cluster: sameDomain},
+	} {
+		t.Run(name, func(t *testing.T) {
+			issue := func(cn string, key *ecdsa.PrivateKey, parent *testCA, apply restrict) *testCA {
+				template := &x509.Certificate{Subject: pkix.Name{CommonName: cn}, NotAfter: time.Now().Add(50 * time.Hour)}
+				apply(template)
+				return newTestCAFrom(t, template, key, parent)
+			}
+			root := issue("root", newTestKey(t), nil, tc.root)
+			groupKey := newTestKey(t)
+			var groups []*testCA
+			founder := &founderCA{bundle: certsToPEM(root.cert)}
+			for _, apply := range tc.groups {
+				group := issue(groupIntermediateCN, groupKey, root, apply)
+				groups = append(groups, group)
+				founder.bundle = append(founder.bundle, certsToPEM(group.cert)...)
+			}
+			founder.cluster = issue(clusterIntermediateCN, newTestKey(t), groups[0], tc.cluster)
+
+			opts := firstNodeOptions(t, t.TempDir(), softwareBackends(t))
+			opts.CA, opts.CAConfig = founder, nil
+			p, err := New(opts, testLogger())
+			require.NoError(t, err)
+			res, err := p.Provision(context.Background())
+			if tc.refused {
+				require.ErrorContains(t, err, clusterIntermediateCN)
+				require.ErrorContains(t, err, p.expectedNodeURI())
+				assert.Zero(t, founder.signed, "the CA must not be asked to sign")
+				_, _, cached := p.loadCachedIdentity()
+				assert.False(t, cached)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 1, founder.signed)
+			assert.Equal(t, [][]byte{founder.cluster.cert.Raw, groups[tc.usable].cert.Raw}, res.MTLS.Certificate.Certificate[1:])
+		})
+	}
+}
+
+// TestProvisionFirstNode_ClusterCAIsRoot founds a cluster whose named issuer is
+// the root itself, which allows no intermediate below it.
+func TestProvisionFirstNode_ClusterCAIsRoot(t *testing.T) {
+	root := newTestCAFrom(t, &x509.Certificate{
+		Subject: pkix.Name{CommonName: clusterIntermediateCN}, NotAfter: time.Now().Add(50 * time.Hour), MaxPathLenZero: true,
+	}, newTestKey(t), nil)
+	opts := firstNodeOptions(t, t.TempDir(), softwareBackends(t))
+	opts.CA, opts.CAConfig = &founderCA{cluster: root, bundle: certsToPEM(root.cert)}, nil
+	p, err := New(opts, testLogger())
+	require.NoError(t, err)
+	res, err := p.Provision(context.Background())
+	require.NoError(t, err)
+	assert.Len(t, res.MTLS.Certificate.Certificate, 1)
 }
 
 // TestProvisionFirstNode_RenewalBehindLoadedParent founds a cluster whose named
