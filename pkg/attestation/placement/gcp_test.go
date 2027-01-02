@@ -121,6 +121,8 @@ func TestVerifyGCP_SignedTokenYieldsZone(t *testing.T) {
 		{name: "issuer's clock ahead", mutate: func(p map[string]any) { p["iat"] = testNow.Add(30 * time.Second).Unix() }, zone: "us-west1-a"},
 		{name: "not-before time in the past", mutate: func(p map[string]any) { p["nbf"] = testNow.Add(-time.Minute).Unix() }, zone: "us-west1-a"},
 		{name: "not-before time at the skew limit", mutate: func(p map[string]any) { p["nbf"] = testNow.Add(gcpClockSkew).Unix() }, zone: "us-west1-a"},
+		{name: "sub is not a string", mutate: func(p map[string]any) { p["sub"] = 1 }, zone: "us-west1-a"},
+		{name: "jti is not a string", mutate: func(p map[string]any) { p["jti"] = 1 }, zone: "us-west1-a"},
 		{name: "no zone stated", mutate: func(p map[string]any) {
 			p["google"] = map[string]any{"compute_engine": map[string]any{"instance_id": "1"}}
 		}},
@@ -201,6 +203,9 @@ func TestVerifyGCP_Refusals(t *testing.T) {
 		{name: "no google member", doc: without("google"), want: ErrMalformed, text: "google.compute_engine"},
 		{name: "no compute_engine member", doc: set("google", map[string]any{}), want: ErrMalformed, text: "google.compute_engine"},
 		{name: "null compute_engine member", doc: set("google", map[string]any{"compute_engine": nil}), want: ErrMalformed, text: "google.compute_engine"},
+		{name: "expiry is not a number", doc: set("exp", "text"), want: ErrMalformed, text: "claim exp"},
+		{name: "audience is not a string", doc: set("aud", 1), want: ErrMalformed, text: "claim aud"},
+		{name: "google member is not an object", doc: set("google", "text"), want: ErrMalformed, text: "claim google"},
 		{name: "payload is not an object", doc: raw(signToken(t, jose.RS256, testKeyID, key, []byte("text"))), want: ErrMalformed, text: "payload"},
 		{name: "not a token", doc: raw([]byte("text")), want: ErrMalformed},
 		{name: "empty document", doc: raw(nil), want: ErrMalformed, text: "empty"},
@@ -232,6 +237,67 @@ func TestVerifyGCP_Refusals(t *testing.T) {
 			}
 			if got != (Claims{}) {
 				t.Errorf("refused document yields claims %+v", got)
+			}
+		})
+	}
+}
+
+// The registered claims are read by their exact names: a member in another
+// case neither states nor clears one, and a stated null is malformed.
+func TestVerifyGCP_ReadsClaimsByExactName(t *testing.T) {
+	key := newRSAKey(t, 2048)
+	keys := gcpKeys(t, key)
+	claim := func(name string, value any) string {
+		out, err := json.Marshal(map[string]any{name: value})
+		if err != nil {
+			t.Fatalf("marshal claim: %v", err)
+		}
+		return string(out[1 : len(out)-1])
+	}
+	future := testNow.Add(10 * time.Minute).Unix()
+	past := testNow.Add(-time.Hour).Unix()
+	base := gcpPayload()
+	tests := []struct {
+		name string
+		// omit is left out of the payload, and members are added at its end.
+		omit    string
+		members []string
+		want    error
+	}{
+		{name: "future nbf, then a null NBF", members: []string{claim("nbf", future), claim("NBF", nil)}, want: ErrExpired},
+		{name: "future nbf, then a past NBF", members: []string{claim("nbf", future), claim("NBF", past)}, want: ErrExpired},
+		{name: "future NBF alone", members: []string{claim("NBF", future)}},
+		{name: "past exp, then a later EXP", omit: "exp", members: []string{claim("exp", past), claim("EXP", future)}, want: ErrExpired},
+		{name: "past EXP", members: []string{claim("EXP", past)}},
+		{name: "EXP alone", omit: "exp", members: []string{claim("EXP", future)}, want: ErrMalformed},
+		{name: "IAT alone", omit: "iat", members: []string{claim("IAT", testNow.Unix())}, want: ErrMalformed},
+		{name: "AUD alone", omit: "aud", members: []string{claim("AUD", base["aud"])}, want: ErrNonceMismatch},
+		{name: "other AUD", members: []string{claim("AUD", "https://service.example")}},
+		{name: "ISS alone", omit: "iss", members: []string{claim("ISS", base["iss"])}, want: ErrForged},
+		{name: "other ISS", members: []string{claim("ISS", "https://issuer.example")}},
+		{name: "null nbf", members: []string{claim("nbf", nil)}, want: ErrMalformed},
+		{name: "future nbf, then a null nbf", members: []string{claim("nbf", future), claim("nbf", nil)}, want: ErrMalformed},
+		{name: "null exp", omit: "exp", members: []string{claim("exp", nil)}, want: ErrMalformed},
+		{name: "null iat", omit: "iat", members: []string{claim("iat", nil)}, want: ErrMalformed},
+		{name: "null aud", omit: "aud", members: []string{claim("aud", nil)}, want: ErrMalformed},
+		{name: "null iss", omit: "iss", members: []string{claim("iss", nil)}, want: ErrMalformed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			payload := gcpPayload()
+			delete(payload, tt.omit)
+			out := marshalPayload(t, payload)
+			out = append(out[:len(out)-1], ","+strings.Join(tt.members, ",")+"}"...)
+			got, err := Verify(Document{Provider: ProviderGCP, Document: signToken(t, jose.RS256, testKeyID, key, out)}, testNonce, keys, testNow)
+			if !errors.Is(err, tt.want) {
+				t.Errorf("Verify = %v, want %v", err, tt.want)
+			}
+			want := Claims{}
+			if tt.want == nil {
+				want = Claims{InfrastructureProvider: ProviderGCP, Zone: "us-west1-a"}
+			}
+			if got != want {
+				t.Errorf("claims = %+v, want %+v", got, want)
 			}
 		})
 	}
