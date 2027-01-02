@@ -43,9 +43,34 @@ import (
 // (#3492).
 func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 	ctx := context.Background()
-	endpoint, region := flociEndpoint(t)
+	datastore := autoInitializeFloci(t)
 
-	secretKey, err := types.NewLiteralSecretValue(ctx, []byte(flociCredential))
+	key, err := generateAutoInitKey(ctx)
+	require.NoError(t, err)
+	signer, ok := key.(crypto.Signer)
+	require.True(t, ok, "generated key must sign, got %T", key)
+	public, ok := signer.Public().(*ecdsa.PublicKey)
+	require.True(t, ok, "public key must be ECDSA, got %T", signer.Public())
+
+	digest := sha256.Sum256([]byte("signed through xkms.AutoInitialize"))
+	signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+	assert.True(t, ecdsa.VerifyASN1(public, digest[:], signature), "signature must verify")
+
+	metadata, err := datastore.List(ctx, "awskms/")
+	require.NoError(t, err)
+	assert.NotEmpty(t, metadata, "key metadata must be kept in the Datastore")
+}
+
+// autoInitializeFloci builds the AWS KMS backend against the Floci emulator
+// through xkms.AutoInitialize and returns the Datastore it keeps its metadata
+// in. The backend uses the AWS SDK's default transport and its configuration
+// takes no other one, so a forwarder keeps its requests away from a proxy.
+func autoInitializeFloci(t *testing.T) storage.Backend {
+	t.Helper()
+	endpoint, region := flociEndpoint(t)
+	endpoint = flociForwarder(t, endpoint)
+	secretKey, err := types.NewLiteralSecretValue(t.Context(), []byte(flociCredential))
 	require.NoError(t, err)
 
 	xkms.Reset()
@@ -64,8 +89,13 @@ func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 			},
 		},
 	}))
+	return datastore
+}
 
-	key, err := xkms.GenerateKeyWithBackend(ctx, string(xkms.BackendAWSKMS), &types.KeyAttributes{
+// generateAutoInitKey generates a P-256 signing key in the backend
+// autoInitializeFloci built.
+func generateAutoInitKey(ctx context.Context) (crypto.PrivateKey, error) {
+	return xkms.GenerateKeyWithBackend(ctx, string(xkms.BackendAWSKMS), &types.KeyAttributes{
 		CN:            fmt.Sprintf("autoinit-%d", time.Now().UnixNano()),
 		KeyAlgorithm:  x509.ECDSA,
 		KeyType:       backend.KEY_TYPE_SIGNING,
@@ -73,18 +103,4 @@ func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 		Hash:          crypto.SHA256,
 		ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
 	})
-	require.NoError(t, err)
-	signer, ok := key.(crypto.Signer)
-	require.True(t, ok, "generated key must sign, got %T", key)
-	public, ok := signer.Public().(*ecdsa.PublicKey)
-	require.True(t, ok, "public key must be ECDSA, got %T", signer.Public())
-
-	digest := sha256.Sum256([]byte("signed through xkms.AutoInitialize"))
-	signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
-	require.NoError(t, err)
-	assert.True(t, ecdsa.VerifyASN1(public, digest[:], signature), "signature must verify")
-
-	metadata, err := datastore.List(ctx, "awskms/")
-	require.NoError(t, err)
-	assert.NotEmpty(t, metadata, "key metadata must be kept in the Datastore")
 }

@@ -20,14 +20,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/netip"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
 	"github.com/stretchr/testify/require"
@@ -46,8 +50,9 @@ const (
 )
 
 var (
-	errFlociEndpointURL  = errors.New("the endpoint is not an http or https URL without user info")
+	errFlociEndpointURL  = errors.New("the endpoint is not an http or https URL without user info, query or fragment")
 	errFlociEndpointHost = errors.New("the endpoint's host is not loopback, localhost or floci")
+	errFlociEndpointPath = errors.New("the endpoint's path has an empty or a dot segment")
 	errFlociHealth       = errors.New("the endpoint does not answer as the Floci emulator")
 )
 
@@ -67,7 +72,7 @@ func flociEndpoint(t *testing.T) (endpoint, region string) {
 
 // flociKMSClient returns a KMS client for the Floci emulator and the region
 // it serves. The client is built from fixed options: it reads no credential,
-// profile or service endpoint of the machine.
+// profile, service endpoint or proxy of the machine.
 func flociKMSClient(t *testing.T) (*kms.Client, string) {
 	t.Helper()
 	endpoint, region := flociEndpoint(t)
@@ -75,7 +80,32 @@ func flociKMSClient(t *testing.T) (*kms.Client, string) {
 		Region:       region,
 		BaseEndpoint: aws.String(endpoint),
 		Credentials:  credentials.NewStaticCredentialsProvider(flociCredential, flociCredential, ""),
+		HTTPClient: awshttp.NewBuildableClient().WithTransportOptions(func(transport *http.Transport) {
+			transport.Proxy = nil
+		}),
 	}), region
+}
+
+// flociForwarder starts a server on a loopback address that sends each request
+// on to the endpoint without a proxy, and returns the endpoint to use in its
+// place. It is for a client whose transport a test cannot set: net/http never
+// sends a loopback address to a proxy, so the client needs no change to the
+// environment, and every other host keeps the machine's proxy. The path and the
+// signed Host header arrive as the client sent them.
+func flociForwarder(t *testing.T, endpoint string) string {
+	t.Helper()
+	target, err := checkFlociURL(endpoint)
+	require.NoError(t, err)
+	transport := &http.Transport{DisableCompression: true}
+	t.Cleanup(transport.CloseIdleConnections)
+	srv := httptest.NewServer(&httputil.ReverseProxy{
+		Rewrite: func(r *httputil.ProxyRequest) {
+			r.Out.URL.Scheme, r.Out.URL.Host = target.Scheme, target.Host
+		},
+		Transport: transport,
+	})
+	t.Cleanup(srv.Close)
+	return srv.URL + target.EscapedPath()
 }
 
 // resolveFlociEndpoint picks the endpoint from AWS_ENDPOINT_URL, then
@@ -89,9 +119,9 @@ func resolveFlociEndpoint(ctx context.Context) (string, error) {
 			break
 		}
 	}
-	err := checkFlociURL(endpoint)
+	u, err := checkFlociURL(endpoint)
 	if err == nil {
-		err = checkFlociHealth(ctx, endpoint)
+		err = checkFlociHealth(ctx, u)
 	}
 	if err != nil {
 		return "", fmt.Errorf("%s is refused, set AWS_ENDPOINT_URL to the Floci emulator, such as %s: %w",
@@ -100,30 +130,38 @@ func resolveFlociEndpoint(ctx context.Context) (string, error) {
 	return endpoint, nil
 }
 
-// checkFlociURL refuses an endpoint whose host cannot be the emulator. It
-// sends nothing, and its errors do not repeat the endpoint, which may carry a
-// password.
-func checkFlociURL(endpoint string) error {
+// checkFlociURL parses an endpoint and refuses one whose host cannot be the
+// emulator. It sends nothing, and its errors do not repeat the endpoint, which
+// may carry a password. An empty query or fragment is refused too: url.Parse
+// keeps no trace of a lone "#", so the raw endpoint is searched. A path that is
+// not in its clean form is refused as well: the health probe cleans it and the
+// KMS clients do not, so the two would ask different servers behind one host.
+func checkFlociURL(endpoint string) (*url.URL, error) {
 	u, err := url.Parse(endpoint)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil {
-		return errFlociEndpointURL
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.User != nil || strings.ContainsAny(endpoint, "?#") {
+		return nil, errFlociEndpointURL
+	}
+	if asked := strings.TrimSuffix(u.EscapedPath(), "/") + flociHealthPath; path.Clean(asked) != asked {
+		return nil, errFlociEndpointPath
 	}
 	host := u.Hostname()
 	if strings.EqualFold(host, "localhost") || strings.EqualFold(host, "floci") {
-		return nil
+		return u, nil
 	}
 	if addr, err := netip.ParseAddr(host); err == nil && addr.IsLoopback() {
-		return nil
+		return u, nil
 	}
-	return errFlociEndpointHost
+	return nil, errFlociEndpointHost
 }
 
 // checkFlociHealth requires the emulator's own health path to answer 200. It
-// asks the endpoint itself: no proxy, and no redirect followed.
-func checkFlociHealth(ctx context.Context, endpoint string) error {
+// asks the endpoint itself: no proxy, and no redirect followed. The health path
+// is joined to the endpoint's path, so nothing else in the endpoint can take it
+// up.
+func checkFlociHealth(ctx context.Context, endpoint *url.URL) error {
 	ctx, cancel := context.WithTimeout(ctx, flociHealthTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(endpoint, "/")+flociHealthPath, http.NoBody)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.JoinPath(flociHealthPath).String(), http.NoBody)
 	if err != nil {
 		return fmt.Errorf("%w: %w", errFlociHealth, err)
 	}
