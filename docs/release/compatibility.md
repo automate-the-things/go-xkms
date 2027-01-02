@@ -11,14 +11,30 @@ Platform version: `0.70.0-alpha` (`VERSION`).
 
 ## Compatibility rule
 
-- **Until the version 1 release-candidate freeze**, any surface may change,
-  with no compatibility or migration code.
+- **Until the production release of version 1** (the freeze), any surface may
+  change, in a release candidate too, with no compatibility or migration code.
 - **From the freeze**, within a major version: no removal and no
   incompatible change, additive change only. A deprecated
   name keeps working until the next major version and through at least two
   minor releases after the one that deprecates it, and the release notes name
   its replacement. An upgrade from the previous
   release is tested in CI, per the stack's stability contract.
+- **A security fix** breaks a surface within a major version only when no
+  compatible fix exists. The project owner approves each case, and the release
+  notes name the break, the reason and what to use instead. An approved break
+  must be recorded in a list beside this page, with the surface, the exact
+  change, the release, the reason, what to use instead and the reference of the
+  approval. A guard accepts exactly that change, and writing a golden again
+  accepts no break. An entry for a break not yet released fails the build if it
+  matches no difference. The commit that prepares the release moves the entry to
+  the released part of the list, where it stays for the rest of the major version.
+  A guard that compares with a release uses the entries of later releases only,
+  from both parts of the list. Adding an entry, changing any field of one, and
+  removing a released one each need the project owner's approval. The
+  list is slice 9 of [the row's plan](../plans/3076.md).
+- **A draft standard** a surface follows may change. From the freeze the new form
+  is then added beside the old one, and both are written and tested until the old
+  one may go; before it the new form may take the old one's place.
 
 ## Surfaces
 

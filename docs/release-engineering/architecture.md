@@ -188,8 +188,8 @@ added, what was removed and whose declaration changed. `release-alpha.sh`
 refuses the run when the derived level is `patch` and anything was printed,
 naming every symbol in the refusal: an addition belongs in a minor release, and
 a removal or a change breaks a consumer who takes a patch. A minor or major
-bump is not compared at all, because until the version 1 release-candidate
-freeze any surface may change in one.
+bump is not compared at all, because until the production release of version 1
+any surface may change in one.
 
 Not `go/packages` or `go list`: either would need to resolve the module graph
 (`go mod download`), which is neither fast nor offline-safe as a release
