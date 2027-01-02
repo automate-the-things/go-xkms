@@ -16,9 +16,11 @@ The store is xkey's truststore, moved with its history to
 `pkg/attestation/truststore`, and persisted through go-qrdb's DAO layer
 (`go-qrdb/sdk/go` only).
 
-- **Purpose taxonomy** (`types.go:22-64`): `general`, `tpm-manufacturer`,
+- **Purpose taxonomy** (`types.go:22-69`): `general`, `tpm-manufacturer`,
   `android-hardware`, `user-ca`, `bootstrap-ca`, `idevid-issuer`,
-  `image-signer`, `vm-vendor`, and `synced`, the quarantine.
+  `image-signer`, `vm-vendor`, `authenticator-maker`, and `synced`, the
+  quarantine. `ClassifyCertificate` never files a root as
+  `authenticator-maker`: the operator names that purpose at the import.
 - **Classification** (`ClassifyCertificate`, `classify.go:62`) files a
   certificate the caller did not classify. `android-hardware` is granted only to
   a certificate byte-identical to the embedded Google root (`config.go:31`),
@@ -27,7 +29,7 @@ The store is xkey's truststore, moved with its history to
   or Intel's SGX Root CA, tested before the TPM manufacturer names so that the
   Intel root never files as `tpm-manufacturer`.
 - **Quarantine** is the `synced` purpose. A quarantined root stays listed but
-  anchors nothing: `IsAnchorPurpose` is false for it (`types.go:90`), and
+  anchors nothing: `IsAnchorPurpose` is false for it (`types.go:96`), and
   `Anchors(synced)` returns `ErrNotAnchorPurpose` (`dao_store.go:659-661`).
 - **Persistence** is `DAOStore` (`dao_store.go:44`) over the `trust_roots`
   database, entity type `trust_certs` (`dao_store.go:34`, `:37`). The entity ID
@@ -110,12 +112,13 @@ one purpose. A reader that anchors a chain refuses `synced` itself
 | Attestation verifier, chain anchors | `pkg/attestation/verifier.go:264` | the format's chain purpose | `TestVerifyChainAnchored_QuarantinedPurposeRefused` (`pkg/attestation/verifier_anchor_snapshot_test.go:118`) |
 | Configured attestation verifiers | `pkg/config/attestation.go:164` (`Verifiers`, `:94`) | `tpm-manufacturer` for the TPM formats, `android-hardware` for Android key; any other format anchors at its configured roots only | `TestAttestationConfigVerifiers_ChainAnchoredOverPersistedStore` (`pkg/config/attestation_chain_store_test.go:85`) |
 | Image verification | `pkg/image/verifier.go:175`; SDK `NewImageVerifier`, `sdk/go/image.go:183` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:61`) |
-| go-xkms appraisal, withdrawal of `ak-root` and `ek-root` endorsements and of the endorsement intermediate | `pkg/attestation/appraisal/verifier.go:1681` (`WithPlatformRoots`, `:612`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:91`) |
+| go-xkms appraisal, withdrawal of `ak-root` and `ek-root` endorsements and of the endorsement intermediate | `pkg/attestation/appraisal/verifier.go:1753` (`WithPlatformRoots`, `:659`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:91`) |
 | VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:133` (row confidential-vm-provider) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:141`) |
+| Key-use evidence (a PIV card's slot attestation, a passkey's registration) | `pkg/attestation/keyuse/keyuse.go:141` (row `vault-factor-rule`); nothing in the server calls it yet | `authenticator-maker` | `TestEvidence_RemovedRootNoLongerVerifies` (`pkg/attestation/keyuse/keyuse_test.go:122`) |
 
 Not readers of this store:
 
-- **TCG EK chain checks in the CA** (`pkg/ca/tcg_ek_trust.go:75-82`) build a
+- **TCG EK chain checks in the CA** (`pkg/ca/tcg_ek_trust.go:77-84`) build a
   file truststore from the CA's own `trust-anchors` configuration.
 - **DICE chains** anchor at the roots configured for the `dice` format; no
   store purpose maps to it (`formatChainPurpose`,
@@ -148,7 +151,7 @@ snapshot reports the positions of the quarantine and `tpm-manufacturer` lists
 only, the lists its withdrawals are judged by.
 
 `WithPlatformRoots` also takes a store of another type. The appraiser
-(`withdrawnPlatformRoots`, `pkg/attestation/appraisal/verifier.go:1681`) reads
+(`withdrawnPlatformRoots`, `pkg/attestation/appraisal/verifier.go:1753`) reads
 it by what it offers:
 
 - A store with a `PlatformRootSnapshot(ctx)` method is read by that one call.
@@ -209,7 +212,9 @@ a Go API: no transport verb, command or configuration key applies a list.
 - **Authority.** The caller passes the purpose and the authority's certificate
   (`RootListAuthority`). The signature's `keyid` is the SHA-256 fingerprint of
   that certificate. ECDSA (P-256, P-384, P-521), Ed25519 and RSA-PSS keys
-  verify.
+  verify. The operator's and the tenant's crypto policy, when the caller sets
+  them there, judge the signature as a `signed-document`. A list they refuse
+  changes neither the roots nor the position.
 - **Replacement.** The whole list is one record, replaced in one swap. Only a
   list newer than the held one is accepted. A root the newer list drops is
   recorded as withdrawn.

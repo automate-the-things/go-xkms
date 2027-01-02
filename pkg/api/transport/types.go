@@ -216,6 +216,8 @@ type SignRequest struct {
 
 // SignResponse contains the signature.
 type SignResponse struct {
+	// Signature is ASN.1 DER for an ECDSA key, on every backend; only
+	// SignOTAImage answers in the fixed-width r || s form.
 	Signature []byte `json:"signature"`
 	Algorithm string `json:"algorithm,omitempty"`
 	// KeyVersion is the key version that produced the signature: always the
@@ -1573,6 +1575,9 @@ type IsRevokedResponse struct {
 	Revoked bool   `json:"revoked"`
 	Reason  int    `json:"reason,omitempty"`
 	Message string `json:"message,omitempty"`
+	// RevokedAt is the time the CA recorded for the revocation, nil while the
+	// certificate is not revoked.
+	RevokedAt *time.Time `json:"revoked_at,omitempty"`
 }
 
 // TCG CA Operations

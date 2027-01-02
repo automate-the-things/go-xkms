@@ -110,8 +110,8 @@ ML-DSA, ML-KEM, HMAC or FROST passes `ParseKeyID` but fails here with
 Errors (`keyid.go:55-67`): `ErrInvalidKeyIDFormat` (wrong shape, bad type or
 algo), `ErrInvalidBackendType`, `ErrInvalidKeyName`, `ErrKeyIDTooLong`, and
 `ErrBackendMismatch`. Segment and keyname failures come back as
-`*ErrValidation`, which unwraps to the sentinel (`pkg/xkms/errors.go:507,
-515`), so `errors.Is` matches either form.
+`*ErrValidation`, which unwraps to the sentinel (`pkg/xkms/errors.go:511,
+519`), so `errors.Is` matches either form.
 
 The `Backend` interface resolves IDs through `GetKeyByID`, `GetSignerByID`
 and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
@@ -587,7 +587,7 @@ returns `ErrOTAImageAlgorithm` (`:60-61`).
 of the current version of a board's key (`ota_image_keys.go:180-207`), the
 form trusted-firmware #104 (requirement 10) embeds in a board image. The
 board's record is its key ID, `OTAImageKeyID(boardID)`; the response,
-`OTAImagePublicKeyResponse` (`pkg/api/transport/types.go:663-669`), carries
+`OTAImagePublicKeyResponse` (`pkg/api/transport/types.go:665-671`), carries
 `KeyID`, `BoardID` and the current `Version` with two encodings:
 
 - `Raw`: the 64-byte X || Y of the P-256 point, each coordinate left-padded
@@ -613,7 +613,7 @@ export` and `xkey key ota-image export`, all under `keys:get` ([api.md](api.md#p
 **Rotate.** `RotateOTAImageKey` creates the key's next version through
 `RotateKey` and makes it current (`ota_image_keys.go:82-96`). The response
 carries the new `KeyVersion` and `CertificateReissueRequired`
-(`pkg/api/transport/types.go:682-696`). Earlier versions stay, and an image
+(`pkg/api/transport/types.go:684-698`). Earlier versions stay, and an image
 signed with one still verifies:
 `TestRotateOTAImageKey_OldVersionStillVerifies`
 (`ota_image_keys_test.go:126-158`) signs under version 1, rotates, signs
@@ -650,7 +650,7 @@ wrapped in `ErrValidation`, so `errors.Is` reaches the sentinel:
 |---|---|---|---|---|
 | `ErrInvalidBoardID` (`errors.go:218`) | malformed board id (`ota_image_keys.go:50`) | 400 | `InvalidArgument` | `-32602` |
 | `ErrOTAImageAlgorithm` (`errors.go:222`) | algorithm other than ES256 (`:61`), or the board key is not P-256 (`:160`) | 400 | `InvalidArgument` | `-32602` |
-| `ErrOTASignatureEncoding` (`errors.go:980`), matches `ErrInvalidSignature` | the backend's signature is not DER, or `r` or `s` is outside `[1, n-1]` (`ota_image_keys.go:231-250`) | 500 | `Internal` (`pkg/api/grpc/errors_keyops.go:196`) | error object |
+| `ErrSignatureEncoding` (`errors.go:316`) | the backend's signature is not DER, or `r` or `s` is outside `[1, n-1]`, or the signer reports no ECDSA public key with a curve order: `Sign` refuses it (`checkECDSASignatureEncoding`, `checkSignerFamily`, `servicer_crypto.go`) before the conversion to `r \|\| s`, whose own refusal is `ErrOTASignatureEncoding` (`errors.go:984`, `ota_image_keys.go:231-250`) | 500 | `Internal` (`pkg/api/grpc/errors_keyops.go:196`) | error object |
 | unknown board key | rotate or sign for a board with no key | 404 (`pkg/api/rest/handlers_ota_image_test.go:163-170`) | `NotFound` (`pkg/api/grpc/service_ota_image_test.go:152-159`) | not `-32602` (`pkg/api/mcp/handlers_ota_image_test.go:176-184`) |
 | `ErrKeyAlreadyExists` | create for a board that has a key | 409 | `AlreadyExists` | error object |
 

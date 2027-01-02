@@ -319,12 +319,12 @@ func TestIssueNodeLeaf_ClusterCACNRequiresIdentityIssuer(t *testing.T) {
 	signer, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
-	leaf, issuerCert, err := p.issueNodeLeaf(context.Background(), &plainIssuer{}, signer)
+	leaf, issuers, err := p.issueNodeLeaf(context.Background(), &plainIssuer{}, nil, signer)
 
 	var missing *ErrMissingOption
 	require.ErrorAs(t, err, &missing)
 	assert.Nil(t, leaf)
-	assert.Nil(t, issuerCert)
+	assert.Nil(t, issuers)
 }
 
 // TestStageBootstrapCA_RequiresCAConfig verifies pre-staging refuses to run
