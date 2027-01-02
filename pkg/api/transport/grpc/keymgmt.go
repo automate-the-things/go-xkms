@@ -22,10 +22,11 @@ import (
 
 // keyManagement returns the key management client for the connection.
 func (t *Transport) keyManagement() (pbconv.KeyManagementClient, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return pbconv.KeyManagementClient{}, ErrNotConnected
 	}
-	return pbconv.KeyManagementClient{Client: t.client}, nil
+	return pbconv.KeyManagementClient{Client: client}, nil
 }
 
 // GetPublicKey returns the DER public key of a key version.

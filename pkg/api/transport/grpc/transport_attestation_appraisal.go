@@ -29,10 +29,11 @@ var _ transport.AttestationAppraisalService = (*Transport)(nil)
 // attestationAppraisal returns the shared appraisal client over this
 // transport's connection, or ErrNotConnected before it holds one.
 func (t *Transport) attestationAppraisal() (pbconv.AttestationAppraisalClient, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return pbconv.AttestationAppraisalClient{}, ErrNotConnected
 	}
-	return pbconv.AttestationAppraisalClient{Client: t.client}, nil
+	return pbconv.AttestationAppraisalClient{Client: client}, nil
 }
 
 // PutAttestationEndorsement stores a trust anchor.

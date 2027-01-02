@@ -67,16 +67,48 @@ func reconnectTransport(t *testing.T) *Transport {
 	return tr
 }
 
-// TestConnect_ReconnectDuringCalls: a call that runs while Connect or Close
-// replaces the connection answers or returns an error. It does not panic.
-func TestConnect_ReconnectDuringCalls(t *testing.T) {
+// reconnectDuring runs each call in a loop of its own while the transport is
+// closed and connected again. Every call runs at least once.
+func reconnectDuring(t *testing.T, tr *Transport, calls ...func()) {
+	t.Helper()
 	const reconnects = 50
-	tr := reconnectTransport(t)
 	ctx := context.Background()
 
 	done := make(chan struct{})
 	var callers sync.WaitGroup
-	for _, call := range []func(){
+	for _, call := range calls {
+		callers.Go(func() {
+			for {
+				call()
+				select {
+				case <-done:
+					return
+				default:
+				}
+			}
+		})
+	}
+	for i := range reconnects {
+		if i%2 == 1 {
+			assert.NoError(t, tr.Close())
+		}
+		assert.NoError(t, tr.Connect(ctx))
+	}
+	close(done)
+	callers.Wait()
+
+	_, err := tr.Health(ctx)
+	require.NoError(t, err)
+	require.NoError(t, tr.Close())
+}
+
+// TestConnect_ReconnectDuringCalls: a call that runs while Connect or Close
+// replaces the connection answers or returns an error. It does not panic.
+func TestConnect_ReconnectDuringCalls(t *testing.T) {
+	tr := reconnectTransport(t)
+	ctx := context.Background()
+
+	reconnectDuring(t, tr,
 		func() {
 			_, err := tr.Health(ctx)
 			if code := status.Code(err); err != nil && !errors.Is(err, ErrNotConnected) && code != codes.Canceled {
@@ -95,30 +127,83 @@ func TestConnect_ReconnectDuringCalls(t *testing.T) {
 			}
 		},
 		func() { _, _ = tr.Conn(), tr.Client() },
+	)
+}
+
+// TestConnect_ReconnectDuringServiceCalls: the methods outside transport.go
+// take the client once too. The server implements none of them, so a call
+// reaches it and is refused, ends with the connection it began on, or finds
+// no connection.
+func TestConnect_ReconnectDuringServiceCalls(t *testing.T) {
+	ctx := context.Background()
+	for name, call := range map[string]func(*Transport) error{
+		"Hash": func(tr *Transport) error {
+			_, err := tr.Hash(ctx, &transport.HashRequest{})
+			return err
+		},
+		"GetKeyPolicy": func(tr *Transport) error {
+			_, err := tr.GetKeyPolicy(ctx, &transport.KeyManagementRequest{})
+			return err
+		},
+		"ListAttestationReferenceValues": func(tr *Transport) error {
+			_, err := tr.ListAttestationReferenceValues(ctx)
+			return err
+		},
+		"CryptoPolicyGet": func(tr *Transport) error {
+			_, err := tr.CryptoPolicyGet(ctx, &transport.CryptoPolicyRequest{})
+			return err
+		},
+		"CryptoPolicySet": func(tr *Transport) error {
+			_, err := tr.CryptoPolicySet(ctx, &transport.CryptoPolicySetRequest{})
+			return err
+		},
+		"OIDCCredentialList": func(tr *Transport) error {
+			_, err := tr.OIDCCredentialList(ctx, &transport.OIDCCredentialListRequest{})
+			return err
+		},
+		"PKCS11StatePut": func(tr *Transport) error {
+			_, err := tr.PKCS11StatePut(ctx, &transport.PKCS11StatePutRequest{})
+			return err
+		},
+		"PKCS11StatePutIfAbsent": func(tr *Transport) error {
+			_, err := tr.PKCS11StatePutIfAbsent(ctx, &transport.PKCS11StatePutIfAbsentRequest{})
+			return err
+		},
+		"PKCS11StateCAS": func(tr *Transport) error {
+			_, err := tr.PKCS11StateCAS(ctx, &transport.PKCS11StateCASRequest{})
+			return err
+		},
+		"PKCS11StateCAD": func(tr *Transport) error {
+			_, err := tr.PKCS11StateCAD(ctx, &transport.PKCS11StateCADRequest{})
+			return err
+		},
+		"PKCS11StateGet": func(tr *Transport) error {
+			_, err := tr.PKCS11StateGet(ctx, &transport.PKCS11StateGetRequest{})
+			return err
+		},
+		"PKCS11StateDelete": func(tr *Transport) error {
+			_, err := tr.PKCS11StateDelete(ctx, &transport.PKCS11StateDeleteRequest{})
+			return err
+		},
+		"PKCS11StateList": func(tr *Transport) error {
+			_, err := tr.PKCS11StateList(ctx, &transport.PKCS11StateListRequest{})
+			return err
+		},
+		"ListSigningKeyBindings": func(tr *Transport) error {
+			_, err := tr.ListSigningKeyBindings(ctx)
+			return err
+		},
 	} {
-		callers.Go(func() {
-			for {
-				select {
-				case <-done:
-					return
-				default:
-					call()
+		t.Run(name, func(t *testing.T) {
+			tr := reconnectTransport(t)
+			reconnectDuring(t, tr, func() {
+				err := call(tr)
+				if code := status.Code(err); !errors.Is(err, ErrNotConnected) && code != codes.Unimplemented && code != codes.Canceled {
+					t.Errorf("%s() = %v", name, err)
 				}
-			}
+			})
 		})
 	}
-	for i := range reconnects {
-		if i%2 == 1 {
-			assert.NoError(t, tr.Close())
-		}
-		assert.NoError(t, tr.Connect(ctx))
-	}
-	close(done)
-	callers.Wait()
-
-	_, err := tr.Health(ctx)
-	require.NoError(t, err)
-	require.NoError(t, tr.Close())
 }
 
 // TestConnect_ConcurrentConnectsKeepOneConnection: of several Connects at the

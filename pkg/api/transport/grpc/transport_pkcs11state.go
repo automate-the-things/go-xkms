@@ -28,10 +28,11 @@ import (
 
 // PKCS11StatePut stores a record.
 func (t *Transport) PKCS11StatePut(ctx context.Context, req *transport.PKCS11StatePutRequest) (*transport.PKCS11StatePutResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	if _, err := t.client.PKCS11StatePut(ctx, &pb.PKCS11StatePutRequest{
+	if _, err := client.PKCS11StatePut(ctx, &pb.PKCS11StatePutRequest{
 		TenantId: req.TenantID, Token: req.Token, Key: req.Key, Value: req.Value,
 	}); err != nil {
 		return nil, &errs.Wrapped{Msg: "pkcs11 state put failed", Err: err}
@@ -41,10 +42,11 @@ func (t *Transport) PKCS11StatePut(ctx context.Context, req *transport.PKCS11Sta
 
 // PKCS11StatePutIfAbsent atomically stores a record only if the key is absent.
 func (t *Transport) PKCS11StatePutIfAbsent(ctx context.Context, req *transport.PKCS11StatePutIfAbsentRequest) (*transport.PKCS11StatePutIfAbsentResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.PKCS11StatePutIfAbsent(ctx, &pb.PKCS11StatePutIfAbsentRequest{
+	resp, err := client.PKCS11StatePutIfAbsent(ctx, &pb.PKCS11StatePutIfAbsentRequest{
 		TenantId: req.TenantID, Token: req.Token, Key: req.Key, Value: req.Value,
 	})
 	if err != nil {
@@ -56,10 +58,11 @@ func (t *Transport) PKCS11StatePutIfAbsent(ctx context.Context, req *transport.P
 // PKCS11StateCAS atomically stores New only if the current value equals
 // Expected exactly.
 func (t *Transport) PKCS11StateCAS(ctx context.Context, req *transport.PKCS11StateCASRequest) (*transport.PKCS11StateCASResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.PKCS11StateCAS(ctx, &pb.PKCS11StateCASRequest{
+	resp, err := client.PKCS11StateCAS(ctx, &pb.PKCS11StateCASRequest{
 		TenantId: req.TenantID, Token: req.Token, Key: req.Key,
 		Expected: req.Expected, New: req.New,
 	})
@@ -72,10 +75,11 @@ func (t *Transport) PKCS11StateCAS(ctx context.Context, req *transport.PKCS11Sta
 // PKCS11StateCAD atomically removes a record only if its current value equals
 // Expected; the guard is evaluated by the server.
 func (t *Transport) PKCS11StateCAD(ctx context.Context, req *transport.PKCS11StateCADRequest) (*transport.PKCS11StateCADResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.PKCS11StateCAD(ctx, &pb.PKCS11StateCADRequest{
+	resp, err := client.PKCS11StateCAD(ctx, &pb.PKCS11StateCADRequest{
 		TenantId: req.TenantID, Token: req.Token, Key: req.Key, Expected: req.Expected,
 	})
 	if err != nil {
@@ -86,10 +90,11 @@ func (t *Transport) PKCS11StateCAD(ctx context.Context, req *transport.PKCS11Sta
 
 // PKCS11StateGet retrieves a record.
 func (t *Transport) PKCS11StateGet(ctx context.Context, req *transport.PKCS11StateGetRequest) (*transport.PKCS11StateGetResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.PKCS11StateGet(ctx, &pb.PKCS11StateGetRequest{
+	resp, err := client.PKCS11StateGet(ctx, &pb.PKCS11StateGetRequest{
 		TenantId: req.TenantID, Token: req.Token, Key: req.Key,
 	})
 	if err != nil {
@@ -100,10 +105,11 @@ func (t *Transport) PKCS11StateGet(ctx context.Context, req *transport.PKCS11Sta
 
 // PKCS11StateDelete removes a record.
 func (t *Transport) PKCS11StateDelete(ctx context.Context, req *transport.PKCS11StateDeleteRequest) (*transport.PKCS11StateDeleteResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	if _, err := t.client.PKCS11StateDelete(ctx, &pb.PKCS11StateDeleteRequest{
+	if _, err := client.PKCS11StateDelete(ctx, &pb.PKCS11StateDeleteRequest{
 		TenantId: req.TenantID, Token: req.Token, Key: req.Key,
 	}); err != nil {
 		return nil, &errs.Wrapped{Msg: "pkcs11 state delete failed", Err: err}
@@ -113,10 +119,11 @@ func (t *Transport) PKCS11StateDelete(ctx context.Context, req *transport.PKCS11
 
 // PKCS11StateList lists namespace-relative keys under a prefix.
 func (t *Transport) PKCS11StateList(ctx context.Context, req *transport.PKCS11StateListRequest) (*transport.PKCS11StateListResponse, error) {
-	if t.client == nil {
+	client := t.currentClient()
+	if client == nil {
 		return nil, ErrNotConnected
 	}
-	resp, err := t.client.PKCS11StateList(ctx, &pb.PKCS11StateListRequest{
+	resp, err := client.PKCS11StateList(ctx, &pb.PKCS11StateListRequest{
 		TenantId: req.TenantID, Token: req.Token, Prefix: req.Prefix,
 	})
 	if err != nil {
