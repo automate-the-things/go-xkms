@@ -320,7 +320,7 @@ look for their port in `netstat` output (`Dockerfile.grpc:124`,
 The check needs no credential, so it gives the same answer for every
 `tls.client_auth`. It proves that the port is open. It does not prove that the
 barrier is open: a sealed container is `healthy` too. To learn whether the node
-is ready, use the [REST health endpoint](#rest-health-endpoint).
+is ready, use the command under [REST health endpoint](#rest-health-endpoint).
 
 ```bash
 # Check container health
@@ -331,15 +331,16 @@ docker inspect xkms-server | grep -A 10 Health
 ### REST Health Endpoint
 
 `/health` answers 200 when the node is unsealed and 503 while it is sealed. With
-`client_auth: require_and_verify` the request needs a client certificate. This
-command proves readiness for a node that runs a file of `examples/config/`, with
+`client_auth: require_and_verify` the request needs a client certificate. After an
+unseal it answers before the XKMS API does, so this command asks for a route of
+that API. It proves readiness for a node that runs a file of `examples/config/`, with
 the administrator certificate that `init` wrote to the data volume:
 
 ```bash
 docker exec xkms-server curl -fsS \
   --cacert /var/lib/xkms/metadata/unified-tls/ca-bundle.pem \
   --cert /var/lib/xkms/admin-cert.pem --key /var/lib/xkms/admin-key.pem \
-  https://localhost:8443/health
+  https://localhost:8443/api/v1/backends
 ```
 
 `ca-bundle.pem` is in `unified-tls` below `datastore.path`, and exists only after
@@ -428,11 +429,14 @@ docker run --rm go-xkms-server:latest --version   # reports "dev"; see Build Arg
 ### Check Health
 
 ```bash
-# Readiness of a node: 200 when unsealed, 503 while sealed
+# Readiness of a node with the configuration of the Quick Start, which has
+# datastore.path /var/lib/xkms. For another path put <datastore.path>/unified-tls
+# in the place of /var/lib/xkms/unified-tls: the files of examples/config/ have
+# /var/lib/xkms/metadata/unified-tls
 docker exec xkms-server curl -fsS \
-  --cacert /var/lib/xkms/metadata/unified-tls/ca-bundle.pem \
+  --cacert /var/lib/xkms/unified-tls/ca-bundle.pem \
   --cert /var/lib/xkms/admin-cert.pem --key /var/lib/xkms/admin-key.pem \
-  https://localhost:8443/health
+  https://localhost:8443/api/v1/backends
 
 # Container health status: the port is open, sealed or not
 docker inspect --format='{{.State.Health.Status}}' xkms-server

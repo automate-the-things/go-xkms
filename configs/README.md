@@ -42,7 +42,7 @@ This directory contains configuration files and examples for the xkms daemon (`x
 
 5. The server starts sealed. Unseal it from a second terminal, after every start:
    ```bash
-   curl --cacert xkms-data/storage/unified-tls/cert.pem \
+   curl -fsS -w '%{http_code}\n' --cacert xkms-data/storage/unified-tls/cert.pem \
      -X POST https://localhost:8443/v1/barrier/unseal \
      -H "Content-Type: application/json" \
      -d "{\"secret\": \"$(printf '%s' "$SO_PIN" | base64 -w0)\"}"
@@ -102,9 +102,16 @@ This directory contains configuration files and examples for the xkms daemon (`x
    sudo systemctl start xkmsd
    ```
 
-7. Unseal the server. Do this after every start:
+7. Unseal the server, as soon as the sealed node answers. Do this after every
+   start; the answer is `204`:
    ```bash
-   sudo curl --cacert /var/lib/xkms/xkms-data/storage/unified-tls/cert.pem \
+   for _ in $(seq 60); do
+     sudo curl -fsS -o /dev/null --max-time 2 \
+       --cacert /var/lib/xkms/xkms-data/storage/unified-tls/cert.pem \
+       https://localhost:8443/v1/barrier/status && break
+     sleep 1
+   done
+   sudo curl -fsS -w '%{http_code}\n' --cacert /var/lib/xkms/xkms-data/storage/unified-tls/cert.pem \
      -X POST https://localhost:8443/v1/barrier/unseal \
      -H "Content-Type: application/json" \
      -d "{\"secret\": \"$(printf '%s' "$SO_PIN" | base64 -w0)\"}"
