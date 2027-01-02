@@ -23,11 +23,13 @@ package xkms
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/frost"
@@ -131,7 +133,7 @@ func frostFactoryConfig(config map[string]interface{}) (*frost.Config, error) {
 			frostConfig.ParticipantID = 1
 		}
 	}
-	sealKeyAttrs, err := ensureFROSTSealKey(context.Background(), secretBackendName, secretBackend)
+	sealKeyAttrs, err := ensureFROSTSealKey(context.Background(), secretBackendName, secretBackend, daos)
 	if err != nil {
 		return nil, err
 	}
@@ -186,8 +188,9 @@ func checkFROSTSecretBackend(name string, provider types.SealingKeyProvider) err
 // It gives what pkg/server's ensureFrostSecretSealKey gives for the same name:
 // a TPM seals under its Platform SRK and needs no key, PKCS#11 and the cloud
 // backends have a symmetric key, software and PKCS#8 derive theirs from an
-// Ed25519 private key.
-func ensureFROSTSealKey(ctx context.Context, name string, provider types.SealingKeyProvider) (*types.KeyAttributes, error) {
+// Ed25519 private key. An AWS KMS key is not made when daos, which may be nil,
+// already holds shares: they were sealed under a key that exists.
+func ensureFROSTSealKey(ctx context.Context, name string, provider types.SealingKeyProvider, daos *qrdbsdk.DAOFactory) (*types.KeyAttributes, error) {
 	symmetric := func(id seal.StrategyID, storeType types.StoreType) (*types.KeyAttributes, error) {
 		attrs := frost.SymmetricSecretSealKeyAttributes(storeType)
 		return attrs, seal.EnsureSealKey(ctx, id, provider, attrs)
@@ -205,7 +208,20 @@ func ensureFROSTSealKey(ctx context.Context, name string, provider types.Sealing
 	case BackendPKCS11:
 		return symmetric(seal.StrategyPKCS11, types.StorePKCS11)
 	case BackendAWSKMS:
-		return symmetric(seal.StrategyAWSKMS, types.StoreAWSKMS)
+		// The provider's own record of the key may be in memory only. The key
+		// is made under its KMS alias and found again by it, so a restart
+		// does not replace the key the stored shares are sealed under.
+		attrs := frost.SymmetricSecretSealKeyAttributes(types.StoreAWSKMS)
+		named := *attrs
+		named.Custody = types.KeyCustodyModeExternal
+		stored, err := hasFROSTKeys(ctx, daos, provider, attrs)
+		if err != nil {
+			return nil, err
+		}
+		if stored {
+			return attrs, findFROSTSealKey(ctx, provider, &named)
+		}
+		return attrs, seal.EnsureSealKey(ctx, seal.StrategyAWSKMS, provider, &named)
 	case BackendGCPKMS:
 		return symmetric(seal.StrategyGCPKMS, types.StoreGCPKMS)
 	case BackendAzureKV:
@@ -221,4 +237,45 @@ func ensureFROSTSealKey(ctx context.Context, name string, provider types.Sealing
 			Detail: fmt.Sprintf("frost: secret_backend %q does not name a backend that seals FROST shares", name),
 		}
 	}
+}
+
+// hasFROSTKeys reports whether daos holds a FROST key. Without daos there is
+// nothing stored.
+func hasFROSTKeys(ctx context.Context, daos *qrdbsdk.DAOFactory, provider types.SealingKeyProvider, attrs *types.KeyAttributes) (bool, error) {
+	if daos == nil {
+		return false, nil
+	}
+	keyStore, err := frost.NewKeyStore(daos, provider, attrs)
+	if err != nil {
+		return false, err
+	}
+	keyIDs, err := keyStore.ListKeys(ctx)
+	return len(keyIDs) > 0, err
+}
+
+// findFROSTSealKey finds the AWS KMS key the stored shares are sealed under, by
+// the provider's record of it or by its alias. It never makes one: a second key
+// opens none of the stored shares, and would take the alias of the first.
+func findFROSTSealKey(ctx context.Context, provider types.SealingKeyProvider, attrs *types.KeyAttributes) error {
+	keys, ok := provider.(types.SymmetricKeyProvider)
+	if !ok {
+		return &seal.ErrSealBackendUnavailable{Strategy: string(seal.StrategyAWSKMS), Purpose: "sealing"}
+	}
+	adopter, ok := provider.(types.KeyAdopter)
+	if !ok {
+		return &seal.ErrSealBackendUnavailable{Strategy: string(seal.StrategyAWSKMS), Purpose: "sealing key found again by its name"}
+	}
+	_, err := keys.GetSymmetricKey(ctx, attrs)
+	if errors.Is(err, backend.ErrKeyNotFound) {
+		if err = adopter.AdoptKey(ctx, attrs); err == nil {
+			_, err = keys.GetSymmetricKey(ctx, attrs)
+		}
+	}
+	if errors.Is(err, backend.ErrKeyNotFound) {
+		return &errs.Wrapped{
+			Msg: fmt.Sprintf("frost: the stored shares were sealed under a key that cannot be found by its alias alias/%s", attrs.CN),
+			Err: err,
+		}
+	}
+	return err
 }

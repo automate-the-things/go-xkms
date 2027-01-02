@@ -325,9 +325,12 @@ Two consequences follow directly from this table:
   Azure, Vault and GCP signers **pin the resolved version** at construction time
   so version rotations do not cause unexpected signing key changes mid-request.
   A key handle from the composite keystore resolves its signer on every `Sign`
-  and compares the signer's public key with its own first: after a rotation the
-  old handle returns an error matching `backend.ErrKeyNotFound`, and the caller
-  gets the key again for a handle to the new one (`pkg/opaque/key.go`).
+  and compares the signer's public key with its own first. Once the backend
+  resolves another public key, the old handle returns an error matching
+  `backend.ErrKeyNotFound`, and the caller gets the key again for a handle to
+  the new one (`pkg/opaque/key.go`). After a rotation made outside this process
+  GCP can still return the version it cached, and until it resolves the new one
+  the old handle keeps signing with the old version.
 - **AWS signers honour per-call hash and padding configuration,** including PKCS#1
   v1.5 (non-OAEP padding), because the calling code may have explicit algorithm
   requirements.
@@ -853,8 +856,20 @@ In `xkmsd`, `credential_source` of this and of the two sections below is
 ignores the two names.
 
 `key_id` names an existing CMK for the barrier seal key. It accepts a key ID,
-key ARN, alias name or alias ARN. It serves no other key: the key that seals
-FROST shares is created beside it.
+key ARN, alias name or alias ARN. It serves no other key that is newly made: the
+key that seals FROST shares is created beside it, under the alias
+`alias/xkms-frost-wrap`. A deployment whose stored `xkms-frost-wrap` record
+already names the barrier's CMK keeps sealing its shares under that CMK and must
+keep it. The SDK's FROST factory finds the key by its alias when the provider
+holds no record of it, so its credentials need `kms:CreateAlias` and
+`kms:DescribeKey`; without the alias it returns an error and seals nothing.
+When `CreateAlias` fails, the provider looks the alias up before it gives up the
+new key. It schedules that key for deletion, for which the credentials need
+`kms:ScheduleKeyDeletion`, only if another key holds the alias or AWS plainly
+refused it. Otherwise the key is kept and the error names the key ID and the
+alias. An alias that AWS reports as taken may not be visible at once, so the
+factory looks it up again for about 16 seconds. FROST factories in one AWS
+account and region share that key.
 
 `Validate` (`pkg/backend/awskms/config.go:131`) requires a well-formed `region`.
 Without a source, the access-key pair must be set together or not at all.

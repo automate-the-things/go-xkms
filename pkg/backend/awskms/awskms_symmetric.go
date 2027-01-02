@@ -145,7 +145,7 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 		Tags: append(ref.tags(), []awstypes.Tag{
 			{
 				TagKey:   aws.String("KeyType"),
-				TagValue: aws.String(string(attrs.KeyType)),
+				TagValue: aws.String(attrs.KeyType.String()),
 			},
 			{
 				TagKey:   aws.String("Algorithm"),
@@ -166,7 +166,11 @@ func (b *Backend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttr
 
 	// Create an alias for easier reference
 	aliasName := ref.alias()
-	if _, err := b.client.CreateAlias(ctx, &kms.CreateAliasInput{
+	if attrs.Custody.IsExternal() {
+		if err := b.nameExternalKey(ctx, aliasName, keyID); err != nil {
+			return nil, err
+		}
+	} else if _, err := b.client.CreateAlias(ctx, &kms.CreateAliasInput{
 		AliasName:   aws.String(aliasName),
 		TargetKeyId: aws.String(keyID),
 	}); err != nil {
