@@ -324,11 +324,7 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 		return nil, err
 	}
 	// Return a TPM signer that wraps the key
-	return &tpm2Signer{
-		backend:   b,
-		attrs:     attrs,
-		publicKey: pub,
-	}, nil
+	return b.newSigner(attrs, pub), nil
 }
 
 // createKey creates the asymmetric key attrs describes on tpm, storing its
@@ -401,11 +397,7 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		if err != nil {
 			return nil, err
 		}
-		return &tpm2Signer{
-			backend:   b,
-			attrs:     attrs,
-			publicKey: pubKey,
-		}, nil
+		return b.newSigner(attrs, pubKey), nil
 	}
 
 	keys, err := b.keyStore(attrs.TenantID)
@@ -453,11 +445,7 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, &errs.Wrapped{Msg: "failed to parse public key", Err: err}
 	}
 
-	return &tpm2Signer{
-		backend:   b,
-		attrs:     attrs,
-		publicKey: pubKey,
-	}, nil
+	return b.newSigner(attrs, pubKey), nil
 }
 
 // DeleteKey removes a key from the TPM and its associated storage. With a
@@ -882,6 +870,14 @@ type tpm2Signer struct {
 	backend   *Backend
 	attrs     *types.KeyAttributes
 	publicKey crypto.PublicKey
+}
+
+// newSigner returns the signer of the key attrs name. The signer has its own
+// copy of attrs: a later change to them does not change the scheme it signs
+// with.
+func (b *Backend) newSigner(attrs *types.KeyAttributes, pub crypto.PublicKey) *tpm2Signer {
+	own := *attrs
+	return &tpm2Signer{backend: b, attrs: &own, publicKey: pub}
 }
 
 // KeyStore names the store that holds the key, the TPM, so pkg/image
