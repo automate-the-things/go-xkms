@@ -129,7 +129,7 @@ func TestNewAccountHandler_OnlyReturnExisting_AccountDoesNotExist(t *testing.T) 
 	service.NewAccountHandler(resp, req)
 
 	// Should return accountDoesNotExist error
-	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusNotFound)
+	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }
 
 // TestNewAccountHandler_AccountAlreadyExists exercises idempotent
@@ -817,9 +817,8 @@ func TestCoveragePush_NewAccountHandler_OnlyReturnExisting_NotFound(t *testing.T
 
 	service.NewAccountHandler(w, req)
 
-	// Note: Implementation returns 404, though RFC 8555 specifies 400 for accountDoesNotExist
-	assert.Equal(t, http.StatusNotFound, w.Code)
-	assertErrorType(t, w, "accountDoesNotExist", http.StatusNotFound)
+	// RFC 8555, section 7.3.1
+	assertErrorType(t, w, "accountDoesNotExist", http.StatusBadRequest)
 }
 
 // TestCoveragePush_NewAccountHandler_AccountExists_NotOnlyReturn covers

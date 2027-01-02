@@ -331,8 +331,7 @@ func TestRevokeCertHandlerDeactivatedAccount(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.RevokeCertHandler(rr, req)
 
-	// Should return bad request (parseKID fails for deactivated accounts)
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assertErrorType(t, rr, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 // TestRevokeCertHandlerCertNotFound tests RevokeCertHandler when certificate is not in storage
@@ -399,8 +398,7 @@ func TestRevokeCertHandler_InactiveAccountCov(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.RevokeCertHandler(resp, req)
 
-	// Should fail because account is deactivated (parseKID will reject)
-	assert.Equal(t, http.StatusBadRequest, resp.Code)
+	assertErrorType(t, resp, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 // TestRevokeCertHandler_InvalidCertEncodingCov tests RevokeCertHandler with invalid base64

@@ -224,7 +224,7 @@ func TestOrdersListHandler_MethodNotAllowed(t *testing.T) {
 	service.OrdersListHandler(resp, req)
 
 	// Should return malformed error for method not allowed
-	assertErrorType(t, resp, "malformed", http.StatusBadRequest)
+	assertErrorType(t, resp, "malformed", http.StatusMethodNotAllowed)
 }
 
 func TestOrdersListHandler_InvalidPageParameter(t *testing.T) {
@@ -527,7 +527,7 @@ func TestOrdersListHandler_MethodNotAllowed90(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.OrdersListHandler(resp, req)
 
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusMethodNotAllowed)
 }
 
 func TestOrdersListHandlerInvalidPage(t *testing.T) {
@@ -585,6 +585,5 @@ func TestOrdersListHandlerUnsupportedMethod(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.OrdersListHandler(rr, req)
 
-	// Should return bad request for unsupported method
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assert.Equal(t, http.StatusMethodNotAllowed, rr.Code)
 }

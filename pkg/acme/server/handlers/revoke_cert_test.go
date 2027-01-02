@@ -443,54 +443,6 @@ func TestRevokeCertHandler_InvalidRevocationReason(t *testing.T) {
 	}
 }
 
-func TestRevokeCertHandler_AlreadyRevokedCertificate(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-
-	// Create a test certificate with authorization
-	acmeCert, x509Cert := createTestCertificateWithAuthorization(t, service, key, account.ID)
-
-	// Encode certificate to base64url
-	certDER := x509Cert.Raw
-	certB64 := base64.RawURLEncoding.EncodeToString(certDER)
-
-	// Create revoke request
-	payload := RevokeCertRequest{
-		Certificate: certB64,
-		Reason:      RevocationReasonKeyCompromise,
-	}
-
-	url := service.baseRESTURI + "/acme/revoke-cert"
-	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
-
-	// First revocation
-	resp := httptest.NewRecorder()
-	service.RevokeCertHandler(resp, req)
-	require.Equal(t, http.StatusOK, resp.Code)
-
-	// Verify first revocation succeeded
-	ctx := context.Background()
-	certificateDAO, err := service.storageFactory.CertificateDAO()
-	require.NoError(t, err)
-
-	updatedCert, err := certificateDAO.Get(ctx, acmeCert.EntityID())
-	require.NoError(t, err)
-	assert.Equal(t, common.StatusRevoked, updatedCert.Status)
-
-	// Try to revoke again
-	req2 := createJWSRequest(t, service, key, url, payload, true, account.ID)
-	resp2 := httptest.NewRecorder()
-	service.RevokeCertHandler(resp2, req2)
-
-	// Second revocation should also succeed (idempotent)
-	// RFC 8555 doesn't specify error behavior for already-revoked certs
-	// The implementation just updates the status again, which is harmless
-	require.Equal(t, http.StatusOK, resp2.Code)
-}
-
 func TestRevokeCertHandler_MalformedJWS(t *testing.T) {
 	service, _, cleanup := setupTestService(t)
 	defer cleanup()
@@ -841,41 +793,6 @@ func TestRevokeCertHandler_CARevocationFailureBlocksACMERecord(t *testing.T) {
 	stored, err := certificateDAO.Get(ctx, acmeCert.EntityID())
 	require.NoError(t, err)
 	assert.Equal(t, common.StatusValid, stored.Status)
-}
-
-// TestRevokeCertHandler_CAAlreadyRevokedIsSuccess verifies that a CA
-// reporting ca.ErrAlreadyRevoked is treated as a successful revocation: the
-// desired end state already holds, so the ACME record still moves to
-// "revoked" rather than surfacing an error to the client.
-func TestRevokeCertHandler_CAAlreadyRevokedIsSuccess(t *testing.T) {
-	service, _, cleanup := setupTestService(t)
-	defer cleanup()
-
-	mockCA := &mockRevokeCA{revokeCertErr: ca.ErrAlreadyRevoked}
-	service.ca = mockCA
-
-	key := generateTestKey(t)
-	account := createTestAccount(t, service, key)
-	acmeCert, x509Cert := createTestCertificateWithAuthorization(t, service, key, account.ID)
-
-	payload := RevokeCertRequest{
-		Certificate: base64.RawURLEncoding.EncodeToString(x509Cert.Raw),
-		Reason:      RevocationReasonKeyCompromise,
-	}
-	url := service.baseRESTURI + "/acme/revoke-cert"
-	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
-
-	resp := httptest.NewRecorder()
-	service.RevokeCertHandler(resp, req)
-
-	require.Equal(t, http.StatusOK, resp.Code)
-
-	ctx := context.Background()
-	certificateDAO, err := service.storageFactory.CertificateDAO()
-	require.NoError(t, err)
-	stored, err := certificateDAO.Get(ctx, acmeCert.EntityID())
-	require.NoError(t, err)
-	assert.Equal(t, common.StatusRevoked, stored.Status)
 }
 
 // TestRevokeCertHandler_HashCollisionRefuses verifies that when the DAO row

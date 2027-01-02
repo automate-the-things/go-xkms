@@ -336,10 +336,7 @@ func TestKeyChangeHandler_InvalidOuterJWS(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.KeyChangeHandler(resp, req)
 
-	// The handler uses http.Error instead of writeError for parseKID failures
-	// so it returns plain text, not JSON
-	require.Equal(t, http.StatusBadRequest, resp.Code)
-	require.Contains(t, resp.Body.String(), "Invalid request")
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
 }
 
 // TestKeyChangeHandler_InvalidInnerJWS tests error handling for invalid inner JWS
@@ -419,8 +416,7 @@ func TestKeyChangeHandler_AccountNotFound(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.KeyChangeHandler(resp, req)
 
-	// Should fail during account validation
-	require.Equal(t, http.StatusBadRequest, resp.Code)
+	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }
 
 // TestKeyChangeHandler_InvalidPayloadFormat tests error handling for invalid payload format
@@ -1156,9 +1152,7 @@ func TestKeyChangeHandler_InvalidAccountKey(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.KeyChangeHandler(resp, req)
 
-	// parseKID returns http.Error for key decoding failures, so check for plain text response
-	require.Equal(t, http.StatusBadRequest, resp.Code)
-	require.Contains(t, resp.Body.String(), "Invalid request")
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 // TestKeyChangeHandler_NoInnerSignatures tests error handling when inner JWS has no signatures
@@ -1369,9 +1363,7 @@ func TestKeyChangeHandler_AccountStorageError(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.KeyChangeHandler(resp, req)
 
-	// parseKID returns http.Error for account not found, which is plain text
-	require.Equal(t, http.StatusBadRequest, resp.Code)
-	require.Contains(t, resp.Body.String(), "Invalid request")
+	assertErrorType(t, resp, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }
 
 // TestKeyChangeHandler_InvalidAccountStatus tests when account status is not valid

@@ -14,7 +14,6 @@
 package handlers
 
 import (
-	"fmt"
 	"net/http"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
@@ -34,7 +33,7 @@ func (s *RestService) NewNonceHandler(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Replay-Nonce", nonce)
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Link", fmt.Sprintf("%s/acme/directory>;rel=\"index\"", s.baseRESTURI))
+	w.Header().Set("Link", s.indexLink())
 
 	switch r.Method {
 	case http.MethodHead:
@@ -42,6 +41,6 @@ func (s *RestService) NewNonceHandler(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		w.WriteHeader(http.StatusMethodNotAllowed)
+		writeError(w, methodNotAllowed())
 	}
 }

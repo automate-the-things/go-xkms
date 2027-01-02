@@ -210,7 +210,7 @@ through ACME against an existing node's directory.
   identifier through `pkg/acme/policy` before an
   authorization is created (`checkIdentifierPolicy`,
   `pkg/acme/server/handlers/identifier_policy.go:56`, called from
-  `new_order.go:181`; go-xkms#770). An `x509-svid` order has no challenges:
+  `new_order.go:198`; go-xkms#770). An `x509-svid` order has no challenges:
   its SPIFFE identifier must name a service in the account's own tenant, that
   tenant must sign with its own CA (`authorizeSVIDOrder`,
   `order_svid.go:117`), and the order starts `ready`. `pkg/acme/server/caa.go` checks CAA
@@ -247,7 +247,7 @@ through ACME against an existing node's directory.
   handler ever reads the connection while holding shared state
   (go-xkms#1171). The per-tenant overall quota (`tenant_rate_limiter.go`)
   exists in both compositions; the RFC 8555 Section 6.6 per-category limits
-  are mounted by xkmsd (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:958`).
+  are mounted by xkmsd (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:994`).
   The tenant quota is keyed exclusively on
   a tenant `handlers.RestService.TenantAuthMiddleware` resolves from a fully
   verified JWS `kid` — never from a client-asserted header, host, or path —

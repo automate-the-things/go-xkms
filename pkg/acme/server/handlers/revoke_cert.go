@@ -15,14 +15,17 @@ package handlers
 
 import (
 	"bytes"
+	"context"
 	"crypto"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-jose/go-jose/v4"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -58,7 +61,7 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 
 	requester, payload, problem := s.authenticateRevocation(r)
 	if problem != nil {
-		writeError(w, problem)
+		s.writeProblemWithNonce(w, problem)
 		return
 	}
 
@@ -70,13 +73,13 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 
 	certDER, err := base64.RawURLEncoding.DecodeString(revokeRequest.Certificate)
 	if err != nil {
-		http.Error(w, "Invalid certificate encoding", http.StatusBadRequest)
+		writeError(w, common.MalformedError("Invalid certificate encoding", nil))
 		return
 	}
 
 	cert, err := x509.ParseCertificate(certDER)
 	if err != nil {
-		http.Error(w, "Invalid certificate format", http.StatusBadRequest)
+		writeError(w, common.MalformedError("Invalid certificate format", nil))
 		return
 	}
 
@@ -96,7 +99,7 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 	requestedSerial := cert.SerialNumber.Text(16)
 	entity, err := certificateDAO.Get(ctx, entities.StringToEntityID(requestedSerial))
 	if err != nil {
-		writeError(w, common.MalformedError("Certificate not found", nil))
+		writeError(w, s.storeReadProblem(err, "certificate"))
 		return
 	}
 
@@ -160,37 +163,69 @@ func (s *RestService) RevokeCertHandler(w http.ResponseWriter, r *http.Request) 
 		requester.logAttr(),
 		slog.String("serial", cert.SerialNumber.String()))
 
+	// RFC 8555 Section 7.6: a certificate that is already revoked is answered
+	// with alreadyRevoked. Only a requester that may revoke it learns so.
+	// An audit event that the revocation left outstanding is written first.
+	if entity.Status == common.StatusRevoked {
+		if err := s.completeRevocationAudit(ctx, certificateDAO, entity); err != nil {
+			writeError(w, common.ServerInternal("Failed to record audit event"))
+			return
+		}
+		writeError(w, common.AlreadyRevoked("Certificate is already revoked"))
+		return
+	}
+
 	// Revoke the certificate with the canonical CA revocation entry point
 	// (mirroring pkg/acme/admin/service.go's RevokeCertificate) before
 	// touching the ACME record, so the CA's revocation list and any CRL it
 	// publishes actually reflect the revocation instead of only the ACME
-	// bookkeeping. An already-revoked certificate is treated as success:
-	// the desired end state - revoked - already holds.
-	if err := s.ca.RevokeCert(ctx, storedCert, ca.RevokeOptions{Reason: reason}); err != nil {
-		if !errors.Is(err, ca.ErrAlreadyRevoked) {
-			s.logger.Error("Failed to revoke certificate with CA",
-				slog.String("serial", cert.SerialNumber.String()),
-				slog.String("error", err.Error()))
-			writeError(w, common.ServerInternal("Failed to revoke certificate"))
-			return
-		}
+	// bookkeeping. The CA may know a revocation this record does not (an
+	// operator revoked it, or an earlier request failed after the CA's
+	// part): the record is then brought up to date, with its audit record,
+	// before the refusal.
+	revokeErr := s.ca.RevokeCert(ctx, storedCert, ca.RevokeOptions{Reason: reason})
+	alreadyRevoked := errors.Is(revokeErr, ca.ErrAlreadyRevoked)
+	if revokeErr != nil && !alreadyRevoked {
+		s.logger.Error("Failed to revoke certificate with CA",
+			slog.String("serial", cert.SerialNumber.String()),
+			slog.String("error", revokeErr.Error()))
+		writeError(w, common.ServerInternal("Failed to revoke certificate"))
+		return
 	}
 
+	// The audit event is stored with the status. The request that stores the
+	// revocation can still fail to write the event; the next one then does.
 	entity.Status = common.StatusRevoked
+	if s.auditLog.Enabled() {
+		entity.RevocationAudit = newRevocationEvent(r, requester, cert.SerialNumber.String(), reason)
+	}
 
 	if err := certificateDAO.Save(ctx, entity); err != nil {
+		s.logger.Error("Failed to store the certificate's revocation",
+			slog.String("serial", cert.SerialNumber.String()),
+			slog.String("error", err.Error()))
 		writeError(w, common.ServerInternal("Failed to update certificate status"))
 		return
 	}
 
 	s.logger.Debug("Revoked certificate", slog.String("serial", cert.SerialNumber.String()))
-	if auditErr := s.recordAudit(audit.EventCertificateRevoked,
-		s.logCertificateRevoked(r, requester, cert.SerialNumber.String(), reason)); auditErr != nil {
+	metrics.NewMetricsCollector(requester.tenantID()).RecordCertificateRevoked()
+	if err := s.completeRevocationAudit(ctx, certificateDAO, entity); err != nil {
 		writeError(w, common.ServerInternal("Failed to record audit event"))
 		return
 	}
-	metrics.NewMetricsCollector(requester.tenantID()).RecordCertificateRevoked()
 
+	if alreadyRevoked {
+		writeError(w, common.AlreadyRevoked("Certificate is already revoked"))
+		return
+	}
+
+	nonce, err := s.generateNonce()
+	if err != nil {
+		writeError(w, common.ServerInternal("Unable to generate nonce"))
+		return
+	}
+	w.Header().Set("Replay-Nonce", nonce)
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -237,14 +272,14 @@ func (s *RestService) authenticateRevocation(r *http.Request) (revocationRequest
 	if signedByEmbeddedKey(r) {
 		jwk, payload, err := s.parseJWS(r)
 		if err != nil {
-			return revocationRequester{}, nil, embeddedKeyProblem(err)
+			return revocationRequester{}, nil, s.signedRequestProblem(err)
 		}
 		return revocationRequester{jwk: jwk}, payload, nil
 	}
 
 	account, payload, err := s.parseKID(r.Context(), r)
 	if err != nil {
-		return revocationRequester{}, nil, common.MalformedError("Failed to parse account key", nil)
+		return revocationRequester{}, nil, s.signedRequestProblem(err)
 	}
 	if account.Status != common.StatusValid {
 		return revocationRequester{}, nil, common.Unauthorized("Account is not active")
@@ -265,21 +300,6 @@ func signedByEmbeddedKey(r *http.Request) bool {
 	}
 	header := jws.Signatures[0].Header
 	return header.JSONWebKey != nil && header.KeyID == ""
-}
-
-// embeddedKeyProblem maps a parseJWS error to the problem document. An error
-// that already is one, badNonce, is kept: RFC 8555 Section 6.5 has the client
-// retry on that type.
-func embeddedKeyProblem(err error) *entities.Error {
-	var problem *entities.Error
-	if errors.As(err, &problem) {
-		return problem
-	}
-	var auditErr *audit.ErrAuditWriteFailed
-	if errors.As(err, &auditErr) {
-		return common.ServerInternal("Failed to record audit event")
-	}
-	return common.MalformedError("Failed to verify the request signature", nil)
 }
 
 // authorizeRevocation decides whether the requester may revoke storedCert, the
@@ -354,6 +374,7 @@ func (s *RestService) authorizeAccountRevocation(r *http.Request, account *entit
 	// Verify the account has valid authorizations for all domains
 	authzDAO, err := s.storageFactory.AuthorizationDAO(account.ID)
 	if err != nil {
+		s.logger.Error("Failed to create authorization DAO", slog.String("error", err.Error()))
 		return common.ServerInternal("Failed to create authorization DAO")
 	}
 
@@ -364,6 +385,9 @@ func (s *RestService) authorizeAccountRevocation(r *http.Request, account *entit
 		return nil
 	})
 	if err != nil {
+		s.logger.Error("Failed to retrieve authorizations",
+			slog.Uint64("account_id", account.ID),
+			slog.String("error", err.Error()))
 		return common.ServerInternal("Failed to retrieve authorizations")
 	}
 
@@ -405,25 +429,52 @@ func (s *RestService) authorizeAccountRevocation(r *http.Request, account *entit
 	return nil
 }
 
-// logCertificateRevoked writes the audit record of a revocation.
-// audit.LogCertificateRevoked can only name an account, so a revocation by the
-// certificate's key is recorded directly, with the same details.
-func (s *RestService) logCertificateRevoked(r *http.Request, requester revocationRequester, serial string, reason int) error {
-	if requester.account != nil {
-		return audit.LogCertificateRevoked(auditContext(r), s.auditLog,
-			auditAccountID(requester.account.ID), serial, reason)
+// newRevocationEvent is the audit event of a revocation. It has the attributes
+// that audit.RequestContext gives the events of a request, and names a
+// requester that is no account by its key.
+func newRevocationEvent(r *http.Request, requester revocationRequester, serial string, reason int) *audit.AuditEvent {
+	requestID := r.Header.Get("X-Request-ID")
+	if requestID == "" {
+		requestID = fmt.Sprintf("req-%d", time.Now().UnixNano())
 	}
-	return s.auditLog.LogWithContext(auditContext(r),
-		audit.EventCertificateRevoked,
-		requester.actor(),
-		"certificate:"+serial,
-		"revoke",
-		audit.ResultSuccess,
-		map[string]interface{}{
-			"serial_number": serial,
-			"reason_code":   reason,
-			"signed_by":     "certificate key",
-		})
+	event := audit.NewEventBuilder(audit.EventCertificateRevoked).
+		WithActor(requester.actor()).
+		WithResource("certificate:"+serial).
+		WithAction("revoke").
+		WithResult(audit.ResultSuccess).
+		WithRequestID(requestID).
+		WithSourceIP(audit.ClientIP(r)).
+		WithUserAgent(r.UserAgent()).
+		WithDetail("serial_number", serial).
+		WithDetail("reason_code", reason)
+	if requester.account == nil {
+		event = event.WithDetail("signed_by", "certificate key")
+	}
+	return event.Build()
+}
+
+// completeRevocationAudit writes the audit event that the revocation of
+// certificate left outstanding, if any, and clears it from the stored record.
+// A disabled trail takes no event, so the event stays outstanding. The caller
+// answers an error with a 500, and the event is written by the next request.
+func (s *RestService) completeRevocationAudit(ctx context.Context,
+	certificates qrdbsdk.GenericDAO[*entities.ACMECertificate], certificate *entities.ACMECertificate) error {
+	event := certificate.RevocationAudit
+	if event == nil || !s.auditLog.Enabled() {
+		return nil
+	}
+	if err := s.recordAudit(audit.EventCertificateRevoked, s.auditLog.Log(ctx, event)); err != nil {
+		return err
+	}
+	// The event is recorded and the certificate is revoked. A mark that cannot
+	// be cleared changes neither, and at worst has the event written again.
+	certificate.RevocationAudit = nil
+	if err := certificates.Save(ctx, certificate); err != nil {
+		s.logger.Error("Failed to clear the recorded revocation audit event",
+			slog.String("serial", certificate.Serial),
+			slog.String("error", err.Error()))
+	}
+	return nil
 }
 
 // parseStoredCertificatePEM decodes the PEM-encoded certificate stored on an
