@@ -38,7 +38,6 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
-	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
@@ -72,8 +71,12 @@ type attestedEnrolSuite struct {
 	// Root is the root of every certificate the server issues.
 	Root      *x509.Certificate
 	Approvals *endorsement.ApprovalStore
-	Storage   acmestorage.Factory
+	Storage   acmestorage.TenantAwareFactory
 }
+
+// enrolTenant is the tenant of the suite's device. It waives the hardware
+// evidence of endorse-01, which a software TPM has not.
+const enrolTenant = "attested-enrol"
 
 // attestedEnrolConfig is what of a server's configuration the enrolment
 // depends on.
@@ -86,7 +89,7 @@ type attestedEnrolConfig struct {
 
 // suiteEnrolConfig has a CA hierarchy with a TPM endorsement intermediate and
 // its own root as the EK trust anchor. endorse-01 needs an admin's approval
-// and no external account binding.
+// and does not ask for an external account binding.
 func suiteEnrolConfig(t *testing.T) attestedEnrolConfig {
 	t.Helper()
 	const rootCN = "Attested Enrol Root CA"
@@ -226,8 +229,16 @@ func newAttestedEnrolSuite(t *testing.T, cfg attestedEnrolConfig) *attestedEnrol
 	t.Helper()
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
-	storageFactory, err := acmeobjstore.NewFactoryFromKVStore(kv)
+	storageFactory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
 	require.NoError(t, err)
+	tenants, err := storageFactory.TenantDAO()
+	require.NoError(t, err)
+	require.NoError(t, tenants.Save(context.Background(), &entities.Tenant{
+		ID:       enrolTenant,
+		Name:     enrolTenant,
+		Status:   entities.TenantStatusActive,
+		Settings: &entities.TenantSettings{WaiveEndorseEvidence: true},
+	}))
 	approvals, err := endorsement.NewApprovalStore(testutil.NewMemoryDAOFactory())
 	require.NoError(t, err)
 	issuing, root := newEndorsingCA(t, cfg.CA)
@@ -492,6 +503,44 @@ func (s *attestedEnrolSuite) program(t *testing.T, bin, work string, args ...str
 	}
 }
 
+// newBindingKey returns the HMAC key of the device's external account binding,
+// and the program's arguments that name the binding. The binding puts the
+// device's account in enrolTenant.
+func newBindingKey(t *testing.T) (string, []string) {
+	t.Helper()
+	macKey := make([]byte, 32)
+	_, err := rand.Read(macKey)
+	require.NoError(t, err)
+	encodedKey := base64.RawURLEncoding.EncodeToString(macKey)
+	keyFile := filepath.Join(t.TempDir(), "eab.key")
+	require.NoError(t, os.WriteFile(keyFile, []byte(encodedKey+"\n"), 0o600))
+	return encodedKey, []string{"-eab-kid", enrolBindingID(), "-eab-key-file", keyFile}
+}
+
+func enrolBindingID() string { return entities.TenantBindingKeyID(enrolTenant, "tpm") }
+
+// bind stores the external account binding of the TPM whose endorsement key
+// the program wrote in work.
+func (s *attestedEnrolSuite) bind(t *testing.T, work, encodedKey string) {
+	t.Helper()
+	ekHash := sha256.Sum256(readPEMFile(t, filepath.Join(work, "ek.pub"), "PUBLIC KEY")[0])
+	tenant, err := s.Storage.ForTenant(enrolTenant)
+	require.NoError(t, err)
+	bindings, err := tenant.ExternalAccountBindingDAO()
+	require.NoError(t, err)
+	require.NoError(t, bindings.Save(context.Background(), &entities.ExternalAccountBinding{
+		NumericID:    entities.StringToEntityID(enrolBindingID()),
+		ID:           enrolBindingID(),
+		TenantID:     enrolTenant,
+		MACKey:       encodedKey,
+		MACAlgorithm: "HS256",
+		Purpose:      entities.EABPurposeEndorse01,
+		DeviceInfo:   &entities.EABDeviceInfo{EKPublicKeyHash: hex.EncodeToString(ekHash[:])},
+		Status:       entities.EABStatusActive,
+		CreatedAt:    time.Now(),
+	}))
+}
+
 // approve stores an admin's approval of the endorsement request the program
 // wrote in work, and returns the request.
 func (s *attestedEnrolSuite) approve(t *testing.T, work string) endorsement.Request {
@@ -506,7 +555,7 @@ func (s *attestedEnrolSuite) approve(t *testing.T, work string) endorsement.Requ
 		MAC:        req.MAC,
 		Nonce:      req.Nonce,
 		Principal:  "admin",
-		Tenant:     qrdbsdk.SystemTenantID,
+		Tenant:     enrolTenant,
 		ApprovedAt: time.Now(),
 		Basis:      endorsement.BasisEndorsed,
 	}))
@@ -523,10 +572,12 @@ func TestAttestedEnrolProgram_EndorseThenEnroll(t *testing.T) {
 	startWithoutDeviceKeys(t)
 	suite := newAttestedEnrolSuite(t, suiteEnrolConfig(t))
 	work := t.TempDir()
-	run := suite.program(t, bin, work)
+	encodedKey, bindingArgs := newBindingKey(t)
+	run := suite.program(t, bin, work, bindingArgs...)
 
 	stdout, stderr, err := run("request")
 	require.NoError(t, err, "request: %s%s", stdout, stderr)
+	suite.bind(t, work, encodedKey)
 	require.True(t, strings.HasPrefix(stdout, "TPM: tcp "+swtpmCommandAddress()), "the output must name the TPM first: %s", stdout)
 
 	stdout, stderr, err = run("endorse")
@@ -561,7 +612,8 @@ func TestAttestedEnrolProgram_EndorseThenEnroll(t *testing.T) {
 // with the CA and the challenges of test/e2e/imx95-acme.yaml issues all three
 // certificates: its endorsement CA signs the EK certificate, and enroll-01
 // accepts that certificate by the trust anchor the file names. endorse-01
-// keeps its external account binding, so the TPM is bound to one first.
+// keeps its external account binding, so the TPM is bound to one first, in a
+// tenant that waives the hardware evidence.
 func TestAttestedEnrolProgram_IssuesWithTheBoardConfig(t *testing.T) {
 	RequireSwtpm(t)
 	bin := buildAttestedEnrol(t)
@@ -571,30 +623,12 @@ func TestAttestedEnrolProgram_IssuesWithTheBoardConfig(t *testing.T) {
 	suite := newAttestedEnrolSuite(t, cfg)
 	work := t.TempDir()
 
-	const kid = "board-tpm"
-	macKey := make([]byte, 32)
-	_, err := rand.Read(macKey)
-	require.NoError(t, err)
-	encodedKey := base64.RawURLEncoding.EncodeToString(macKey)
-	keyFile := filepath.Join(t.TempDir(), "eab.key")
-	require.NoError(t, os.WriteFile(keyFile, []byte(encodedKey+"\n"), 0o600))
-	run := suite.program(t, bin, work, "-eab-kid", kid, "-eab-key-file", keyFile)
+	encodedKey, bindingArgs := newBindingKey(t)
+	run := suite.program(t, bin, work, bindingArgs...)
 
 	stdout, stderr, err := run("request")
 	require.NoError(t, err, "request: %s%s", stdout, stderr)
-	ekHash := sha256.Sum256(readPEMFile(t, filepath.Join(work, "ek.pub"), "PUBLIC KEY")[0])
-	bindings, err := suite.Storage.ExternalAccountBindingDAO()
-	require.NoError(t, err)
-	require.NoError(t, bindings.Save(context.Background(), &entities.ExternalAccountBinding{
-		NumericID:    entities.StringToEntityID(kid),
-		ID:           kid,
-		MACKey:       encodedKey,
-		MACAlgorithm: "HS256",
-		Purpose:      entities.EABPurposeEndorse01,
-		DeviceInfo:   &entities.EABDeviceInfo{EKPublicKeyHash: hex.EncodeToString(ekHash[:])},
-		Status:       entities.EABStatusActive,
-		CreatedAt:    time.Now(),
-	}))
+	suite.bind(t, work, encodedKey)
 
 	// The first order uses the binding up and gets no certificate. A repeat
 	// in another work directory, as the script makes it, has the account key
@@ -610,7 +644,7 @@ func TestAttestedEnrolProgram_IssuesWithTheBoardConfig(t *testing.T) {
 	work = t.TempDir()
 	require.NoError(t, os.Symlink(state, filepath.Join(work, "account.key")))
 	require.NoError(t, os.WriteFile(filepath.Join(work, "endorsement-request.txt"), request, 0o600))
-	run = suite.program(t, bin, work, "-eab-kid", kid, "-eab-key-file", keyFile)
+	run = suite.program(t, bin, work, bindingArgs...)
 
 	stdout, stderr, err = run("endorse", "enroll")
 	require.NoError(t, err, "endorse enroll: %s%s", stdout, stderr)
