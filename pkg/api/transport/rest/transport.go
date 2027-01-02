@@ -27,6 +27,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/internal/leaderaddr"
@@ -1000,14 +1001,48 @@ func (t *Transport) RotateKey(ctx context.Context, req *transport.RotateKeyReque
 	return &resp, nil
 }
 
+// otaImageKeyBody returns the body of a create or rotate request; the board
+// id is in the path.
+func otaImageKeyBody(req *transport.OTAImageKeyRequest) map[string]interface{} {
+	return map[string]interface{}{
+		"backend":              req.Backend,
+		"algorithm":            req.Algorithm,
+		"post_quantum_backend": req.PostQuantumBackend,
+		"hss_levels":           req.HSSLevels,
+		"lms_type":             req.LMSType,
+		"lmots_type":           req.LMOTSType,
+	}
+}
+
+// otaImageKeyQuery returns the query of an export request, which has no body:
+// the fields that are set, under the names of the body's fields.
+func otaImageKeyQuery(req *transport.OTAImageKeyRequest) string {
+	query := url.Values{}
+	for name, value := range map[string]string{
+		"backend":              req.Backend,
+		"algorithm":            req.Algorithm,
+		"post_quantum_backend": req.PostQuantumBackend,
+		"lms_type":             req.LMSType,
+		"lmots_type":           req.LMOTSType,
+	} {
+		if value != "" {
+			query.Set(name, value)
+		}
+	}
+	if req.HSSLevels != 0 {
+		query.Set("hss_levels", strconv.FormatUint(uint64(req.HSSLevels), 10))
+	}
+	if len(query) == 0 {
+		return ""
+	}
+	return "?" + query.Encode()
+}
+
 // CreateOTAImageKey creates the ES256 OTA image-signing key of one
 // trusted-firmware board.
 func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.GenerateKeyResponse, error) {
 	path := fmt.Sprintf("/api/v1/ota-image-keys/%s", url.PathEscape(req.BoardID))
-	body := map[string]interface{}{
-		"backend":   req.Backend,
-		"algorithm": req.Algorithm,
-	}
+	body := otaImageKeyBody(req)
 
 	data, err := t.DoRawRequest(ctx, http.MethodPost, path, body)
 	if err != nil {
@@ -1026,10 +1061,7 @@ func (t *Transport) CreateOTAImageKey(ctx context.Context, req *transport.OTAIma
 // key and makes it current.
 func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.RotateKeyResponse, error) {
 	path := fmt.Sprintf("/api/v1/ota-image-keys/%s/rotate", url.PathEscape(req.BoardID))
-	body := map[string]interface{}{
-		"backend":   req.Backend,
-		"algorithm": req.Algorithm,
-	}
+	body := otaImageKeyBody(req)
 
 	data, err := t.DoRawRequest(ctx, http.MethodPost, path, body)
 	if err != nil {
@@ -1047,10 +1079,7 @@ func (t *Transport) RotateOTAImageKey(ctx context.Context, req *transport.OTAIma
 // ExportOTAImagePublicKey returns the public half of a board's current OTA
 // image-signing key: GET /api/v1/ota-image-keys/{board}/public-key.
 func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.OTAImageKeyRequest) (*transport.OTAImagePublicKeyResponse, error) {
-	path := fmt.Sprintf("/api/v1/ota-image-keys/%s/public-key", url.PathEscape(req.BoardID))
-	if req.Backend != "" {
-		path += "?backend=" + url.QueryEscape(req.Backend)
-	}
+	path := fmt.Sprintf("/api/v1/ota-image-keys/%s/public-key", url.PathEscape(req.BoardID)) + otaImageKeyQuery(req)
 
 	data, err := t.DoRawRequest(ctx, http.MethodGet, path, nil)
 	if err != nil {
@@ -1067,12 +1096,13 @@ func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.
 
 // SignOTAImage signs an OTA image with the current version of its board's
 // key, which the response's KeyVersion names.
-func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
+func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
 	path := fmt.Sprintf("/api/v1/ota-image-keys/%s/sign", url.PathEscape(req.BoardID))
 	body := map[string]interface{}{
-		"backend":        req.Backend,
-		"data":           req.Data,
-		"data_is_digest": req.DataIsDigest,
+		"backend":           req.Backend,
+		"data":              req.Data,
+		"data_is_digest":    req.DataIsDigest,
+		"post_quantum_data": req.PostQuantumData,
 	}
 
 	data, err := t.DoRawRequest(ctx, http.MethodPost, path, body)
@@ -1080,7 +1110,7 @@ func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSig
 		return nil, err
 	}
 
-	var resp transport.SignResponse
+	var resp transport.OTAImageSignResponse
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}

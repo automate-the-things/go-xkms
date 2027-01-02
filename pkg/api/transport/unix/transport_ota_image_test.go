@@ -25,6 +25,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 
@@ -64,21 +65,27 @@ func (otaImageServer) ExportOTAImagePublicKey(_ context.Context, req *pb.OTAImag
 	}, nil
 }
 
-func (otaImageServer) SignOTAImage(_ context.Context, req *pb.SignOTAImageRequest) (*pb.SignResponse, error) {
+func (otaImageServer) SignOTAImage(_ context.Context, req *pb.SignOTAImageRequest) (*pb.OTAImageSignResponse, error) {
 	if req.BoardId == otaBadBoard {
 		return nil, status.Error(codes.InvalidArgument, "invalid board id")
 	}
 	if string(req.Data) != "image" {
 		return nil, status.Error(codes.InvalidArgument, "unexpected data")
 	}
-	return &pb.SignResponse{Signature: []byte("sig"), KeyVersion: 2}, nil
+	return &pb.OTAImageSignResponse{Signature: []byte("sig"), KeyVersion: 2}, nil
 }
 
 func newOTAImageTransport(t *testing.T) *Transport {
 	t.Helper()
+	return newOTATransportTo(t, otaImageServer{})
+}
+
+// newOTATransportTo returns a transport connected to server.
+func newOTATransportTo(t *testing.T, server pb.KeystoreServiceServer) *Transport {
+	t.Helper()
 	lis := bufconn.Listen(bufSize)
 	srv := grpc.NewServer()
-	pb.RegisterKeystoreServiceServer(srv, otaImageServer{})
+	pb.RegisterKeystoreServiceServer(srv, server)
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(lis) }()
 
@@ -172,4 +179,90 @@ func TestOTAImageKey_Unix_NotConnected(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotConnected)
 	_, err = tr.SignOTAImage(ctx, &transport.OTAImageSignRequest{BoardID: "cm4"})
 	assert.ErrorIs(t, err, ErrNotConnected)
+}
+
+// otaPairServer records the OTA image-key requests it gets and answers with
+// every field of a pair set.
+type otaPairServer struct {
+	pb.UnimplementedKeystoreServiceServer
+	keyRequests chan *pb.OTAImageKeyRequest
+	signRequest chan *pb.SignOTAImageRequest
+}
+
+func (s *otaPairServer) CreateOTAImageKey(_ context.Context, req *pb.OTAImageKeyRequest) (*pb.GenerateKeyResponse, error) {
+	s.keyRequests <- req
+	return &pb.GenerateKeyResponse{}, nil
+}
+
+func (s *otaPairServer) RotateOTAImageKey(_ context.Context, req *pb.OTAImageKeyRequest) (*pb.RotateKeyResponse, error) {
+	s.keyRequests <- req
+	return &pb.RotateKeyResponse{}, nil
+}
+
+func (s *otaPairServer) ExportOTAImagePublicKey(_ context.Context, req *pb.OTAImageKeyRequest) (*pb.OTAImagePublicKeyResponse, error) {
+	s.keyRequests <- req
+	return &pb.OTAImagePublicKeyResponse{
+		KeyId: "ota-image-cm4", BoardId: "cm4", Version: 7,
+		Raw: []byte("raw"), CoseKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCoseKey: []byte("post-quantum-cose-key"),
+	}, nil
+}
+
+func (s *otaPairServer) SignOTAImage(_ context.Context, req *pb.SignOTAImageRequest) (*pb.OTAImageSignResponse, error) {
+	s.signRequest <- req
+	return &pb.OTAImageSignResponse{
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
+		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
+	}, nil
+}
+
+func TestOTAImageKey_Unix_PairFields(t *testing.T) {
+	server := &otaPairServer{
+		keyRequests: make(chan *pb.OTAImageKeyRequest, 3),
+		signRequest: make(chan *pb.SignOTAImageRequest, 1),
+	}
+	tr := newOTATransportTo(t, server)
+	ctx := context.Background()
+
+	keyReq := &transport.OTAImageKeyRequest{
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumBackend: "pq-store", HSSLevels: 3,
+		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
+	}
+	_, err := tr.CreateOTAImageKey(ctx, keyReq)
+	require.NoError(t, err)
+	_, err = tr.RotateOTAImageKey(ctx, keyReq)
+	require.NoError(t, err)
+	exported, err := tr.ExportOTAImagePublicKey(ctx, keyReq)
+	require.NoError(t, err)
+	assert.Equal(t, &transport.OTAImagePublicKeyResponse{
+		KeyID: "ota-image-cm4", BoardID: "cm4", Version: 7,
+		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCOSEKey: []byte("post-quantum-cose-key"),
+	}, exported)
+	signed, err := tr.SignOTAImage(ctx, &transport.OTAImageSignRequest{
+		Backend: "software", BoardID: "cm4", Data: []byte("classical-digest"),
+		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+	})
+	require.NoError(t, err)
+	assert.Equal(t, &transport.OTAImageSignResponse{
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
+		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
+	}, signed)
+
+	require.Len(t, server.keyRequests, 3)
+	for range 3 {
+		got := <-server.keyRequests
+		assert.True(t, proto.Equal(&pb.OTAImageKeyRequest{
+			Backend: "software", BoardId: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
+			PostQuantumBackend: "pq-store", HssLevels: 3,
+			LmsType: "LMS_SHA256_M32_H10", LmotsType: "LMOTS_SHA256_N32_W4",
+		}, got), "server got %v", got)
+	}
+	require.Len(t, server.signRequest, 1)
+	got := <-server.signRequest
+	assert.True(t, proto.Equal(&pb.SignOTAImageRequest{
+		Backend: "software", BoardId: "cm4", Data: []byte("classical-digest"),
+		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+	}, got), "server got %v", got)
 }

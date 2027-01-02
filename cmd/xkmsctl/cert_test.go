@@ -189,7 +189,7 @@ func (m *mockCertClient) ExportOTAImagePublicKey(ctx context.Context, req *clien
 	return nil, nil
 }
 
-func (m *mockCertClient) SignOTAImage(ctx context.Context, req *client.OTAImageSignRequest) (*client.SignResponse, error) {
+func (m *mockCertClient) SignOTAImage(ctx context.Context, req *client.OTAImageSignRequest) (*client.OTAImageSignResponse, error) {
 	return nil, nil
 }
 

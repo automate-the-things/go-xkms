@@ -80,7 +80,7 @@ type KeyService interface {
 
 	// SignOTAImage signs an OTA image with the current version of its
 	// board's key.
-	SignOTAImage(ctx context.Context, req *OTAImageSignRequest) (*SignResponse, error)
+	SignOTAImage(ctx context.Context, req *OTAImageSignRequest) (*OTAImageSignResponse, error)
 
 	// GetImportParameters gets the parameters needed to import a key.
 	GetImportParameters(ctx context.Context, req *GetImportParametersRequest) (*GetImportParametersResponse, error)

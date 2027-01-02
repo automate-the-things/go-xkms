@@ -490,12 +490,16 @@ func (s *TestXKMSService) ExportOTAImagePublicKey(ctx context.Context, req *xkms
 	return &xkms.OTAImagePublicKeyResponse{KeyID: keyID, BoardID: req.BoardID, Version: 1, Raw: point[1:]}, nil
 }
 
-func (s *TestXKMSService) SignOTAImage(ctx context.Context, req *xkms.OTAImageSignRequest) (*xkms.SignResponse, error) {
+func (s *TestXKMSService) SignOTAImage(ctx context.Context, req *xkms.OTAImageSignRequest) (*xkms.OTAImageSignResponse, error) {
 	keyID, err := otaImageKeyID(req.BoardID, "")
 	if err != nil {
 		return nil, err
 	}
-	return s.Sign(ctx, &xkms.SignRequest{KeyID: keyID, Backend: req.Backend, Data: req.Data, DataIsDigest: req.DataIsDigest})
+	resp, err := s.Sign(ctx, &xkms.SignRequest{KeyID: keyID, Backend: req.Backend, Data: req.Data, DataIsDigest: req.DataIsDigest})
+	if err != nil {
+		return nil, err
+	}
+	return &xkms.OTAImageSignResponse{Signature: resp.Signature, Algorithm: resp.Algorithm, KeyVersion: resp.KeyVersion, Hash: resp.Hash}, nil
 }
 
 func (s *TestXKMSService) GetImportParameters(ctx context.Context, req *xkms.GetImportParametersRequest) (*xkms.GetImportParametersResponse, error) {

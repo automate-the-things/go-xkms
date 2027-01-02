@@ -2773,14 +2773,25 @@ func (x *RotateKeyResponse) GetCertificateReissueRequired() bool {
 }
 
 // OTAImageKeyRequest names the OTA image-signing key of one trusted-firmware
-// board, to create or rotate.
+// board, to create, rotate or export. The fields after algorithm are those of
+// a key pair (an ES256 key and an HSS/LMS key used together); the service
+// refuses a request that sets one of them, as it makes no pair yet.
 type OTAImageKeyRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// board_id is 1-63 of a-z, 0-9 and single inner hyphens.
 	BoardId string `protobuf:"bytes,1,opt,name=board_id,json=boardId,proto3" json:"board_id,omitempty"`
 	Backend string `protobuf:"bytes,2,opt,name=backend,proto3" json:"backend,omitempty"`
 	// algorithm must be "ES256"; empty selects it.
-	Algorithm     string `protobuf:"bytes,3,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	Algorithm string `protobuf:"bytes,3,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	// post_quantum_backend names the backend that holds a pair's HSS/LMS key.
+	PostQuantumBackend string `protobuf:"bytes,4,opt,name=post_quantum_backend,json=postQuantumBackend,proto3" json:"post_quantum_backend,omitempty"`
+	// hss_levels is the number of LMS trees in the HSS key (RFC 8554 section 6).
+	HssLevels uint32 `protobuf:"varint,5,opt,name=hss_levels,json=hssLevels,proto3" json:"hss_levels,omitempty"`
+	// lms_type names the LMS parameter set, "LMS_SHA256_M32_H20" for example.
+	LmsType string `protobuf:"bytes,6,opt,name=lms_type,json=lmsType,proto3" json:"lms_type,omitempty"`
+	// lmots_type names the LM-OTS parameter set, "LMOTS_SHA256_N32_W8" for
+	// example.
+	LmotsType     string `protobuf:"bytes,7,opt,name=lmots_type,json=lmotsType,proto3" json:"lmots_type,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2836,6 +2847,34 @@ func (x *OTAImageKeyRequest) GetAlgorithm() string {
 	return ""
 }
 
+func (x *OTAImageKeyRequest) GetPostQuantumBackend() string {
+	if x != nil {
+		return x.PostQuantumBackend
+	}
+	return ""
+}
+
+func (x *OTAImageKeyRequest) GetHssLevels() uint32 {
+	if x != nil {
+		return x.HssLevels
+	}
+	return 0
+}
+
+func (x *OTAImageKeyRequest) GetLmsType() string {
+	if x != nil {
+		return x.LmsType
+	}
+	return ""
+}
+
+func (x *OTAImageKeyRequest) GetLmotsType() string {
+	if x != nil {
+		return x.LmotsType
+	}
+	return ""
+}
+
 // OTAImagePublicKeyResponse is the public half of a board's current OTA
 // image-signing key.
 type OTAImagePublicKeyResponse struct {
@@ -2846,9 +2885,16 @@ type OTAImagePublicKeyResponse struct {
 	// raw is the uncompressed P-256 point without its 0x04 prefix: X||Y, 64 bytes.
 	Raw []byte `protobuf:"bytes,4,opt,name=raw,proto3" json:"raw,omitempty"`
 	// cose_key is the key as a CBOR-encoded COSE_Key (RFC 9052).
-	CoseKey       []byte `protobuf:"bytes,5,opt,name=cose_key,json=coseKey,proto3" json:"cose_key,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	CoseKey []byte `protobuf:"bytes,5,opt,name=cose_key,json=coseKey,proto3" json:"cose_key,omitempty"`
+	// algorithm names what the board's key signs with: "ES256".
+	Algorithm string `protobuf:"bytes,6,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	// post_quantum_raw is a pair's HSS/LMS public key as RFC 8554 encodes it.
+	PostQuantumRaw []byte `protobuf:"bytes,7,opt,name=post_quantum_raw,json=postQuantumRaw,proto3" json:"post_quantum_raw,omitempty"`
+	// post_quantum_cose_key is a pair's HSS/LMS public key as an RFC 8778
+	// COSE_Key.
+	PostQuantumCoseKey []byte `protobuf:"bytes,8,opt,name=post_quantum_cose_key,json=postQuantumCoseKey,proto3" json:"post_quantum_cose_key,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *OTAImagePublicKeyResponse) Reset() {
@@ -2916,6 +2962,27 @@ func (x *OTAImagePublicKeyResponse) GetCoseKey() []byte {
 	return nil
 }
 
+func (x *OTAImagePublicKeyResponse) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
+}
+
+func (x *OTAImagePublicKeyResponse) GetPostQuantumRaw() []byte {
+	if x != nil {
+		return x.PostQuantumRaw
+	}
+	return nil
+}
+
+func (x *OTAImagePublicKeyResponse) GetPostQuantumCoseKey() []byte {
+	if x != nil {
+		return x.PostQuantumCoseKey
+	}
+	return nil
+}
+
 // SignOTAImageRequest signs an OTA image, or its SHA-256 digest.
 type SignOTAImageRequest struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
@@ -2923,9 +2990,12 @@ type SignOTAImageRequest struct {
 	Backend string                 `protobuf:"bytes,2,opt,name=backend,proto3" json:"backend,omitempty"`
 	Data    []byte                 `protobuf:"bytes,3,opt,name=data,proto3" json:"data,omitempty"`
 	// data_is_digest states that data is already the image's SHA-256 digest.
-	DataIsDigest  bool `protobuf:"varint,4,opt,name=data_is_digest,json=dataIsDigest,proto3" json:"data_is_digest,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DataIsDigest bool `protobuf:"varint,4,opt,name=data_is_digest,json=dataIsDigest,proto3" json:"data_is_digest,omitempty"`
+	// post_quantum_data is what the HSS/LMS key of a pair signs. The service
+	// refuses a request that sets it, as it makes no pair yet.
+	PostQuantumData []byte `protobuf:"bytes,5,opt,name=post_quantum_data,json=postQuantumData,proto3" json:"post_quantum_data,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
 }
 
 func (x *SignOTAImageRequest) Reset() {
@@ -2986,6 +3056,96 @@ func (x *SignOTAImageRequest) GetDataIsDigest() bool {
 	return false
 }
 
+func (x *SignOTAImageRequest) GetPostQuantumData() []byte {
+	if x != nil {
+		return x.PostQuantumData
+	}
+	return nil
+}
+
+// OTAImageSignResponse is the signature over an OTA image. Fields 1 to 3 are
+// those of SignResponse, so a client built with that message reads them.
+type OTAImageSignResponse struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// signature is the ES256 signature in the fixed-width r || s form of
+	// RFC 9053 section 2.1.
+	Signature []byte `protobuf:"bytes,1,opt,name=signature,proto3" json:"signature,omitempty"`
+	// key_version is the board key version that signed.
+	KeyVersion uint32 `protobuf:"varint,2,opt,name=key_version,json=keyVersion,proto3" json:"key_version,omitempty"`
+	// hash is the digest function signature covers.
+	Hash      string `protobuf:"bytes,3,opt,name=hash,proto3" json:"hash,omitempty"`
+	Algorithm string `protobuf:"bytes,4,opt,name=algorithm,proto3" json:"algorithm,omitempty"`
+	// post_quantum_signature is the HSS/LMS signature of a pair.
+	PostQuantumSignature []byte `protobuf:"bytes,5,opt,name=post_quantum_signature,json=postQuantumSignature,proto3" json:"post_quantum_signature,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
+}
+
+func (x *OTAImageSignResponse) Reset() {
+	*x = OTAImageSignResponse{}
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[40]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OTAImageSignResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OTAImageSignResponse) ProtoMessage() {}
+
+func (x *OTAImageSignResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[40]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OTAImageSignResponse.ProtoReflect.Descriptor instead.
+func (*OTAImageSignResponse) Descriptor() ([]byte, []int) {
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{40}
+}
+
+func (x *OTAImageSignResponse) GetSignature() []byte {
+	if x != nil {
+		return x.Signature
+	}
+	return nil
+}
+
+func (x *OTAImageSignResponse) GetKeyVersion() uint32 {
+	if x != nil {
+		return x.KeyVersion
+	}
+	return 0
+}
+
+func (x *OTAImageSignResponse) GetHash() string {
+	if x != nil {
+		return x.Hash
+	}
+	return ""
+}
+
+func (x *OTAImageSignResponse) GetAlgorithm() string {
+	if x != nil {
+		return x.Algorithm
+	}
+	return ""
+}
+
+func (x *OTAImageSignResponse) GetPostQuantumSignature() []byte {
+	if x != nil {
+		return x.PostQuantumSignature
+	}
+	return nil
+}
+
 // PairDeviceRequest pairs a device into the caller's tenant registry.
 type PairDeviceRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -3004,7 +3164,7 @@ type PairDeviceRequest struct {
 
 func (x *PairDeviceRequest) Reset() {
 	*x = PairDeviceRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[40]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[41]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3016,7 +3176,7 @@ func (x *PairDeviceRequest) String() string {
 func (*PairDeviceRequest) ProtoMessage() {}
 
 func (x *PairDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[40]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[41]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3029,7 +3189,7 @@ func (x *PairDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PairDeviceRequest.ProtoReflect.Descriptor instead.
 func (*PairDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{40}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{41}
 }
 
 func (x *PairDeviceRequest) GetId() string {
@@ -3070,7 +3230,7 @@ type PairDeviceResponse struct {
 
 func (x *PairDeviceResponse) Reset() {
 	*x = PairDeviceResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[41]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[42]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3082,7 +3242,7 @@ func (x *PairDeviceResponse) String() string {
 func (*PairDeviceResponse) ProtoMessage() {}
 
 func (x *PairDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[41]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[42]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3095,7 +3255,7 @@ func (x *PairDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PairDeviceResponse.ProtoReflect.Descriptor instead.
 func (*PairDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{41}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{42}
 }
 
 func (x *PairDeviceResponse) GetId() string {
@@ -3115,7 +3275,7 @@ type RevokeDeviceRequest struct {
 
 func (x *RevokeDeviceRequest) Reset() {
 	*x = RevokeDeviceRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[42]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[43]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3127,7 +3287,7 @@ func (x *RevokeDeviceRequest) String() string {
 func (*RevokeDeviceRequest) ProtoMessage() {}
 
 func (x *RevokeDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[42]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[43]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3140,7 +3300,7 @@ func (x *RevokeDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeDeviceRequest.ProtoReflect.Descriptor instead.
 func (*RevokeDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{42}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{43}
 }
 
 func (x *RevokeDeviceRequest) GetId() string {
@@ -3160,7 +3320,7 @@ type RevokeDeviceResponse struct {
 
 func (x *RevokeDeviceResponse) Reset() {
 	*x = RevokeDeviceResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[43]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[44]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3172,7 +3332,7 @@ func (x *RevokeDeviceResponse) String() string {
 func (*RevokeDeviceResponse) ProtoMessage() {}
 
 func (x *RevokeDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[43]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[44]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3185,7 +3345,7 @@ func (x *RevokeDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeDeviceResponse.ProtoReflect.Descriptor instead.
 func (*RevokeDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{43}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{44}
 }
 
 func (x *RevokeDeviceResponse) GetId() string {
@@ -3208,7 +3368,7 @@ type ShareDeviceRequest struct {
 
 func (x *ShareDeviceRequest) Reset() {
 	*x = ShareDeviceRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[44]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[45]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3220,7 +3380,7 @@ func (x *ShareDeviceRequest) String() string {
 func (*ShareDeviceRequest) ProtoMessage() {}
 
 func (x *ShareDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[44]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[45]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3233,7 +3393,7 @@ func (x *ShareDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShareDeviceRequest.ProtoReflect.Descriptor instead.
 func (*ShareDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{44}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{45}
 }
 
 func (x *ShareDeviceRequest) GetId() string {
@@ -3261,7 +3421,7 @@ type ShareDeviceResponse struct {
 
 func (x *ShareDeviceResponse) Reset() {
 	*x = ShareDeviceResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[45]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[46]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3273,7 +3433,7 @@ func (x *ShareDeviceResponse) String() string {
 func (*ShareDeviceResponse) ProtoMessage() {}
 
 func (x *ShareDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[45]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[46]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3286,7 +3446,7 @@ func (x *ShareDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ShareDeviceResponse.ProtoReflect.Descriptor instead.
 func (*ShareDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{45}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{46}
 }
 
 func (x *ShareDeviceResponse) GetId() string {
@@ -3315,7 +3475,7 @@ type UnshareDeviceRequest struct {
 
 func (x *UnshareDeviceRequest) Reset() {
 	*x = UnshareDeviceRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[46]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[47]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3327,7 +3487,7 @@ func (x *UnshareDeviceRequest) String() string {
 func (*UnshareDeviceRequest) ProtoMessage() {}
 
 func (x *UnshareDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[46]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[47]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3340,7 +3500,7 @@ func (x *UnshareDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnshareDeviceRequest.ProtoReflect.Descriptor instead.
 func (*UnshareDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{46}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{47}
 }
 
 func (x *UnshareDeviceRequest) GetId() string {
@@ -3369,7 +3529,7 @@ type UnshareDeviceResponse struct {
 
 func (x *UnshareDeviceResponse) Reset() {
 	*x = UnshareDeviceResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[47]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[48]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3381,7 +3541,7 @@ func (x *UnshareDeviceResponse) String() string {
 func (*UnshareDeviceResponse) ProtoMessage() {}
 
 func (x *UnshareDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[47]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[48]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3394,7 +3554,7 @@ func (x *UnshareDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnshareDeviceResponse.ProtoReflect.Descriptor instead.
 func (*UnshareDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{47}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{48}
 }
 
 func (x *UnshareDeviceResponse) GetId() string {
@@ -3421,7 +3581,7 @@ type SyncDevicesRequest struct {
 
 func (x *SyncDevicesRequest) Reset() {
 	*x = SyncDevicesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[48]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[49]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3433,7 +3593,7 @@ func (x *SyncDevicesRequest) String() string {
 func (*SyncDevicesRequest) ProtoMessage() {}
 
 func (x *SyncDevicesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[48]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[49]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3446,7 +3606,7 @@ func (x *SyncDevicesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncDevicesRequest.ProtoReflect.Descriptor instead.
 func (*SyncDevicesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{48}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{49}
 }
 
 // DeviceShare is one identity a paired device is shared with.
@@ -3461,7 +3621,7 @@ type DeviceShare struct {
 
 func (x *DeviceShare) Reset() {
 	*x = DeviceShare{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[49]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3473,7 +3633,7 @@ func (x *DeviceShare) String() string {
 func (*DeviceShare) ProtoMessage() {}
 
 func (x *DeviceShare) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[49]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3486,7 +3646,7 @@ func (x *DeviceShare) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceShare.ProtoReflect.Descriptor instead.
 func (*DeviceShare) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{49}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *DeviceShare) GetSubject() string {
@@ -3530,7 +3690,7 @@ type DeviceRecord struct {
 
 func (x *DeviceRecord) Reset() {
 	*x = DeviceRecord{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[50]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3542,7 +3702,7 @@ func (x *DeviceRecord) String() string {
 func (*DeviceRecord) ProtoMessage() {}
 
 func (x *DeviceRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[50]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3555,7 +3715,7 @@ func (x *DeviceRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceRecord.ProtoReflect.Descriptor instead.
 func (*DeviceRecord) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{50}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *DeviceRecord) GetId() string {
@@ -3625,7 +3785,7 @@ type SyncDevicesResponse struct {
 
 func (x *SyncDevicesResponse) Reset() {
 	*x = SyncDevicesResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[51]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3637,7 +3797,7 @@ func (x *SyncDevicesResponse) String() string {
 func (*SyncDevicesResponse) ProtoMessage() {}
 
 func (x *SyncDevicesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[51]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3650,7 +3810,7 @@ func (x *SyncDevicesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncDevicesResponse.ProtoReflect.Descriptor instead.
 func (*SyncDevicesResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{51}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *SyncDevicesResponse) GetDevices() []*DeviceRecord {
@@ -3683,7 +3843,7 @@ type KeyVersionInfo struct {
 
 func (x *KeyVersionInfo) Reset() {
 	*x = KeyVersionInfo{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[52]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3695,7 +3855,7 @@ func (x *KeyVersionInfo) String() string {
 func (*KeyVersionInfo) ProtoMessage() {}
 
 func (x *KeyVersionInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[52]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3708,7 +3868,7 @@ func (x *KeyVersionInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyVersionInfo.ProtoReflect.Descriptor instead.
 func (*KeyVersionInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{52}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *KeyVersionInfo) GetVersion() int32 {
@@ -3771,7 +3931,7 @@ type ListKeyVersionsRequest struct {
 
 func (x *ListKeyVersionsRequest) Reset() {
 	*x = ListKeyVersionsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[53]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3783,7 +3943,7 @@ func (x *ListKeyVersionsRequest) String() string {
 func (*ListKeyVersionsRequest) ProtoMessage() {}
 
 func (x *ListKeyVersionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[53]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3796,7 +3956,7 @@ func (x *ListKeyVersionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListKeyVersionsRequest.ProtoReflect.Descriptor instead.
 func (*ListKeyVersionsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{53}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ListKeyVersionsRequest) GetKeyId() string {
@@ -3832,7 +3992,7 @@ type ListKeyVersionsResponse struct {
 
 func (x *ListKeyVersionsResponse) Reset() {
 	*x = ListKeyVersionsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[54]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3844,7 +4004,7 @@ func (x *ListKeyVersionsResponse) String() string {
 func (*ListKeyVersionsResponse) ProtoMessage() {}
 
 func (x *ListKeyVersionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[54]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3857,7 +4017,7 @@ func (x *ListKeyVersionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListKeyVersionsResponse.ProtoReflect.Descriptor instead.
 func (*ListKeyVersionsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{54}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *ListKeyVersionsResponse) GetKeyId() string {
@@ -3914,7 +4074,7 @@ type EnableKeyVersionRequest struct {
 
 func (x *EnableKeyVersionRequest) Reset() {
 	*x = EnableKeyVersionRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[55]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3926,7 +4086,7 @@ func (x *EnableKeyVersionRequest) String() string {
 func (*EnableKeyVersionRequest) ProtoMessage() {}
 
 func (x *EnableKeyVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[55]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3939,7 +4099,7 @@ func (x *EnableKeyVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnableKeyVersionRequest.ProtoReflect.Descriptor instead.
 func (*EnableKeyVersionRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{55}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *EnableKeyVersionRequest) GetKeyId() string {
@@ -3977,7 +4137,7 @@ type EnableKeyVersionResponse struct {
 
 func (x *EnableKeyVersionResponse) Reset() {
 	*x = EnableKeyVersionResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[56]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3989,7 +4149,7 @@ func (x *EnableKeyVersionResponse) String() string {
 func (*EnableKeyVersionResponse) ProtoMessage() {}
 
 func (x *EnableKeyVersionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[56]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4002,7 +4162,7 @@ func (x *EnableKeyVersionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnableKeyVersionResponse.ProtoReflect.Descriptor instead.
 func (*EnableKeyVersionResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{56}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *EnableKeyVersionResponse) GetKeyId() string {
@@ -4045,7 +4205,7 @@ type DisableKeyVersionRequest struct {
 
 func (x *DisableKeyVersionRequest) Reset() {
 	*x = DisableKeyVersionRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[57]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4057,7 +4217,7 @@ func (x *DisableKeyVersionRequest) String() string {
 func (*DisableKeyVersionRequest) ProtoMessage() {}
 
 func (x *DisableKeyVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[57]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4070,7 +4230,7 @@ func (x *DisableKeyVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisableKeyVersionRequest.ProtoReflect.Descriptor instead.
 func (*DisableKeyVersionRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{57}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *DisableKeyVersionRequest) GetKeyId() string {
@@ -4108,7 +4268,7 @@ type DisableKeyVersionResponse struct {
 
 func (x *DisableKeyVersionResponse) Reset() {
 	*x = DisableKeyVersionResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[58]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4120,7 +4280,7 @@ func (x *DisableKeyVersionResponse) String() string {
 func (*DisableKeyVersionResponse) ProtoMessage() {}
 
 func (x *DisableKeyVersionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[58]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4133,7 +4293,7 @@ func (x *DisableKeyVersionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisableKeyVersionResponse.ProtoReflect.Descriptor instead.
 func (*DisableKeyVersionResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{58}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *DisableKeyVersionResponse) GetKeyId() string {
@@ -4175,7 +4335,7 @@ type EnableAllKeyVersionsRequest struct {
 
 func (x *EnableAllKeyVersionsRequest) Reset() {
 	*x = EnableAllKeyVersionsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[59]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4187,7 +4347,7 @@ func (x *EnableAllKeyVersionsRequest) String() string {
 func (*EnableAllKeyVersionsRequest) ProtoMessage() {}
 
 func (x *EnableAllKeyVersionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[59]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4200,7 +4360,7 @@ func (x *EnableAllKeyVersionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnableAllKeyVersionsRequest.ProtoReflect.Descriptor instead.
 func (*EnableAllKeyVersionsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{59}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *EnableAllKeyVersionsRequest) GetKeyId() string {
@@ -4233,7 +4393,7 @@ type EnableAllKeyVersionsResponse struct {
 
 func (x *EnableAllKeyVersionsResponse) Reset() {
 	*x = EnableAllKeyVersionsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[60]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4245,7 +4405,7 @@ func (x *EnableAllKeyVersionsResponse) String() string {
 func (*EnableAllKeyVersionsResponse) ProtoMessage() {}
 
 func (x *EnableAllKeyVersionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[60]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4258,7 +4418,7 @@ func (x *EnableAllKeyVersionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnableAllKeyVersionsResponse.ProtoReflect.Descriptor instead.
 func (*EnableAllKeyVersionsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{60}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *EnableAllKeyVersionsResponse) GetKeyId() string {
@@ -4307,7 +4467,7 @@ type DisableAllKeyVersionsRequest struct {
 
 func (x *DisableAllKeyVersionsRequest) Reset() {
 	*x = DisableAllKeyVersionsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[61]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4319,7 +4479,7 @@ func (x *DisableAllKeyVersionsRequest) String() string {
 func (*DisableAllKeyVersionsRequest) ProtoMessage() {}
 
 func (x *DisableAllKeyVersionsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[61]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4332,7 +4492,7 @@ func (x *DisableAllKeyVersionsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisableAllKeyVersionsRequest.ProtoReflect.Descriptor instead.
 func (*DisableAllKeyVersionsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{61}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *DisableAllKeyVersionsRequest) GetKeyId() string {
@@ -4365,7 +4525,7 @@ type DisableAllKeyVersionsResponse struct {
 
 func (x *DisableAllKeyVersionsResponse) Reset() {
 	*x = DisableAllKeyVersionsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[62]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4377,7 +4537,7 @@ func (x *DisableAllKeyVersionsResponse) String() string {
 func (*DisableAllKeyVersionsResponse) ProtoMessage() {}
 
 func (x *DisableAllKeyVersionsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[62]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4390,7 +4550,7 @@ func (x *DisableAllKeyVersionsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DisableAllKeyVersionsResponse.ProtoReflect.Descriptor instead.
 func (*DisableAllKeyVersionsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{62}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *DisableAllKeyVersionsResponse) GetKeyId() string {
@@ -4440,7 +4600,7 @@ type RetireKeyVersionRequest struct {
 
 func (x *RetireKeyVersionRequest) Reset() {
 	*x = RetireKeyVersionRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[63]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4452,7 +4612,7 @@ func (x *RetireKeyVersionRequest) String() string {
 func (*RetireKeyVersionRequest) ProtoMessage() {}
 
 func (x *RetireKeyVersionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[63]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4465,7 +4625,7 @@ func (x *RetireKeyVersionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetireKeyVersionRequest.ProtoReflect.Descriptor instead.
 func (*RetireKeyVersionRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{63}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *RetireKeyVersionRequest) GetKeyId() string {
@@ -4502,7 +4662,7 @@ type RetireKeyVersionResponse struct {
 
 func (x *RetireKeyVersionResponse) Reset() {
 	*x = RetireKeyVersionResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[64]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4514,7 +4674,7 @@ func (x *RetireKeyVersionResponse) String() string {
 func (*RetireKeyVersionResponse) ProtoMessage() {}
 
 func (x *RetireKeyVersionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[64]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4527,7 +4687,7 @@ func (x *RetireKeyVersionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RetireKeyVersionResponse.ProtoReflect.Descriptor instead.
 func (*RetireKeyVersionResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{64}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *RetireKeyVersionResponse) GetKeyId() string {
@@ -4568,7 +4728,7 @@ type RotateScopeKeysRequest struct {
 
 func (x *RotateScopeKeysRequest) Reset() {
 	*x = RotateScopeKeysRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[65]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4580,7 +4740,7 @@ func (x *RotateScopeKeysRequest) String() string {
 func (*RotateScopeKeysRequest) ProtoMessage() {}
 
 func (x *RotateScopeKeysRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[65]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4593,7 +4753,7 @@ func (x *RotateScopeKeysRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateScopeKeysRequest.ProtoReflect.Descriptor instead.
 func (*RotateScopeKeysRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{65}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{66}
 }
 
 // KeyRotationResult is the outcome of rotating one key
@@ -4615,7 +4775,7 @@ type KeyRotationResult struct {
 
 func (x *KeyRotationResult) Reset() {
 	*x = KeyRotationResult{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[66]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4627,7 +4787,7 @@ func (x *KeyRotationResult) String() string {
 func (*KeyRotationResult) ProtoMessage() {}
 
 func (x *KeyRotationResult) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[66]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4640,7 +4800,7 @@ func (x *KeyRotationResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyRotationResult.ProtoReflect.Descriptor instead.
 func (*KeyRotationResult) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{66}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *KeyRotationResult) GetBackend() string {
@@ -4699,7 +4859,7 @@ type RotateScopeKeysResponse struct {
 
 func (x *RotateScopeKeysResponse) Reset() {
 	*x = RotateScopeKeysResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[67]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4711,7 +4871,7 @@ func (x *RotateScopeKeysResponse) String() string {
 func (*RotateScopeKeysResponse) ProtoMessage() {}
 
 func (x *RotateScopeKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[67]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4724,7 +4884,7 @@ func (x *RotateScopeKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotateScopeKeysResponse.ProtoReflect.Descriptor instead.
 func (*RotateScopeKeysResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{67}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *RotateScopeKeysResponse) GetTenantId() string {
@@ -4796,7 +4956,7 @@ type EncryptRequest struct {
 
 func (x *EncryptRequest) Reset() {
 	*x = EncryptRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[68]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4808,7 +4968,7 @@ func (x *EncryptRequest) String() string {
 func (*EncryptRequest) ProtoMessage() {}
 
 func (x *EncryptRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[68]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4821,7 +4981,7 @@ func (x *EncryptRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptRequest.ProtoReflect.Descriptor instead.
 func (*EncryptRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{68}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *EncryptRequest) GetKeyId() string {
@@ -4906,7 +5066,7 @@ type EncryptResponse struct {
 
 func (x *EncryptResponse) Reset() {
 	*x = EncryptResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[69]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4918,7 +5078,7 @@ func (x *EncryptResponse) String() string {
 func (*EncryptResponse) ProtoMessage() {}
 
 func (x *EncryptResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[69]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4931,7 +5091,7 @@ func (x *EncryptResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptResponse.ProtoReflect.Descriptor instead.
 func (*EncryptResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{69}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *EncryptResponse) GetCiphertext() []byte {
@@ -5019,7 +5179,7 @@ type DecryptRequest struct {
 
 func (x *DecryptRequest) Reset() {
 	*x = DecryptRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[70]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5031,7 +5191,7 @@ func (x *DecryptRequest) String() string {
 func (*DecryptRequest) ProtoMessage() {}
 
 func (x *DecryptRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[70]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5044,7 +5204,7 @@ func (x *DecryptRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecryptRequest.ProtoReflect.Descriptor instead.
 func (*DecryptRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{70}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *DecryptRequest) GetKeyId() string {
@@ -5157,7 +5317,7 @@ type DecryptResponse struct {
 
 func (x *DecryptResponse) Reset() {
 	*x = DecryptResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[71]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5169,7 +5329,7 @@ func (x *DecryptResponse) String() string {
 func (*DecryptResponse) ProtoMessage() {}
 
 func (x *DecryptResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[71]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5182,7 +5342,7 @@ func (x *DecryptResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecryptResponse.ProtoReflect.Descriptor instead.
 func (*DecryptResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{71}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *DecryptResponse) GetPlaintext() []byte {
@@ -5214,7 +5374,7 @@ type RewrapRequest struct {
 
 func (x *RewrapRequest) Reset() {
 	*x = RewrapRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[72]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5226,7 +5386,7 @@ func (x *RewrapRequest) String() string {
 func (*RewrapRequest) ProtoMessage() {}
 
 func (x *RewrapRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[72]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5239,7 +5399,7 @@ func (x *RewrapRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RewrapRequest.ProtoReflect.Descriptor instead.
 func (*RewrapRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{72}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *RewrapRequest) GetSource() *DecryptRequest {
@@ -5275,7 +5435,7 @@ type RewrapResponse struct {
 
 func (x *RewrapResponse) Reset() {
 	*x = RewrapResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[73]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5287,7 +5447,7 @@ func (x *RewrapResponse) String() string {
 func (*RewrapResponse) ProtoMessage() {}
 
 func (x *RewrapResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[73]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5300,7 +5460,7 @@ func (x *RewrapResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RewrapResponse.ProtoReflect.Descriptor instead.
 func (*RewrapResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{73}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *RewrapResponse) GetSourceKeyVersion() uint32 {
@@ -5327,7 +5487,7 @@ type EncryptBatchItem struct {
 
 func (x *EncryptBatchItem) Reset() {
 	*x = EncryptBatchItem{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[74]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5339,7 +5499,7 @@ func (x *EncryptBatchItem) String() string {
 func (*EncryptBatchItem) ProtoMessage() {}
 
 func (x *EncryptBatchItem) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[74]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5352,7 +5512,7 @@ func (x *EncryptBatchItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptBatchItem.ProtoReflect.Descriptor instead.
 func (*EncryptBatchItem) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{74}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *EncryptBatchItem) GetPlaintext() []byte {
@@ -5380,7 +5540,7 @@ type EncryptBatchRequest struct {
 
 func (x *EncryptBatchRequest) Reset() {
 	*x = EncryptBatchRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[75]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5392,7 +5552,7 @@ func (x *EncryptBatchRequest) String() string {
 func (*EncryptBatchRequest) ProtoMessage() {}
 
 func (x *EncryptBatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[75]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5405,7 +5565,7 @@ func (x *EncryptBatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptBatchRequest.ProtoReflect.Descriptor instead.
 func (*EncryptBatchRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{75}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *EncryptBatchRequest) GetKeyId() string {
@@ -5441,7 +5601,7 @@ type EncryptBatchResult struct {
 
 func (x *EncryptBatchResult) Reset() {
 	*x = EncryptBatchResult{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[76]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5453,7 +5613,7 @@ func (x *EncryptBatchResult) String() string {
 func (*EncryptBatchResult) ProtoMessage() {}
 
 func (x *EncryptBatchResult) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[76]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5466,7 +5626,7 @@ func (x *EncryptBatchResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptBatchResult.ProtoReflect.Descriptor instead.
 func (*EncryptBatchResult) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{76}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *EncryptBatchResult) GetResult() *EncryptResponse {
@@ -5492,7 +5652,7 @@ type EncryptBatchResponse struct {
 
 func (x *EncryptBatchResponse) Reset() {
 	*x = EncryptBatchResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[77]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5504,7 +5664,7 @@ func (x *EncryptBatchResponse) String() string {
 func (*EncryptBatchResponse) ProtoMessage() {}
 
 func (x *EncryptBatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[77]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5517,7 +5677,7 @@ func (x *EncryptBatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptBatchResponse.ProtoReflect.Descriptor instead.
 func (*EncryptBatchResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{77}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *EncryptBatchResponse) GetResults() []*EncryptBatchResult {
@@ -5541,7 +5701,7 @@ type DecryptBatchItem struct {
 
 func (x *DecryptBatchItem) Reset() {
 	*x = DecryptBatchItem{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[78]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5553,7 +5713,7 @@ func (x *DecryptBatchItem) String() string {
 func (*DecryptBatchItem) ProtoMessage() {}
 
 func (x *DecryptBatchItem) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[78]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5566,7 +5726,7 @@ func (x *DecryptBatchItem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecryptBatchItem.ProtoReflect.Descriptor instead.
 func (*DecryptBatchItem) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{78}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *DecryptBatchItem) GetCiphertext() []byte {
@@ -5622,7 +5782,7 @@ type DecryptBatchRequest struct {
 
 func (x *DecryptBatchRequest) Reset() {
 	*x = DecryptBatchRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[79]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5634,7 +5794,7 @@ func (x *DecryptBatchRequest) String() string {
 func (*DecryptBatchRequest) ProtoMessage() {}
 
 func (x *DecryptBatchRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[79]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5647,7 +5807,7 @@ func (x *DecryptBatchRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecryptBatchRequest.ProtoReflect.Descriptor instead.
 func (*DecryptBatchRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{79}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *DecryptBatchRequest) GetKeyId() string {
@@ -5684,7 +5844,7 @@ type DecryptBatchResult struct {
 
 func (x *DecryptBatchResult) Reset() {
 	*x = DecryptBatchResult{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[80]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5696,7 +5856,7 @@ func (x *DecryptBatchResult) String() string {
 func (*DecryptBatchResult) ProtoMessage() {}
 
 func (x *DecryptBatchResult) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[80]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5709,7 +5869,7 @@ func (x *DecryptBatchResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecryptBatchResult.ProtoReflect.Descriptor instead.
 func (*DecryptBatchResult) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{80}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *DecryptBatchResult) GetPlaintext() []byte {
@@ -5742,7 +5902,7 @@ type DecryptBatchResponse struct {
 
 func (x *DecryptBatchResponse) Reset() {
 	*x = DecryptBatchResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[81]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5754,7 +5914,7 @@ func (x *DecryptBatchResponse) String() string {
 func (*DecryptBatchResponse) ProtoMessage() {}
 
 func (x *DecryptBatchResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[81]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5767,7 +5927,7 @@ func (x *DecryptBatchResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DecryptBatchResponse.ProtoReflect.Descriptor instead.
 func (*DecryptBatchResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{81}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *DecryptBatchResponse) GetResults() []*DecryptBatchResult {
@@ -5791,7 +5951,7 @@ type GenerateDataKeyRequest struct {
 
 func (x *GenerateDataKeyRequest) Reset() {
 	*x = GenerateDataKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[82]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5803,7 +5963,7 @@ func (x *GenerateDataKeyRequest) String() string {
 func (*GenerateDataKeyRequest) ProtoMessage() {}
 
 func (x *GenerateDataKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[82]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5816,7 +5976,7 @@ func (x *GenerateDataKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateDataKeyRequest.ProtoReflect.Descriptor instead.
 func (*GenerateDataKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{82}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *GenerateDataKeyRequest) GetKeyId() string {
@@ -5857,7 +6017,7 @@ type GenerateDataKeyResponse struct {
 
 func (x *GenerateDataKeyResponse) Reset() {
 	*x = GenerateDataKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[83]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5869,7 +6029,7 @@ func (x *GenerateDataKeyResponse) String() string {
 func (*GenerateDataKeyResponse) ProtoMessage() {}
 
 func (x *GenerateDataKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[83]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5882,7 +6042,7 @@ func (x *GenerateDataKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateDataKeyResponse.ProtoReflect.Descriptor instead.
 func (*GenerateDataKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{83}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *GenerateDataKeyResponse) GetPlaintext() []byte {
@@ -5908,7 +6068,7 @@ type GenerateWrappedDataKeyResponse struct {
 
 func (x *GenerateWrappedDataKeyResponse) Reset() {
 	*x = GenerateWrappedDataKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[84]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5920,7 +6080,7 @@ func (x *GenerateWrappedDataKeyResponse) String() string {
 func (*GenerateWrappedDataKeyResponse) ProtoMessage() {}
 
 func (x *GenerateWrappedDataKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[84]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5933,7 +6093,7 @@ func (x *GenerateWrappedDataKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateWrappedDataKeyResponse.ProtoReflect.Descriptor instead.
 func (*GenerateWrappedDataKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{84}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *GenerateWrappedDataKeyResponse) GetWrapped() *EncryptResponse {
@@ -5957,7 +6117,7 @@ type GenerateHMACRequest struct {
 
 func (x *GenerateHMACRequest) Reset() {
 	*x = GenerateHMACRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[85]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5969,7 +6129,7 @@ func (x *GenerateHMACRequest) String() string {
 func (*GenerateHMACRequest) ProtoMessage() {}
 
 func (x *GenerateHMACRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[85]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5982,7 +6142,7 @@ func (x *GenerateHMACRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateHMACRequest.ProtoReflect.Descriptor instead.
 func (*GenerateHMACRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{85}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *GenerateHMACRequest) GetKeyId() string {
@@ -6024,7 +6184,7 @@ type GenerateHMACResponse struct {
 
 func (x *GenerateHMACResponse) Reset() {
 	*x = GenerateHMACResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[86]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6036,7 +6196,7 @@ func (x *GenerateHMACResponse) String() string {
 func (*GenerateHMACResponse) ProtoMessage() {}
 
 func (x *GenerateHMACResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[86]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6049,7 +6209,7 @@ func (x *GenerateHMACResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateHMACResponse.ProtoReflect.Descriptor instead.
 func (*GenerateHMACResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{86}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *GenerateHMACResponse) GetMac() []byte {
@@ -6089,7 +6249,7 @@ type VerifyHMACRequest struct {
 
 func (x *VerifyHMACRequest) Reset() {
 	*x = VerifyHMACRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[87]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6101,7 +6261,7 @@ func (x *VerifyHMACRequest) String() string {
 func (*VerifyHMACRequest) ProtoMessage() {}
 
 func (x *VerifyHMACRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[87]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6114,7 +6274,7 @@ func (x *VerifyHMACRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyHMACRequest.ProtoReflect.Descriptor instead.
 func (*VerifyHMACRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{87}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *VerifyHMACRequest) GetKeyId() string {
@@ -6169,7 +6329,7 @@ type VerifyHMACResponse struct {
 
 func (x *VerifyHMACResponse) Reset() {
 	*x = VerifyHMACResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[88]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6181,7 +6341,7 @@ func (x *VerifyHMACResponse) String() string {
 func (*VerifyHMACResponse) ProtoMessage() {}
 
 func (x *VerifyHMACResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[88]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6194,7 +6354,7 @@ func (x *VerifyHMACResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyHMACResponse.ProtoReflect.Descriptor instead.
 func (*VerifyHMACResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{88}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *VerifyHMACResponse) GetValid() bool {
@@ -6220,7 +6380,7 @@ type GenerateRandomRequest struct {
 
 func (x *GenerateRandomRequest) Reset() {
 	*x = GenerateRandomRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[89]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6232,7 +6392,7 @@ func (x *GenerateRandomRequest) String() string {
 func (*GenerateRandomRequest) ProtoMessage() {}
 
 func (x *GenerateRandomRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[89]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6245,7 +6405,7 @@ func (x *GenerateRandomRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateRandomRequest.ProtoReflect.Descriptor instead.
 func (*GenerateRandomRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{89}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{90}
 }
 
 func (x *GenerateRandomRequest) GetLength() int32 {
@@ -6264,7 +6424,7 @@ type GenerateRandomResponse struct {
 
 func (x *GenerateRandomResponse) Reset() {
 	*x = GenerateRandomResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[90]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6276,7 +6436,7 @@ func (x *GenerateRandomResponse) String() string {
 func (*GenerateRandomResponse) ProtoMessage() {}
 
 func (x *GenerateRandomResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[90]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6289,7 +6449,7 @@ func (x *GenerateRandomResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateRandomResponse.ProtoReflect.Descriptor instead.
 func (*GenerateRandomResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{90}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *GenerateRandomResponse) GetRandom() []byte {
@@ -6310,7 +6470,7 @@ type HashRequest struct {
 
 func (x *HashRequest) Reset() {
 	*x = HashRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[91]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6322,7 +6482,7 @@ func (x *HashRequest) String() string {
 func (*HashRequest) ProtoMessage() {}
 
 func (x *HashRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[91]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6335,7 +6495,7 @@ func (x *HashRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HashRequest.ProtoReflect.Descriptor instead.
 func (*HashRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{91}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *HashRequest) GetData() []byte {
@@ -6362,7 +6522,7 @@ type HashResponse struct {
 
 func (x *HashResponse) Reset() {
 	*x = HashResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[92]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6374,7 +6534,7 @@ func (x *HashResponse) String() string {
 func (*HashResponse) ProtoMessage() {}
 
 func (x *HashResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[92]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6387,7 +6547,7 @@ func (x *HashResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HashResponse.ProtoReflect.Descriptor instead.
 func (*HashResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{92}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *HashResponse) GetDigest() []byte {
@@ -6417,7 +6577,7 @@ type GetPublicKeyRequest struct {
 
 func (x *GetPublicKeyRequest) Reset() {
 	*x = GetPublicKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[93]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6429,7 +6589,7 @@ func (x *GetPublicKeyRequest) String() string {
 func (*GetPublicKeyRequest) ProtoMessage() {}
 
 func (x *GetPublicKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[93]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6442,7 +6602,7 @@ func (x *GetPublicKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPublicKeyRequest.ProtoReflect.Descriptor instead.
 func (*GetPublicKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{93}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *GetPublicKeyRequest) GetKeyId() string {
@@ -6481,7 +6641,7 @@ type GetPublicKeyResponse struct {
 
 func (x *GetPublicKeyResponse) Reset() {
 	*x = GetPublicKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[94]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6493,7 +6653,7 @@ func (x *GetPublicKeyResponse) String() string {
 func (*GetPublicKeyResponse) ProtoMessage() {}
 
 func (x *GetPublicKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[94]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6506,7 +6666,7 @@ func (x *GetPublicKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPublicKeyResponse.ProtoReflect.Descriptor instead.
 func (*GetPublicKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{94}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *GetPublicKeyResponse) GetKeyId() string {
@@ -6555,7 +6715,7 @@ type RevokeKeyRequest struct {
 
 func (x *RevokeKeyRequest) Reset() {
 	*x = RevokeKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[95]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[96]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6567,7 +6727,7 @@ func (x *RevokeKeyRequest) String() string {
 func (*RevokeKeyRequest) ProtoMessage() {}
 
 func (x *RevokeKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[95]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[96]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6580,7 +6740,7 @@ func (x *RevokeKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeKeyRequest.ProtoReflect.Descriptor instead.
 func (*RevokeKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{95}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{96}
 }
 
 func (x *RevokeKeyRequest) GetKeyId() string {
@@ -6615,7 +6775,7 @@ type RevokeKeyResponse struct {
 
 func (x *RevokeKeyResponse) Reset() {
 	*x = RevokeKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[96]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[97]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6627,7 +6787,7 @@ func (x *RevokeKeyResponse) String() string {
 func (*RevokeKeyResponse) ProtoMessage() {}
 
 func (x *RevokeKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[96]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[97]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6640,7 +6800,7 @@ func (x *RevokeKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeKeyResponse.ProtoReflect.Descriptor instead.
 func (*RevokeKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{96}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{97}
 }
 
 func (x *RevokeKeyResponse) GetKeyId() string {
@@ -6676,7 +6836,7 @@ type UpdateKeyStatusRequest struct {
 
 func (x *UpdateKeyStatusRequest) Reset() {
 	*x = UpdateKeyStatusRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[97]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[98]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6688,7 +6848,7 @@ func (x *UpdateKeyStatusRequest) String() string {
 func (*UpdateKeyStatusRequest) ProtoMessage() {}
 
 func (x *UpdateKeyStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[97]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[98]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6701,7 +6861,7 @@ func (x *UpdateKeyStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateKeyStatusRequest.ProtoReflect.Descriptor instead.
 func (*UpdateKeyStatusRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{97}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{98}
 }
 
 func (x *UpdateKeyStatusRequest) GetKeyId() string {
@@ -6744,7 +6904,7 @@ type UpdateKeyStatusResponse struct {
 
 func (x *UpdateKeyStatusResponse) Reset() {
 	*x = UpdateKeyStatusResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[98]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[99]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6756,7 +6916,7 @@ func (x *UpdateKeyStatusResponse) String() string {
 func (*UpdateKeyStatusResponse) ProtoMessage() {}
 
 func (x *UpdateKeyStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[98]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[99]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6769,7 +6929,7 @@ func (x *UpdateKeyStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateKeyStatusResponse.ProtoReflect.Descriptor instead.
 func (*UpdateKeyStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{98}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{99}
 }
 
 func (x *UpdateKeyStatusResponse) GetKeyId() string {
@@ -6811,7 +6971,7 @@ type ScheduleKeyDeletionRequest struct {
 
 func (x *ScheduleKeyDeletionRequest) Reset() {
 	*x = ScheduleKeyDeletionRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[99]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[100]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6823,7 +6983,7 @@ func (x *ScheduleKeyDeletionRequest) String() string {
 func (*ScheduleKeyDeletionRequest) ProtoMessage() {}
 
 func (x *ScheduleKeyDeletionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[99]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[100]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6836,7 +6996,7 @@ func (x *ScheduleKeyDeletionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ScheduleKeyDeletionRequest.ProtoReflect.Descriptor instead.
 func (*ScheduleKeyDeletionRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{99}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{100}
 }
 
 func (x *ScheduleKeyDeletionRequest) GetKeyId() string {
@@ -6870,7 +7030,7 @@ type CancelKeyDeletionRequest struct {
 
 func (x *CancelKeyDeletionRequest) Reset() {
 	*x = CancelKeyDeletionRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[100]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[101]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6882,7 +7042,7 @@ func (x *CancelKeyDeletionRequest) String() string {
 func (*CancelKeyDeletionRequest) ProtoMessage() {}
 
 func (x *CancelKeyDeletionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[100]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[101]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6895,7 +7055,7 @@ func (x *CancelKeyDeletionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CancelKeyDeletionRequest.ProtoReflect.Descriptor instead.
 func (*CancelKeyDeletionRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{100}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{101}
 }
 
 func (x *CancelKeyDeletionRequest) GetKeyId() string {
@@ -6924,7 +7084,7 @@ type KeyDeletionResponse struct {
 
 func (x *KeyDeletionResponse) Reset() {
 	*x = KeyDeletionResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[101]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[102]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6936,7 +7096,7 @@ func (x *KeyDeletionResponse) String() string {
 func (*KeyDeletionResponse) ProtoMessage() {}
 
 func (x *KeyDeletionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[101]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[102]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6949,7 +7109,7 @@ func (x *KeyDeletionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyDeletionResponse.ProtoReflect.Descriptor instead.
 func (*KeyDeletionResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{101}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{102}
 }
 
 func (x *KeyDeletionResponse) GetKeyId() string {
@@ -6990,7 +7150,7 @@ type GetKeyMetadataRequest struct {
 
 func (x *GetKeyMetadataRequest) Reset() {
 	*x = GetKeyMetadataRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[102]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[103]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7002,7 +7162,7 @@ func (x *GetKeyMetadataRequest) String() string {
 func (*GetKeyMetadataRequest) ProtoMessage() {}
 
 func (x *GetKeyMetadataRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[102]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[103]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7015,7 +7175,7 @@ func (x *GetKeyMetadataRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetKeyMetadataRequest.ProtoReflect.Descriptor instead.
 func (*GetKeyMetadataRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{102}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{103}
 }
 
 func (x *GetKeyMetadataRequest) GetKeyId() string {
@@ -7042,7 +7202,7 @@ type GetKeyMetadataResponse struct {
 
 func (x *GetKeyMetadataResponse) Reset() {
 	*x = GetKeyMetadataResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[103]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[104]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7054,7 +7214,7 @@ func (x *GetKeyMetadataResponse) String() string {
 func (*GetKeyMetadataResponse) ProtoMessage() {}
 
 func (x *GetKeyMetadataResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[103]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[104]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7067,7 +7227,7 @@ func (x *GetKeyMetadataResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetKeyMetadataResponse.ProtoReflect.Descriptor instead.
 func (*GetKeyMetadataResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{103}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{104}
 }
 
 func (x *GetKeyMetadataResponse) GetMetadata() *KeyMetadata {
@@ -7101,7 +7261,7 @@ type UpdateKeyMetadataRequest struct {
 
 func (x *UpdateKeyMetadataRequest) Reset() {
 	*x = UpdateKeyMetadataRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[104]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[105]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7113,7 +7273,7 @@ func (x *UpdateKeyMetadataRequest) String() string {
 func (*UpdateKeyMetadataRequest) ProtoMessage() {}
 
 func (x *UpdateKeyMetadataRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[104]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[105]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7126,7 +7286,7 @@ func (x *UpdateKeyMetadataRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateKeyMetadataRequest.ProtoReflect.Descriptor instead.
 func (*UpdateKeyMetadataRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{104}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{105}
 }
 
 func (x *UpdateKeyMetadataRequest) GetKeyId() string {
@@ -7188,7 +7348,7 @@ type UpdateKeyMetadataResponse struct {
 
 func (x *UpdateKeyMetadataResponse) Reset() {
 	*x = UpdateKeyMetadataResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[105]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[106]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7200,7 +7360,7 @@ func (x *UpdateKeyMetadataResponse) String() string {
 func (*UpdateKeyMetadataResponse) ProtoMessage() {}
 
 func (x *UpdateKeyMetadataResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[105]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[106]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7213,7 +7373,7 @@ func (x *UpdateKeyMetadataResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateKeyMetadataResponse.ProtoReflect.Descriptor instead.
 func (*UpdateKeyMetadataResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{105}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{106}
 }
 
 func (x *UpdateKeyMetadataResponse) GetMetadata() *KeyMetadata {
@@ -7241,7 +7401,7 @@ type SetKeyPolicyRequest struct {
 
 func (x *SetKeyPolicyRequest) Reset() {
 	*x = SetKeyPolicyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[106]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[107]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7253,7 +7413,7 @@ func (x *SetKeyPolicyRequest) String() string {
 func (*SetKeyPolicyRequest) ProtoMessage() {}
 
 func (x *SetKeyPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[106]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[107]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7266,7 +7426,7 @@ func (x *SetKeyPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetKeyPolicyRequest.ProtoReflect.Descriptor instead.
 func (*SetKeyPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{106}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{107}
 }
 
 func (x *SetKeyPolicyRequest) GetKeyId() string {
@@ -7301,7 +7461,7 @@ type SetKeyPolicyResponse struct {
 
 func (x *SetKeyPolicyResponse) Reset() {
 	*x = SetKeyPolicyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[107]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[108]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7313,7 +7473,7 @@ func (x *SetKeyPolicyResponse) String() string {
 func (*SetKeyPolicyResponse) ProtoMessage() {}
 
 func (x *SetKeyPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[107]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[108]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7326,7 +7486,7 @@ func (x *SetKeyPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetKeyPolicyResponse.ProtoReflect.Descriptor instead.
 func (*SetKeyPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{107}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{108}
 }
 
 func (x *SetKeyPolicyResponse) GetKeyId() string {
@@ -7360,7 +7520,7 @@ type GetKeyPolicyRequest struct {
 
 func (x *GetKeyPolicyRequest) Reset() {
 	*x = GetKeyPolicyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[108]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[109]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7372,7 +7532,7 @@ func (x *GetKeyPolicyRequest) String() string {
 func (*GetKeyPolicyRequest) ProtoMessage() {}
 
 func (x *GetKeyPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[108]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[109]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7385,7 +7545,7 @@ func (x *GetKeyPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetKeyPolicyRequest.ProtoReflect.Descriptor instead.
 func (*GetKeyPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{108}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{109}
 }
 
 func (x *GetKeyPolicyRequest) GetKeyId() string {
@@ -7412,7 +7572,7 @@ type GetKeyPolicyResponse struct {
 
 func (x *GetKeyPolicyResponse) Reset() {
 	*x = GetKeyPolicyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[109]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[110]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7424,7 +7584,7 @@ func (x *GetKeyPolicyResponse) String() string {
 func (*GetKeyPolicyResponse) ProtoMessage() {}
 
 func (x *GetKeyPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[109]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[110]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7437,7 +7597,7 @@ func (x *GetKeyPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetKeyPolicyResponse.ProtoReflect.Descriptor instead.
 func (*GetKeyPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{109}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{110}
 }
 
 func (x *GetKeyPolicyResponse) GetPolicy() *KeyPolicy {
@@ -7465,7 +7625,7 @@ type DeleteKeyPolicyRequest struct {
 
 func (x *DeleteKeyPolicyRequest) Reset() {
 	*x = DeleteKeyPolicyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[110]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[111]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7477,7 +7637,7 @@ func (x *DeleteKeyPolicyRequest) String() string {
 func (*DeleteKeyPolicyRequest) ProtoMessage() {}
 
 func (x *DeleteKeyPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[110]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[111]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7490,7 +7650,7 @@ func (x *DeleteKeyPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteKeyPolicyRequest.ProtoReflect.Descriptor instead.
 func (*DeleteKeyPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{110}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{111}
 }
 
 func (x *DeleteKeyPolicyRequest) GetKeyId() string {
@@ -7518,7 +7678,7 @@ type DeleteKeyPolicyResponse struct {
 
 func (x *DeleteKeyPolicyResponse) Reset() {
 	*x = DeleteKeyPolicyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[111]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[112]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7530,7 +7690,7 @@ func (x *DeleteKeyPolicyResponse) String() string {
 func (*DeleteKeyPolicyResponse) ProtoMessage() {}
 
 func (x *DeleteKeyPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[111]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[112]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7543,7 +7703,7 @@ func (x *DeleteKeyPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteKeyPolicyResponse.ProtoReflect.Descriptor instead.
 func (*DeleteKeyPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{111}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{112}
 }
 
 func (x *DeleteKeyPolicyResponse) GetKeyId() string {
@@ -7572,7 +7732,7 @@ type SetKeyRotationPolicyRequest struct {
 
 func (x *SetKeyRotationPolicyRequest) Reset() {
 	*x = SetKeyRotationPolicyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[112]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[113]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7584,7 +7744,7 @@ func (x *SetKeyRotationPolicyRequest) String() string {
 func (*SetKeyRotationPolicyRequest) ProtoMessage() {}
 
 func (x *SetKeyRotationPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[112]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[113]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7597,7 +7757,7 @@ func (x *SetKeyRotationPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetKeyRotationPolicyRequest.ProtoReflect.Descriptor instead.
 func (*SetKeyRotationPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{112}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{113}
 }
 
 func (x *SetKeyRotationPolicyRequest) GetKeyId() string {
@@ -7634,7 +7794,7 @@ type SetKeyRotationPolicyResponse struct {
 
 func (x *SetKeyRotationPolicyResponse) Reset() {
 	*x = SetKeyRotationPolicyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[113]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[114]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7646,7 +7806,7 @@ func (x *SetKeyRotationPolicyResponse) String() string {
 func (*SetKeyRotationPolicyResponse) ProtoMessage() {}
 
 func (x *SetKeyRotationPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[113]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[114]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7659,7 +7819,7 @@ func (x *SetKeyRotationPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetKeyRotationPolicyResponse.ProtoReflect.Descriptor instead.
 func (*SetKeyRotationPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{113}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{114}
 }
 
 func (x *SetKeyRotationPolicyResponse) GetKeyId() string {
@@ -7694,7 +7854,7 @@ type GetKeyRotationPolicyRequest struct {
 
 func (x *GetKeyRotationPolicyRequest) Reset() {
 	*x = GetKeyRotationPolicyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[114]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[115]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7706,7 +7866,7 @@ func (x *GetKeyRotationPolicyRequest) String() string {
 func (*GetKeyRotationPolicyRequest) ProtoMessage() {}
 
 func (x *GetKeyRotationPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[114]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[115]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7719,7 +7879,7 @@ func (x *GetKeyRotationPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetKeyRotationPolicyRequest.ProtoReflect.Descriptor instead.
 func (*GetKeyRotationPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{114}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{115}
 }
 
 func (x *GetKeyRotationPolicyRequest) GetKeyId() string {
@@ -7749,7 +7909,7 @@ type GetKeyRotationPolicyResponse struct {
 
 func (x *GetKeyRotationPolicyResponse) Reset() {
 	*x = GetKeyRotationPolicyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[115]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[116]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7761,7 +7921,7 @@ func (x *GetKeyRotationPolicyResponse) String() string {
 func (*GetKeyRotationPolicyResponse) ProtoMessage() {}
 
 func (x *GetKeyRotationPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[115]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[116]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7774,7 +7934,7 @@ func (x *GetKeyRotationPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetKeyRotationPolicyResponse.ProtoReflect.Descriptor instead.
 func (*GetKeyRotationPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{115}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{116}
 }
 
 func (x *GetKeyRotationPolicyResponse) GetKeyId() string {
@@ -7810,7 +7970,7 @@ type DeleteKeyRotationPolicyRequest struct {
 
 func (x *DeleteKeyRotationPolicyRequest) Reset() {
 	*x = DeleteKeyRotationPolicyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[116]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[117]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7822,7 +7982,7 @@ func (x *DeleteKeyRotationPolicyRequest) String() string {
 func (*DeleteKeyRotationPolicyRequest) ProtoMessage() {}
 
 func (x *DeleteKeyRotationPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[116]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[117]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7835,7 +7995,7 @@ func (x *DeleteKeyRotationPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteKeyRotationPolicyRequest.ProtoReflect.Descriptor instead.
 func (*DeleteKeyRotationPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{116}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{117}
 }
 
 func (x *DeleteKeyRotationPolicyRequest) GetKeyId() string {
@@ -7863,7 +8023,7 @@ type DeleteKeyRotationPolicyResponse struct {
 
 func (x *DeleteKeyRotationPolicyResponse) Reset() {
 	*x = DeleteKeyRotationPolicyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[117]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[118]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7875,7 +8035,7 @@ func (x *DeleteKeyRotationPolicyResponse) String() string {
 func (*DeleteKeyRotationPolicyResponse) ProtoMessage() {}
 
 func (x *DeleteKeyRotationPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[117]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[118]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7888,7 +8048,7 @@ func (x *DeleteKeyRotationPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteKeyRotationPolicyResponse.ProtoReflect.Descriptor instead.
 func (*DeleteKeyRotationPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{117}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{118}
 }
 
 func (x *DeleteKeyRotationPolicyResponse) GetKeyId() string {
@@ -7916,7 +8076,7 @@ type GetSupportedAlgorithmsRequest struct {
 
 func (x *GetSupportedAlgorithmsRequest) Reset() {
 	*x = GetSupportedAlgorithmsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[118]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[119]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7928,7 +8088,7 @@ func (x *GetSupportedAlgorithmsRequest) String() string {
 func (*GetSupportedAlgorithmsRequest) ProtoMessage() {}
 
 func (x *GetSupportedAlgorithmsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[118]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[119]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7941,7 +8101,7 @@ func (x *GetSupportedAlgorithmsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSupportedAlgorithmsRequest.ProtoReflect.Descriptor instead.
 func (*GetSupportedAlgorithmsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{118}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{119}
 }
 
 func (x *GetSupportedAlgorithmsRequest) GetBackend() string {
@@ -7963,7 +8123,7 @@ type GetSupportedAlgorithmsResponse struct {
 
 func (x *GetSupportedAlgorithmsResponse) Reset() {
 	*x = GetSupportedAlgorithmsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[119]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[120]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7975,7 +8135,7 @@ func (x *GetSupportedAlgorithmsResponse) String() string {
 func (*GetSupportedAlgorithmsResponse) ProtoMessage() {}
 
 func (x *GetSupportedAlgorithmsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[119]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[120]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7988,7 +8148,7 @@ func (x *GetSupportedAlgorithmsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSupportedAlgorithmsResponse.ProtoReflect.Descriptor instead.
 func (*GetSupportedAlgorithmsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{119}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{120}
 }
 
 func (x *GetSupportedAlgorithmsResponse) GetAlgorithms() []string {
@@ -8009,7 +8169,7 @@ type BackendStatusRequest struct {
 
 func (x *BackendStatusRequest) Reset() {
 	*x = BackendStatusRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[120]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[121]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8021,7 +8181,7 @@ func (x *BackendStatusRequest) String() string {
 func (*BackendStatusRequest) ProtoMessage() {}
 
 func (x *BackendStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[120]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[121]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8034,7 +8194,7 @@ func (x *BackendStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackendStatusRequest.ProtoReflect.Descriptor instead.
 func (*BackendStatusRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{120}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{121}
 }
 
 func (x *BackendStatusRequest) GetBackend() string {
@@ -8071,7 +8231,7 @@ type BackendStatusResponse struct {
 
 func (x *BackendStatusResponse) Reset() {
 	*x = BackendStatusResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[121]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[122]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8083,7 +8243,7 @@ func (x *BackendStatusResponse) String() string {
 func (*BackendStatusResponse) ProtoMessage() {}
 
 func (x *BackendStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[121]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[122]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8096,7 +8256,7 @@ func (x *BackendStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackendStatusResponse.ProtoReflect.Descriptor instead.
 func (*BackendStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{121}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{122}
 }
 
 func (x *BackendStatusResponse) GetBackendType() string {
@@ -8173,7 +8333,7 @@ type BackendTestRequest struct {
 
 func (x *BackendTestRequest) Reset() {
 	*x = BackendTestRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[122]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[123]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8185,7 +8345,7 @@ func (x *BackendTestRequest) String() string {
 func (*BackendTestRequest) ProtoMessage() {}
 
 func (x *BackendTestRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[122]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[123]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8198,7 +8358,7 @@ func (x *BackendTestRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackendTestRequest.ProtoReflect.Descriptor instead.
 func (*BackendTestRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{122}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{123}
 }
 
 func (x *BackendTestRequest) GetBackend() string {
@@ -8225,7 +8385,7 @@ type BackendTestResponse struct {
 
 func (x *BackendTestResponse) Reset() {
 	*x = BackendTestResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[123]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[124]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8237,7 +8397,7 @@ func (x *BackendTestResponse) String() string {
 func (*BackendTestResponse) ProtoMessage() {}
 
 func (x *BackendTestResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[123]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[124]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8250,7 +8410,7 @@ func (x *BackendTestResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BackendTestResponse.ProtoReflect.Descriptor instead.
 func (*BackendTestResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{123}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{124}
 }
 
 func (x *BackendTestResponse) GetSuccess() bool {
@@ -8298,7 +8458,7 @@ type SetKeySafetyRequest struct {
 
 func (x *SetKeySafetyRequest) Reset() {
 	*x = SetKeySafetyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[124]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[125]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8310,7 +8470,7 @@ func (x *SetKeySafetyRequest) String() string {
 func (*SetKeySafetyRequest) ProtoMessage() {}
 
 func (x *SetKeySafetyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[124]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[125]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8323,7 +8483,7 @@ func (x *SetKeySafetyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetKeySafetyRequest.ProtoReflect.Descriptor instead.
 func (*SetKeySafetyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{124}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{125}
 }
 
 func (x *SetKeySafetyRequest) GetKeyId() string {
@@ -8378,7 +8538,7 @@ type SetKeySafetyResponse struct {
 
 func (x *SetKeySafetyResponse) Reset() {
 	*x = SetKeySafetyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[125]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[126]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8390,7 +8550,7 @@ func (x *SetKeySafetyResponse) String() string {
 func (*SetKeySafetyResponse) ProtoMessage() {}
 
 func (x *SetKeySafetyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[125]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[126]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8403,7 +8563,7 @@ func (x *SetKeySafetyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetKeySafetyResponse.ProtoReflect.Descriptor instead.
 func (*SetKeySafetyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{125}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{126}
 }
 
 func (x *SetKeySafetyResponse) GetKeyId() string {
@@ -8430,7 +8590,7 @@ type ClearKeySafetyRequest struct {
 
 func (x *ClearKeySafetyRequest) Reset() {
 	*x = ClearKeySafetyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[126]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[127]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8442,7 +8602,7 @@ func (x *ClearKeySafetyRequest) String() string {
 func (*ClearKeySafetyRequest) ProtoMessage() {}
 
 func (x *ClearKeySafetyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[126]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[127]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8455,7 +8615,7 @@ func (x *ClearKeySafetyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearKeySafetyRequest.ProtoReflect.Descriptor instead.
 func (*ClearKeySafetyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{126}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{127}
 }
 
 func (x *ClearKeySafetyRequest) GetKeyId() string {
@@ -8482,7 +8642,7 @@ type ClearKeySafetyResponse struct {
 
 func (x *ClearKeySafetyResponse) Reset() {
 	*x = ClearKeySafetyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[127]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[128]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8494,7 +8654,7 @@ func (x *ClearKeySafetyResponse) String() string {
 func (*ClearKeySafetyResponse) ProtoMessage() {}
 
 func (x *ClearKeySafetyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[127]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[128]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8507,7 +8667,7 @@ func (x *ClearKeySafetyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ClearKeySafetyResponse.ProtoReflect.Descriptor instead.
 func (*ClearKeySafetyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{127}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{128}
 }
 
 func (x *ClearKeySafetyResponse) GetKeyId() string {
@@ -8532,7 +8692,7 @@ type SafetyCheckRequest struct {
 
 func (x *SafetyCheckRequest) Reset() {
 	*x = SafetyCheckRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[128]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[129]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8544,7 +8704,7 @@ func (x *SafetyCheckRequest) String() string {
 func (*SafetyCheckRequest) ProtoMessage() {}
 
 func (x *SafetyCheckRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[128]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[129]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8557,7 +8717,7 @@ func (x *SafetyCheckRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SafetyCheckRequest.ProtoReflect.Descriptor instead.
 func (*SafetyCheckRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{128}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{129}
 }
 
 type SafetyCheckResponse struct {
@@ -8570,7 +8730,7 @@ type SafetyCheckResponse struct {
 
 func (x *SafetyCheckResponse) Reset() {
 	*x = SafetyCheckResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[129]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[130]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8582,7 +8742,7 @@ func (x *SafetyCheckResponse) String() string {
 func (*SafetyCheckResponse) ProtoMessage() {}
 
 func (x *SafetyCheckResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[129]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[130]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8595,7 +8755,7 @@ func (x *SafetyCheckResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SafetyCheckResponse.ProtoReflect.Descriptor instead.
 func (*SafetyCheckResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{129}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{130}
 }
 
 func (x *SafetyCheckResponse) GetWarnings() []*SafetyWarning {
@@ -8621,7 +8781,7 @@ type SafetyReportRequest struct {
 
 func (x *SafetyReportRequest) Reset() {
 	*x = SafetyReportRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[130]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[131]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8633,7 +8793,7 @@ func (x *SafetyReportRequest) String() string {
 func (*SafetyReportRequest) ProtoMessage() {}
 
 func (x *SafetyReportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[130]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[131]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8646,7 +8806,7 @@ func (x *SafetyReportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SafetyReportRequest.ProtoReflect.Descriptor instead.
 func (*SafetyReportRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{130}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{131}
 }
 
 func (x *SafetyReportRequest) GetFormat() string {
@@ -8672,7 +8832,7 @@ type SafetyReportResponse struct {
 
 func (x *SafetyReportResponse) Reset() {
 	*x = SafetyReportResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[131]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[132]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8684,7 +8844,7 @@ func (x *SafetyReportResponse) String() string {
 func (*SafetyReportResponse) ProtoMessage() {}
 
 func (x *SafetyReportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[131]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[132]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8697,7 +8857,7 @@ func (x *SafetyReportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SafetyReportResponse.ProtoReflect.Descriptor instead.
 func (*SafetyReportResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{131}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{132}
 }
 
 func (x *SafetyReportResponse) GetAllItems() []*SafetyWarning {
@@ -8782,7 +8942,7 @@ type KeyMetadata struct {
 
 func (x *KeyMetadata) Reset() {
 	*x = KeyMetadata{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[132]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[133]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8794,7 +8954,7 @@ func (x *KeyMetadata) String() string {
 func (*KeyMetadata) ProtoMessage() {}
 
 func (x *KeyMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[132]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[133]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8807,7 +8967,7 @@ func (x *KeyMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyMetadata.ProtoReflect.Descriptor instead.
 func (*KeyMetadata) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{132}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{133}
 }
 
 func (x *KeyMetadata) GetKeyId() string {
@@ -8944,7 +9104,7 @@ type KeyUsageStats struct {
 
 func (x *KeyUsageStats) Reset() {
 	*x = KeyUsageStats{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[133]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8956,7 +9116,7 @@ func (x *KeyUsageStats) String() string {
 func (*KeyUsageStats) ProtoMessage() {}
 
 func (x *KeyUsageStats) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[133]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8969,7 +9129,7 @@ func (x *KeyUsageStats) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyUsageStats.ProtoReflect.Descriptor instead.
 func (*KeyUsageStats) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{133}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{134}
 }
 
 func (x *KeyUsageStats) GetUses() uint64 {
@@ -9033,7 +9193,7 @@ type KeyPolicy struct {
 
 func (x *KeyPolicy) Reset() {
 	*x = KeyPolicy{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[134]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[135]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9045,7 +9205,7 @@ func (x *KeyPolicy) String() string {
 func (*KeyPolicy) ProtoMessage() {}
 
 func (x *KeyPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[134]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[135]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9058,7 +9218,7 @@ func (x *KeyPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use KeyPolicy.ProtoReflect.Descriptor instead.
 func (*KeyPolicy) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{134}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{135}
 }
 
 func (x *KeyPolicy) GetKeyId() string {
@@ -9145,7 +9305,7 @@ type RotationPolicy struct {
 
 func (x *RotationPolicy) Reset() {
 	*x = RotationPolicy{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[135]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[136]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9157,7 +9317,7 @@ func (x *RotationPolicy) String() string {
 func (*RotationPolicy) ProtoMessage() {}
 
 func (x *RotationPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[135]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[136]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9170,7 +9330,7 @@ func (x *RotationPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RotationPolicy.ProtoReflect.Descriptor instead.
 func (*RotationPolicy) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{135}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{136}
 }
 
 func (x *RotationPolicy) GetEnabled() bool {
@@ -9224,7 +9384,7 @@ type SafetyWarning struct {
 
 func (x *SafetyWarning) Reset() {
 	*x = SafetyWarning{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[136]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[137]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9236,7 +9396,7 @@ func (x *SafetyWarning) String() string {
 func (*SafetyWarning) ProtoMessage() {}
 
 func (x *SafetyWarning) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[136]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[137]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9249,7 +9409,7 @@ func (x *SafetyWarning) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SafetyWarning.ProtoReflect.Descriptor instead.
 func (*SafetyWarning) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{136}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{137}
 }
 
 func (x *SafetyWarning) GetType() string {
@@ -9327,7 +9487,7 @@ type EncryptAsymRequest struct {
 
 func (x *EncryptAsymRequest) Reset() {
 	*x = EncryptAsymRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[137]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[138]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9339,7 +9499,7 @@ func (x *EncryptAsymRequest) String() string {
 func (*EncryptAsymRequest) ProtoMessage() {}
 
 func (x *EncryptAsymRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[137]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[138]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9352,7 +9512,7 @@ func (x *EncryptAsymRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptAsymRequest.ProtoReflect.Descriptor instead.
 func (*EncryptAsymRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{137}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{138}
 }
 
 func (x *EncryptAsymRequest) GetKeyId() string {
@@ -9403,7 +9563,7 @@ type EncryptAsymResponse struct {
 
 func (x *EncryptAsymResponse) Reset() {
 	*x = EncryptAsymResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[138]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[139]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9415,7 +9575,7 @@ func (x *EncryptAsymResponse) String() string {
 func (*EncryptAsymResponse) ProtoMessage() {}
 
 func (x *EncryptAsymResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[138]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[139]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9428,7 +9588,7 @@ func (x *EncryptAsymResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EncryptAsymResponse.ProtoReflect.Descriptor instead.
 func (*EncryptAsymResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{138}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{139}
 }
 
 func (x *EncryptAsymResponse) GetCiphertext() []byte {
@@ -9475,7 +9635,7 @@ type DeriveKeyRequest struct {
 
 func (x *DeriveKeyRequest) Reset() {
 	*x = DeriveKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[139]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[140]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9487,7 +9647,7 @@ func (x *DeriveKeyRequest) String() string {
 func (*DeriveKeyRequest) ProtoMessage() {}
 
 func (x *DeriveKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[139]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[140]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9500,7 +9660,7 @@ func (x *DeriveKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeriveKeyRequest.ProtoReflect.Descriptor instead.
 func (*DeriveKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{139}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{140}
 }
 
 func (x *DeriveKeyRequest) GetBackend() string {
@@ -9652,7 +9812,7 @@ type DeriveKeyResponse struct {
 
 func (x *DeriveKeyResponse) Reset() {
 	*x = DeriveKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[140]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[141]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9664,7 +9824,7 @@ func (x *DeriveKeyResponse) String() string {
 func (*DeriveKeyResponse) ProtoMessage() {}
 
 func (x *DeriveKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[140]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[141]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9677,7 +9837,7 @@ func (x *DeriveKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeriveKeyResponse.ProtoReflect.Descriptor instead.
 func (*DeriveKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{140}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{141}
 }
 
 func (x *DeriveKeyResponse) GetDerivedKey() []byte {
@@ -9764,7 +9924,7 @@ type DeriveKeyECDHRequest struct {
 
 func (x *DeriveKeyECDHRequest) Reset() {
 	*x = DeriveKeyECDHRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[141]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[142]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9776,7 +9936,7 @@ func (x *DeriveKeyECDHRequest) String() string {
 func (*DeriveKeyECDHRequest) ProtoMessage() {}
 
 func (x *DeriveKeyECDHRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[141]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[142]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9789,7 +9949,7 @@ func (x *DeriveKeyECDHRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeriveKeyECDHRequest.ProtoReflect.Descriptor instead.
 func (*DeriveKeyECDHRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{141}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{142}
 }
 
 func (x *DeriveKeyECDHRequest) GetKeyId() string {
@@ -9876,7 +10036,7 @@ type DeriveKeyECDHResponse struct {
 
 func (x *DeriveKeyECDHResponse) Reset() {
 	*x = DeriveKeyECDHResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[142]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[143]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9888,7 +10048,7 @@ func (x *DeriveKeyECDHResponse) String() string {
 func (*DeriveKeyECDHResponse) ProtoMessage() {}
 
 func (x *DeriveKeyECDHResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[142]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[143]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9901,7 +10061,7 @@ func (x *DeriveKeyECDHResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeriveKeyECDHResponse.ProtoReflect.Descriptor instead.
 func (*DeriveKeyECDHResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{142}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{143}
 }
 
 func (x *DeriveKeyECDHResponse) GetDerivedKey() []byte {
@@ -9943,7 +10103,7 @@ type DerivedKeyHandle struct {
 
 func (x *DerivedKeyHandle) Reset() {
 	*x = DerivedKeyHandle{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[143]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[144]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9955,7 +10115,7 @@ func (x *DerivedKeyHandle) String() string {
 func (*DerivedKeyHandle) ProtoMessage() {}
 
 func (x *DerivedKeyHandle) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[143]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[144]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9968,7 +10128,7 @@ func (x *DerivedKeyHandle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DerivedKeyHandle.ProtoReflect.Descriptor instead.
 func (*DerivedKeyHandle) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{143}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{144}
 }
 
 func (x *DerivedKeyHandle) GetId() string {
@@ -10046,7 +10206,7 @@ type TPMDerivedKeyHandle struct {
 
 func (x *TPMDerivedKeyHandle) Reset() {
 	*x = TPMDerivedKeyHandle{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[144]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[145]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10058,7 +10218,7 @@ func (x *TPMDerivedKeyHandle) String() string {
 func (*TPMDerivedKeyHandle) ProtoMessage() {}
 
 func (x *TPMDerivedKeyHandle) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[144]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[145]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10071,7 +10231,7 @@ func (x *TPMDerivedKeyHandle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMDerivedKeyHandle.ProtoReflect.Descriptor instead.
 func (*TPMDerivedKeyHandle) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{144}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{145}
 }
 
 func (x *TPMDerivedKeyHandle) GetHandle() uint32 {
@@ -10140,7 +10300,7 @@ type DerivedKeyTemplate struct {
 
 func (x *DerivedKeyTemplate) Reset() {
 	*x = DerivedKeyTemplate{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[145]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[146]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10152,7 +10312,7 @@ func (x *DerivedKeyTemplate) String() string {
 func (*DerivedKeyTemplate) ProtoMessage() {}
 
 func (x *DerivedKeyTemplate) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[145]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[146]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10165,7 +10325,7 @@ func (x *DerivedKeyTemplate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DerivedKeyTemplate.ProtoReflect.Descriptor instead.
 func (*DerivedKeyTemplate) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{145}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{146}
 }
 
 func (x *DerivedKeyTemplate) GetLabel() string {
@@ -10262,7 +10422,7 @@ type OperationParams struct {
 
 func (x *OperationParams) Reset() {
 	*x = OperationParams{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[146]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[147]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10274,7 +10434,7 @@ func (x *OperationParams) String() string {
 func (*OperationParams) ProtoMessage() {}
 
 func (x *OperationParams) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[146]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[147]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10287,7 +10447,7 @@ func (x *OperationParams) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OperationParams.ProtoReflect.Descriptor instead.
 func (*OperationParams) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{146}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{147}
 }
 
 func (x *OperationParams) GetAlgorithm() string {
@@ -10350,7 +10510,7 @@ type DeriveKeyECDHSecureRequest struct {
 
 func (x *DeriveKeyECDHSecureRequest) Reset() {
 	*x = DeriveKeyECDHSecureRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[147]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[148]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10362,7 +10522,7 @@ func (x *DeriveKeyECDHSecureRequest) String() string {
 func (*DeriveKeyECDHSecureRequest) ProtoMessage() {}
 
 func (x *DeriveKeyECDHSecureRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[147]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[148]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10375,7 +10535,7 @@ func (x *DeriveKeyECDHSecureRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeriveKeyECDHSecureRequest.ProtoReflect.Descriptor instead.
 func (*DeriveKeyECDHSecureRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{147}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{148}
 }
 
 func (x *DeriveKeyECDHSecureRequest) GetKeyId() string {
@@ -10472,7 +10632,7 @@ type DeriveKeyECDHSecureResponse struct {
 
 func (x *DeriveKeyECDHSecureResponse) Reset() {
 	*x = DeriveKeyECDHSecureResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[148]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[149]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10484,7 +10644,7 @@ func (x *DeriveKeyECDHSecureResponse) String() string {
 func (*DeriveKeyECDHSecureResponse) ProtoMessage() {}
 
 func (x *DeriveKeyECDHSecureResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[148]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[149]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10497,7 +10657,7 @@ func (x *DeriveKeyECDHSecureResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeriveKeyECDHSecureResponse.ProtoReflect.Descriptor instead.
 func (*DeriveKeyECDHSecureResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{148}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{149}
 }
 
 func (x *DeriveKeyECDHSecureResponse) GetMode() KeyDerivationMode {
@@ -10545,7 +10705,7 @@ type UseResidentKeyRequest struct {
 
 func (x *UseResidentKeyRequest) Reset() {
 	*x = UseResidentKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[149]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[150]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10557,7 +10717,7 @@ func (x *UseResidentKeyRequest) String() string {
 func (*UseResidentKeyRequest) ProtoMessage() {}
 
 func (x *UseResidentKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[149]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[150]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10570,7 +10730,7 @@ func (x *UseResidentKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UseResidentKeyRequest.ProtoReflect.Descriptor instead.
 func (*UseResidentKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{149}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{150}
 }
 
 func (x *UseResidentKeyRequest) GetHandle() *DerivedKeyHandle {
@@ -10612,7 +10772,7 @@ type UseResidentKeyResponse struct {
 
 func (x *UseResidentKeyResponse) Reset() {
 	*x = UseResidentKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[150]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[151]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10624,7 +10784,7 @@ func (x *UseResidentKeyResponse) String() string {
 func (*UseResidentKeyResponse) ProtoMessage() {}
 
 func (x *UseResidentKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[150]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[151]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10637,7 +10797,7 @@ func (x *UseResidentKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UseResidentKeyResponse.ProtoReflect.Descriptor instead.
 func (*UseResidentKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{150}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{151}
 }
 
 func (x *UseResidentKeyResponse) GetResult() []byte {
@@ -10658,7 +10818,7 @@ type DestroyResidentKeyRequest struct {
 
 func (x *DestroyResidentKeyRequest) Reset() {
 	*x = DestroyResidentKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[151]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[152]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10670,7 +10830,7 @@ func (x *DestroyResidentKeyRequest) String() string {
 func (*DestroyResidentKeyRequest) ProtoMessage() {}
 
 func (x *DestroyResidentKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[151]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[152]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10683,7 +10843,7 @@ func (x *DestroyResidentKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DestroyResidentKeyRequest.ProtoReflect.Descriptor instead.
 func (*DestroyResidentKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{151}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{152}
 }
 
 func (x *DestroyResidentKeyRequest) GetHandle() *DerivedKeyHandle {
@@ -10704,7 +10864,7 @@ type DestroyResidentKeyResponse struct {
 
 func (x *DestroyResidentKeyResponse) Reset() {
 	*x = DestroyResidentKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[152]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[153]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10716,7 +10876,7 @@ func (x *DestroyResidentKeyResponse) String() string {
 func (*DestroyResidentKeyResponse) ProtoMessage() {}
 
 func (x *DestroyResidentKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[152]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[153]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10729,7 +10889,7 @@ func (x *DestroyResidentKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DestroyResidentKeyResponse.ProtoReflect.Descriptor instead.
 func (*DestroyResidentKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{152}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{153}
 }
 
 func (x *DestroyResidentKeyResponse) GetSuccess() bool {
@@ -10766,7 +10926,7 @@ type GenerateEphemeralECDHRequest struct {
 
 func (x *GenerateEphemeralECDHRequest) Reset() {
 	*x = GenerateEphemeralECDHRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[153]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[154]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10778,7 +10938,7 @@ func (x *GenerateEphemeralECDHRequest) String() string {
 func (*GenerateEphemeralECDHRequest) ProtoMessage() {}
 
 func (x *GenerateEphemeralECDHRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[153]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[154]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10791,7 +10951,7 @@ func (x *GenerateEphemeralECDHRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateEphemeralECDHRequest.ProtoReflect.Descriptor instead.
 func (*GenerateEphemeralECDHRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{153}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{154}
 }
 
 func (x *GenerateEphemeralECDHRequest) GetBackend() string {
@@ -10875,7 +11035,7 @@ type GenerateEphemeralECDHResponse struct {
 
 func (x *GenerateEphemeralECDHResponse) Reset() {
 	*x = GenerateEphemeralECDHResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[154]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[155]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10887,7 +11047,7 @@ func (x *GenerateEphemeralECDHResponse) String() string {
 func (*GenerateEphemeralECDHResponse) ProtoMessage() {}
 
 func (x *GenerateEphemeralECDHResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[154]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[155]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10900,7 +11060,7 @@ func (x *GenerateEphemeralECDHResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateEphemeralECDHResponse.ProtoReflect.Descriptor instead.
 func (*GenerateEphemeralECDHResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{154}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{155}
 }
 
 func (x *GenerateEphemeralECDHResponse) GetMode() KeyDerivationMode {
@@ -10942,7 +11102,7 @@ type SaveCertRequest struct {
 
 func (x *SaveCertRequest) Reset() {
 	*x = SaveCertRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[155]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[156]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10954,7 +11114,7 @@ func (x *SaveCertRequest) String() string {
 func (*SaveCertRequest) ProtoMessage() {}
 
 func (x *SaveCertRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[155]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[156]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10967,7 +11127,7 @@ func (x *SaveCertRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveCertRequest.ProtoReflect.Descriptor instead.
 func (*SaveCertRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{155}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{156}
 }
 
 func (x *SaveCertRequest) GetKeyId() string {
@@ -10995,7 +11155,7 @@ type SaveCertResponse struct {
 
 func (x *SaveCertResponse) Reset() {
 	*x = SaveCertResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[156]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[157]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11007,7 +11167,7 @@ func (x *SaveCertResponse) String() string {
 func (*SaveCertResponse) ProtoMessage() {}
 
 func (x *SaveCertResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[156]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[157]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11020,7 +11180,7 @@ func (x *SaveCertResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveCertResponse.ProtoReflect.Descriptor instead.
 func (*SaveCertResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{156}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{157}
 }
 
 func (x *SaveCertResponse) GetSuccess() bool {
@@ -11047,7 +11207,7 @@ type GetCertRequest struct {
 
 func (x *GetCertRequest) Reset() {
 	*x = GetCertRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[157]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[158]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11059,7 +11219,7 @@ func (x *GetCertRequest) String() string {
 func (*GetCertRequest) ProtoMessage() {}
 
 func (x *GetCertRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[157]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[158]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11072,7 +11232,7 @@ func (x *GetCertRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCertRequest.ProtoReflect.Descriptor instead.
 func (*GetCertRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{157}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{158}
 }
 
 func (x *GetCertRequest) GetKeyId() string {
@@ -11092,7 +11252,7 @@ type GetCertResponse struct {
 
 func (x *GetCertResponse) Reset() {
 	*x = GetCertResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[158]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[159]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11104,7 +11264,7 @@ func (x *GetCertResponse) String() string {
 func (*GetCertResponse) ProtoMessage() {}
 
 func (x *GetCertResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[158]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[159]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11117,7 +11277,7 @@ func (x *GetCertResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCertResponse.ProtoReflect.Descriptor instead.
 func (*GetCertResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{158}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{159}
 }
 
 func (x *GetCertResponse) GetCertPem() string {
@@ -11137,7 +11297,7 @@ type DeleteCertRequest struct {
 
 func (x *DeleteCertRequest) Reset() {
 	*x = DeleteCertRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[159]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[160]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11149,7 +11309,7 @@ func (x *DeleteCertRequest) String() string {
 func (*DeleteCertRequest) ProtoMessage() {}
 
 func (x *DeleteCertRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[159]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[160]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11162,7 +11322,7 @@ func (x *DeleteCertRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCertRequest.ProtoReflect.Descriptor instead.
 func (*DeleteCertRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{159}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{160}
 }
 
 func (x *DeleteCertRequest) GetKeyId() string {
@@ -11183,7 +11343,7 @@ type DeleteCertResponse struct {
 
 func (x *DeleteCertResponse) Reset() {
 	*x = DeleteCertResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[160]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[161]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11195,7 +11355,7 @@ func (x *DeleteCertResponse) String() string {
 func (*DeleteCertResponse) ProtoMessage() {}
 
 func (x *DeleteCertResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[160]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[161]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11208,7 +11368,7 @@ func (x *DeleteCertResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteCertResponse.ProtoReflect.Descriptor instead.
 func (*DeleteCertResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{160}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{161}
 }
 
 func (x *DeleteCertResponse) GetSuccess() bool {
@@ -11234,7 +11394,7 @@ type ListCertsRequest struct {
 
 func (x *ListCertsRequest) Reset() {
 	*x = ListCertsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[161]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[162]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11246,7 +11406,7 @@ func (x *ListCertsRequest) String() string {
 func (*ListCertsRequest) ProtoMessage() {}
 
 func (x *ListCertsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[161]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[162]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11259,7 +11419,7 @@ func (x *ListCertsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCertsRequest.ProtoReflect.Descriptor instead.
 func (*ListCertsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{161}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{162}
 }
 
 // ListCertsResponse contains the list of certificate IDs
@@ -11273,7 +11433,7 @@ type ListCertsResponse struct {
 
 func (x *ListCertsResponse) Reset() {
 	*x = ListCertsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[162]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[163]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11285,7 +11445,7 @@ func (x *ListCertsResponse) String() string {
 func (*ListCertsResponse) ProtoMessage() {}
 
 func (x *ListCertsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[162]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[163]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11298,7 +11458,7 @@ func (x *ListCertsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListCertsResponse.ProtoReflect.Descriptor instead.
 func (*ListCertsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{162}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{163}
 }
 
 func (x *ListCertsResponse) GetKeyIds() []string {
@@ -11325,7 +11485,7 @@ type CertExistsRequest struct {
 
 func (x *CertExistsRequest) Reset() {
 	*x = CertExistsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[163]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[164]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11337,7 +11497,7 @@ func (x *CertExistsRequest) String() string {
 func (*CertExistsRequest) ProtoMessage() {}
 
 func (x *CertExistsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[163]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[164]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11350,7 +11510,7 @@ func (x *CertExistsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertExistsRequest.ProtoReflect.Descriptor instead.
 func (*CertExistsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{163}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{164}
 }
 
 func (x *CertExistsRequest) GetKeyId() string {
@@ -11370,7 +11530,7 @@ type CertExistsResponse struct {
 
 func (x *CertExistsResponse) Reset() {
 	*x = CertExistsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[164]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[165]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11382,7 +11542,7 @@ func (x *CertExistsResponse) String() string {
 func (*CertExistsResponse) ProtoMessage() {}
 
 func (x *CertExistsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[164]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[165]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11395,7 +11555,7 @@ func (x *CertExistsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertExistsResponse.ProtoReflect.Descriptor instead.
 func (*CertExistsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{164}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{165}
 }
 
 func (x *CertExistsResponse) GetExists() bool {
@@ -11416,7 +11576,7 @@ type SaveCertChainRequest struct {
 
 func (x *SaveCertChainRequest) Reset() {
 	*x = SaveCertChainRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[165]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[166]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11428,7 +11588,7 @@ func (x *SaveCertChainRequest) String() string {
 func (*SaveCertChainRequest) ProtoMessage() {}
 
 func (x *SaveCertChainRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[165]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[166]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11441,7 +11601,7 @@ func (x *SaveCertChainRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveCertChainRequest.ProtoReflect.Descriptor instead.
 func (*SaveCertChainRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{165}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{166}
 }
 
 func (x *SaveCertChainRequest) GetKeyId() string {
@@ -11469,7 +11629,7 @@ type SaveCertChainResponse struct {
 
 func (x *SaveCertChainResponse) Reset() {
 	*x = SaveCertChainResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[166]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[167]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11481,7 +11641,7 @@ func (x *SaveCertChainResponse) String() string {
 func (*SaveCertChainResponse) ProtoMessage() {}
 
 func (x *SaveCertChainResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[166]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[167]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11494,7 +11654,7 @@ func (x *SaveCertChainResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SaveCertChainResponse.ProtoReflect.Descriptor instead.
 func (*SaveCertChainResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{166}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{167}
 }
 
 func (x *SaveCertChainResponse) GetSuccess() bool {
@@ -11521,7 +11681,7 @@ type GetCertChainRequest struct {
 
 func (x *GetCertChainRequest) Reset() {
 	*x = GetCertChainRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[167]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[168]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11533,7 +11693,7 @@ func (x *GetCertChainRequest) String() string {
 func (*GetCertChainRequest) ProtoMessage() {}
 
 func (x *GetCertChainRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[167]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[168]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11546,7 +11706,7 @@ func (x *GetCertChainRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCertChainRequest.ProtoReflect.Descriptor instead.
 func (*GetCertChainRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{167}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{168}
 }
 
 func (x *GetCertChainRequest) GetKeyId() string {
@@ -11566,7 +11726,7 @@ type GetCertChainResponse struct {
 
 func (x *GetCertChainResponse) Reset() {
 	*x = GetCertChainResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[168]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[169]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11578,7 +11738,7 @@ func (x *GetCertChainResponse) String() string {
 func (*GetCertChainResponse) ProtoMessage() {}
 
 func (x *GetCertChainResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[168]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[169]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11591,7 +11751,7 @@ func (x *GetCertChainResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCertChainResponse.ProtoReflect.Descriptor instead.
 func (*GetCertChainResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{168}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{169}
 }
 
 func (x *GetCertChainResponse) GetCertChainPem() []string {
@@ -11612,7 +11772,7 @@ type GetTLSCertificateRequest struct {
 
 func (x *GetTLSCertificateRequest) Reset() {
 	*x = GetTLSCertificateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[169]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[170]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11624,7 +11784,7 @@ func (x *GetTLSCertificateRequest) String() string {
 func (*GetTLSCertificateRequest) ProtoMessage() {}
 
 func (x *GetTLSCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[169]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[170]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11637,7 +11797,7 @@ func (x *GetTLSCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTLSCertificateRequest.ProtoReflect.Descriptor instead.
 func (*GetTLSCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{169}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{170}
 }
 
 func (x *GetTLSCertificateRequest) GetKeyId() string {
@@ -11667,7 +11827,7 @@ type GetTLSCertificateResponse struct {
 
 func (x *GetTLSCertificateResponse) Reset() {
 	*x = GetTLSCertificateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[170]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[171]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11679,7 +11839,7 @@ func (x *GetTLSCertificateResponse) String() string {
 func (*GetTLSCertificateResponse) ProtoMessage() {}
 
 func (x *GetTLSCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[170]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[171]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11692,7 +11852,7 @@ func (x *GetTLSCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTLSCertificateResponse.ProtoReflect.Descriptor instead.
 func (*GetTLSCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{170}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{171}
 }
 
 func (x *GetTLSCertificateResponse) GetCertPem() string {
@@ -11726,7 +11886,7 @@ type GetImportParametersRequest struct {
 
 func (x *GetImportParametersRequest) Reset() {
 	*x = GetImportParametersRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[171]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[172]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11738,7 +11898,7 @@ func (x *GetImportParametersRequest) String() string {
 func (*GetImportParametersRequest) ProtoMessage() {}
 
 func (x *GetImportParametersRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[171]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[172]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11751,7 +11911,7 @@ func (x *GetImportParametersRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetImportParametersRequest.ProtoReflect.Descriptor instead.
 func (*GetImportParametersRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{171}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{172}
 }
 
 func (x *GetImportParametersRequest) GetKeyId() string {
@@ -11824,7 +11984,7 @@ type GetImportParametersResponse struct {
 
 func (x *GetImportParametersResponse) Reset() {
 	*x = GetImportParametersResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[172]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[173]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11836,7 +11996,7 @@ func (x *GetImportParametersResponse) String() string {
 func (*GetImportParametersResponse) ProtoMessage() {}
 
 func (x *GetImportParametersResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[172]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[173]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11849,7 +12009,7 @@ func (x *GetImportParametersResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetImportParametersResponse.ProtoReflect.Descriptor instead.
 func (*GetImportParametersResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{172}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{173}
 }
 
 func (x *GetImportParametersResponse) GetWrappingPublicKey() []byte {
@@ -11905,7 +12065,7 @@ type WrapKeyRequest struct {
 
 func (x *WrapKeyRequest) Reset() {
 	*x = WrapKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[173]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[174]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11917,7 +12077,7 @@ func (x *WrapKeyRequest) String() string {
 func (*WrapKeyRequest) ProtoMessage() {}
 
 func (x *WrapKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[173]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[174]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11930,7 +12090,7 @@ func (x *WrapKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WrapKeyRequest.ProtoReflect.Descriptor instead.
 func (*WrapKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{173}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{174}
 }
 
 func (x *WrapKeyRequest) GetKeyMaterial() []byte {
@@ -11988,7 +12148,7 @@ type WrapKeyResponse struct {
 
 func (x *WrapKeyResponse) Reset() {
 	*x = WrapKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[174]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[175]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12000,7 +12160,7 @@ func (x *WrapKeyResponse) String() string {
 func (*WrapKeyResponse) ProtoMessage() {}
 
 func (x *WrapKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[174]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[175]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12013,7 +12173,7 @@ func (x *WrapKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WrapKeyResponse.ProtoReflect.Descriptor instead.
 func (*WrapKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{174}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{175}
 }
 
 func (x *WrapKeyResponse) GetWrappedKey() []byte {
@@ -12066,7 +12226,7 @@ type UnwrapKeyRequest struct {
 
 func (x *UnwrapKeyRequest) Reset() {
 	*x = UnwrapKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[175]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[176]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12078,7 +12238,7 @@ func (x *UnwrapKeyRequest) String() string {
 func (*UnwrapKeyRequest) ProtoMessage() {}
 
 func (x *UnwrapKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[175]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[176]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12091,7 +12251,7 @@ func (x *UnwrapKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnwrapKeyRequest.ProtoReflect.Descriptor instead.
 func (*UnwrapKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{175}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{176}
 }
 
 func (x *UnwrapKeyRequest) GetWrappedKey() []byte {
@@ -12153,7 +12313,7 @@ type UnwrapKeyResponse struct {
 
 func (x *UnwrapKeyResponse) Reset() {
 	*x = UnwrapKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[176]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[177]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12165,7 +12325,7 @@ func (x *UnwrapKeyResponse) String() string {
 func (*UnwrapKeyResponse) ProtoMessage() {}
 
 func (x *UnwrapKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[176]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[177]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12178,7 +12338,7 @@ func (x *UnwrapKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnwrapKeyResponse.ProtoReflect.Descriptor instead.
 func (*UnwrapKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{176}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{177}
 }
 
 func (x *UnwrapKeyResponse) GetKeyMaterial() []byte {
@@ -12222,7 +12382,7 @@ type WrapKeyByIDRequest struct {
 
 func (x *WrapKeyByIDRequest) Reset() {
 	*x = WrapKeyByIDRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[177]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[178]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12234,7 +12394,7 @@ func (x *WrapKeyByIDRequest) String() string {
 func (*WrapKeyByIDRequest) ProtoMessage() {}
 
 func (x *WrapKeyByIDRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[177]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[178]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12247,7 +12407,7 @@ func (x *WrapKeyByIDRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WrapKeyByIDRequest.ProtoReflect.Descriptor instead.
 func (*WrapKeyByIDRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{177}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{178}
 }
 
 func (x *WrapKeyByIDRequest) GetWrappingKeyId() string {
@@ -12336,7 +12496,7 @@ type WrapKeyByIDResponse struct {
 
 func (x *WrapKeyByIDResponse) Reset() {
 	*x = WrapKeyByIDResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[178]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[179]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12348,7 +12508,7 @@ func (x *WrapKeyByIDResponse) String() string {
 func (*WrapKeyByIDResponse) ProtoMessage() {}
 
 func (x *WrapKeyByIDResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[178]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[179]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12361,7 +12521,7 @@ func (x *WrapKeyByIDResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use WrapKeyByIDResponse.ProtoReflect.Descriptor instead.
 func (*WrapKeyByIDResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{178}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{179}
 }
 
 func (x *WrapKeyByIDResponse) GetWrappedKey() []byte {
@@ -12433,7 +12593,7 @@ type UnwrapKeyByIDRequest struct {
 
 func (x *UnwrapKeyByIDRequest) Reset() {
 	*x = UnwrapKeyByIDRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[179]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[180]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12445,7 +12605,7 @@ func (x *UnwrapKeyByIDRequest) String() string {
 func (*UnwrapKeyByIDRequest) ProtoMessage() {}
 
 func (x *UnwrapKeyByIDRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[179]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[180]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12458,7 +12618,7 @@ func (x *UnwrapKeyByIDRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnwrapKeyByIDRequest.ProtoReflect.Descriptor instead.
 func (*UnwrapKeyByIDRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{179}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{180}
 }
 
 func (x *UnwrapKeyByIDRequest) GetWrappedKey() []byte {
@@ -12590,7 +12750,7 @@ type UnwrapKeyByIDResponse struct {
 
 func (x *UnwrapKeyByIDResponse) Reset() {
 	*x = UnwrapKeyByIDResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[180]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[181]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12602,7 +12762,7 @@ func (x *UnwrapKeyByIDResponse) String() string {
 func (*UnwrapKeyByIDResponse) ProtoMessage() {}
 
 func (x *UnwrapKeyByIDResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[180]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[181]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12615,7 +12775,7 @@ func (x *UnwrapKeyByIDResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnwrapKeyByIDResponse.ProtoReflect.Descriptor instead.
 func (*UnwrapKeyByIDResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{180}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{181}
 }
 
 func (x *UnwrapKeyByIDResponse) GetKeyId() string {
@@ -12673,7 +12833,7 @@ type ImportKeyRequest struct {
 
 func (x *ImportKeyRequest) Reset() {
 	*x = ImportKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[181]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[182]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12685,7 +12845,7 @@ func (x *ImportKeyRequest) String() string {
 func (*ImportKeyRequest) ProtoMessage() {}
 
 func (x *ImportKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[181]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[182]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12698,7 +12858,7 @@ func (x *ImportKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportKeyRequest.ProtoReflect.Descriptor instead.
 func (*ImportKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{181}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{182}
 }
 
 func (x *ImportKeyRequest) GetKeyId() string {
@@ -12804,7 +12964,7 @@ type ImportKeyResponse struct {
 
 func (x *ImportKeyResponse) Reset() {
 	*x = ImportKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[182]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[183]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12816,7 +12976,7 @@ func (x *ImportKeyResponse) String() string {
 func (*ImportKeyResponse) ProtoMessage() {}
 
 func (x *ImportKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[182]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[183]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12829,7 +12989,7 @@ func (x *ImportKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportKeyResponse.ProtoReflect.Descriptor instead.
 func (*ImportKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{182}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{183}
 }
 
 func (x *ImportKeyResponse) GetSuccess() bool {
@@ -12865,7 +13025,7 @@ type ExportKeyRequest struct {
 
 func (x *ExportKeyRequest) Reset() {
 	*x = ExportKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[183]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[184]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12877,7 +13037,7 @@ func (x *ExportKeyRequest) String() string {
 func (*ExportKeyRequest) ProtoMessage() {}
 
 func (x *ExportKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[183]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[184]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12890,7 +13050,7 @@ func (x *ExportKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportKeyRequest.ProtoReflect.Descriptor instead.
 func (*ExportKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{183}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{184}
 }
 
 func (x *ExportKeyRequest) GetKeyId() string {
@@ -12927,7 +13087,7 @@ type ExportKeyResponse struct {
 
 func (x *ExportKeyResponse) Reset() {
 	*x = ExportKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[184]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[185]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -12939,7 +13099,7 @@ func (x *ExportKeyResponse) String() string {
 func (*ExportKeyResponse) ProtoMessage() {}
 
 func (x *ExportKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[184]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[185]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -12952,7 +13112,7 @@ func (x *ExportKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportKeyResponse.ProtoReflect.Descriptor instead.
 func (*ExportKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{184}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{185}
 }
 
 func (x *ExportKeyResponse) GetWrappedKey() []byte {
@@ -12999,7 +13159,7 @@ type ExportKeyMaterialRequest struct {
 
 func (x *ExportKeyMaterialRequest) Reset() {
 	*x = ExportKeyMaterialRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[185]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[186]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13011,7 +13171,7 @@ func (x *ExportKeyMaterialRequest) String() string {
 func (*ExportKeyMaterialRequest) ProtoMessage() {}
 
 func (x *ExportKeyMaterialRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[185]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[186]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13024,7 +13184,7 @@ func (x *ExportKeyMaterialRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportKeyMaterialRequest.ProtoReflect.Descriptor instead.
 func (*ExportKeyMaterialRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{185}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{186}
 }
 
 func (x *ExportKeyMaterialRequest) GetKeyId() string {
@@ -13060,7 +13220,7 @@ type ExportKeyMaterialResponse struct {
 
 func (x *ExportKeyMaterialResponse) Reset() {
 	*x = ExportKeyMaterialResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[186]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[187]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13072,7 +13232,7 @@ func (x *ExportKeyMaterialResponse) String() string {
 func (*ExportKeyMaterialResponse) ProtoMessage() {}
 
 func (x *ExportKeyMaterialResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[186]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[187]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13085,7 +13245,7 @@ func (x *ExportKeyMaterialResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ExportKeyMaterialResponse.ProtoReflect.Descriptor instead.
 func (*ExportKeyMaterialResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{186}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{187}
 }
 
 func (x *ExportKeyMaterialResponse) GetKeyMaterial() []byte {
@@ -13123,7 +13283,7 @@ type CopyKeyRequest struct {
 
 func (x *CopyKeyRequest) Reset() {
 	*x = CopyKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[187]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[188]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13135,7 +13295,7 @@ func (x *CopyKeyRequest) String() string {
 func (*CopyKeyRequest) ProtoMessage() {}
 
 func (x *CopyKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[187]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[188]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13148,7 +13308,7 @@ func (x *CopyKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CopyKeyRequest.ProtoReflect.Descriptor instead.
 func (*CopyKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{187}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{188}
 }
 
 func (x *CopyKeyRequest) GetSourceBackend() string {
@@ -13198,7 +13358,7 @@ type CopyKeyResponse struct {
 
 func (x *CopyKeyResponse) Reset() {
 	*x = CopyKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[188]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[189]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13210,7 +13370,7 @@ func (x *CopyKeyResponse) String() string {
 func (*CopyKeyResponse) ProtoMessage() {}
 
 func (x *CopyKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[188]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[189]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13223,7 +13383,7 @@ func (x *CopyKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CopyKeyResponse.ProtoReflect.Descriptor instead.
 func (*CopyKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{188}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{189}
 }
 
 func (x *CopyKeyResponse) GetSuccess() bool {
@@ -13270,7 +13430,7 @@ type SealRequest struct {
 
 func (x *SealRequest) Reset() {
 	*x = SealRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[189]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[190]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13282,7 +13442,7 @@ func (x *SealRequest) String() string {
 func (*SealRequest) ProtoMessage() {}
 
 func (x *SealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[189]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[190]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13295,7 +13455,7 @@ func (x *SealRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealRequest.ProtoReflect.Descriptor instead.
 func (*SealRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{189}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{190}
 }
 
 func (x *SealRequest) GetBackend() string {
@@ -13364,7 +13524,7 @@ type SealResponse struct {
 
 func (x *SealResponse) Reset() {
 	*x = SealResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[190]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[191]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13376,7 +13536,7 @@ func (x *SealResponse) String() string {
 func (*SealResponse) ProtoMessage() {}
 
 func (x *SealResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[190]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[191]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13389,7 +13549,7 @@ func (x *SealResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealResponse.ProtoReflect.Descriptor instead.
 func (*SealResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{190}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{191}
 }
 
 func (x *SealResponse) GetBackend() string {
@@ -13489,7 +13649,7 @@ type UnsealRequest struct {
 
 func (x *UnsealRequest) Reset() {
 	*x = UnsealRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[191]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[192]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13501,7 +13661,7 @@ func (x *UnsealRequest) String() string {
 func (*UnsealRequest) ProtoMessage() {}
 
 func (x *UnsealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[191]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[192]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13514,7 +13674,7 @@ func (x *UnsealRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsealRequest.ProtoReflect.Descriptor instead.
 func (*UnsealRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{191}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{192}
 }
 
 func (x *UnsealRequest) GetBackend() string {
@@ -13611,7 +13771,7 @@ type UnsealResponse struct {
 
 func (x *UnsealResponse) Reset() {
 	*x = UnsealResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[192]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[193]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13623,7 +13783,7 @@ func (x *UnsealResponse) String() string {
 func (*UnsealResponse) ProtoMessage() {}
 
 func (x *UnsealResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[192]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[193]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13636,7 +13796,7 @@ func (x *UnsealResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UnsealResponse.ProtoReflect.Descriptor instead.
 func (*UnsealResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{192}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{193}
 }
 
 func (x *UnsealResponse) GetPlaintext() []byte {
@@ -13656,7 +13816,7 @@ type CanSealRequest struct {
 
 func (x *CanSealRequest) Reset() {
 	*x = CanSealRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[193]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[194]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13668,7 +13828,7 @@ func (x *CanSealRequest) String() string {
 func (*CanSealRequest) ProtoMessage() {}
 
 func (x *CanSealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[193]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[194]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13681,7 +13841,7 @@ func (x *CanSealRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CanSealRequest.ProtoReflect.Descriptor instead.
 func (*CanSealRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{193}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{194}
 }
 
 func (x *CanSealRequest) GetBackend() string {
@@ -13701,7 +13861,7 @@ type CanSealResponse struct {
 
 func (x *CanSealResponse) Reset() {
 	*x = CanSealResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[194]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[195]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13713,7 +13873,7 @@ func (x *CanSealResponse) String() string {
 func (*CanSealResponse) ProtoMessage() {}
 
 func (x *CanSealResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[194]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[195]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13726,7 +13886,7 @@ func (x *CanSealResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CanSealResponse.ProtoReflect.Descriptor instead.
 func (*CanSealResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{194}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{195}
 }
 
 func (x *CanSealResponse) GetCanSeal() bool {
@@ -13748,7 +13908,7 @@ type AttestKeyRequest struct {
 
 func (x *AttestKeyRequest) Reset() {
 	*x = AttestKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[195]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[196]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13760,7 +13920,7 @@ func (x *AttestKeyRequest) String() string {
 func (*AttestKeyRequest) ProtoMessage() {}
 
 func (x *AttestKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[195]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[196]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13773,7 +13933,7 @@ func (x *AttestKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestKeyRequest.ProtoReflect.Descriptor instead.
 func (*AttestKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{195}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{196}
 }
 
 func (x *AttestKeyRequest) GetBackend() string {
@@ -13813,7 +13973,7 @@ type AttestKeyResponse struct {
 
 func (x *AttestKeyResponse) Reset() {
 	*x = AttestKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[196]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[197]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13825,7 +13985,7 @@ func (x *AttestKeyResponse) String() string {
 func (*AttestKeyResponse) ProtoMessage() {}
 
 func (x *AttestKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[196]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[197]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13838,7 +13998,7 @@ func (x *AttestKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestKeyResponse.ProtoReflect.Descriptor instead.
 func (*AttestKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{196}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{197}
 }
 
 func (x *AttestKeyResponse) GetFormat() string {
@@ -13907,7 +14067,7 @@ type FrostKeyInfo struct {
 
 func (x *FrostKeyInfo) Reset() {
 	*x = FrostKeyInfo{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[197]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[198]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -13919,7 +14079,7 @@ func (x *FrostKeyInfo) String() string {
 func (*FrostKeyInfo) ProtoMessage() {}
 
 func (x *FrostKeyInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[197]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[198]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -13932,7 +14092,7 @@ func (x *FrostKeyInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostKeyInfo.ProtoReflect.Descriptor instead.
 func (*FrostKeyInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{197}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{198}
 }
 
 func (x *FrostKeyInfo) GetKeyId() string {
@@ -14009,7 +14169,7 @@ type FrostKeyPackage struct {
 
 func (x *FrostKeyPackage) Reset() {
 	*x = FrostKeyPackage{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[198]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[199]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14021,7 +14181,7 @@ func (x *FrostKeyPackage) String() string {
 func (*FrostKeyPackage) ProtoMessage() {}
 
 func (x *FrostKeyPackage) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[198]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[199]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14034,7 +14194,7 @@ func (x *FrostKeyPackage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostKeyPackage.ProtoReflect.Descriptor instead.
 func (*FrostKeyPackage) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{198}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{199}
 }
 
 func (x *FrostKeyPackage) GetKeyId() string {
@@ -14112,7 +14272,7 @@ type FrostCommitment struct {
 
 func (x *FrostCommitment) Reset() {
 	*x = FrostCommitment{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[199]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[200]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14124,7 +14284,7 @@ func (x *FrostCommitment) String() string {
 func (*FrostCommitment) ProtoMessage() {}
 
 func (x *FrostCommitment) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[199]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[200]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14137,7 +14297,7 @@ func (x *FrostCommitment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostCommitment.ProtoReflect.Descriptor instead.
 func (*FrostCommitment) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{199}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{200}
 }
 
 func (x *FrostCommitment) GetParticipantId() uint32 {
@@ -14173,7 +14333,7 @@ type FrostSignatureShare struct {
 
 func (x *FrostSignatureShare) Reset() {
 	*x = FrostSignatureShare{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[200]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[201]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14185,7 +14345,7 @@ func (x *FrostSignatureShare) String() string {
 func (*FrostSignatureShare) ProtoMessage() {}
 
 func (x *FrostSignatureShare) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[200]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[201]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14198,7 +14358,7 @@ func (x *FrostSignatureShare) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostSignatureShare.ProtoReflect.Descriptor instead.
 func (*FrostSignatureShare) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{200}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{201}
 }
 
 func (x *FrostSignatureShare) GetParticipantId() uint32 {
@@ -14238,7 +14398,7 @@ type FrostGenerateKeyRequest struct {
 
 func (x *FrostGenerateKeyRequest) Reset() {
 	*x = FrostGenerateKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[201]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[202]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14250,7 +14410,7 @@ func (x *FrostGenerateKeyRequest) String() string {
 func (*FrostGenerateKeyRequest) ProtoMessage() {}
 
 func (x *FrostGenerateKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[201]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[202]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14263,7 +14423,7 @@ func (x *FrostGenerateKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostGenerateKeyRequest.ProtoReflect.Descriptor instead.
 func (*FrostGenerateKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{201}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{202}
 }
 
 func (x *FrostGenerateKeyRequest) GetKeyId() string {
@@ -14332,7 +14492,7 @@ type FrostGenerateKeyResponse struct {
 
 func (x *FrostGenerateKeyResponse) Reset() {
 	*x = FrostGenerateKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[202]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[203]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14344,7 +14504,7 @@ func (x *FrostGenerateKeyResponse) String() string {
 func (*FrostGenerateKeyResponse) ProtoMessage() {}
 
 func (x *FrostGenerateKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[202]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[203]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14357,7 +14517,7 @@ func (x *FrostGenerateKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostGenerateKeyResponse.ProtoReflect.Descriptor instead.
 func (*FrostGenerateKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{202}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{203}
 }
 
 func (x *FrostGenerateKeyResponse) GetKeyId() string {
@@ -14426,7 +14586,7 @@ type FrostImportKeyRequest struct {
 
 func (x *FrostImportKeyRequest) Reset() {
 	*x = FrostImportKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[203]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[204]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14438,7 +14598,7 @@ func (x *FrostImportKeyRequest) String() string {
 func (*FrostImportKeyRequest) ProtoMessage() {}
 
 func (x *FrostImportKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[203]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[204]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14451,7 +14611,7 @@ func (x *FrostImportKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostImportKeyRequest.ProtoReflect.Descriptor instead.
 func (*FrostImportKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{203}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{204}
 }
 
 func (x *FrostImportKeyRequest) GetPackage() *FrostKeyPackage {
@@ -14475,7 +14635,7 @@ type FrostImportKeyResponse struct {
 
 func (x *FrostImportKeyResponse) Reset() {
 	*x = FrostImportKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[204]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[205]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14487,7 +14647,7 @@ func (x *FrostImportKeyResponse) String() string {
 func (*FrostImportKeyResponse) ProtoMessage() {}
 
 func (x *FrostImportKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[204]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[205]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14500,7 +14660,7 @@ func (x *FrostImportKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostImportKeyResponse.ProtoReflect.Descriptor instead.
 func (*FrostImportKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{204}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{205}
 }
 
 func (x *FrostImportKeyResponse) GetSuccess() bool {
@@ -14549,7 +14709,7 @@ type FrostListKeysRequest struct {
 
 func (x *FrostListKeysRequest) Reset() {
 	*x = FrostListKeysRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[205]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[206]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14561,7 +14721,7 @@ func (x *FrostListKeysRequest) String() string {
 func (*FrostListKeysRequest) ProtoMessage() {}
 
 func (x *FrostListKeysRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[205]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[206]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14574,7 +14734,7 @@ func (x *FrostListKeysRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostListKeysRequest.ProtoReflect.Descriptor instead.
 func (*FrostListKeysRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{205}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{206}
 }
 
 func (x *FrostListKeysRequest) GetLimit() int32 {
@@ -14602,7 +14762,7 @@ type FrostListKeysResponse struct {
 
 func (x *FrostListKeysResponse) Reset() {
 	*x = FrostListKeysResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[206]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[207]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14614,7 +14774,7 @@ func (x *FrostListKeysResponse) String() string {
 func (*FrostListKeysResponse) ProtoMessage() {}
 
 func (x *FrostListKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[206]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[207]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14627,7 +14787,7 @@ func (x *FrostListKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostListKeysResponse.ProtoReflect.Descriptor instead.
 func (*FrostListKeysResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{206}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{207}
 }
 
 func (x *FrostListKeysResponse) GetKeys() []*FrostKeyInfo {
@@ -14654,7 +14814,7 @@ type FrostGetKeyRequest struct {
 
 func (x *FrostGetKeyRequest) Reset() {
 	*x = FrostGetKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[207]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[208]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14666,7 +14826,7 @@ func (x *FrostGetKeyRequest) String() string {
 func (*FrostGetKeyRequest) ProtoMessage() {}
 
 func (x *FrostGetKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[207]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[208]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14679,7 +14839,7 @@ func (x *FrostGetKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostGetKeyRequest.ProtoReflect.Descriptor instead.
 func (*FrostGetKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{207}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{208}
 }
 
 func (x *FrostGetKeyRequest) GetKeyId() string {
@@ -14699,7 +14859,7 @@ type FrostGetKeyResponse struct {
 
 func (x *FrostGetKeyResponse) Reset() {
 	*x = FrostGetKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[208]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[209]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14711,7 +14871,7 @@ func (x *FrostGetKeyResponse) String() string {
 func (*FrostGetKeyResponse) ProtoMessage() {}
 
 func (x *FrostGetKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[208]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[209]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14724,7 +14884,7 @@ func (x *FrostGetKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostGetKeyResponse.ProtoReflect.Descriptor instead.
 func (*FrostGetKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{208}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{209}
 }
 
 func (x *FrostGetKeyResponse) GetKey() *FrostKeyInfo {
@@ -14744,7 +14904,7 @@ type FrostDeleteKeyRequest struct {
 
 func (x *FrostDeleteKeyRequest) Reset() {
 	*x = FrostDeleteKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[209]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[210]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14756,7 +14916,7 @@ func (x *FrostDeleteKeyRequest) String() string {
 func (*FrostDeleteKeyRequest) ProtoMessage() {}
 
 func (x *FrostDeleteKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[209]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[210]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14769,7 +14929,7 @@ func (x *FrostDeleteKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostDeleteKeyRequest.ProtoReflect.Descriptor instead.
 func (*FrostDeleteKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{209}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{210}
 }
 
 func (x *FrostDeleteKeyRequest) GetKeyId() string {
@@ -14790,7 +14950,7 @@ type FrostDeleteKeyResponse struct {
 
 func (x *FrostDeleteKeyResponse) Reset() {
 	*x = FrostDeleteKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[210]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[211]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14802,7 +14962,7 @@ func (x *FrostDeleteKeyResponse) String() string {
 func (*FrostDeleteKeyResponse) ProtoMessage() {}
 
 func (x *FrostDeleteKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[210]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[211]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14815,7 +14975,7 @@ func (x *FrostDeleteKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostDeleteKeyResponse.ProtoReflect.Descriptor instead.
 func (*FrostDeleteKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{210}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{211}
 }
 
 func (x *FrostDeleteKeyResponse) GetSuccess() bool {
@@ -14842,7 +15002,7 @@ type FrostGenerateNoncesRequest struct {
 
 func (x *FrostGenerateNoncesRequest) Reset() {
 	*x = FrostGenerateNoncesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[211]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[212]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14854,7 +15014,7 @@ func (x *FrostGenerateNoncesRequest) String() string {
 func (*FrostGenerateNoncesRequest) ProtoMessage() {}
 
 func (x *FrostGenerateNoncesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[211]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[212]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14867,7 +15027,7 @@ func (x *FrostGenerateNoncesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostGenerateNoncesRequest.ProtoReflect.Descriptor instead.
 func (*FrostGenerateNoncesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{211}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{212}
 }
 
 func (x *FrostGenerateNoncesRequest) GetKeyId() string {
@@ -14892,7 +15052,7 @@ type FrostGenerateNoncesResponse struct {
 
 func (x *FrostGenerateNoncesResponse) Reset() {
 	*x = FrostGenerateNoncesResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[212]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[213]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14904,7 +15064,7 @@ func (x *FrostGenerateNoncesResponse) String() string {
 func (*FrostGenerateNoncesResponse) ProtoMessage() {}
 
 func (x *FrostGenerateNoncesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[212]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[213]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -14917,7 +15077,7 @@ func (x *FrostGenerateNoncesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostGenerateNoncesResponse.ProtoReflect.Descriptor instead.
 func (*FrostGenerateNoncesResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{212}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{213}
 }
 
 func (x *FrostGenerateNoncesResponse) GetParticipantId() uint32 {
@@ -14979,7 +15139,7 @@ type FrostSignRoundRequest struct {
 
 func (x *FrostSignRoundRequest) Reset() {
 	*x = FrostSignRoundRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[213]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[214]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -14991,7 +15151,7 @@ func (x *FrostSignRoundRequest) String() string {
 func (*FrostSignRoundRequest) ProtoMessage() {}
 
 func (x *FrostSignRoundRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[213]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[214]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15004,7 +15164,7 @@ func (x *FrostSignRoundRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostSignRoundRequest.ProtoReflect.Descriptor instead.
 func (*FrostSignRoundRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{213}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{214}
 }
 
 func (x *FrostSignRoundRequest) GetKeyId() string {
@@ -15075,7 +15235,7 @@ type FrostSignRoundResponse struct {
 
 func (x *FrostSignRoundResponse) Reset() {
 	*x = FrostSignRoundResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[214]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[215]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15087,7 +15247,7 @@ func (x *FrostSignRoundResponse) String() string {
 func (*FrostSignRoundResponse) ProtoMessage() {}
 
 func (x *FrostSignRoundResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[214]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[215]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15100,7 +15260,7 @@ func (x *FrostSignRoundResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostSignRoundResponse.ProtoReflect.Descriptor instead.
 func (*FrostSignRoundResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{214}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{215}
 }
 
 func (x *FrostSignRoundResponse) GetParticipantId() uint32 {
@@ -15138,7 +15298,7 @@ type FrostAggregateRequest struct {
 
 func (x *FrostAggregateRequest) Reset() {
 	*x = FrostAggregateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[215]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[216]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15150,7 +15310,7 @@ func (x *FrostAggregateRequest) String() string {
 func (*FrostAggregateRequest) ProtoMessage() {}
 
 func (x *FrostAggregateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[215]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[216]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15163,7 +15323,7 @@ func (x *FrostAggregateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostAggregateRequest.ProtoReflect.Descriptor instead.
 func (*FrostAggregateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{215}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{216}
 }
 
 func (x *FrostAggregateRequest) GetKeyId() string {
@@ -15212,7 +15372,7 @@ type FrostAggregateResponse struct {
 
 func (x *FrostAggregateResponse) Reset() {
 	*x = FrostAggregateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[216]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[217]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15224,7 +15384,7 @@ func (x *FrostAggregateResponse) String() string {
 func (*FrostAggregateResponse) ProtoMessage() {}
 
 func (x *FrostAggregateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[216]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[217]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15237,7 +15397,7 @@ func (x *FrostAggregateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostAggregateResponse.ProtoReflect.Descriptor instead.
 func (*FrostAggregateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{216}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{217}
 }
 
 func (x *FrostAggregateResponse) GetSignature() []byte {
@@ -15266,7 +15426,7 @@ type FrostVerifyRequest struct {
 
 func (x *FrostVerifyRequest) Reset() {
 	*x = FrostVerifyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[217]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[218]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15278,7 +15438,7 @@ func (x *FrostVerifyRequest) String() string {
 func (*FrostVerifyRequest) ProtoMessage() {}
 
 func (x *FrostVerifyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[217]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[218]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15291,7 +15451,7 @@ func (x *FrostVerifyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostVerifyRequest.ProtoReflect.Descriptor instead.
 func (*FrostVerifyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{217}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{218}
 }
 
 func (x *FrostVerifyRequest) GetKeyId() string {
@@ -15326,7 +15486,7 @@ type FrostVerifyResponse struct {
 
 func (x *FrostVerifyResponse) Reset() {
 	*x = FrostVerifyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[218]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[219]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15338,7 +15498,7 @@ func (x *FrostVerifyResponse) String() string {
 func (*FrostVerifyResponse) ProtoMessage() {}
 
 func (x *FrostVerifyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[218]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[219]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15351,7 +15511,7 @@ func (x *FrostVerifyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FrostVerifyResponse.ProtoReflect.Descriptor instead.
 func (*FrostVerifyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{218}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{219}
 }
 
 func (x *FrostVerifyResponse) GetValid() bool {
@@ -15381,7 +15541,7 @@ type GetCABundleRequest struct {
 
 func (x *GetCABundleRequest) Reset() {
 	*x = GetCABundleRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[219]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[220]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15393,7 +15553,7 @@ func (x *GetCABundleRequest) String() string {
 func (*GetCABundleRequest) ProtoMessage() {}
 
 func (x *GetCABundleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[219]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[220]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15406,7 +15566,7 @@ func (x *GetCABundleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCABundleRequest.ProtoReflect.Descriptor instead.
 func (*GetCABundleRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{219}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{220}
 }
 
 func (x *GetCABundleRequest) GetStoreType() string {
@@ -15438,7 +15598,7 @@ type GetCABundleResponse struct {
 
 func (x *GetCABundleResponse) Reset() {
 	*x = GetCABundleResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[220]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[221]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15450,7 +15610,7 @@ func (x *GetCABundleResponse) String() string {
 func (*GetCABundleResponse) ProtoMessage() {}
 
 func (x *GetCABundleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[220]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[221]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15463,7 +15623,7 @@ func (x *GetCABundleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCABundleResponse.ProtoReflect.Descriptor instead.
 func (*GetCABundleResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{220}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{221}
 }
 
 func (x *GetCABundleResponse) GetBundlePem() []byte {
@@ -15497,7 +15657,7 @@ type GetCACertificateRequest struct {
 
 func (x *GetCACertificateRequest) Reset() {
 	*x = GetCACertificateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[221]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[222]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15509,7 +15669,7 @@ func (x *GetCACertificateRequest) String() string {
 func (*GetCACertificateRequest) ProtoMessage() {}
 
 func (x *GetCACertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[221]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[222]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15522,7 +15682,7 @@ func (x *GetCACertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCACertificateRequest.ProtoReflect.Descriptor instead.
 func (*GetCACertificateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{221}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{222}
 }
 
 func (x *GetCACertificateRequest) GetIdentity() string {
@@ -15548,7 +15708,7 @@ type GetCACertificateResponse struct {
 
 func (x *GetCACertificateResponse) Reset() {
 	*x = GetCACertificateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[222]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[223]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15560,7 +15720,7 @@ func (x *GetCACertificateResponse) String() string {
 func (*GetCACertificateResponse) ProtoMessage() {}
 
 func (x *GetCACertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[222]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[223]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15573,7 +15733,7 @@ func (x *GetCACertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCACertificateResponse.ProtoReflect.Descriptor instead.
 func (*GetCACertificateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{222}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{223}
 }
 
 func (x *GetCACertificateResponse) GetCertificatePem() []byte {
@@ -15644,7 +15804,7 @@ type SignCSRRequest struct {
 
 func (x *SignCSRRequest) Reset() {
 	*x = SignCSRRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[223]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[224]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15656,7 +15816,7 @@ func (x *SignCSRRequest) String() string {
 func (*SignCSRRequest) ProtoMessage() {}
 
 func (x *SignCSRRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[223]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[224]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15669,7 +15829,7 @@ func (x *SignCSRRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignCSRRequest.ProtoReflect.Descriptor instead.
 func (*SignCSRRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{223}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{224}
 }
 
 func (x *SignCSRRequest) GetCsrPem() []byte {
@@ -15719,7 +15879,7 @@ type SignCSRResponse struct {
 
 func (x *SignCSRResponse) Reset() {
 	*x = SignCSRResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[224]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[225]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15731,7 +15891,7 @@ func (x *SignCSRResponse) String() string {
 func (*SignCSRResponse) ProtoMessage() {}
 
 func (x *SignCSRResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[224]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[225]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15744,7 +15904,7 @@ func (x *SignCSRResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignCSRResponse.ProtoReflect.Descriptor instead.
 func (*SignCSRResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{224}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{225}
 }
 
 func (x *SignCSRResponse) GetCertificatePem() []byte {
@@ -15783,7 +15943,7 @@ type IssueCertificateRequest struct {
 
 func (x *IssueCertificateRequest) Reset() {
 	*x = IssueCertificateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[225]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[226]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15795,7 +15955,7 @@ func (x *IssueCertificateRequest) String() string {
 func (*IssueCertificateRequest) ProtoMessage() {}
 
 func (x *IssueCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[225]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[226]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15808,7 +15968,7 @@ func (x *IssueCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueCertificateRequest.ProtoReflect.Descriptor instead.
 func (*IssueCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{225}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{226}
 }
 
 func (x *IssueCertificateRequest) GetProfile() string {
@@ -15866,7 +16026,7 @@ type IssueCertificateResponse struct {
 
 func (x *IssueCertificateResponse) Reset() {
 	*x = IssueCertificateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[226]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[227]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15878,7 +16038,7 @@ func (x *IssueCertificateResponse) String() string {
 func (*IssueCertificateResponse) ProtoMessage() {}
 
 func (x *IssueCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[226]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[227]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15891,7 +16051,7 @@ func (x *IssueCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueCertificateResponse.ProtoReflect.Descriptor instead.
 func (*IssueCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{226}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{227}
 }
 
 func (x *IssueCertificateResponse) GetCertificatePem() []byte {
@@ -15933,7 +16093,7 @@ type RevokeCertificateRequest struct {
 
 func (x *RevokeCertificateRequest) Reset() {
 	*x = RevokeCertificateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[227]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[228]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15945,7 +16105,7 @@ func (x *RevokeCertificateRequest) String() string {
 func (*RevokeCertificateRequest) ProtoMessage() {}
 
 func (x *RevokeCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[227]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[228]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -15958,7 +16118,7 @@ func (x *RevokeCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeCertificateRequest.ProtoReflect.Descriptor instead.
 func (*RevokeCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{227}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{228}
 }
 
 func (x *RevokeCertificateRequest) GetSerialNumber() string {
@@ -15986,7 +16146,7 @@ type RevokeCertificateResponse struct {
 
 func (x *RevokeCertificateResponse) Reset() {
 	*x = RevokeCertificateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[228]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[229]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -15998,7 +16158,7 @@ func (x *RevokeCertificateResponse) String() string {
 func (*RevokeCertificateResponse) ProtoMessage() {}
 
 func (x *RevokeCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[228]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[229]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16011,7 +16171,7 @@ func (x *RevokeCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RevokeCertificateResponse.ProtoReflect.Descriptor instead.
 func (*RevokeCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{228}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{229}
 }
 
 func (x *RevokeCertificateResponse) GetSuccess() bool {
@@ -16037,7 +16197,7 @@ type GenerateCRLRequest struct {
 
 func (x *GenerateCRLRequest) Reset() {
 	*x = GenerateCRLRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[229]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[230]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16049,7 +16209,7 @@ func (x *GenerateCRLRequest) String() string {
 func (*GenerateCRLRequest) ProtoMessage() {}
 
 func (x *GenerateCRLRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[229]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[230]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16062,7 +16222,7 @@ func (x *GenerateCRLRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateCRLRequest.ProtoReflect.Descriptor instead.
 func (*GenerateCRLRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{229}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{230}
 }
 
 // GenerateCRLResponse contains the generated CRL.
@@ -16075,7 +16235,7 @@ type GenerateCRLResponse struct {
 
 func (x *GenerateCRLResponse) Reset() {
 	*x = GenerateCRLResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[230]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[231]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16087,7 +16247,7 @@ func (x *GenerateCRLResponse) String() string {
 func (*GenerateCRLResponse) ProtoMessage() {}
 
 func (x *GenerateCRLResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[230]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[231]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16100,7 +16260,7 @@ func (x *GenerateCRLResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GenerateCRLResponse.ProtoReflect.Descriptor instead.
 func (*GenerateCRLResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{230}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{231}
 }
 
 func (x *GenerateCRLResponse) GetCrlPem() []byte {
@@ -16120,7 +16280,7 @@ type IsRevokedRequest struct {
 
 func (x *IsRevokedRequest) Reset() {
 	*x = IsRevokedRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[231]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[232]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16132,7 +16292,7 @@ func (x *IsRevokedRequest) String() string {
 func (*IsRevokedRequest) ProtoMessage() {}
 
 func (x *IsRevokedRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[231]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[232]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16145,7 +16305,7 @@ func (x *IsRevokedRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IsRevokedRequest.ProtoReflect.Descriptor instead.
 func (*IsRevokedRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{231}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{232}
 }
 
 func (x *IsRevokedRequest) GetSerialNumber() string {
@@ -16170,7 +16330,7 @@ type IsRevokedResponse struct {
 
 func (x *IsRevokedResponse) Reset() {
 	*x = IsRevokedResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[232]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[233]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16182,7 +16342,7 @@ func (x *IsRevokedResponse) String() string {
 func (*IsRevokedResponse) ProtoMessage() {}
 
 func (x *IsRevokedResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[232]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[233]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16195,7 +16355,7 @@ func (x *IsRevokedResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IsRevokedResponse.ProtoReflect.Descriptor instead.
 func (*IsRevokedResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{232}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{233}
 }
 
 func (x *IsRevokedResponse) GetRevoked() bool {
@@ -16238,7 +16398,7 @@ type OfflineSigningRequest struct {
 
 func (x *OfflineSigningRequest) Reset() {
 	*x = OfflineSigningRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[233]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[234]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16250,7 +16410,7 @@ func (x *OfflineSigningRequest) String() string {
 func (*OfflineSigningRequest) ProtoMessage() {}
 
 func (x *OfflineSigningRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[233]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[234]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16263,7 +16423,7 @@ func (x *OfflineSigningRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OfflineSigningRequest.ProtoReflect.Descriptor instead.
 func (*OfflineSigningRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{233}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{234}
 }
 
 func (x *OfflineSigningRequest) GetCommonName() string {
@@ -16289,7 +16449,7 @@ type OfflineSigningRequestsRequest struct {
 
 func (x *OfflineSigningRequestsRequest) Reset() {
 	*x = OfflineSigningRequestsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[234]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[235]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16301,7 +16461,7 @@ func (x *OfflineSigningRequestsRequest) String() string {
 func (*OfflineSigningRequestsRequest) ProtoMessage() {}
 
 func (x *OfflineSigningRequestsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[234]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[235]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16314,7 +16474,7 @@ func (x *OfflineSigningRequestsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OfflineSigningRequestsRequest.ProtoReflect.Descriptor instead.
 func (*OfflineSigningRequestsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{234}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{235}
 }
 
 // OfflineSigningRequestsResponse lists the requests and the identities
@@ -16329,7 +16489,7 @@ type OfflineSigningRequestsResponse struct {
 
 func (x *OfflineSigningRequestsResponse) Reset() {
 	*x = OfflineSigningRequestsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[235]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[236]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16341,7 +16501,7 @@ func (x *OfflineSigningRequestsResponse) String() string {
 func (*OfflineSigningRequestsResponse) ProtoMessage() {}
 
 func (x *OfflineSigningRequestsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[235]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[236]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16354,7 +16514,7 @@ func (x *OfflineSigningRequestsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OfflineSigningRequestsResponse.ProtoReflect.Descriptor instead.
 func (*OfflineSigningRequestsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{235}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{236}
 }
 
 func (x *OfflineSigningRequestsResponse) GetRequests() []*OfflineSigningRequest {
@@ -16382,7 +16542,7 @@ type ImportIssuedCARequest struct {
 
 func (x *ImportIssuedCARequest) Reset() {
 	*x = ImportIssuedCARequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[236]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[237]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16394,7 +16554,7 @@ func (x *ImportIssuedCARequest) String() string {
 func (*ImportIssuedCARequest) ProtoMessage() {}
 
 func (x *ImportIssuedCARequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[236]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[237]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16407,7 +16567,7 @@ func (x *ImportIssuedCARequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportIssuedCARequest.ProtoReflect.Descriptor instead.
 func (*ImportIssuedCARequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{236}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{237}
 }
 
 func (x *ImportIssuedCARequest) GetCertificatePem() []byte {
@@ -16429,7 +16589,7 @@ type ImportIssuedCAResponse struct {
 
 func (x *ImportIssuedCAResponse) Reset() {
 	*x = ImportIssuedCAResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[237]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[238]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16441,7 +16601,7 @@ func (x *ImportIssuedCAResponse) String() string {
 func (*ImportIssuedCAResponse) ProtoMessage() {}
 
 func (x *ImportIssuedCAResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[237]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[238]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16454,7 +16614,7 @@ func (x *ImportIssuedCAResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ImportIssuedCAResponse.ProtoReflect.Descriptor instead.
 func (*ImportIssuedCAResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{237}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{238}
 }
 
 func (x *ImportIssuedCAResponse) GetCommonName() string {
@@ -16483,7 +16643,7 @@ type IssueAKCertificateRequest struct {
 
 func (x *IssueAKCertificateRequest) Reset() {
 	*x = IssueAKCertificateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[238]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[239]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16495,7 +16655,7 @@ func (x *IssueAKCertificateRequest) String() string {
 func (*IssueAKCertificateRequest) ProtoMessage() {}
 
 func (x *IssueAKCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[238]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[239]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16508,7 +16668,7 @@ func (x *IssueAKCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueAKCertificateRequest.ProtoReflect.Descriptor instead.
 func (*IssueAKCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{238}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{239}
 }
 
 func (x *IssueAKCertificateRequest) GetCommonName() string {
@@ -16544,7 +16704,7 @@ type IssueAKCertificateResponse struct {
 
 func (x *IssueAKCertificateResponse) Reset() {
 	*x = IssueAKCertificateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[239]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[240]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16556,7 +16716,7 @@ func (x *IssueAKCertificateResponse) String() string {
 func (*IssueAKCertificateResponse) ProtoMessage() {}
 
 func (x *IssueAKCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[239]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[240]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16569,7 +16729,7 @@ func (x *IssueAKCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueAKCertificateResponse.ProtoReflect.Descriptor instead.
 func (*IssueAKCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{239}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{240}
 }
 
 func (x *IssueAKCertificateResponse) GetCertificateDer() []byte {
@@ -16605,7 +16765,7 @@ type SignTCGCSRRequest struct {
 
 func (x *SignTCGCSRRequest) Reset() {
 	*x = SignTCGCSRRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[240]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[241]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16617,7 +16777,7 @@ func (x *SignTCGCSRRequest) String() string {
 func (*SignTCGCSRRequest) ProtoMessage() {}
 
 func (x *SignTCGCSRRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[240]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[241]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16630,7 +16790,7 @@ func (x *SignTCGCSRRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignTCGCSRRequest.ProtoReflect.Descriptor instead.
 func (*SignTCGCSRRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{240}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{241}
 }
 
 func (x *SignTCGCSRRequest) GetCommonName() string {
@@ -16665,7 +16825,7 @@ type SignTCGCSRResponse struct {
 
 func (x *SignTCGCSRResponse) Reset() {
 	*x = SignTCGCSRResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[241]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[242]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16677,7 +16837,7 @@ func (x *SignTCGCSRResponse) String() string {
 func (*SignTCGCSRResponse) ProtoMessage() {}
 
 func (x *SignTCGCSRResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[241]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[242]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16690,7 +16850,7 @@ func (x *SignTCGCSRResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignTCGCSRResponse.ProtoReflect.Descriptor instead.
 func (*SignTCGCSRResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{241}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{242}
 }
 
 func (x *SignTCGCSRResponse) GetIakCertDer() []byte {
@@ -16719,7 +16879,7 @@ type EnrollDeviceRequest struct {
 
 func (x *EnrollDeviceRequest) Reset() {
 	*x = EnrollDeviceRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[242]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[243]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16731,7 +16891,7 @@ func (x *EnrollDeviceRequest) String() string {
 func (*EnrollDeviceRequest) ProtoMessage() {}
 
 func (x *EnrollDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[242]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[243]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16744,7 +16904,7 @@ func (x *EnrollDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnrollDeviceRequest.ProtoReflect.Descriptor instead.
 func (*EnrollDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{242}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{243}
 }
 
 func (x *EnrollDeviceRequest) GetCommonName() string {
@@ -16780,7 +16940,7 @@ type EnrollDeviceResponse struct {
 
 func (x *EnrollDeviceResponse) Reset() {
 	*x = EnrollDeviceResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[243]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[244]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16792,7 +16952,7 @@ func (x *EnrollDeviceResponse) String() string {
 func (*EnrollDeviceResponse) ProtoMessage() {}
 
 func (x *EnrollDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[243]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[244]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16805,7 +16965,7 @@ func (x *EnrollDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EnrollDeviceResponse.ProtoReflect.Descriptor instead.
 func (*EnrollDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{243}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{244}
 }
 
 func (x *EnrollDeviceResponse) GetCredentialBlob() []byte {
@@ -16839,7 +16999,7 @@ type CompleteDeviceEnrollmentRequest struct {
 
 func (x *CompleteDeviceEnrollmentRequest) Reset() {
 	*x = CompleteDeviceEnrollmentRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[244]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[245]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16851,7 +17011,7 @@ func (x *CompleteDeviceEnrollmentRequest) String() string {
 func (*CompleteDeviceEnrollmentRequest) ProtoMessage() {}
 
 func (x *CompleteDeviceEnrollmentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[244]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[245]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16864,7 +17024,7 @@ func (x *CompleteDeviceEnrollmentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteDeviceEnrollmentRequest.ProtoReflect.Descriptor instead.
 func (*CompleteDeviceEnrollmentRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{244}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{245}
 }
 
 func (x *CompleteDeviceEnrollmentRequest) GetEnrollmentId() string {
@@ -16891,7 +17051,7 @@ type CompleteDeviceEnrollmentResponse struct {
 
 func (x *CompleteDeviceEnrollmentResponse) Reset() {
 	*x = CompleteDeviceEnrollmentResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[245]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[246]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16903,7 +17063,7 @@ func (x *CompleteDeviceEnrollmentResponse) String() string {
 func (*CompleteDeviceEnrollmentResponse) ProtoMessage() {}
 
 func (x *CompleteDeviceEnrollmentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[245]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[246]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16916,7 +17076,7 @@ func (x *CompleteDeviceEnrollmentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CompleteDeviceEnrollmentResponse.ProtoReflect.Descriptor instead.
 func (*CompleteDeviceEnrollmentResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{245}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{246}
 }
 
 func (x *CompleteDeviceEnrollmentResponse) GetIakCertDer() []byte {
@@ -16954,7 +17114,7 @@ type IssueLAKCertificateRequest struct {
 
 func (x *IssueLAKCertificateRequest) Reset() {
 	*x = IssueLAKCertificateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[246]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[247]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -16966,7 +17126,7 @@ func (x *IssueLAKCertificateRequest) String() string {
 func (*IssueLAKCertificateRequest) ProtoMessage() {}
 
 func (x *IssueLAKCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[246]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[247]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -16979,7 +17139,7 @@ func (x *IssueLAKCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueLAKCertificateRequest.ProtoReflect.Descriptor instead.
 func (*IssueLAKCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{246}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{247}
 }
 
 func (x *IssueLAKCertificateRequest) GetTpmManufacturer() string {
@@ -17057,7 +17217,7 @@ type IssueLAKCertificateResponse struct {
 
 func (x *IssueLAKCertificateResponse) Reset() {
 	*x = IssueLAKCertificateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[247]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[248]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17069,7 +17229,7 @@ func (x *IssueLAKCertificateResponse) String() string {
 func (*IssueLAKCertificateResponse) ProtoMessage() {}
 
 func (x *IssueLAKCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[247]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[248]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17082,7 +17242,7 @@ func (x *IssueLAKCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use IssueLAKCertificateResponse.ProtoReflect.Descriptor instead.
 func (*IssueLAKCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{247}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{248}
 }
 
 func (x *IssueLAKCertificateResponse) GetCertificateDer() []byte {
@@ -17127,7 +17287,7 @@ type BootstrapListenerKeysResponse struct {
 
 func (x *BootstrapListenerKeysResponse) Reset() {
 	*x = BootstrapListenerKeysResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[248]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[249]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17139,7 +17299,7 @@ func (x *BootstrapListenerKeysResponse) String() string {
 func (*BootstrapListenerKeysResponse) ProtoMessage() {}
 
 func (x *BootstrapListenerKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[248]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[249]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17152,7 +17312,7 @@ func (x *BootstrapListenerKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BootstrapListenerKeysResponse.ProtoReflect.Descriptor instead.
 func (*BootstrapListenerKeysResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{248}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{249}
 }
 
 func (x *BootstrapListenerKeysResponse) GetNoisePublicKey() string {
@@ -17182,7 +17342,7 @@ type SetSOPINRequest struct {
 
 func (x *SetSOPINRequest) Reset() {
 	*x = SetSOPINRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[249]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[250]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17194,7 +17354,7 @@ func (x *SetSOPINRequest) String() string {
 func (*SetSOPINRequest) ProtoMessage() {}
 
 func (x *SetSOPINRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[249]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[250]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17207,7 +17367,7 @@ func (x *SetSOPINRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetSOPINRequest.ProtoReflect.Descriptor instead.
 func (*SetSOPINRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{249}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{250}
 }
 
 func (x *SetSOPINRequest) GetCurrentSoPin() string {
@@ -17237,7 +17397,7 @@ type SetUserPINRequest struct {
 
 func (x *SetUserPINRequest) Reset() {
 	*x = SetUserPINRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[250]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[251]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17249,7 +17409,7 @@ func (x *SetUserPINRequest) String() string {
 func (*SetUserPINRequest) ProtoMessage() {}
 
 func (x *SetUserPINRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[250]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[251]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17262,7 +17422,7 @@ func (x *SetUserPINRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetUserPINRequest.ProtoReflect.Descriptor instead.
 func (*SetUserPINRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{250}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{251}
 }
 
 func (x *SetUserPINRequest) GetSoPin() string {
@@ -17292,7 +17452,7 @@ type ChangeSOPINRequest struct {
 
 func (x *ChangeSOPINRequest) Reset() {
 	*x = ChangeSOPINRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[251]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[252]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17304,7 +17464,7 @@ func (x *ChangeSOPINRequest) String() string {
 func (*ChangeSOPINRequest) ProtoMessage() {}
 
 func (x *ChangeSOPINRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[251]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[252]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17317,7 +17477,7 @@ func (x *ChangeSOPINRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangeSOPINRequest.ProtoReflect.Descriptor instead.
 func (*ChangeSOPINRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{251}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{252}
 }
 
 func (x *ChangeSOPINRequest) GetCurrentSoPin() string {
@@ -17347,7 +17507,7 @@ type ChangeUserPINRequest struct {
 
 func (x *ChangeUserPINRequest) Reset() {
 	*x = ChangeUserPINRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[252]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[253]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17359,7 +17519,7 @@ func (x *ChangeUserPINRequest) String() string {
 func (*ChangeUserPINRequest) ProtoMessage() {}
 
 func (x *ChangeUserPINRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[252]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[253]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17372,7 +17532,7 @@ func (x *ChangeUserPINRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ChangeUserPINRequest.ProtoReflect.Descriptor instead.
 func (*ChangeUserPINRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{252}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{253}
 }
 
 func (x *ChangeUserPINRequest) GetCurrentUserPin() string {
@@ -17400,7 +17560,7 @@ type VerifySOPINRequest struct {
 
 func (x *VerifySOPINRequest) Reset() {
 	*x = VerifySOPINRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[253]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[254]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17412,7 +17572,7 @@ func (x *VerifySOPINRequest) String() string {
 func (*VerifySOPINRequest) ProtoMessage() {}
 
 func (x *VerifySOPINRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[253]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[254]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17425,7 +17585,7 @@ func (x *VerifySOPINRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifySOPINRequest.ProtoReflect.Descriptor instead.
 func (*VerifySOPINRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{253}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{254}
 }
 
 func (x *VerifySOPINRequest) GetSoPin() string {
@@ -17446,7 +17606,7 @@ type VerifyUserPINRequest struct {
 
 func (x *VerifyUserPINRequest) Reset() {
 	*x = VerifyUserPINRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[254]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[255]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17458,7 +17618,7 @@ func (x *VerifyUserPINRequest) String() string {
 func (*VerifyUserPINRequest) ProtoMessage() {}
 
 func (x *VerifyUserPINRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[254]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[255]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17471,7 +17631,7 @@ func (x *VerifyUserPINRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VerifyUserPINRequest.ProtoReflect.Descriptor instead.
 func (*VerifyUserPINRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{254}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{255}
 }
 
 func (x *VerifyUserPINRequest) GetUserPin() string {
@@ -17501,7 +17661,7 @@ type LockoutStatusResponse struct {
 
 func (x *LockoutStatusResponse) Reset() {
 	*x = LockoutStatusResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[255]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[256]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17513,7 +17673,7 @@ func (x *LockoutStatusResponse) String() string {
 func (*LockoutStatusResponse) ProtoMessage() {}
 
 func (x *LockoutStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[255]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[256]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17526,7 +17686,7 @@ func (x *LockoutStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LockoutStatusResponse.ProtoReflect.Descriptor instead.
 func (*LockoutStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{255}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{256}
 }
 
 func (x *LockoutStatusResponse) GetFailedAttempts() int32 {
@@ -17575,7 +17735,7 @@ type ResetLockoutRequest struct {
 
 func (x *ResetLockoutRequest) Reset() {
 	*x = ResetLockoutRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[256]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[257]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17587,7 +17747,7 @@ func (x *ResetLockoutRequest) String() string {
 func (*ResetLockoutRequest) ProtoMessage() {}
 
 func (x *ResetLockoutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[256]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[257]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17600,7 +17760,7 @@ func (x *ResetLockoutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResetLockoutRequest.ProtoReflect.Descriptor instead.
 func (*ResetLockoutRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{256}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{257}
 }
 
 func (x *ResetLockoutRequest) GetSoPin() string {
@@ -17640,7 +17800,7 @@ type PIVSlotStatus struct {
 
 func (x *PIVSlotStatus) Reset() {
 	*x = PIVSlotStatus{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[257]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[258]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17652,7 +17812,7 @@ func (x *PIVSlotStatus) String() string {
 func (*PIVSlotStatus) ProtoMessage() {}
 
 func (x *PIVSlotStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[257]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[258]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17665,7 +17825,7 @@ func (x *PIVSlotStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PIVSlotStatus.ProtoReflect.Descriptor instead.
 func (*PIVSlotStatus) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{257}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{258}
 }
 
 func (x *PIVSlotStatus) GetSlot() string {
@@ -17749,7 +17909,7 @@ type ListPIVSlotsRequest struct {
 
 func (x *ListPIVSlotsRequest) Reset() {
 	*x = ListPIVSlotsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[258]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[259]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17761,7 +17921,7 @@ func (x *ListPIVSlotsRequest) String() string {
 func (*ListPIVSlotsRequest) ProtoMessage() {}
 
 func (x *ListPIVSlotsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[258]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[259]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17774,7 +17934,7 @@ func (x *ListPIVSlotsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPIVSlotsRequest.ProtoReflect.Descriptor instead.
 func (*ListPIVSlotsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{258}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{259}
 }
 
 func (x *ListPIVSlotsRequest) GetBackend() string {
@@ -17795,7 +17955,7 @@ type ListPIVSlotsResponse struct {
 
 func (x *ListPIVSlotsResponse) Reset() {
 	*x = ListPIVSlotsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[259]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[260]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17807,7 +17967,7 @@ func (x *ListPIVSlotsResponse) String() string {
 func (*ListPIVSlotsResponse) ProtoMessage() {}
 
 func (x *ListPIVSlotsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[259]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[260]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17820,7 +17980,7 @@ func (x *ListPIVSlotsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListPIVSlotsResponse.ProtoReflect.Descriptor instead.
 func (*ListPIVSlotsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{259}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{260}
 }
 
 func (x *ListPIVSlotsResponse) GetSlots() []*PIVSlotStatus {
@@ -17845,7 +18005,7 @@ type GetPIVCertificateRequest struct {
 
 func (x *GetPIVCertificateRequest) Reset() {
 	*x = GetPIVCertificateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[260]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[261]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17857,7 +18017,7 @@ func (x *GetPIVCertificateRequest) String() string {
 func (*GetPIVCertificateRequest) ProtoMessage() {}
 
 func (x *GetPIVCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[260]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[261]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17870,7 +18030,7 @@ func (x *GetPIVCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPIVCertificateRequest.ProtoReflect.Descriptor instead.
 func (*GetPIVCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{260}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{261}
 }
 
 func (x *GetPIVCertificateRequest) GetBackend() string {
@@ -17909,7 +18069,7 @@ type GetPIVCertificateResponse struct {
 
 func (x *GetPIVCertificateResponse) Reset() {
 	*x = GetPIVCertificateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[261]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[262]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17921,7 +18081,7 @@ func (x *GetPIVCertificateResponse) String() string {
 func (*GetPIVCertificateResponse) ProtoMessage() {}
 
 func (x *GetPIVCertificateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[261]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[262]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -17934,7 +18094,7 @@ func (x *GetPIVCertificateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetPIVCertificateResponse.ProtoReflect.Descriptor instead.
 func (*GetPIVCertificateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{261}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{262}
 }
 
 func (x *GetPIVCertificateResponse) GetSlot() string {
@@ -17975,7 +18135,7 @@ type StorePIVCertificateRequest struct {
 
 func (x *StorePIVCertificateRequest) Reset() {
 	*x = StorePIVCertificateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[262]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[263]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -17987,7 +18147,7 @@ func (x *StorePIVCertificateRequest) String() string {
 func (*StorePIVCertificateRequest) ProtoMessage() {}
 
 func (x *StorePIVCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[262]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[263]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18000,7 +18160,7 @@ func (x *StorePIVCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use StorePIVCertificateRequest.ProtoReflect.Descriptor instead.
 func (*StorePIVCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{262}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{263}
 }
 
 func (x *StorePIVCertificateRequest) GetBackend() string {
@@ -18044,7 +18204,7 @@ type DeletePIVCertificateRequest struct {
 
 func (x *DeletePIVCertificateRequest) Reset() {
 	*x = DeletePIVCertificateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[263]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[264]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18056,7 +18216,7 @@ func (x *DeletePIVCertificateRequest) String() string {
 func (*DeletePIVCertificateRequest) ProtoMessage() {}
 
 func (x *DeletePIVCertificateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[263]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[264]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18069,7 +18229,7 @@ func (x *DeletePIVCertificateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeletePIVCertificateRequest.ProtoReflect.Descriptor instead.
 func (*DeletePIVCertificateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{263}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{264}
 }
 
 func (x *DeletePIVCertificateRequest) GetBackend() string {
@@ -18103,7 +18263,7 @@ type GeneratePIVKeyRequest struct {
 
 func (x *GeneratePIVKeyRequest) Reset() {
 	*x = GeneratePIVKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[264]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[265]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18115,7 +18275,7 @@ func (x *GeneratePIVKeyRequest) String() string {
 func (*GeneratePIVKeyRequest) ProtoMessage() {}
 
 func (x *GeneratePIVKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[264]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[265]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18128,7 +18288,7 @@ func (x *GeneratePIVKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeneratePIVKeyRequest.ProtoReflect.Descriptor instead.
 func (*GeneratePIVKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{264}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{265}
 }
 
 func (x *GeneratePIVKeyRequest) GetBackend() string {
@@ -18174,7 +18334,7 @@ type GeneratePIVKeyResponse struct {
 
 func (x *GeneratePIVKeyResponse) Reset() {
 	*x = GeneratePIVKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[265]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[266]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18186,7 +18346,7 @@ func (x *GeneratePIVKeyResponse) String() string {
 func (*GeneratePIVKeyResponse) ProtoMessage() {}
 
 func (x *GeneratePIVKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[265]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[266]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18199,7 +18359,7 @@ func (x *GeneratePIVKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeneratePIVKeyResponse.ProtoReflect.Descriptor instead.
 func (*GeneratePIVKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{265}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{266}
 }
 
 func (x *GeneratePIVKeyResponse) GetSlot() string {
@@ -18238,7 +18398,7 @@ type GeneratePIVCSRRequest struct {
 
 func (x *GeneratePIVCSRRequest) Reset() {
 	*x = GeneratePIVCSRRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[266]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[267]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18250,7 +18410,7 @@ func (x *GeneratePIVCSRRequest) String() string {
 func (*GeneratePIVCSRRequest) ProtoMessage() {}
 
 func (x *GeneratePIVCSRRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[266]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[267]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18263,7 +18423,7 @@ func (x *GeneratePIVCSRRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeneratePIVCSRRequest.ProtoReflect.Descriptor instead.
 func (*GeneratePIVCSRRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{266}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{267}
 }
 
 func (x *GeneratePIVCSRRequest) GetBackend() string {
@@ -18300,7 +18460,7 @@ type GeneratePIVCSRResponse struct {
 
 func (x *GeneratePIVCSRResponse) Reset() {
 	*x = GeneratePIVCSRResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[267]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[268]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18312,7 +18472,7 @@ func (x *GeneratePIVCSRResponse) String() string {
 func (*GeneratePIVCSRResponse) ProtoMessage() {}
 
 func (x *GeneratePIVCSRResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[267]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[268]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18325,7 +18485,7 @@ func (x *GeneratePIVCSRResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GeneratePIVCSRResponse.ProtoReflect.Descriptor instead.
 func (*GeneratePIVCSRResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{267}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{268}
 }
 
 func (x *GeneratePIVCSRResponse) GetSlot() string {
@@ -18351,7 +18511,7 @@ type AlgorithmsRequest struct {
 
 func (x *AlgorithmsRequest) Reset() {
 	*x = AlgorithmsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[268]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[269]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18363,7 +18523,7 @@ func (x *AlgorithmsRequest) String() string {
 func (*AlgorithmsRequest) ProtoMessage() {}
 
 func (x *AlgorithmsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[268]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[269]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18376,7 +18536,7 @@ func (x *AlgorithmsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlgorithmsRequest.ProtoReflect.Descriptor instead.
 func (*AlgorithmsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{268}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{269}
 }
 
 // AlgorithmInfo describes one algorithm and the backends providing it.
@@ -18393,7 +18553,7 @@ type AlgorithmInfo struct {
 
 func (x *AlgorithmInfo) Reset() {
 	*x = AlgorithmInfo{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[269]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[270]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18405,7 +18565,7 @@ func (x *AlgorithmInfo) String() string {
 func (*AlgorithmInfo) ProtoMessage() {}
 
 func (x *AlgorithmInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[269]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[270]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18418,7 +18578,7 @@ func (x *AlgorithmInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlgorithmInfo.ProtoReflect.Descriptor instead.
 func (*AlgorithmInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{269}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{270}
 }
 
 func (x *AlgorithmInfo) GetAlgorithm() string {
@@ -18486,7 +18646,7 @@ type AlgorithmsResponse struct {
 
 func (x *AlgorithmsResponse) Reset() {
 	*x = AlgorithmsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[270]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[271]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18498,7 +18658,7 @@ func (x *AlgorithmsResponse) String() string {
 func (*AlgorithmsResponse) ProtoMessage() {}
 
 func (x *AlgorithmsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[270]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[271]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18511,7 +18671,7 @@ func (x *AlgorithmsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AlgorithmsResponse.ProtoReflect.Descriptor instead.
 func (*AlgorithmsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{270}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{271}
 }
 
 func (x *AlgorithmsResponse) GetSigning() []*AlgorithmInfo {
@@ -18616,7 +18776,7 @@ type AllowedAlgorithms struct {
 
 func (x *AllowedAlgorithms) Reset() {
 	*x = AllowedAlgorithms{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[271]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[272]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18628,7 +18788,7 @@ func (x *AllowedAlgorithms) String() string {
 func (*AllowedAlgorithms) ProtoMessage() {}
 
 func (x *AllowedAlgorithms) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[271]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[272]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18641,7 +18801,7 @@ func (x *AllowedAlgorithms) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AllowedAlgorithms.ProtoReflect.Descriptor instead.
 func (*AllowedAlgorithms) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{271}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{272}
 }
 
 func (x *AllowedAlgorithms) GetTenant() string {
@@ -18671,7 +18831,7 @@ type AllowedUse struct {
 
 func (x *AllowedUse) Reset() {
 	*x = AllowedUse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[272]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[273]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18683,7 +18843,7 @@ func (x *AllowedUse) String() string {
 func (*AllowedUse) ProtoMessage() {}
 
 func (x *AllowedUse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[272]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[273]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18696,7 +18856,7 @@ func (x *AllowedUse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AllowedUse.ProtoReflect.Descriptor instead.
 func (*AllowedUse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{272}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{273}
 }
 
 func (x *AllowedUse) GetUse() string {
@@ -18742,7 +18902,7 @@ type TenantInfo struct {
 
 func (x *TenantInfo) Reset() {
 	*x = TenantInfo{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[273]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[274]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18754,7 +18914,7 @@ func (x *TenantInfo) String() string {
 func (*TenantInfo) ProtoMessage() {}
 
 func (x *TenantInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[273]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[274]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18767,7 +18927,7 @@ func (x *TenantInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantInfo.ProtoReflect.Descriptor instead.
 func (*TenantInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{273}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{274}
 }
 
 func (x *TenantInfo) GetId() string {
@@ -18856,7 +19016,7 @@ type TenantQuotas struct {
 
 func (x *TenantQuotas) Reset() {
 	*x = TenantQuotas{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[274]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[275]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -18868,7 +19028,7 @@ func (x *TenantQuotas) String() string {
 func (*TenantQuotas) ProtoMessage() {}
 
 func (x *TenantQuotas) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[274]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[275]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -18881,7 +19041,7 @@ func (x *TenantQuotas) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantQuotas.ProtoReflect.Descriptor instead.
 func (*TenantQuotas) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{274}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{275}
 }
 
 func (x *TenantQuotas) GetMaxDatabases() int64 {
@@ -18996,7 +19156,7 @@ type TenantEntitlements struct {
 
 func (x *TenantEntitlements) Reset() {
 	*x = TenantEntitlements{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[275]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[276]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19008,7 +19168,7 @@ func (x *TenantEntitlements) String() string {
 func (*TenantEntitlements) ProtoMessage() {}
 
 func (x *TenantEntitlements) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[275]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[276]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19021,7 +19181,7 @@ func (x *TenantEntitlements) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantEntitlements.ProtoReflect.Descriptor instead.
 func (*TenantEntitlements) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{275}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{276}
 }
 
 func (x *TenantEntitlements) GetAllowedIsolationModes() []string {
@@ -19063,7 +19223,7 @@ type UpdateTenantEntitlementsRequest struct {
 
 func (x *UpdateTenantEntitlementsRequest) Reset() {
 	*x = UpdateTenantEntitlementsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[276]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[277]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19075,7 +19235,7 @@ func (x *UpdateTenantEntitlementsRequest) String() string {
 func (*UpdateTenantEntitlementsRequest) ProtoMessage() {}
 
 func (x *UpdateTenantEntitlementsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[276]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[277]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19088,7 +19248,7 @@ func (x *UpdateTenantEntitlementsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTenantEntitlementsRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTenantEntitlementsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{276}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{277}
 }
 
 func (x *UpdateTenantEntitlementsRequest) GetTenantId() string {
@@ -19115,7 +19275,7 @@ type UpdateTenantEntitlementsResponse struct {
 
 func (x *UpdateTenantEntitlementsResponse) Reset() {
 	*x = UpdateTenantEntitlementsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[277]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[278]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19127,7 +19287,7 @@ func (x *UpdateTenantEntitlementsResponse) String() string {
 func (*UpdateTenantEntitlementsResponse) ProtoMessage() {}
 
 func (x *UpdateTenantEntitlementsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[277]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[278]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19140,7 +19300,7 @@ func (x *UpdateTenantEntitlementsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTenantEntitlementsResponse.ProtoReflect.Descriptor instead.
 func (*UpdateTenantEntitlementsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{277}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{278}
 }
 
 func (x *UpdateTenantEntitlementsResponse) GetTenant() *TenantInfo {
@@ -19161,7 +19321,7 @@ type UpdateTenantQuotasRequest struct {
 
 func (x *UpdateTenantQuotasRequest) Reset() {
 	*x = UpdateTenantQuotasRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[278]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[279]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19173,7 +19333,7 @@ func (x *UpdateTenantQuotasRequest) String() string {
 func (*UpdateTenantQuotasRequest) ProtoMessage() {}
 
 func (x *UpdateTenantQuotasRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[278]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[279]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19186,7 +19346,7 @@ func (x *UpdateTenantQuotasRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTenantQuotasRequest.ProtoReflect.Descriptor instead.
 func (*UpdateTenantQuotasRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{278}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{279}
 }
 
 func (x *UpdateTenantQuotasRequest) GetTenantId() string {
@@ -19213,7 +19373,7 @@ type UpdateTenantQuotasResponse struct {
 
 func (x *UpdateTenantQuotasResponse) Reset() {
 	*x = UpdateTenantQuotasResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[279]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[280]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19225,7 +19385,7 @@ func (x *UpdateTenantQuotasResponse) String() string {
 func (*UpdateTenantQuotasResponse) ProtoMessage() {}
 
 func (x *UpdateTenantQuotasResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[279]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[280]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19238,7 +19398,7 @@ func (x *UpdateTenantQuotasResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpdateTenantQuotasResponse.ProtoReflect.Descriptor instead.
 func (*UpdateTenantQuotasResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{279}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{280}
 }
 
 func (x *UpdateTenantQuotasResponse) GetTenant() *TenantInfo {
@@ -19277,7 +19437,7 @@ type CreateTenantRequest struct {
 
 func (x *CreateTenantRequest) Reset() {
 	*x = CreateTenantRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[280]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[281]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19289,7 +19449,7 @@ func (x *CreateTenantRequest) String() string {
 func (*CreateTenantRequest) ProtoMessage() {}
 
 func (x *CreateTenantRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[280]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[281]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19302,7 +19462,7 @@ func (x *CreateTenantRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateTenantRequest.ProtoReflect.Descriptor instead.
 func (*CreateTenantRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{280}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{281}
 }
 
 func (x *CreateTenantRequest) GetId() string {
@@ -19371,7 +19531,7 @@ type CreateTenantResponse struct {
 
 func (x *CreateTenantResponse) Reset() {
 	*x = CreateTenantResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[281]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[282]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19383,7 +19543,7 @@ func (x *CreateTenantResponse) String() string {
 func (*CreateTenantResponse) ProtoMessage() {}
 
 func (x *CreateTenantResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[281]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[282]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19396,7 +19556,7 @@ func (x *CreateTenantResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateTenantResponse.ProtoReflect.Descriptor instead.
 func (*CreateTenantResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{281}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{282}
 }
 
 func (x *CreateTenantResponse) GetTenant() *TenantInfo {
@@ -19416,7 +19576,7 @@ type GetTenantRequest struct {
 
 func (x *GetTenantRequest) Reset() {
 	*x = GetTenantRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[282]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[283]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19428,7 +19588,7 @@ func (x *GetTenantRequest) String() string {
 func (*GetTenantRequest) ProtoMessage() {}
 
 func (x *GetTenantRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[282]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[283]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19441,7 +19601,7 @@ func (x *GetTenantRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTenantRequest.ProtoReflect.Descriptor instead.
 func (*GetTenantRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{282}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{283}
 }
 
 func (x *GetTenantRequest) GetTenantId() string {
@@ -19461,7 +19621,7 @@ type GetTenantResponse struct {
 
 func (x *GetTenantResponse) Reset() {
 	*x = GetTenantResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[283]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[284]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19473,7 +19633,7 @@ func (x *GetTenantResponse) String() string {
 func (*GetTenantResponse) ProtoMessage() {}
 
 func (x *GetTenantResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[283]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[284]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19486,7 +19646,7 @@ func (x *GetTenantResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetTenantResponse.ProtoReflect.Descriptor instead.
 func (*GetTenantResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{283}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{284}
 }
 
 func (x *GetTenantResponse) GetTenant() *TenantInfo {
@@ -19505,7 +19665,7 @@ type ListTenantsRequest struct {
 
 func (x *ListTenantsRequest) Reset() {
 	*x = ListTenantsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[284]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[285]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19517,7 +19677,7 @@ func (x *ListTenantsRequest) String() string {
 func (*ListTenantsRequest) ProtoMessage() {}
 
 func (x *ListTenantsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[284]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[285]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19530,7 +19690,7 @@ func (x *ListTenantsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantsRequest.ProtoReflect.Descriptor instead.
 func (*ListTenantsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{284}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{285}
 }
 
 // ListTenantsResponse contains the list of tenants.
@@ -19543,7 +19703,7 @@ type ListTenantsResponse struct {
 
 func (x *ListTenantsResponse) Reset() {
 	*x = ListTenantsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[285]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[286]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19555,7 +19715,7 @@ func (x *ListTenantsResponse) String() string {
 func (*ListTenantsResponse) ProtoMessage() {}
 
 func (x *ListTenantsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[285]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[286]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19568,7 +19728,7 @@ func (x *ListTenantsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListTenantsResponse.ProtoReflect.Descriptor instead.
 func (*ListTenantsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{285}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{286}
 }
 
 func (x *ListTenantsResponse) GetTenants() []*TenantInfo {
@@ -19588,7 +19748,7 @@ type DeleteTenantRequest struct {
 
 func (x *DeleteTenantRequest) Reset() {
 	*x = DeleteTenantRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[286]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[287]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19600,7 +19760,7 @@ func (x *DeleteTenantRequest) String() string {
 func (*DeleteTenantRequest) ProtoMessage() {}
 
 func (x *DeleteTenantRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[286]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[287]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19613,7 +19773,7 @@ func (x *DeleteTenantRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteTenantRequest.ProtoReflect.Descriptor instead.
 func (*DeleteTenantRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{286}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{287}
 }
 
 func (x *DeleteTenantRequest) GetTenantId() string {
@@ -19647,7 +19807,7 @@ type PasswordEntry struct {
 
 func (x *PasswordEntry) Reset() {
 	*x = PasswordEntry{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[287]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[288]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19659,7 +19819,7 @@ func (x *PasswordEntry) String() string {
 func (*PasswordEntry) ProtoMessage() {}
 
 func (x *PasswordEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[287]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[288]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19672,7 +19832,7 @@ func (x *PasswordEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordEntry.ProtoReflect.Descriptor instead.
 func (*PasswordEntry) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{287}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{288}
 }
 
 func (x *PasswordEntry) GetId() string {
@@ -19797,7 +19957,7 @@ type PasswordAddRequest struct {
 
 func (x *PasswordAddRequest) Reset() {
 	*x = PasswordAddRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[288]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[289]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19809,7 +19969,7 @@ func (x *PasswordAddRequest) String() string {
 func (*PasswordAddRequest) ProtoMessage() {}
 
 func (x *PasswordAddRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[288]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[289]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19822,7 +19982,7 @@ func (x *PasswordAddRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordAddRequest.ProtoReflect.Descriptor instead.
 func (*PasswordAddRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{288}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{289}
 }
 
 func (x *PasswordAddRequest) GetName() string {
@@ -19893,7 +20053,7 @@ type PasswordAddResponse struct {
 
 func (x *PasswordAddResponse) Reset() {
 	*x = PasswordAddResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[289]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[290]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19905,7 +20065,7 @@ func (x *PasswordAddResponse) String() string {
 func (*PasswordAddResponse) ProtoMessage() {}
 
 func (x *PasswordAddResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[289]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[290]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19918,7 +20078,7 @@ func (x *PasswordAddResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordAddResponse.ProtoReflect.Descriptor instead.
 func (*PasswordAddResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{289}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{290}
 }
 
 func (x *PasswordAddResponse) GetId() string {
@@ -19952,7 +20112,7 @@ type PasswordGetRequest struct {
 
 func (x *PasswordGetRequest) Reset() {
 	*x = PasswordGetRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[290]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[291]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -19964,7 +20124,7 @@ func (x *PasswordGetRequest) String() string {
 func (*PasswordGetRequest) ProtoMessage() {}
 
 func (x *PasswordGetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[290]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[291]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -19977,7 +20137,7 @@ func (x *PasswordGetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordGetRequest.ProtoReflect.Descriptor instead.
 func (*PasswordGetRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{290}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{291}
 }
 
 func (x *PasswordGetRequest) GetId() string {
@@ -19997,7 +20157,7 @@ type PasswordGetResponse struct {
 
 func (x *PasswordGetResponse) Reset() {
 	*x = PasswordGetResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[291]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[292]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20009,7 +20169,7 @@ func (x *PasswordGetResponse) String() string {
 func (*PasswordGetResponse) ProtoMessage() {}
 
 func (x *PasswordGetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[291]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[292]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20022,7 +20182,7 @@ func (x *PasswordGetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordGetResponse.ProtoReflect.Descriptor instead.
 func (*PasswordGetResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{291}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{292}
 }
 
 func (x *PasswordGetResponse) GetEntry() *PasswordEntry {
@@ -20043,7 +20203,7 @@ type PasswordListRequest struct {
 
 func (x *PasswordListRequest) Reset() {
 	*x = PasswordListRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[292]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[293]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20055,7 +20215,7 @@ func (x *PasswordListRequest) String() string {
 func (*PasswordListRequest) ProtoMessage() {}
 
 func (x *PasswordListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[292]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[293]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20068,7 +20228,7 @@ func (x *PasswordListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordListRequest.ProtoReflect.Descriptor instead.
 func (*PasswordListRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{292}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{293}
 }
 
 func (x *PasswordListRequest) GetFolderPath() string {
@@ -20096,7 +20256,7 @@ type PasswordListResponse struct {
 
 func (x *PasswordListResponse) Reset() {
 	*x = PasswordListResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[293]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[294]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20108,7 +20268,7 @@ func (x *PasswordListResponse) String() string {
 func (*PasswordListResponse) ProtoMessage() {}
 
 func (x *PasswordListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[293]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[294]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20121,7 +20281,7 @@ func (x *PasswordListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordListResponse.ProtoReflect.Descriptor instead.
 func (*PasswordListResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{293}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{294}
 }
 
 func (x *PasswordListResponse) GetPasswords() []*PasswordEntry {
@@ -20155,7 +20315,7 @@ type PasswordUpdateRequest struct {
 
 func (x *PasswordUpdateRequest) Reset() {
 	*x = PasswordUpdateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[294]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[295]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20167,7 +20327,7 @@ func (x *PasswordUpdateRequest) String() string {
 func (*PasswordUpdateRequest) ProtoMessage() {}
 
 func (x *PasswordUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[294]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[295]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20180,7 +20340,7 @@ func (x *PasswordUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordUpdateRequest.ProtoReflect.Descriptor instead.
 func (*PasswordUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{294}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{295}
 }
 
 func (x *PasswordUpdateRequest) GetId() string {
@@ -20250,7 +20410,7 @@ type PasswordUpdateResponse struct {
 
 func (x *PasswordUpdateResponse) Reset() {
 	*x = PasswordUpdateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[295]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[296]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20262,7 +20422,7 @@ func (x *PasswordUpdateResponse) String() string {
 func (*PasswordUpdateResponse) ProtoMessage() {}
 
 func (x *PasswordUpdateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[295]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[296]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20275,7 +20435,7 @@ func (x *PasswordUpdateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordUpdateResponse.ProtoReflect.Descriptor instead.
 func (*PasswordUpdateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{295}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{296}
 }
 
 func (x *PasswordUpdateResponse) GetId() string {
@@ -20302,7 +20462,7 @@ type PasswordDeleteRequest struct {
 
 func (x *PasswordDeleteRequest) Reset() {
 	*x = PasswordDeleteRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[296]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[297]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20314,7 +20474,7 @@ func (x *PasswordDeleteRequest) String() string {
 func (*PasswordDeleteRequest) ProtoMessage() {}
 
 func (x *PasswordDeleteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[296]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[297]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20327,7 +20487,7 @@ func (x *PasswordDeleteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordDeleteRequest.ProtoReflect.Descriptor instead.
 func (*PasswordDeleteRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{296}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{297}
 }
 
 func (x *PasswordDeleteRequest) GetId() string {
@@ -20348,7 +20508,7 @@ type PasswordDeleteResponse struct {
 
 func (x *PasswordDeleteResponse) Reset() {
 	*x = PasswordDeleteResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[297]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[298]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20360,7 +20520,7 @@ func (x *PasswordDeleteResponse) String() string {
 func (*PasswordDeleteResponse) ProtoMessage() {}
 
 func (x *PasswordDeleteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[297]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[298]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20373,7 +20533,7 @@ func (x *PasswordDeleteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordDeleteResponse.ProtoReflect.Descriptor instead.
 func (*PasswordDeleteResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{297}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{298}
 }
 
 func (x *PasswordDeleteResponse) GetSuccess() bool {
@@ -20402,7 +20562,7 @@ type PKCS11StatePutRequest struct {
 
 func (x *PKCS11StatePutRequest) Reset() {
 	*x = PKCS11StatePutRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[298]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[299]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20414,7 +20574,7 @@ func (x *PKCS11StatePutRequest) String() string {
 func (*PKCS11StatePutRequest) ProtoMessage() {}
 
 func (x *PKCS11StatePutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[298]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[299]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20427,7 +20587,7 @@ func (x *PKCS11StatePutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StatePutRequest.ProtoReflect.Descriptor instead.
 func (*PKCS11StatePutRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{298}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{299}
 }
 
 func (x *PKCS11StatePutRequest) GetTenantId() string {
@@ -20466,7 +20626,7 @@ type PKCS11StatePutResponse struct {
 
 func (x *PKCS11StatePutResponse) Reset() {
 	*x = PKCS11StatePutResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[299]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[300]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20478,7 +20638,7 @@ func (x *PKCS11StatePutResponse) String() string {
 func (*PKCS11StatePutResponse) ProtoMessage() {}
 
 func (x *PKCS11StatePutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[299]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[300]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20491,7 +20651,7 @@ func (x *PKCS11StatePutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StatePutResponse.ProtoReflect.Descriptor instead.
 func (*PKCS11StatePutResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{299}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{300}
 }
 
 type PKCS11StatePutIfAbsentRequest struct {
@@ -20506,7 +20666,7 @@ type PKCS11StatePutIfAbsentRequest struct {
 
 func (x *PKCS11StatePutIfAbsentRequest) Reset() {
 	*x = PKCS11StatePutIfAbsentRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[300]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[301]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20518,7 +20678,7 @@ func (x *PKCS11StatePutIfAbsentRequest) String() string {
 func (*PKCS11StatePutIfAbsentRequest) ProtoMessage() {}
 
 func (x *PKCS11StatePutIfAbsentRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[300]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[301]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20531,7 +20691,7 @@ func (x *PKCS11StatePutIfAbsentRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StatePutIfAbsentRequest.ProtoReflect.Descriptor instead.
 func (*PKCS11StatePutIfAbsentRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{300}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{301}
 }
 
 func (x *PKCS11StatePutIfAbsentRequest) GetTenantId() string {
@@ -20571,7 +20731,7 @@ type PKCS11StatePutIfAbsentResponse struct {
 
 func (x *PKCS11StatePutIfAbsentResponse) Reset() {
 	*x = PKCS11StatePutIfAbsentResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[301]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[302]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20583,7 +20743,7 @@ func (x *PKCS11StatePutIfAbsentResponse) String() string {
 func (*PKCS11StatePutIfAbsentResponse) ProtoMessage() {}
 
 func (x *PKCS11StatePutIfAbsentResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[301]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[302]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20596,7 +20756,7 @@ func (x *PKCS11StatePutIfAbsentResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StatePutIfAbsentResponse.ProtoReflect.Descriptor instead.
 func (*PKCS11StatePutIfAbsentResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{301}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{302}
 }
 
 func (x *PKCS11StatePutIfAbsentResponse) GetStored() bool {
@@ -20619,7 +20779,7 @@ type PKCS11StateCASRequest struct {
 
 func (x *PKCS11StateCASRequest) Reset() {
 	*x = PKCS11StateCASRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[302]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[303]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20631,7 +20791,7 @@ func (x *PKCS11StateCASRequest) String() string {
 func (*PKCS11StateCASRequest) ProtoMessage() {}
 
 func (x *PKCS11StateCASRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[302]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[303]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20644,7 +20804,7 @@ func (x *PKCS11StateCASRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateCASRequest.ProtoReflect.Descriptor instead.
 func (*PKCS11StateCASRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{302}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{303}
 }
 
 func (x *PKCS11StateCASRequest) GetTenantId() string {
@@ -20692,7 +20852,7 @@ type PKCS11StateCASResponse struct {
 
 func (x *PKCS11StateCASResponse) Reset() {
 	*x = PKCS11StateCASResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[303]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[304]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20704,7 +20864,7 @@ func (x *PKCS11StateCASResponse) String() string {
 func (*PKCS11StateCASResponse) ProtoMessage() {}
 
 func (x *PKCS11StateCASResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[303]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[304]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20717,7 +20877,7 @@ func (x *PKCS11StateCASResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateCASResponse.ProtoReflect.Descriptor instead.
 func (*PKCS11StateCASResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{303}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{304}
 }
 
 func (x *PKCS11StateCASResponse) GetSwapped() bool {
@@ -20749,7 +20909,7 @@ type PKCS11StateCADRequest struct {
 
 func (x *PKCS11StateCADRequest) Reset() {
 	*x = PKCS11StateCADRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[304]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[305]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20761,7 +20921,7 @@ func (x *PKCS11StateCADRequest) String() string {
 func (*PKCS11StateCADRequest) ProtoMessage() {}
 
 func (x *PKCS11StateCADRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[304]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[305]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20774,7 +20934,7 @@ func (x *PKCS11StateCADRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateCADRequest.ProtoReflect.Descriptor instead.
 func (*PKCS11StateCADRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{304}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{305}
 }
 
 func (x *PKCS11StateCADRequest) GetTenantId() string {
@@ -20814,7 +20974,7 @@ type PKCS11StateCADResponse struct {
 
 func (x *PKCS11StateCADResponse) Reset() {
 	*x = PKCS11StateCADResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[305]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[306]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20826,7 +20986,7 @@ func (x *PKCS11StateCADResponse) String() string {
 func (*PKCS11StateCADResponse) ProtoMessage() {}
 
 func (x *PKCS11StateCADResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[305]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[306]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20839,7 +20999,7 @@ func (x *PKCS11StateCADResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateCADResponse.ProtoReflect.Descriptor instead.
 func (*PKCS11StateCADResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{305}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{306}
 }
 
 func (x *PKCS11StateCADResponse) GetDeleted() bool {
@@ -20860,7 +21020,7 @@ type PKCS11StateGetRequest struct {
 
 func (x *PKCS11StateGetRequest) Reset() {
 	*x = PKCS11StateGetRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[306]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[307]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20872,7 +21032,7 @@ func (x *PKCS11StateGetRequest) String() string {
 func (*PKCS11StateGetRequest) ProtoMessage() {}
 
 func (x *PKCS11StateGetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[306]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[307]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20885,7 +21045,7 @@ func (x *PKCS11StateGetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateGetRequest.ProtoReflect.Descriptor instead.
 func (*PKCS11StateGetRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{306}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{307}
 }
 
 func (x *PKCS11StateGetRequest) GetTenantId() string {
@@ -20919,7 +21079,7 @@ type PKCS11StateGetResponse struct {
 
 func (x *PKCS11StateGetResponse) Reset() {
 	*x = PKCS11StateGetResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[307]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[308]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20931,7 +21091,7 @@ func (x *PKCS11StateGetResponse) String() string {
 func (*PKCS11StateGetResponse) ProtoMessage() {}
 
 func (x *PKCS11StateGetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[307]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[308]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20944,7 +21104,7 @@ func (x *PKCS11StateGetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateGetResponse.ProtoReflect.Descriptor instead.
 func (*PKCS11StateGetResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{307}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{308}
 }
 
 func (x *PKCS11StateGetResponse) GetValue() []byte {
@@ -20972,7 +21132,7 @@ type PKCS11StateDeleteRequest struct {
 
 func (x *PKCS11StateDeleteRequest) Reset() {
 	*x = PKCS11StateDeleteRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[308]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[309]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -20984,7 +21144,7 @@ func (x *PKCS11StateDeleteRequest) String() string {
 func (*PKCS11StateDeleteRequest) ProtoMessage() {}
 
 func (x *PKCS11StateDeleteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[308]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[309]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -20997,7 +21157,7 @@ func (x *PKCS11StateDeleteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateDeleteRequest.ProtoReflect.Descriptor instead.
 func (*PKCS11StateDeleteRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{308}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{309}
 }
 
 func (x *PKCS11StateDeleteRequest) GetTenantId() string {
@@ -21029,7 +21189,7 @@ type PKCS11StateDeleteResponse struct {
 
 func (x *PKCS11StateDeleteResponse) Reset() {
 	*x = PKCS11StateDeleteResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[309]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[310]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21041,7 +21201,7 @@ func (x *PKCS11StateDeleteResponse) String() string {
 func (*PKCS11StateDeleteResponse) ProtoMessage() {}
 
 func (x *PKCS11StateDeleteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[309]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[310]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21054,7 +21214,7 @@ func (x *PKCS11StateDeleteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateDeleteResponse.ProtoReflect.Descriptor instead.
 func (*PKCS11StateDeleteResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{309}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{310}
 }
 
 type PKCS11StateListRequest struct {
@@ -21068,7 +21228,7 @@ type PKCS11StateListRequest struct {
 
 func (x *PKCS11StateListRequest) Reset() {
 	*x = PKCS11StateListRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[310]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[311]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21080,7 +21240,7 @@ func (x *PKCS11StateListRequest) String() string {
 func (*PKCS11StateListRequest) ProtoMessage() {}
 
 func (x *PKCS11StateListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[310]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[311]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21093,7 +21253,7 @@ func (x *PKCS11StateListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateListRequest.ProtoReflect.Descriptor instead.
 func (*PKCS11StateListRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{310}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{311}
 }
 
 func (x *PKCS11StateListRequest) GetTenantId() string {
@@ -21126,7 +21286,7 @@ type PKCS11StateListResponse struct {
 
 func (x *PKCS11StateListResponse) Reset() {
 	*x = PKCS11StateListResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[311]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[312]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21138,7 +21298,7 @@ func (x *PKCS11StateListResponse) String() string {
 func (*PKCS11StateListResponse) ProtoMessage() {}
 
 func (x *PKCS11StateListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[311]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[312]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21151,7 +21311,7 @@ func (x *PKCS11StateListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PKCS11StateListResponse.ProtoReflect.Descriptor instead.
 func (*PKCS11StateListResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{311}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{312}
 }
 
 func (x *PKCS11StateListResponse) GetKeys() []string {
@@ -21172,7 +21332,7 @@ type SealStorePutRequest struct {
 
 func (x *SealStorePutRequest) Reset() {
 	*x = SealStorePutRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[312]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[313]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21184,7 +21344,7 @@ func (x *SealStorePutRequest) String() string {
 func (*SealStorePutRequest) ProtoMessage() {}
 
 func (x *SealStorePutRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[312]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[313]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21197,7 +21357,7 @@ func (x *SealStorePutRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStorePutRequest.ProtoReflect.Descriptor instead.
 func (*SealStorePutRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{312}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{313}
 }
 
 func (x *SealStorePutRequest) GetName() string {
@@ -21224,7 +21384,7 @@ type SealStorePutResponse struct {
 
 func (x *SealStorePutResponse) Reset() {
 	*x = SealStorePutResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[313]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[314]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21236,7 +21396,7 @@ func (x *SealStorePutResponse) String() string {
 func (*SealStorePutResponse) ProtoMessage() {}
 
 func (x *SealStorePutResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[313]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[314]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21249,7 +21409,7 @@ func (x *SealStorePutResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStorePutResponse.ProtoReflect.Descriptor instead.
 func (*SealStorePutResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{313}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{314}
 }
 
 func (x *SealStorePutResponse) GetName() string {
@@ -21269,7 +21429,7 @@ type SealStoreGetRequest struct {
 
 func (x *SealStoreGetRequest) Reset() {
 	*x = SealStoreGetRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[314]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[315]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21281,7 +21441,7 @@ func (x *SealStoreGetRequest) String() string {
 func (*SealStoreGetRequest) ProtoMessage() {}
 
 func (x *SealStoreGetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[314]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[315]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21294,7 +21454,7 @@ func (x *SealStoreGetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreGetRequest.ProtoReflect.Descriptor instead.
 func (*SealStoreGetRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{314}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{315}
 }
 
 func (x *SealStoreGetRequest) GetName() string {
@@ -21315,7 +21475,7 @@ type SealStoreGetResponse struct {
 
 func (x *SealStoreGetResponse) Reset() {
 	*x = SealStoreGetResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[315]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[316]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21327,7 +21487,7 @@ func (x *SealStoreGetResponse) String() string {
 func (*SealStoreGetResponse) ProtoMessage() {}
 
 func (x *SealStoreGetResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[315]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[316]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21340,7 +21500,7 @@ func (x *SealStoreGetResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreGetResponse.ProtoReflect.Descriptor instead.
 func (*SealStoreGetResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{315}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{316}
 }
 
 func (x *SealStoreGetResponse) GetName() string {
@@ -21367,7 +21527,7 @@ type SealStoreDeleteRequest struct {
 
 func (x *SealStoreDeleteRequest) Reset() {
 	*x = SealStoreDeleteRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[316]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[317]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21379,7 +21539,7 @@ func (x *SealStoreDeleteRequest) String() string {
 func (*SealStoreDeleteRequest) ProtoMessage() {}
 
 func (x *SealStoreDeleteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[316]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[317]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21392,7 +21552,7 @@ func (x *SealStoreDeleteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreDeleteRequest.ProtoReflect.Descriptor instead.
 func (*SealStoreDeleteRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{316}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{317}
 }
 
 func (x *SealStoreDeleteRequest) GetName() string {
@@ -21411,7 +21571,7 @@ type SealStoreDeleteResponse struct {
 
 func (x *SealStoreDeleteResponse) Reset() {
 	*x = SealStoreDeleteResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[317]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[318]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21423,7 +21583,7 @@ func (x *SealStoreDeleteResponse) String() string {
 func (*SealStoreDeleteResponse) ProtoMessage() {}
 
 func (x *SealStoreDeleteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[317]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[318]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21436,7 +21596,7 @@ func (x *SealStoreDeleteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreDeleteResponse.ProtoReflect.Descriptor instead.
 func (*SealStoreDeleteResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{317}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{318}
 }
 
 // SealStoreListRequest requests the names of all stored secrets.
@@ -21448,7 +21608,7 @@ type SealStoreListRequest struct {
 
 func (x *SealStoreListRequest) Reset() {
 	*x = SealStoreListRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[318]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[319]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21460,7 +21620,7 @@ func (x *SealStoreListRequest) String() string {
 func (*SealStoreListRequest) ProtoMessage() {}
 
 func (x *SealStoreListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[318]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[319]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21473,7 +21633,7 @@ func (x *SealStoreListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreListRequest.ProtoReflect.Descriptor instead.
 func (*SealStoreListRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{318}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{319}
 }
 
 // SealStoreListResponse contains the names of all stored secrets.
@@ -21486,7 +21646,7 @@ type SealStoreListResponse struct {
 
 func (x *SealStoreListResponse) Reset() {
 	*x = SealStoreListResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[319]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[320]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21498,7 +21658,7 @@ func (x *SealStoreListResponse) String() string {
 func (*SealStoreListResponse) ProtoMessage() {}
 
 func (x *SealStoreListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[319]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[320]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21511,7 +21671,7 @@ func (x *SealStoreListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreListResponse.ProtoReflect.Descriptor instead.
 func (*SealStoreListResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{319}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{320}
 }
 
 func (x *SealStoreListResponse) GetNames() []string {
@@ -21532,7 +21692,7 @@ type SealStoreResealRequest struct {
 
 func (x *SealStoreResealRequest) Reset() {
 	*x = SealStoreResealRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[320]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[321]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21544,7 +21704,7 @@ func (x *SealStoreResealRequest) String() string {
 func (*SealStoreResealRequest) ProtoMessage() {}
 
 func (x *SealStoreResealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[320]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[321]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21557,7 +21717,7 @@ func (x *SealStoreResealRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreResealRequest.ProtoReflect.Descriptor instead.
 func (*SealStoreResealRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{320}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{321}
 }
 
 func (x *SealStoreResealRequest) GetName() string {
@@ -21577,7 +21737,7 @@ type SealStoreResealResponse struct {
 
 func (x *SealStoreResealResponse) Reset() {
 	*x = SealStoreResealResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[321]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[322]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21589,7 +21749,7 @@ func (x *SealStoreResealResponse) String() string {
 func (*SealStoreResealResponse) ProtoMessage() {}
 
 func (x *SealStoreResealResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[321]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[322]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21602,7 +21762,7 @@ func (x *SealStoreResealResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreResealResponse.ProtoReflect.Descriptor instead.
 func (*SealStoreResealResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{321}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{322}
 }
 
 func (x *SealStoreResealResponse) GetName() string {
@@ -21621,7 +21781,7 @@ type SealStoreStatusRequest struct {
 
 func (x *SealStoreStatusRequest) Reset() {
 	*x = SealStoreStatusRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[322]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[323]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21633,7 +21793,7 @@ func (x *SealStoreStatusRequest) String() string {
 func (*SealStoreStatusRequest) ProtoMessage() {}
 
 func (x *SealStoreStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[322]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[323]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21646,7 +21806,7 @@ func (x *SealStoreStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreStatusRequest.ProtoReflect.Descriptor instead.
 func (*SealStoreStatusRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{322}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{323}
 }
 
 // SealStoreStatusResponse contains the platform-sealed store status.
@@ -21662,7 +21822,7 @@ type SealStoreStatusResponse struct {
 
 func (x *SealStoreStatusResponse) Reset() {
 	*x = SealStoreStatusResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[323]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[324]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21674,7 +21834,7 @@ func (x *SealStoreStatusResponse) String() string {
 func (*SealStoreStatusResponse) ProtoMessage() {}
 
 func (x *SealStoreStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[323]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[324]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21687,7 +21847,7 @@ func (x *SealStoreStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SealStoreStatusResponse.ProtoReflect.Descriptor instead.
 func (*SealStoreStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{323}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{324}
 }
 
 func (x *SealStoreStatusResponse) GetAvailable() bool {
@@ -21755,7 +21915,7 @@ type PasswordVaultCredential struct {
 
 func (x *PasswordVaultCredential) Reset() {
 	*x = PasswordVaultCredential{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[324]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[325]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21767,7 +21927,7 @@ func (x *PasswordVaultCredential) String() string {
 func (*PasswordVaultCredential) ProtoMessage() {}
 
 func (x *PasswordVaultCredential) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[324]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[325]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21780,7 +21940,7 @@ func (x *PasswordVaultCredential) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultCredential.ProtoReflect.Descriptor instead.
 func (*PasswordVaultCredential) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{324}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{325}
 }
 
 func (x *PasswordVaultCredential) GetFactor() string {
@@ -21874,7 +22034,7 @@ type PasswordVaultKeyRef struct {
 
 func (x *PasswordVaultKeyRef) Reset() {
 	*x = PasswordVaultKeyRef{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[325]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[326]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21886,7 +22046,7 @@ func (x *PasswordVaultKeyRef) String() string {
 func (*PasswordVaultKeyRef) ProtoMessage() {}
 
 func (x *PasswordVaultKeyRef) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[325]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[326]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21899,7 +22059,7 @@ func (x *PasswordVaultKeyRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultKeyRef.ProtoReflect.Descriptor instead.
 func (*PasswordVaultKeyRef) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{325}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{326}
 }
 
 func (x *PasswordVaultKeyRef) GetBackend() string {
@@ -21934,7 +22094,7 @@ type PasswordStoreUnlockRequest struct {
 
 func (x *PasswordStoreUnlockRequest) Reset() {
 	*x = PasswordStoreUnlockRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[326]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[327]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -21946,7 +22106,7 @@ func (x *PasswordStoreUnlockRequest) String() string {
 func (*PasswordStoreUnlockRequest) ProtoMessage() {}
 
 func (x *PasswordStoreUnlockRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[326]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[327]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -21959,7 +22119,7 @@ func (x *PasswordStoreUnlockRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordStoreUnlockRequest.ProtoReflect.Descriptor instead.
 func (*PasswordStoreUnlockRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{326}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{327}
 }
 
 func (x *PasswordStoreUnlockRequest) GetCredential() *PasswordVaultCredential {
@@ -21994,7 +22154,7 @@ type PasswordVaultFactor struct {
 
 func (x *PasswordVaultFactor) Reset() {
 	*x = PasswordVaultFactor{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[327]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[328]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22006,7 +22166,7 @@ func (x *PasswordVaultFactor) String() string {
 func (*PasswordVaultFactor) ProtoMessage() {}
 
 func (x *PasswordVaultFactor) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[327]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[328]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22019,7 +22179,7 @@ func (x *PasswordVaultFactor) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultFactor.ProtoReflect.Descriptor instead.
 func (*PasswordVaultFactor) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{327}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{328}
 }
 
 func (x *PasswordVaultFactor) GetId() string {
@@ -22122,7 +22282,7 @@ type PasswordVaultStatusRequest struct {
 
 func (x *PasswordVaultStatusRequest) Reset() {
 	*x = PasswordVaultStatusRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[328]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[329]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22134,7 +22294,7 @@ func (x *PasswordVaultStatusRequest) String() string {
 func (*PasswordVaultStatusRequest) ProtoMessage() {}
 
 func (x *PasswordVaultStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[328]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[329]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22147,7 +22307,7 @@ func (x *PasswordVaultStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultStatusRequest.ProtoReflect.Descriptor instead.
 func (*PasswordVaultStatusRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{328}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{329}
 }
 
 // PasswordVaultStatusResponse describes the caller's personal vault.
@@ -22165,7 +22325,7 @@ type PasswordVaultStatusResponse struct {
 
 func (x *PasswordVaultStatusResponse) Reset() {
 	*x = PasswordVaultStatusResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[329]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[330]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22177,7 +22337,7 @@ func (x *PasswordVaultStatusResponse) String() string {
 func (*PasswordVaultStatusResponse) ProtoMessage() {}
 
 func (x *PasswordVaultStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[329]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[330]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22190,7 +22350,7 @@ func (x *PasswordVaultStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultStatusResponse.ProtoReflect.Descriptor instead.
 func (*PasswordVaultStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{329}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{330}
 }
 
 func (x *PasswordVaultStatusResponse) GetInitialized() bool {
@@ -22232,7 +22392,7 @@ type PasswordVaultEnrollRequest struct {
 
 func (x *PasswordVaultEnrollRequest) Reset() {
 	*x = PasswordVaultEnrollRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[330]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[331]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22244,7 +22404,7 @@ func (x *PasswordVaultEnrollRequest) String() string {
 func (*PasswordVaultEnrollRequest) ProtoMessage() {}
 
 func (x *PasswordVaultEnrollRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[330]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[331]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22257,7 +22417,7 @@ func (x *PasswordVaultEnrollRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultEnrollRequest.ProtoReflect.Descriptor instead.
 func (*PasswordVaultEnrollRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{330}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{331}
 }
 
 func (x *PasswordVaultEnrollRequest) GetCredential() *PasswordVaultCredential {
@@ -22279,7 +22439,7 @@ type PasswordVaultEnrollResponse struct {
 
 func (x *PasswordVaultEnrollResponse) Reset() {
 	*x = PasswordVaultEnrollResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[331]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[332]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22291,7 +22451,7 @@ func (x *PasswordVaultEnrollResponse) String() string {
 func (*PasswordVaultEnrollResponse) ProtoMessage() {}
 
 func (x *PasswordVaultEnrollResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[331]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[332]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22304,7 +22464,7 @@ func (x *PasswordVaultEnrollResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultEnrollResponse.ProtoReflect.Descriptor instead.
 func (*PasswordVaultEnrollResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{331}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{332}
 }
 
 func (x *PasswordVaultEnrollResponse) GetFactor() *PasswordVaultFactor {
@@ -22333,7 +22493,7 @@ type PasswordVaultRotateRequest struct {
 
 func (x *PasswordVaultRotateRequest) Reset() {
 	*x = PasswordVaultRotateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[332]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[333]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22345,7 +22505,7 @@ func (x *PasswordVaultRotateRequest) String() string {
 func (*PasswordVaultRotateRequest) ProtoMessage() {}
 
 func (x *PasswordVaultRotateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[332]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[333]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22358,7 +22518,7 @@ func (x *PasswordVaultRotateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultRotateRequest.ProtoReflect.Descriptor instead.
 func (*PasswordVaultRotateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{332}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{333}
 }
 
 func (x *PasswordVaultRotateRequest) GetFactorId() string {
@@ -22385,7 +22545,7 @@ type PasswordVaultRemoveFactorRequest struct {
 
 func (x *PasswordVaultRemoveFactorRequest) Reset() {
 	*x = PasswordVaultRemoveFactorRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[333]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[334]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22397,7 +22557,7 @@ func (x *PasswordVaultRemoveFactorRequest) String() string {
 func (*PasswordVaultRemoveFactorRequest) ProtoMessage() {}
 
 func (x *PasswordVaultRemoveFactorRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[333]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[334]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22410,7 +22570,7 @@ func (x *PasswordVaultRemoveFactorRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultRemoveFactorRequest.ProtoReflect.Descriptor instead.
 func (*PasswordVaultRemoveFactorRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{333}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{334}
 }
 
 func (x *PasswordVaultRemoveFactorRequest) GetFactorId() string {
@@ -22429,7 +22589,7 @@ type PasswordVaultRemoveFactorResponse struct {
 
 func (x *PasswordVaultRemoveFactorResponse) Reset() {
 	*x = PasswordVaultRemoveFactorResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[334]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[335]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22441,7 +22601,7 @@ func (x *PasswordVaultRemoveFactorResponse) String() string {
 func (*PasswordVaultRemoveFactorResponse) ProtoMessage() {}
 
 func (x *PasswordVaultRemoveFactorResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[334]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[335]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22454,7 +22614,7 @@ func (x *PasswordVaultRemoveFactorResponse) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use PasswordVaultRemoveFactorResponse.ProtoReflect.Descriptor instead.
 func (*PasswordVaultRemoveFactorResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{334}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{335}
 }
 
 // PasswordVaultRecoverRequest uses the recovery code to enroll a new factor.
@@ -22468,7 +22628,7 @@ type PasswordVaultRecoverRequest struct {
 
 func (x *PasswordVaultRecoverRequest) Reset() {
 	*x = PasswordVaultRecoverRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[335]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[336]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22480,7 +22640,7 @@ func (x *PasswordVaultRecoverRequest) String() string {
 func (*PasswordVaultRecoverRequest) ProtoMessage() {}
 
 func (x *PasswordVaultRecoverRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[335]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[336]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22493,7 +22653,7 @@ func (x *PasswordVaultRecoverRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordVaultRecoverRequest.ProtoReflect.Descriptor instead.
 func (*PasswordVaultRecoverRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{335}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{336}
 }
 
 func (x *PasswordVaultRecoverRequest) GetRecoveryCode() string {
@@ -22519,7 +22679,7 @@ type PasswordStoreLockRequest struct {
 
 func (x *PasswordStoreLockRequest) Reset() {
 	*x = PasswordStoreLockRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[336]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[337]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22531,7 +22691,7 @@ func (x *PasswordStoreLockRequest) String() string {
 func (*PasswordStoreLockRequest) ProtoMessage() {}
 
 func (x *PasswordStoreLockRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[336]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[337]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22544,7 +22704,7 @@ func (x *PasswordStoreLockRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordStoreLockRequest.ProtoReflect.Descriptor instead.
 func (*PasswordStoreLockRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{336}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{337}
 }
 
 // PasswordStoreStatusRequest requests the password store status.
@@ -22556,7 +22716,7 @@ type PasswordStoreStatusRequest struct {
 
 func (x *PasswordStoreStatusRequest) Reset() {
 	*x = PasswordStoreStatusRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[337]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[338]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22568,7 +22728,7 @@ func (x *PasswordStoreStatusRequest) String() string {
 func (*PasswordStoreStatusRequest) ProtoMessage() {}
 
 func (x *PasswordStoreStatusRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[337]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[338]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22581,7 +22741,7 @@ func (x *PasswordStoreStatusRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordStoreStatusRequest.ProtoReflect.Descriptor instead.
 func (*PasswordStoreStatusRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{337}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{338}
 }
 
 // PasswordStoreStatusResponse contains the password store status.
@@ -22599,7 +22759,7 @@ type PasswordStoreStatusResponse struct {
 
 func (x *PasswordStoreStatusResponse) Reset() {
 	*x = PasswordStoreStatusResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[338]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[339]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22611,7 +22771,7 @@ func (x *PasswordStoreStatusResponse) String() string {
 func (*PasswordStoreStatusResponse) ProtoMessage() {}
 
 func (x *PasswordStoreStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[338]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[339]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22624,7 +22784,7 @@ func (x *PasswordStoreStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordStoreStatusResponse.ProtoReflect.Descriptor instead.
 func (*PasswordStoreStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{338}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{339}
 }
 
 func (x *PasswordStoreStatusResponse) GetAccessMode() string {
@@ -22686,7 +22846,7 @@ type PasswordGenerateRequest struct {
 
 func (x *PasswordGenerateRequest) Reset() {
 	*x = PasswordGenerateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[339]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[340]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22698,7 +22858,7 @@ func (x *PasswordGenerateRequest) String() string {
 func (*PasswordGenerateRequest) ProtoMessage() {}
 
 func (x *PasswordGenerateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[339]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[340]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22711,7 +22871,7 @@ func (x *PasswordGenerateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordGenerateRequest.ProtoReflect.Descriptor instead.
 func (*PasswordGenerateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{339}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{340}
 }
 
 func (x *PasswordGenerateRequest) GetLength() int32 {
@@ -22767,7 +22927,7 @@ type PasswordGenerateResponse struct {
 
 func (x *PasswordGenerateResponse) Reset() {
 	*x = PasswordGenerateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[340]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[341]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22779,7 +22939,7 @@ func (x *PasswordGenerateResponse) String() string {
 func (*PasswordGenerateResponse) ProtoMessage() {}
 
 func (x *PasswordGenerateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[340]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[341]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22792,7 +22952,7 @@ func (x *PasswordGenerateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PasswordGenerateResponse.ProtoReflect.Descriptor instead.
 func (*PasswordGenerateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{340}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{341}
 }
 
 func (x *PasswordGenerateResponse) GetPassword() string {
@@ -22820,7 +22980,7 @@ type PasswordStoreSetAccessModeRequest struct {
 
 func (x *PasswordStoreSetAccessModeRequest) Reset() {
 	*x = PasswordStoreSetAccessModeRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[341]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[342]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22832,7 +22992,7 @@ func (x *PasswordStoreSetAccessModeRequest) String() string {
 func (*PasswordStoreSetAccessModeRequest) ProtoMessage() {}
 
 func (x *PasswordStoreSetAccessModeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[341]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[342]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22845,7 +23005,7 @@ func (x *PasswordStoreSetAccessModeRequest) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use PasswordStoreSetAccessModeRequest.ProtoReflect.Descriptor instead.
 func (*PasswordStoreSetAccessModeRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{341}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{342}
 }
 
 func (x *PasswordStoreSetAccessModeRequest) GetMode() string {
@@ -22866,7 +23026,7 @@ type PasswordStoreSetAccessModeResponse struct {
 
 func (x *PasswordStoreSetAccessModeResponse) Reset() {
 	*x = PasswordStoreSetAccessModeResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[342]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[343]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22878,7 +23038,7 @@ func (x *PasswordStoreSetAccessModeResponse) String() string {
 func (*PasswordStoreSetAccessModeResponse) ProtoMessage() {}
 
 func (x *PasswordStoreSetAccessModeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[342]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[343]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22891,7 +23051,7 @@ func (x *PasswordStoreSetAccessModeResponse) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use PasswordStoreSetAccessModeResponse.ProtoReflect.Descriptor instead.
 func (*PasswordStoreSetAccessModeResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{342}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{343}
 }
 
 func (x *PasswordStoreSetAccessModeResponse) GetMode() string {
@@ -22926,7 +23086,7 @@ type TPMPolicyCondition struct {
 
 func (x *TPMPolicyCondition) Reset() {
 	*x = TPMPolicyCondition{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[343]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[344]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -22938,7 +23098,7 @@ func (x *TPMPolicyCondition) String() string {
 func (*TPMPolicyCondition) ProtoMessage() {}
 
 func (x *TPMPolicyCondition) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[343]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[344]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -22951,7 +23111,7 @@ func (x *TPMPolicyCondition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyCondition.ProtoReflect.Descriptor instead.
 func (*TPMPolicyCondition) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{343}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{344}
 }
 
 func (x *TPMPolicyCondition) GetType() string {
@@ -23013,7 +23173,7 @@ type TPMPolicyBranch struct {
 
 func (x *TPMPolicyBranch) Reset() {
 	*x = TPMPolicyBranch{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[344]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[345]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23025,7 +23185,7 @@ func (x *TPMPolicyBranch) String() string {
 func (*TPMPolicyBranch) ProtoMessage() {}
 
 func (x *TPMPolicyBranch) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[344]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[345]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23038,7 +23198,7 @@ func (x *TPMPolicyBranch) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyBranch.ProtoReflect.Descriptor instead.
 func (*TPMPolicyBranch) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{344}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{345}
 }
 
 func (x *TPMPolicyBranch) GetConditions() []*TPMPolicyCondition {
@@ -23084,7 +23244,7 @@ type TPMPolicyReference struct {
 
 func (x *TPMPolicyReference) Reset() {
 	*x = TPMPolicyReference{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[345]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[346]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23096,7 +23256,7 @@ func (x *TPMPolicyReference) String() string {
 func (*TPMPolicyReference) ProtoMessage() {}
 
 func (x *TPMPolicyReference) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[345]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[346]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23109,7 +23269,7 @@ func (x *TPMPolicyReference) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyReference.ProtoReflect.Descriptor instead.
 func (*TPMPolicyReference) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{345}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{346}
 }
 
 func (x *TPMPolicyReference) GetId() string {
@@ -23161,7 +23321,7 @@ type TPMPolicy struct {
 
 func (x *TPMPolicy) Reset() {
 	*x = TPMPolicy{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[346]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[347]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23173,7 +23333,7 @@ func (x *TPMPolicy) String() string {
 func (*TPMPolicy) ProtoMessage() {}
 
 func (x *TPMPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[346]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[347]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23186,7 +23346,7 @@ func (x *TPMPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicy.ProtoReflect.Descriptor instead.
 func (*TPMPolicy) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{346}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{347}
 }
 
 func (x *TPMPolicy) GetName() string {
@@ -23283,7 +23443,7 @@ type TPMPolicyCreateRequest struct {
 
 func (x *TPMPolicyCreateRequest) Reset() {
 	*x = TPMPolicyCreateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[347]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[348]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23295,7 +23455,7 @@ func (x *TPMPolicyCreateRequest) String() string {
 func (*TPMPolicyCreateRequest) ProtoMessage() {}
 
 func (x *TPMPolicyCreateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[347]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[348]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23308,7 +23468,7 @@ func (x *TPMPolicyCreateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyCreateRequest.ProtoReflect.Descriptor instead.
 func (*TPMPolicyCreateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{347}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{348}
 }
 
 func (x *TPMPolicyCreateRequest) GetTenantId() string {
@@ -23365,7 +23525,7 @@ type TPMPolicyDescriptionRequest struct {
 
 func (x *TPMPolicyDescriptionRequest) Reset() {
 	*x = TPMPolicyDescriptionRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[348]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[349]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23377,7 +23537,7 @@ func (x *TPMPolicyDescriptionRequest) String() string {
 func (*TPMPolicyDescriptionRequest) ProtoMessage() {}
 
 func (x *TPMPolicyDescriptionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[348]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[349]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23390,7 +23550,7 @@ func (x *TPMPolicyDescriptionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyDescriptionRequest.ProtoReflect.Descriptor instead.
 func (*TPMPolicyDescriptionRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{348}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{349}
 }
 
 func (x *TPMPolicyDescriptionRequest) GetTenantId() string {
@@ -23425,7 +23585,7 @@ type TPMPolicyRequest struct {
 
 func (x *TPMPolicyRequest) Reset() {
 	*x = TPMPolicyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[349]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[350]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23437,7 +23597,7 @@ func (x *TPMPolicyRequest) String() string {
 func (*TPMPolicyRequest) ProtoMessage() {}
 
 func (x *TPMPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[349]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[350]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23450,7 +23610,7 @@ func (x *TPMPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyRequest.ProtoReflect.Descriptor instead.
 func (*TPMPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{349}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{350}
 }
 
 func (x *TPMPolicyRequest) GetTenantId() string {
@@ -23482,7 +23642,7 @@ type TPMPolicyUpdateRequest struct {
 
 func (x *TPMPolicyUpdateRequest) Reset() {
 	*x = TPMPolicyUpdateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[350]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[351]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23494,7 +23654,7 @@ func (x *TPMPolicyUpdateRequest) String() string {
 func (*TPMPolicyUpdateRequest) ProtoMessage() {}
 
 func (x *TPMPolicyUpdateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[350]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[351]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23507,7 +23667,7 @@ func (x *TPMPolicyUpdateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyUpdateRequest.ProtoReflect.Descriptor instead.
 func (*TPMPolicyUpdateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{350}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{351}
 }
 
 func (x *TPMPolicyUpdateRequest) GetTenantId() string {
@@ -23548,7 +23708,7 @@ type TPMPolicyListRequest struct {
 
 func (x *TPMPolicyListRequest) Reset() {
 	*x = TPMPolicyListRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[351]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[352]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23560,7 +23720,7 @@ func (x *TPMPolicyListRequest) String() string {
 func (*TPMPolicyListRequest) ProtoMessage() {}
 
 func (x *TPMPolicyListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[351]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[352]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23573,7 +23733,7 @@ func (x *TPMPolicyListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyListRequest.ProtoReflect.Descriptor instead.
 func (*TPMPolicyListRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{351}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{352}
 }
 
 func (x *TPMPolicyListRequest) GetTenantId() string {
@@ -23593,7 +23753,7 @@ type TPMPolicyListResponse struct {
 
 func (x *TPMPolicyListResponse) Reset() {
 	*x = TPMPolicyListResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[352]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[353]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23605,7 +23765,7 @@ func (x *TPMPolicyListResponse) String() string {
 func (*TPMPolicyListResponse) ProtoMessage() {}
 
 func (x *TPMPolicyListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[352]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[353]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23618,7 +23778,7 @@ func (x *TPMPolicyListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyListResponse.ProtoReflect.Descriptor instead.
 func (*TPMPolicyListResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{352}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{353}
 }
 
 func (x *TPMPolicyListResponse) GetPolicies() []*TPMPolicy {
@@ -23640,7 +23800,7 @@ type TPMPolicyDeleteRequest struct {
 
 func (x *TPMPolicyDeleteRequest) Reset() {
 	*x = TPMPolicyDeleteRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[353]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[354]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23652,7 +23812,7 @@ func (x *TPMPolicyDeleteRequest) String() string {
 func (*TPMPolicyDeleteRequest) ProtoMessage() {}
 
 func (x *TPMPolicyDeleteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[353]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[354]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23665,7 +23825,7 @@ func (x *TPMPolicyDeleteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyDeleteRequest.ProtoReflect.Descriptor instead.
 func (*TPMPolicyDeleteRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{353}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{354}
 }
 
 func (x *TPMPolicyDeleteRequest) GetTenantId() string {
@@ -23698,7 +23858,7 @@ type TPMPolicyDeleteResponse struct {
 
 func (x *TPMPolicyDeleteResponse) Reset() {
 	*x = TPMPolicyDeleteResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[354]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[355]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23710,7 +23870,7 @@ func (x *TPMPolicyDeleteResponse) String() string {
 func (*TPMPolicyDeleteResponse) ProtoMessage() {}
 
 func (x *TPMPolicyDeleteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[354]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[355]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23723,7 +23883,7 @@ func (x *TPMPolicyDeleteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyDeleteResponse.ProtoReflect.Descriptor instead.
 func (*TPMPolicyDeleteResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{354}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{355}
 }
 
 // TrustRoot is one certificate of the platform trust-root store.
@@ -23746,7 +23906,7 @@ type TrustRoot struct {
 
 func (x *TrustRoot) Reset() {
 	*x = TrustRoot{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[355]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[356]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23758,7 +23918,7 @@ func (x *TrustRoot) String() string {
 func (*TrustRoot) ProtoMessage() {}
 
 func (x *TrustRoot) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[355]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[356]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23771,7 +23931,7 @@ func (x *TrustRoot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustRoot.ProtoReflect.Descriptor instead.
 func (*TrustRoot) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{355}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{356}
 }
 
 func (x *TrustRoot) GetFingerprint() string {
@@ -23854,7 +24014,7 @@ type TrustRootListRequest struct {
 
 func (x *TrustRootListRequest) Reset() {
 	*x = TrustRootListRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[356]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[357]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23866,7 +24026,7 @@ func (x *TrustRootListRequest) String() string {
 func (*TrustRootListRequest) ProtoMessage() {}
 
 func (x *TrustRootListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[356]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[357]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23879,7 +24039,7 @@ func (x *TrustRootListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustRootListRequest.ProtoReflect.Descriptor instead.
 func (*TrustRootListRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{356}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{357}
 }
 
 func (x *TrustRootListRequest) GetPurpose() string {
@@ -23899,7 +24059,7 @@ type TrustRootListResponse struct {
 
 func (x *TrustRootListResponse) Reset() {
 	*x = TrustRootListResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[357]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[358]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23911,7 +24071,7 @@ func (x *TrustRootListResponse) String() string {
 func (*TrustRootListResponse) ProtoMessage() {}
 
 func (x *TrustRootListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[357]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[358]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23924,7 +24084,7 @@ func (x *TrustRootListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustRootListResponse.ProtoReflect.Descriptor instead.
 func (*TrustRootListResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{357}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{358}
 }
 
 func (x *TrustRootListResponse) GetRoots() []*TrustRoot {
@@ -23946,7 +24106,7 @@ type CryptoPolicyRequest struct {
 
 func (x *CryptoPolicyRequest) Reset() {
 	*x = CryptoPolicyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[358]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[359]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -23958,7 +24118,7 @@ func (x *CryptoPolicyRequest) String() string {
 func (*CryptoPolicyRequest) ProtoMessage() {}
 
 func (x *CryptoPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[358]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[359]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -23971,7 +24131,7 @@ func (x *CryptoPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CryptoPolicyRequest.ProtoReflect.Descriptor instead.
 func (*CryptoPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{358}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{359}
 }
 
 func (x *CryptoPolicyRequest) GetScope() string {
@@ -24002,7 +24162,7 @@ type CryptoPolicySetRequest struct {
 
 func (x *CryptoPolicySetRequest) Reset() {
 	*x = CryptoPolicySetRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[359]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[360]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24014,7 +24174,7 @@ func (x *CryptoPolicySetRequest) String() string {
 func (*CryptoPolicySetRequest) ProtoMessage() {}
 
 func (x *CryptoPolicySetRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[359]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[360]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24027,7 +24187,7 @@ func (x *CryptoPolicySetRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CryptoPolicySetRequest.ProtoReflect.Descriptor instead.
 func (*CryptoPolicySetRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{359}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{360}
 }
 
 func (x *CryptoPolicySetRequest) GetScope() string {
@@ -24071,7 +24231,7 @@ type CryptoPolicy struct {
 
 func (x *CryptoPolicy) Reset() {
 	*x = CryptoPolicy{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[360]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[361]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24083,7 +24243,7 @@ func (x *CryptoPolicy) String() string {
 func (*CryptoPolicy) ProtoMessage() {}
 
 func (x *CryptoPolicy) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[360]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[361]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24096,7 +24256,7 @@ func (x *CryptoPolicy) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CryptoPolicy.ProtoReflect.Descriptor instead.
 func (*CryptoPolicy) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{360}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{361}
 }
 
 func (x *CryptoPolicy) GetScope() string {
@@ -24137,7 +24297,7 @@ type CryptoPolicyDocument struct {
 
 func (x *CryptoPolicyDocument) Reset() {
 	*x = CryptoPolicyDocument{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[361]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[362]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24149,7 +24309,7 @@ func (x *CryptoPolicyDocument) String() string {
 func (*CryptoPolicyDocument) ProtoMessage() {}
 
 func (x *CryptoPolicyDocument) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[361]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[362]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24162,7 +24322,7 @@ func (x *CryptoPolicyDocument) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CryptoPolicyDocument.ProtoReflect.Descriptor instead.
 func (*CryptoPolicyDocument) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{361}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{362}
 }
 
 func (x *CryptoPolicyDocument) GetUses() []*CryptoPolicyUse {
@@ -24191,7 +24351,7 @@ type CryptoPolicyUse struct {
 
 func (x *CryptoPolicyUse) Reset() {
 	*x = CryptoPolicyUse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[362]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[363]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24203,7 +24363,7 @@ func (x *CryptoPolicyUse) String() string {
 func (*CryptoPolicyUse) ProtoMessage() {}
 
 func (x *CryptoPolicyUse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[362]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[363]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24216,7 +24376,7 @@ func (x *CryptoPolicyUse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CryptoPolicyUse.ProtoReflect.Descriptor instead.
 func (*CryptoPolicyUse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{362}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{363}
 }
 
 func (x *CryptoPolicyUse) GetUse() string {
@@ -24280,7 +24440,7 @@ type CryptoPolicyRetirement struct {
 
 func (x *CryptoPolicyRetirement) Reset() {
 	*x = CryptoPolicyRetirement{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[363]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[364]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24292,7 +24452,7 @@ func (x *CryptoPolicyRetirement) String() string {
 func (*CryptoPolicyRetirement) ProtoMessage() {}
 
 func (x *CryptoPolicyRetirement) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[363]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[364]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24305,7 +24465,7 @@ func (x *CryptoPolicyRetirement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CryptoPolicyRetirement.ProtoReflect.Descriptor instead.
 func (*CryptoPolicyRetirement) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{363}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{364}
 }
 
 func (x *CryptoPolicyRetirement) GetName() string {
@@ -24332,7 +24492,7 @@ type TrustRootRequest struct {
 
 func (x *TrustRootRequest) Reset() {
 	*x = TrustRootRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[364]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[365]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24344,7 +24504,7 @@ func (x *TrustRootRequest) String() string {
 func (*TrustRootRequest) ProtoMessage() {}
 
 func (x *TrustRootRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[364]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[365]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24357,7 +24517,7 @@ func (x *TrustRootRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustRootRequest.ProtoReflect.Descriptor instead.
 func (*TrustRootRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{364}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{365}
 }
 
 func (x *TrustRootRequest) GetFingerprint() string {
@@ -24380,7 +24540,7 @@ type TrustRootImportRequest struct {
 
 func (x *TrustRootImportRequest) Reset() {
 	*x = TrustRootImportRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[365]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[366]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24392,7 +24552,7 @@ func (x *TrustRootImportRequest) String() string {
 func (*TrustRootImportRequest) ProtoMessage() {}
 
 func (x *TrustRootImportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[365]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[366]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24405,7 +24565,7 @@ func (x *TrustRootImportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustRootImportRequest.ProtoReflect.Descriptor instead.
 func (*TrustRootImportRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{365}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{366}
 }
 
 func (x *TrustRootImportRequest) GetPem() string {
@@ -24440,7 +24600,7 @@ type TrustRootImportResponse struct {
 
 func (x *TrustRootImportResponse) Reset() {
 	*x = TrustRootImportResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[366]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[367]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24452,7 +24612,7 @@ func (x *TrustRootImportResponse) String() string {
 func (*TrustRootImportResponse) ProtoMessage() {}
 
 func (x *TrustRootImportResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[366]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[367]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24465,7 +24625,7 @@ func (x *TrustRootImportResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustRootImportResponse.ProtoReflect.Descriptor instead.
 func (*TrustRootImportResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{366}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{367}
 }
 
 func (x *TrustRootImportResponse) GetAdded() int32 {
@@ -24491,7 +24651,7 @@ type TrustRootRemoveResponse struct {
 
 func (x *TrustRootRemoveResponse) Reset() {
 	*x = TrustRootRemoveResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[367]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[368]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24503,7 +24663,7 @@ func (x *TrustRootRemoveResponse) String() string {
 func (*TrustRootRemoveResponse) ProtoMessage() {}
 
 func (x *TrustRootRemoveResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[367]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[368]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24516,7 +24676,7 @@ func (x *TrustRootRemoveResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustRootRemoveResponse.ProtoReflect.Descriptor instead.
 func (*TrustRootRemoveResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{367}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{368}
 }
 
 // TPMPolicyBranchVerification compares one branch's captured PCR values
@@ -24535,7 +24695,7 @@ type TPMPolicyBranchVerification struct {
 
 func (x *TPMPolicyBranchVerification) Reset() {
 	*x = TPMPolicyBranchVerification{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[368]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[369]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24547,7 +24707,7 @@ func (x *TPMPolicyBranchVerification) String() string {
 func (*TPMPolicyBranchVerification) ProtoMessage() {}
 
 func (x *TPMPolicyBranchVerification) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[368]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[369]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24560,7 +24720,7 @@ func (x *TPMPolicyBranchVerification) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyBranchVerification.ProtoReflect.Descriptor instead.
 func (*TPMPolicyBranchVerification) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{368}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{369}
 }
 
 func (x *TPMPolicyBranchVerification) GetMatch() bool {
@@ -24612,7 +24772,7 @@ type TPMPolicyVerifyResponse struct {
 
 func (x *TPMPolicyVerifyResponse) Reset() {
 	*x = TPMPolicyVerifyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[369]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[370]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24624,7 +24784,7 @@ func (x *TPMPolicyVerifyResponse) String() string {
 func (*TPMPolicyVerifyResponse) ProtoMessage() {}
 
 func (x *TPMPolicyVerifyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[369]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[370]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24637,7 +24797,7 @@ func (x *TPMPolicyVerifyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyVerifyResponse.ProtoReflect.Descriptor instead.
 func (*TPMPolicyVerifyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{369}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{370}
 }
 
 func (x *TPMPolicyVerifyResponse) GetName() string {
@@ -24680,7 +24840,7 @@ type TPMPolicyObjectsResponse struct {
 
 func (x *TPMPolicyObjectsResponse) Reset() {
 	*x = TPMPolicyObjectsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[370]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[371]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24692,7 +24852,7 @@ func (x *TPMPolicyObjectsResponse) String() string {
 func (*TPMPolicyObjectsResponse) ProtoMessage() {}
 
 func (x *TPMPolicyObjectsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[370]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[371]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24705,7 +24865,7 @@ func (x *TPMPolicyObjectsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyObjectsResponse.ProtoReflect.Descriptor instead.
 func (*TPMPolicyObjectsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{370}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{371}
 }
 
 func (x *TPMPolicyObjectsResponse) GetName() string {
@@ -24734,7 +24894,7 @@ type TPMPolicyAutoUnsealRequest struct {
 
 func (x *TPMPolicyAutoUnsealRequest) Reset() {
 	*x = TPMPolicyAutoUnsealRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[371]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[372]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24746,7 +24906,7 @@ func (x *TPMPolicyAutoUnsealRequest) String() string {
 func (*TPMPolicyAutoUnsealRequest) ProtoMessage() {}
 
 func (x *TPMPolicyAutoUnsealRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[371]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[372]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24759,7 +24919,7 @@ func (x *TPMPolicyAutoUnsealRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMPolicyAutoUnsealRequest.ProtoReflect.Descriptor instead.
 func (*TPMPolicyAutoUnsealRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{371}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{372}
 }
 
 func (x *TPMPolicyAutoUnsealRequest) GetTenantId() string {
@@ -24796,7 +24956,7 @@ type TPMObjectPolicyRequest struct {
 
 func (x *TPMObjectPolicyRequest) Reset() {
 	*x = TPMObjectPolicyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[372]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[373]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24808,7 +24968,7 @@ func (x *TPMObjectPolicyRequest) String() string {
 func (*TPMObjectPolicyRequest) ProtoMessage() {}
 
 func (x *TPMObjectPolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[372]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[373]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24821,7 +24981,7 @@ func (x *TPMObjectPolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMObjectPolicyRequest.ProtoReflect.Descriptor instead.
 func (*TPMObjectPolicyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{372}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{373}
 }
 
 func (x *TPMObjectPolicyRequest) GetTenantId() string {
@@ -24860,7 +25020,7 @@ type TPMObjectPolicyResponse struct {
 
 func (x *TPMObjectPolicyResponse) Reset() {
 	*x = TPMObjectPolicyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[373]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[374]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24872,7 +25032,7 @@ func (x *TPMObjectPolicyResponse) String() string {
 func (*TPMObjectPolicyResponse) ProtoMessage() {}
 
 func (x *TPMObjectPolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[373]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[374]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24885,7 +25045,7 @@ func (x *TPMObjectPolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMObjectPolicyResponse.ProtoReflect.Descriptor instead.
 func (*TPMObjectPolicyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{373}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{374}
 }
 
 func (x *TPMObjectPolicyResponse) GetObjectId() string {
@@ -24933,7 +25093,7 @@ type TPMAuthorityRotateRequest struct {
 
 func (x *TPMAuthorityRotateRequest) Reset() {
 	*x = TPMAuthorityRotateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[374]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[375]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24945,7 +25105,7 @@ func (x *TPMAuthorityRotateRequest) String() string {
 func (*TPMAuthorityRotateRequest) ProtoMessage() {}
 
 func (x *TPMAuthorityRotateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[374]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[375]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -24958,7 +25118,7 @@ func (x *TPMAuthorityRotateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMAuthorityRotateRequest.ProtoReflect.Descriptor instead.
 func (*TPMAuthorityRotateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{374}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{375}
 }
 
 func (x *TPMAuthorityRotateRequest) GetTenantId() string {
@@ -24981,7 +25141,7 @@ type TPMAuthorityRotateResponse struct {
 
 func (x *TPMAuthorityRotateResponse) Reset() {
 	*x = TPMAuthorityRotateResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[375]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[376]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -24993,7 +25153,7 @@ func (x *TPMAuthorityRotateResponse) String() string {
 func (*TPMAuthorityRotateResponse) ProtoMessage() {}
 
 func (x *TPMAuthorityRotateResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[375]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[376]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25006,7 +25166,7 @@ func (x *TPMAuthorityRotateResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TPMAuthorityRotateResponse.ProtoReflect.Descriptor instead.
 func (*TPMAuthorityRotateResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{375}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{376}
 }
 
 func (x *TPMAuthorityRotateResponse) GetTenantId() string {
@@ -25047,7 +25207,7 @@ type TenantTPMModeRequest struct {
 
 func (x *TenantTPMModeRequest) Reset() {
 	*x = TenantTPMModeRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[376]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25059,7 +25219,7 @@ func (x *TenantTPMModeRequest) String() string {
 func (*TenantTPMModeRequest) ProtoMessage() {}
 
 func (x *TenantTPMModeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[376]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25072,7 +25232,7 @@ func (x *TenantTPMModeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantTPMModeRequest.ProtoReflect.Descriptor instead.
 func (*TenantTPMModeRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{376}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{377}
 }
 
 func (x *TenantTPMModeRequest) GetTenantId() string {
@@ -25093,7 +25253,7 @@ type TenantTPMModeResponse struct {
 
 func (x *TenantTPMModeResponse) Reset() {
 	*x = TenantTPMModeResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25105,7 +25265,7 @@ func (x *TenantTPMModeResponse) String() string {
 func (*TenantTPMModeResponse) ProtoMessage() {}
 
 func (x *TenantTPMModeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[377]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25118,7 +25278,7 @@ func (x *TenantTPMModeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantTPMModeResponse.ProtoReflect.Descriptor instead.
 func (*TenantTPMModeResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{377}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{378}
 }
 
 func (x *TenantTPMModeResponse) GetTenantId() string {
@@ -25147,7 +25307,7 @@ type SetTenantTPMModeRequest struct {
 
 func (x *SetTenantTPMModeRequest) Reset() {
 	*x = SetTenantTPMModeRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25159,7 +25319,7 @@ func (x *SetTenantTPMModeRequest) String() string {
 func (*SetTenantTPMModeRequest) ProtoMessage() {}
 
 func (x *SetTenantTPMModeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[378]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25172,7 +25332,7 @@ func (x *SetTenantTPMModeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetTenantTPMModeRequest.ProtoReflect.Descriptor instead.
 func (*SetTenantTPMModeRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{378}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{379}
 }
 
 func (x *SetTenantTPMModeRequest) GetTenantId() string {
@@ -25206,7 +25366,7 @@ type TenantVTPMRequest struct {
 
 func (x *TenantVTPMRequest) Reset() {
 	*x = TenantVTPMRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25218,7 +25378,7 @@ func (x *TenantVTPMRequest) String() string {
 func (*TenantVTPMRequest) ProtoMessage() {}
 
 func (x *TenantVTPMRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[379]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25231,7 +25391,7 @@ func (x *TenantVTPMRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantVTPMRequest.ProtoReflect.Descriptor instead.
 func (*TenantVTPMRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{379}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{380}
 }
 
 func (x *TenantVTPMRequest) GetTenantId() string {
@@ -25255,7 +25415,7 @@ type TenantVTPMStatusResponse struct {
 
 func (x *TenantVTPMStatusResponse) Reset() {
 	*x = TenantVTPMStatusResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25267,7 +25427,7 @@ func (x *TenantVTPMStatusResponse) String() string {
 func (*TenantVTPMStatusResponse) ProtoMessage() {}
 
 func (x *TenantVTPMStatusResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[380]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25280,7 +25440,7 @@ func (x *TenantVTPMStatusResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TenantVTPMStatusResponse.ProtoReflect.Descriptor instead.
 func (*TenantVTPMStatusResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{380}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{381}
 }
 
 func (x *TenantVTPMStatusResponse) GetTenantId() string {
@@ -25333,7 +25493,7 @@ type OIDCCredentialRef struct {
 
 func (x *OIDCCredentialRef) Reset() {
 	*x = OIDCCredentialRef{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25345,7 +25505,7 @@ func (x *OIDCCredentialRef) String() string {
 func (*OIDCCredentialRef) ProtoMessage() {}
 
 func (x *OIDCCredentialRef) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[381]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25358,7 +25518,7 @@ func (x *OIDCCredentialRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCCredentialRef.ProtoReflect.Descriptor instead.
 func (*OIDCCredentialRef) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{381}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{382}
 }
 
 func (x *OIDCCredentialRef) GetTenantId() string {
@@ -25415,7 +25575,7 @@ type OIDCCredentialConfig struct {
 
 func (x *OIDCCredentialConfig) Reset() {
 	*x = OIDCCredentialConfig{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25427,7 +25587,7 @@ func (x *OIDCCredentialConfig) String() string {
 func (*OIDCCredentialConfig) ProtoMessage() {}
 
 func (x *OIDCCredentialConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[382]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25440,7 +25600,7 @@ func (x *OIDCCredentialConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCCredentialConfig.ProtoReflect.Descriptor instead.
 func (*OIDCCredentialConfig) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{382}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{383}
 }
 
 func (x *OIDCCredentialConfig) GetTemplate() string {
@@ -25551,7 +25711,7 @@ type OIDCCredentialTokens struct {
 
 func (x *OIDCCredentialTokens) Reset() {
 	*x = OIDCCredentialTokens{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25563,7 +25723,7 @@ func (x *OIDCCredentialTokens) String() string {
 func (*OIDCCredentialTokens) ProtoMessage() {}
 
 func (x *OIDCCredentialTokens) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[383]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25576,7 +25736,7 @@ func (x *OIDCCredentialTokens) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCCredentialTokens.ProtoReflect.Descriptor instead.
 func (*OIDCCredentialTokens) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{383}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{384}
 }
 
 func (x *OIDCCredentialTokens) GetAccessToken() string {
@@ -25634,7 +25794,7 @@ type OIDCCredentialCreateRequest struct {
 
 func (x *OIDCCredentialCreateRequest) Reset() {
 	*x = OIDCCredentialCreateRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25646,7 +25806,7 @@ func (x *OIDCCredentialCreateRequest) String() string {
 func (*OIDCCredentialCreateRequest) ProtoMessage() {}
 
 func (x *OIDCCredentialCreateRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[384]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25659,7 +25819,7 @@ func (x *OIDCCredentialCreateRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCCredentialCreateRequest.ProtoReflect.Descriptor instead.
 func (*OIDCCredentialCreateRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{384}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{385}
 }
 
 func (x *OIDCCredentialCreateRequest) GetRef() *OIDCCredentialRef {
@@ -25694,7 +25854,7 @@ type OIDCCredentialImportRequest struct {
 
 func (x *OIDCCredentialImportRequest) Reset() {
 	*x = OIDCCredentialImportRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25706,7 +25866,7 @@ func (x *OIDCCredentialImportRequest) String() string {
 func (*OIDCCredentialImportRequest) ProtoMessage() {}
 
 func (x *OIDCCredentialImportRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[385]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25719,7 +25879,7 @@ func (x *OIDCCredentialImportRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCCredentialImportRequest.ProtoReflect.Descriptor instead.
 func (*OIDCCredentialImportRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{385}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{386}
 }
 
 func (x *OIDCCredentialImportRequest) GetRef() *OIDCCredentialRef {
@@ -25747,7 +25907,7 @@ type OIDCCredentialListRequest struct {
 
 func (x *OIDCCredentialListRequest) Reset() {
 	*x = OIDCCredentialListRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25759,7 +25919,7 @@ func (x *OIDCCredentialListRequest) String() string {
 func (*OIDCCredentialListRequest) ProtoMessage() {}
 
 func (x *OIDCCredentialListRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[386]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25772,7 +25932,7 @@ func (x *OIDCCredentialListRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCCredentialListRequest.ProtoReflect.Descriptor instead.
 func (*OIDCCredentialListRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{386}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{387}
 }
 
 func (x *OIDCCredentialListRequest) GetTenantId() string {
@@ -25792,7 +25952,7 @@ type OIDCCredentialListResponse struct {
 
 func (x *OIDCCredentialListResponse) Reset() {
 	*x = OIDCCredentialListResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25804,7 +25964,7 @@ func (x *OIDCCredentialListResponse) String() string {
 func (*OIDCCredentialListResponse) ProtoMessage() {}
 
 func (x *OIDCCredentialListResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[387]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25817,7 +25977,7 @@ func (x *OIDCCredentialListResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCCredentialListResponse.ProtoReflect.Descriptor instead.
 func (*OIDCCredentialListResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{387}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{388}
 }
 
 func (x *OIDCCredentialListResponse) GetCredentials() []*OIDCCredential {
@@ -25836,7 +25996,7 @@ type OIDCCredentialDeleteResponse struct {
 
 func (x *OIDCCredentialDeleteResponse) Reset() {
 	*x = OIDCCredentialDeleteResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25848,7 +26008,7 @@ func (x *OIDCCredentialDeleteResponse) String() string {
 func (*OIDCCredentialDeleteResponse) ProtoMessage() {}
 
 func (x *OIDCCredentialDeleteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[388]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25861,7 +26021,7 @@ func (x *OIDCCredentialDeleteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCCredentialDeleteResponse.ProtoReflect.Descriptor instead.
 func (*OIDCCredentialDeleteResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{388}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{389}
 }
 
 // OIDCDeviceLogin is a device login in progress: what the user needs to
@@ -25879,7 +26039,7 @@ type OIDCDeviceLogin struct {
 
 func (x *OIDCDeviceLogin) Reset() {
 	*x = OIDCDeviceLogin{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25891,7 +26051,7 @@ func (x *OIDCDeviceLogin) String() string {
 func (*OIDCDeviceLogin) ProtoMessage() {}
 
 func (x *OIDCDeviceLogin) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[389]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25904,7 +26064,7 @@ func (x *OIDCDeviceLogin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCDeviceLogin.ProtoReflect.Descriptor instead.
 func (*OIDCDeviceLogin) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{389}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{390}
 }
 
 func (x *OIDCDeviceLogin) GetUserCode() string {
@@ -25965,7 +26125,7 @@ type OIDCCredential struct {
 
 func (x *OIDCCredential) Reset() {
 	*x = OIDCCredential{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -25977,7 +26137,7 @@ func (x *OIDCCredential) String() string {
 func (*OIDCCredential) ProtoMessage() {}
 
 func (x *OIDCCredential) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[390]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -25990,7 +26150,7 @@ func (x *OIDCCredential) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCCredential.ProtoReflect.Descriptor instead.
 func (*OIDCCredential) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{390}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{391}
 }
 
 func (x *OIDCCredential) GetRef() *OIDCCredentialRef {
@@ -26092,7 +26252,7 @@ type OIDCAccessToken struct {
 
 func (x *OIDCAccessToken) Reset() {
 	*x = OIDCAccessToken{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26104,7 +26264,7 @@ func (x *OIDCAccessToken) String() string {
 func (*OIDCAccessToken) ProtoMessage() {}
 
 func (x *OIDCAccessToken) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[391]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26117,7 +26277,7 @@ func (x *OIDCAccessToken) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OIDCAccessToken.ProtoReflect.Descriptor instead.
 func (*OIDCAccessToken) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{391}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{392}
 }
 
 func (x *OIDCAccessToken) GetAccessToken() string {
@@ -26163,7 +26323,7 @@ type PeerAttestationChallengeRequest struct {
 
 func (x *PeerAttestationChallengeRequest) Reset() {
 	*x = PeerAttestationChallengeRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26175,7 +26335,7 @@ func (x *PeerAttestationChallengeRequest) String() string {
 func (*PeerAttestationChallengeRequest) ProtoMessage() {}
 
 func (x *PeerAttestationChallengeRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[392]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26188,7 +26348,7 @@ func (x *PeerAttestationChallengeRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerAttestationChallengeRequest.ProtoReflect.Descriptor instead.
 func (*PeerAttestationChallengeRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{392}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{393}
 }
 
 // PeerAttestationChallengeResponse is the nonce the caller's quote must
@@ -26203,7 +26363,7 @@ type PeerAttestationChallengeResponse struct {
 
 func (x *PeerAttestationChallengeResponse) Reset() {
 	*x = PeerAttestationChallengeResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26215,7 +26375,7 @@ func (x *PeerAttestationChallengeResponse) String() string {
 func (*PeerAttestationChallengeResponse) ProtoMessage() {}
 
 func (x *PeerAttestationChallengeResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[393]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26228,7 +26388,7 @@ func (x *PeerAttestationChallengeResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PeerAttestationChallengeResponse.ProtoReflect.Descriptor instead.
 func (*PeerAttestationChallengeResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{393}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{394}
 }
 
 func (x *PeerAttestationChallengeResponse) GetNonce() []byte {
@@ -26261,7 +26421,7 @@ type SubmitPeerAttestationRequest struct {
 
 func (x *SubmitPeerAttestationRequest) Reset() {
 	*x = SubmitPeerAttestationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26273,7 +26433,7 @@ func (x *SubmitPeerAttestationRequest) String() string {
 func (*SubmitPeerAttestationRequest) ProtoMessage() {}
 
 func (x *SubmitPeerAttestationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[394]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26286,7 +26446,7 @@ func (x *SubmitPeerAttestationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitPeerAttestationRequest.ProtoReflect.Descriptor instead.
 func (*SubmitPeerAttestationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{394}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{395}
 }
 
 func (x *SubmitPeerAttestationRequest) GetQuote() []byte {
@@ -26332,7 +26492,7 @@ type SubmitPeerAttestationResponse struct {
 
 func (x *SubmitPeerAttestationResponse) Reset() {
 	*x = SubmitPeerAttestationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26344,7 +26504,7 @@ func (x *SubmitPeerAttestationResponse) String() string {
 func (*SubmitPeerAttestationResponse) ProtoMessage() {}
 
 func (x *SubmitPeerAttestationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[395]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26357,7 +26517,7 @@ func (x *SubmitPeerAttestationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SubmitPeerAttestationResponse.ProtoReflect.Descriptor instead.
 func (*SubmitPeerAttestationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{395}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{396}
 }
 
 // SigningKeyBinding names the tenant key that signs a repository.
@@ -26374,7 +26534,7 @@ type SigningKeyBinding struct {
 
 func (x *SigningKeyBinding) Reset() {
 	*x = SigningKeyBinding{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26386,7 +26546,7 @@ func (x *SigningKeyBinding) String() string {
 func (*SigningKeyBinding) ProtoMessage() {}
 
 func (x *SigningKeyBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[396]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26399,7 +26559,7 @@ func (x *SigningKeyBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SigningKeyBinding.ProtoReflect.Descriptor instead.
 func (*SigningKeyBinding) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{396}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{397}
 }
 
 func (x *SigningKeyBinding) GetRepository() string {
@@ -26442,7 +26602,7 @@ type SetSigningKeyBindingRequest struct {
 
 func (x *SetSigningKeyBindingRequest) Reset() {
 	*x = SetSigningKeyBindingRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26454,7 +26614,7 @@ func (x *SetSigningKeyBindingRequest) String() string {
 func (*SetSigningKeyBindingRequest) ProtoMessage() {}
 
 func (x *SetSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[397]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26467,7 +26627,7 @@ func (x *SetSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SetSigningKeyBindingRequest.ProtoReflect.Descriptor instead.
 func (*SetSigningKeyBindingRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{397}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{398}
 }
 
 func (x *SetSigningKeyBindingRequest) GetRepository() string {
@@ -26501,7 +26661,7 @@ type GetSigningKeyBindingRequest struct {
 
 func (x *GetSigningKeyBindingRequest) Reset() {
 	*x = GetSigningKeyBindingRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26513,7 +26673,7 @@ func (x *GetSigningKeyBindingRequest) String() string {
 func (*GetSigningKeyBindingRequest) ProtoMessage() {}
 
 func (x *GetSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[398]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26526,7 +26686,7 @@ func (x *GetSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetSigningKeyBindingRequest.ProtoReflect.Descriptor instead.
 func (*GetSigningKeyBindingRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{398}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{399}
 }
 
 func (x *GetSigningKeyBindingRequest) GetRepository() string {
@@ -26545,7 +26705,7 @@ type ListSigningKeyBindingsRequest struct {
 
 func (x *ListSigningKeyBindingsRequest) Reset() {
 	*x = ListSigningKeyBindingsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26557,7 +26717,7 @@ func (x *ListSigningKeyBindingsRequest) String() string {
 func (*ListSigningKeyBindingsRequest) ProtoMessage() {}
 
 func (x *ListSigningKeyBindingsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[399]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26570,7 +26730,7 @@ func (x *ListSigningKeyBindingsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSigningKeyBindingsRequest.ProtoReflect.Descriptor instead.
 func (*ListSigningKeyBindingsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{399}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{400}
 }
 
 // ListSigningKeyBindingsResponse holds the tenant's bindings.
@@ -26583,7 +26743,7 @@ type ListSigningKeyBindingsResponse struct {
 
 func (x *ListSigningKeyBindingsResponse) Reset() {
 	*x = ListSigningKeyBindingsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26595,7 +26755,7 @@ func (x *ListSigningKeyBindingsResponse) String() string {
 func (*ListSigningKeyBindingsResponse) ProtoMessage() {}
 
 func (x *ListSigningKeyBindingsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[400]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26608,7 +26768,7 @@ func (x *ListSigningKeyBindingsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSigningKeyBindingsResponse.ProtoReflect.Descriptor instead.
 func (*ListSigningKeyBindingsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{400}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{401}
 }
 
 func (x *ListSigningKeyBindingsResponse) GetBindings() []*SigningKeyBinding {
@@ -26628,7 +26788,7 @@ type DeleteSigningKeyBindingRequest struct {
 
 func (x *DeleteSigningKeyBindingRequest) Reset() {
 	*x = DeleteSigningKeyBindingRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26640,7 +26800,7 @@ func (x *DeleteSigningKeyBindingRequest) String() string {
 func (*DeleteSigningKeyBindingRequest) ProtoMessage() {}
 
 func (x *DeleteSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[401]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26653,7 +26813,7 @@ func (x *DeleteSigningKeyBindingRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSigningKeyBindingRequest.ProtoReflect.Descriptor instead.
 func (*DeleteSigningKeyBindingRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{401}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{402}
 }
 
 func (x *DeleteSigningKeyBindingRequest) GetRepository() string {
@@ -26672,7 +26832,7 @@ type DeleteSigningKeyBindingResponse struct {
 
 func (x *DeleteSigningKeyBindingResponse) Reset() {
 	*x = DeleteSigningKeyBindingResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26684,7 +26844,7 @@ func (x *DeleteSigningKeyBindingResponse) String() string {
 func (*DeleteSigningKeyBindingResponse) ProtoMessage() {}
 
 func (x *DeleteSigningKeyBindingResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[402]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26697,7 +26857,7 @@ func (x *DeleteSigningKeyBindingResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteSigningKeyBindingResponse.ProtoReflect.Descriptor instead.
 func (*DeleteSigningKeyBindingResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{402}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{403}
 }
 
 // ResolveSigningKeyRequest names the repository to resolve.
@@ -26710,7 +26870,7 @@ type ResolveSigningKeyRequest struct {
 
 func (x *ResolveSigningKeyRequest) Reset() {
 	*x = ResolveSigningKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26722,7 +26882,7 @@ func (x *ResolveSigningKeyRequest) String() string {
 func (*ResolveSigningKeyRequest) ProtoMessage() {}
 
 func (x *ResolveSigningKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[403]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26735,7 +26895,7 @@ func (x *ResolveSigningKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ResolveSigningKeyRequest.ProtoReflect.Descriptor instead.
 func (*ResolveSigningKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{403}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{404}
 }
 
 func (x *ResolveSigningKeyRequest) GetRepository() string {
@@ -26760,7 +26920,7 @@ type SigningKeyResolution struct {
 
 func (x *SigningKeyResolution) Reset() {
 	*x = SigningKeyResolution{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26772,7 +26932,7 @@ func (x *SigningKeyResolution) String() string {
 func (*SigningKeyResolution) ProtoMessage() {}
 
 func (x *SigningKeyResolution) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[404]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26785,7 +26945,7 @@ func (x *SigningKeyResolution) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SigningKeyResolution.ProtoReflect.Descriptor instead.
 func (*SigningKeyResolution) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{404}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{405}
 }
 
 func (x *SigningKeyResolution) GetRepository() string {
@@ -26827,7 +26987,7 @@ type SignReleaseCoRIMRequest struct {
 
 func (x *SignReleaseCoRIMRequest) Reset() {
 	*x = SignReleaseCoRIMRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26839,7 +26999,7 @@ func (x *SignReleaseCoRIMRequest) String() string {
 func (*SignReleaseCoRIMRequest) ProtoMessage() {}
 
 func (x *SignReleaseCoRIMRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[405]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26852,7 +27012,7 @@ func (x *SignReleaseCoRIMRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignReleaseCoRIMRequest.ProtoReflect.Descriptor instead.
 func (*SignReleaseCoRIMRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{405}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{406}
 }
 
 func (x *SignReleaseCoRIMRequest) GetRepository() string {
@@ -26881,7 +27041,7 @@ type SignReleaseCoRIMResponse struct {
 
 func (x *SignReleaseCoRIMResponse) Reset() {
 	*x = SignReleaseCoRIMResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[407]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26893,7 +27053,7 @@ func (x *SignReleaseCoRIMResponse) String() string {
 func (*SignReleaseCoRIMResponse) ProtoMessage() {}
 
 func (x *SignReleaseCoRIMResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[406]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[407]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26906,7 +27066,7 @@ func (x *SignReleaseCoRIMResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SignReleaseCoRIMResponse.ProtoReflect.Descriptor instead.
 func (*SignReleaseCoRIMResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{406}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{407}
 }
 
 func (x *SignReleaseCoRIMResponse) GetSignedCorim() []byte {
@@ -26946,7 +27106,7 @@ type AttestationEndorsement struct {
 
 func (x *AttestationEndorsement) Reset() {
 	*x = AttestationEndorsement{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[407]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[408]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -26958,7 +27118,7 @@ func (x *AttestationEndorsement) String() string {
 func (*AttestationEndorsement) ProtoMessage() {}
 
 func (x *AttestationEndorsement) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[407]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[408]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -26971,7 +27131,7 @@ func (x *AttestationEndorsement) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationEndorsement.ProtoReflect.Descriptor instead.
 func (*AttestationEndorsement) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{407}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{408}
 }
 
 func (x *AttestationEndorsement) GetName() string {
@@ -27022,7 +27182,7 @@ type PutAttestationEndorsementRequest struct {
 
 func (x *PutAttestationEndorsementRequest) Reset() {
 	*x = PutAttestationEndorsementRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[408]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[409]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27034,7 +27194,7 @@ func (x *PutAttestationEndorsementRequest) String() string {
 func (*PutAttestationEndorsementRequest) ProtoMessage() {}
 
 func (x *PutAttestationEndorsementRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[408]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[409]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27047,7 +27207,7 @@ func (x *PutAttestationEndorsementRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PutAttestationEndorsementRequest.ProtoReflect.Descriptor instead.
 func (*PutAttestationEndorsementRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{408}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{409}
 }
 
 func (x *PutAttestationEndorsementRequest) GetName() string {
@@ -27089,7 +27249,7 @@ type ListAttestationEndorsementsRequest struct {
 
 func (x *ListAttestationEndorsementsRequest) Reset() {
 	*x = ListAttestationEndorsementsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[409]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[410]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27101,7 +27261,7 @@ func (x *ListAttestationEndorsementsRequest) String() string {
 func (*ListAttestationEndorsementsRequest) ProtoMessage() {}
 
 func (x *ListAttestationEndorsementsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[409]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[410]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27114,7 +27274,7 @@ func (x *ListAttestationEndorsementsRequest) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use ListAttestationEndorsementsRequest.ProtoReflect.Descriptor instead.
 func (*ListAttestationEndorsementsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{409}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{410}
 }
 
 func (x *ListAttestationEndorsementsRequest) GetKind() string {
@@ -27134,7 +27294,7 @@ type ListAttestationEndorsementsResponse struct {
 
 func (x *ListAttestationEndorsementsResponse) Reset() {
 	*x = ListAttestationEndorsementsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[410]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[411]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27146,7 +27306,7 @@ func (x *ListAttestationEndorsementsResponse) String() string {
 func (*ListAttestationEndorsementsResponse) ProtoMessage() {}
 
 func (x *ListAttestationEndorsementsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[410]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[411]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27159,7 +27319,7 @@ func (x *ListAttestationEndorsementsResponse) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use ListAttestationEndorsementsResponse.ProtoReflect.Descriptor instead.
 func (*ListAttestationEndorsementsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{410}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{411}
 }
 
 func (x *ListAttestationEndorsementsResponse) GetEndorsements() []*AttestationEndorsement {
@@ -27179,7 +27339,7 @@ type DeleteAttestationEndorsementRequest struct {
 
 func (x *DeleteAttestationEndorsementRequest) Reset() {
 	*x = DeleteAttestationEndorsementRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[411]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[412]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27191,7 +27351,7 @@ func (x *DeleteAttestationEndorsementRequest) String() string {
 func (*DeleteAttestationEndorsementRequest) ProtoMessage() {}
 
 func (x *DeleteAttestationEndorsementRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[411]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[412]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27204,7 +27364,7 @@ func (x *DeleteAttestationEndorsementRequest) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use DeleteAttestationEndorsementRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAttestationEndorsementRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{411}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{412}
 }
 
 func (x *DeleteAttestationEndorsementRequest) GetName() string {
@@ -27223,7 +27383,7 @@ type DeleteAttestationEndorsementResponse struct {
 
 func (x *DeleteAttestationEndorsementResponse) Reset() {
 	*x = DeleteAttestationEndorsementResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[412]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[413]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27235,7 +27395,7 @@ func (x *DeleteAttestationEndorsementResponse) String() string {
 func (*DeleteAttestationEndorsementResponse) ProtoMessage() {}
 
 func (x *DeleteAttestationEndorsementResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[412]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[413]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27248,7 +27408,7 @@ func (x *DeleteAttestationEndorsementResponse) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use DeleteAttestationEndorsementResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAttestationEndorsementResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{412}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{413}
 }
 
 // AttestationReferenceValues are stored reference values from a signed CoRIM.
@@ -27273,7 +27433,7 @@ type AttestationReferenceValues struct {
 
 func (x *AttestationReferenceValues) Reset() {
 	*x = AttestationReferenceValues{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[413]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[414]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27285,7 +27445,7 @@ func (x *AttestationReferenceValues) String() string {
 func (*AttestationReferenceValues) ProtoMessage() {}
 
 func (x *AttestationReferenceValues) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[413]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[414]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27298,7 +27458,7 @@ func (x *AttestationReferenceValues) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationReferenceValues.ProtoReflect.Descriptor instead.
 func (*AttestationReferenceValues) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{413}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{414}
 }
 
 func (x *AttestationReferenceValues) GetName() string {
@@ -27383,7 +27543,7 @@ type PutAttestationReferenceValuesRequest struct {
 
 func (x *PutAttestationReferenceValuesRequest) Reset() {
 	*x = PutAttestationReferenceValuesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[414]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[415]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27395,7 +27555,7 @@ func (x *PutAttestationReferenceValuesRequest) String() string {
 func (*PutAttestationReferenceValuesRequest) ProtoMessage() {}
 
 func (x *PutAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[414]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[415]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27408,7 +27568,7 @@ func (x *PutAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use PutAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
 func (*PutAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{414}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{415}
 }
 
 func (x *PutAttestationReferenceValuesRequest) GetName() string {
@@ -27442,7 +27602,7 @@ type GetAttestationReferenceValuesRequest struct {
 
 func (x *GetAttestationReferenceValuesRequest) Reset() {
 	*x = GetAttestationReferenceValuesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[415]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[416]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27454,7 +27614,7 @@ func (x *GetAttestationReferenceValuesRequest) String() string {
 func (*GetAttestationReferenceValuesRequest) ProtoMessage() {}
 
 func (x *GetAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[415]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[416]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27467,7 +27627,7 @@ func (x *GetAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use GetAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
 func (*GetAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{415}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{416}
 }
 
 func (x *GetAttestationReferenceValuesRequest) GetName() string {
@@ -27486,7 +27646,7 @@ type ListAttestationReferenceValuesRequest struct {
 
 func (x *ListAttestationReferenceValuesRequest) Reset() {
 	*x = ListAttestationReferenceValuesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[416]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[417]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27498,7 +27658,7 @@ func (x *ListAttestationReferenceValuesRequest) String() string {
 func (*ListAttestationReferenceValuesRequest) ProtoMessage() {}
 
 func (x *ListAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[416]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[417]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27511,7 +27671,7 @@ func (x *ListAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use ListAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
 func (*ListAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{416}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{417}
 }
 
 // ListAttestationReferenceValuesResponse holds the stored reference values.
@@ -27524,7 +27684,7 @@ type ListAttestationReferenceValuesResponse struct {
 
 func (x *ListAttestationReferenceValuesResponse) Reset() {
 	*x = ListAttestationReferenceValuesResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[417]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[418]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27536,7 +27696,7 @@ func (x *ListAttestationReferenceValuesResponse) String() string {
 func (*ListAttestationReferenceValuesResponse) ProtoMessage() {}
 
 func (x *ListAttestationReferenceValuesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[417]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[418]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27549,7 +27709,7 @@ func (x *ListAttestationReferenceValuesResponse) ProtoReflect() protoreflect.Mes
 
 // Deprecated: Use ListAttestationReferenceValuesResponse.ProtoReflect.Descriptor instead.
 func (*ListAttestationReferenceValuesResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{417}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{418}
 }
 
 func (x *ListAttestationReferenceValuesResponse) GetReferenceValues() []*AttestationReferenceValues {
@@ -27569,7 +27729,7 @@ type DeleteAttestationReferenceValuesRequest struct {
 
 func (x *DeleteAttestationReferenceValuesRequest) Reset() {
 	*x = DeleteAttestationReferenceValuesRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[418]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[419]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27581,7 +27741,7 @@ func (x *DeleteAttestationReferenceValuesRequest) String() string {
 func (*DeleteAttestationReferenceValuesRequest) ProtoMessage() {}
 
 func (x *DeleteAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[418]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[419]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27594,7 +27754,7 @@ func (x *DeleteAttestationReferenceValuesRequest) ProtoReflect() protoreflect.Me
 
 // Deprecated: Use DeleteAttestationReferenceValuesRequest.ProtoReflect.Descriptor instead.
 func (*DeleteAttestationReferenceValuesRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{418}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{419}
 }
 
 func (x *DeleteAttestationReferenceValuesRequest) GetName() string {
@@ -27613,7 +27773,7 @@ type DeleteAttestationReferenceValuesResponse struct {
 
 func (x *DeleteAttestationReferenceValuesResponse) Reset() {
 	*x = DeleteAttestationReferenceValuesResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[419]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[420]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27625,7 +27785,7 @@ func (x *DeleteAttestationReferenceValuesResponse) String() string {
 func (*DeleteAttestationReferenceValuesResponse) ProtoMessage() {}
 
 func (x *DeleteAttestationReferenceValuesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[419]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[420]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27638,7 +27798,7 @@ func (x *DeleteAttestationReferenceValuesResponse) ProtoReflect() protoreflect.M
 
 // Deprecated: Use DeleteAttestationReferenceValuesResponse.ProtoReflect.Descriptor instead.
 func (*DeleteAttestationReferenceValuesResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{419}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{420}
 }
 
 // AppraiseAttestationQuoteRequest carries a TPM quote to appraise.
@@ -27676,7 +27836,7 @@ type AppraiseAttestationQuoteRequest struct {
 
 func (x *AppraiseAttestationQuoteRequest) Reset() {
 	*x = AppraiseAttestationQuoteRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[420]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[421]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27688,7 +27848,7 @@ func (x *AppraiseAttestationQuoteRequest) String() string {
 func (*AppraiseAttestationQuoteRequest) ProtoMessage() {}
 
 func (x *AppraiseAttestationQuoteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[420]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[421]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27701,7 +27861,7 @@ func (x *AppraiseAttestationQuoteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AppraiseAttestationQuoteRequest.ProtoReflect.Descriptor instead.
 func (*AppraiseAttestationQuoteRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{420}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{421}
 }
 
 func (x *AppraiseAttestationQuoteRequest) GetAkCertificatePem() []byte {
@@ -27792,7 +27952,7 @@ type AttestationLaunchLog struct {
 
 func (x *AttestationLaunchLog) Reset() {
 	*x = AttestationLaunchLog{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[421]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[422]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27804,7 +27964,7 @@ func (x *AttestationLaunchLog) String() string {
 func (*AttestationLaunchLog) ProtoMessage() {}
 
 func (x *AttestationLaunchLog) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[421]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[422]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27817,7 +27977,7 @@ func (x *AttestationLaunchLog) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationLaunchLog.ProtoReflect.Descriptor instead.
 func (*AttestationLaunchLog) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{421}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{422}
 }
 
 func (x *AttestationLaunchLog) GetEntries() []*AttestationMeasurementLogEntry {
@@ -27855,7 +28015,7 @@ type AttestationMeasurementLogEntry struct {
 
 func (x *AttestationMeasurementLogEntry) Reset() {
 	*x = AttestationMeasurementLogEntry{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[422]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[423]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -27867,7 +28027,7 @@ func (x *AttestationMeasurementLogEntry) String() string {
 func (*AttestationMeasurementLogEntry) ProtoMessage() {}
 
 func (x *AttestationMeasurementLogEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[422]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[423]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -27880,7 +28040,7 @@ func (x *AttestationMeasurementLogEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationMeasurementLogEntry.ProtoReflect.Descriptor instead.
 func (*AttestationMeasurementLogEntry) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{422}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{423}
 }
 
 func (x *AttestationMeasurementLogEntry) GetSequence() uint64 {
@@ -27994,7 +28154,7 @@ type AttestationAppraisalCheck struct {
 
 func (x *AttestationAppraisalCheck) Reset() {
 	*x = AttestationAppraisalCheck{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[423]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[424]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28006,7 +28166,7 @@ func (x *AttestationAppraisalCheck) String() string {
 func (*AttestationAppraisalCheck) ProtoMessage() {}
 
 func (x *AttestationAppraisalCheck) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[423]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[424]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28019,7 +28179,7 @@ func (x *AttestationAppraisalCheck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationAppraisalCheck.ProtoReflect.Descriptor instead.
 func (*AttestationAppraisalCheck) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{423}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{424}
 }
 
 func (x *AttestationAppraisalCheck) GetName() string {
@@ -28110,7 +28270,7 @@ type AttestationResult struct {
 
 func (x *AttestationResult) Reset() {
 	*x = AttestationResult{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[424]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[425]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28122,7 +28282,7 @@ func (x *AttestationResult) String() string {
 func (*AttestationResult) ProtoMessage() {}
 
 func (x *AttestationResult) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[424]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[425]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28135,7 +28295,7 @@ func (x *AttestationResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationResult.ProtoReflect.Descriptor instead.
 func (*AttestationResult) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{424}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{425}
 }
 
 func (x *AttestationResult) GetVerified() bool {
@@ -28369,7 +28529,7 @@ type AttestationIMAMeasurements struct {
 
 func (x *AttestationIMAMeasurements) Reset() {
 	*x = AttestationIMAMeasurements{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[425]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[426]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28381,7 +28541,7 @@ func (x *AttestationIMAMeasurements) String() string {
 func (*AttestationIMAMeasurements) ProtoMessage() {}
 
 func (x *AttestationIMAMeasurements) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[425]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[426]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28394,7 +28554,7 @@ func (x *AttestationIMAMeasurements) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationIMAMeasurements.ProtoReflect.Descriptor instead.
 func (*AttestationIMAMeasurements) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{425}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{426}
 }
 
 func (x *AttestationIMAMeasurements) GetClass() string {
@@ -28528,7 +28688,7 @@ type AttestationLaunchEntry struct {
 
 func (x *AttestationLaunchEntry) Reset() {
 	*x = AttestationLaunchEntry{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[426]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[427]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28540,7 +28700,7 @@ func (x *AttestationLaunchEntry) String() string {
 func (*AttestationLaunchEntry) ProtoMessage() {}
 
 func (x *AttestationLaunchEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[426]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[427]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28553,7 +28713,7 @@ func (x *AttestationLaunchEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationLaunchEntry.ProtoReflect.Descriptor instead.
 func (*AttestationLaunchEntry) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{426}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{427}
 }
 
 func (x *AttestationLaunchEntry) GetImageDigest() string {
@@ -28619,7 +28779,7 @@ type AttestationPolicyException struct {
 
 func (x *AttestationPolicyException) Reset() {
 	*x = AttestationPolicyException{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[427]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[428]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28631,7 +28791,7 @@ func (x *AttestationPolicyException) String() string {
 func (*AttestationPolicyException) ProtoMessage() {}
 
 func (x *AttestationPolicyException) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[427]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[428]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28644,7 +28804,7 @@ func (x *AttestationPolicyException) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationPolicyException.ProtoReflect.Descriptor instead.
 func (*AttestationPolicyException) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{427}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{428}
 }
 
 func (x *AttestationPolicyException) GetKind() string {
@@ -28690,7 +28850,7 @@ type AttestationStageClaim struct {
 
 func (x *AttestationStageClaim) Reset() {
 	*x = AttestationStageClaim{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[428]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[429]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28702,7 +28862,7 @@ func (x *AttestationStageClaim) String() string {
 func (*AttestationStageClaim) ProtoMessage() {}
 
 func (x *AttestationStageClaim) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[428]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[429]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28715,7 +28875,7 @@ func (x *AttestationStageClaim) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AttestationStageClaim.ProtoReflect.Descriptor instead.
 func (*AttestationStageClaim) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{428}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{429}
 }
 
 func (x *AttestationStageClaim) GetStage() string {
@@ -28793,7 +28953,7 @@ type TrustRootListPosition struct {
 
 func (x *TrustRootListPosition) Reset() {
 	*x = TrustRootListPosition{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[429]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[430]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28805,7 +28965,7 @@ func (x *TrustRootListPosition) String() string {
 func (*TrustRootListPosition) ProtoMessage() {}
 
 func (x *TrustRootListPosition) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[429]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[430]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28818,7 +28978,7 @@ func (x *TrustRootListPosition) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TrustRootListPosition.ProtoReflect.Descriptor instead.
 func (*TrustRootListPosition) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{429}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{430}
 }
 
 func (x *TrustRootListPosition) GetPurpose() string {
@@ -28869,7 +29029,7 @@ type BeginRegistrationRequest struct {
 
 func (x *BeginRegistrationRequest) Reset() {
 	*x = BeginRegistrationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[430]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[431]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28881,7 +29041,7 @@ func (x *BeginRegistrationRequest) String() string {
 func (*BeginRegistrationRequest) ProtoMessage() {}
 
 func (x *BeginRegistrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[430]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[431]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28894,7 +29054,7 @@ func (x *BeginRegistrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginRegistrationRequest.ProtoReflect.Descriptor instead.
 func (*BeginRegistrationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{430}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{431}
 }
 
 func (x *BeginRegistrationRequest) GetEmail() string {
@@ -28923,7 +29083,7 @@ type BeginRegistrationResponse struct {
 
 func (x *BeginRegistrationResponse) Reset() {
 	*x = BeginRegistrationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[431]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[432]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28935,7 +29095,7 @@ func (x *BeginRegistrationResponse) String() string {
 func (*BeginRegistrationResponse) ProtoMessage() {}
 
 func (x *BeginRegistrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[431]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[432]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -28948,7 +29108,7 @@ func (x *BeginRegistrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginRegistrationResponse.ProtoReflect.Descriptor instead.
 func (*BeginRegistrationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{431}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{432}
 }
 
 func (x *BeginRegistrationResponse) GetSessionId() string {
@@ -28976,7 +29136,7 @@ type FinishRegistrationRequest struct {
 
 func (x *FinishRegistrationRequest) Reset() {
 	*x = FinishRegistrationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[432]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[433]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -28988,7 +29148,7 @@ func (x *FinishRegistrationRequest) String() string {
 func (*FinishRegistrationRequest) ProtoMessage() {}
 
 func (x *FinishRegistrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[432]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[433]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29001,7 +29161,7 @@ func (x *FinishRegistrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishRegistrationRequest.ProtoReflect.Descriptor instead.
 func (*FinishRegistrationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{432}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{433}
 }
 
 func (x *FinishRegistrationRequest) GetSessionId() string {
@@ -29031,7 +29191,7 @@ type FinishRegistrationResponse struct {
 
 func (x *FinishRegistrationResponse) Reset() {
 	*x = FinishRegistrationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[433]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[434]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29043,7 +29203,7 @@ func (x *FinishRegistrationResponse) String() string {
 func (*FinishRegistrationResponse) ProtoMessage() {}
 
 func (x *FinishRegistrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[433]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[434]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29056,7 +29216,7 @@ func (x *FinishRegistrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishRegistrationResponse.ProtoReflect.Descriptor instead.
 func (*FinishRegistrationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{433}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{434}
 }
 
 func (x *FinishRegistrationResponse) GetSuccess() bool {
@@ -29102,7 +29262,7 @@ type BeginAuthenticationRequest struct {
 
 func (x *BeginAuthenticationRequest) Reset() {
 	*x = BeginAuthenticationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[434]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[435]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29114,7 +29274,7 @@ func (x *BeginAuthenticationRequest) String() string {
 func (*BeginAuthenticationRequest) ProtoMessage() {}
 
 func (x *BeginAuthenticationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[434]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[435]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29127,7 +29287,7 @@ func (x *BeginAuthenticationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginAuthenticationRequest.ProtoReflect.Descriptor instead.
 func (*BeginAuthenticationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{434}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{435}
 }
 
 func (x *BeginAuthenticationRequest) GetEmail() string {
@@ -29156,7 +29316,7 @@ type BeginAuthenticationResponse struct {
 
 func (x *BeginAuthenticationResponse) Reset() {
 	*x = BeginAuthenticationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[435]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[436]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29168,7 +29328,7 @@ func (x *BeginAuthenticationResponse) String() string {
 func (*BeginAuthenticationResponse) ProtoMessage() {}
 
 func (x *BeginAuthenticationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[435]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[436]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29181,7 +29341,7 @@ func (x *BeginAuthenticationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginAuthenticationResponse.ProtoReflect.Descriptor instead.
 func (*BeginAuthenticationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{435}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{436}
 }
 
 func (x *BeginAuthenticationResponse) GetSessionId() string {
@@ -29215,7 +29375,7 @@ type FinishAuthenticationRequest struct {
 
 func (x *FinishAuthenticationRequest) Reset() {
 	*x = FinishAuthenticationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[436]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[437]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29227,7 +29387,7 @@ func (x *FinishAuthenticationRequest) String() string {
 func (*FinishAuthenticationRequest) ProtoMessage() {}
 
 func (x *FinishAuthenticationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[436]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[437]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29240,7 +29400,7 @@ func (x *FinishAuthenticationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishAuthenticationRequest.ProtoReflect.Descriptor instead.
 func (*FinishAuthenticationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{436}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{437}
 }
 
 func (x *FinishAuthenticationRequest) GetSessionId() string {
@@ -29284,7 +29444,7 @@ type FinishAuthenticationResponse struct {
 
 func (x *FinishAuthenticationResponse) Reset() {
 	*x = FinishAuthenticationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[437]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[438]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29296,7 +29456,7 @@ func (x *FinishAuthenticationResponse) String() string {
 func (*FinishAuthenticationResponse) ProtoMessage() {}
 
 func (x *FinishAuthenticationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[437]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[438]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29309,7 +29469,7 @@ func (x *FinishAuthenticationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishAuthenticationResponse.ProtoReflect.Descriptor instead.
 func (*FinishAuthenticationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{437}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{438}
 }
 
 func (x *FinishAuthenticationResponse) GetSuccess() bool {
@@ -29352,7 +29512,7 @@ type GetInviteRequest struct {
 
 func (x *GetInviteRequest) Reset() {
 	*x = GetInviteRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[438]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[439]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29364,7 +29524,7 @@ func (x *GetInviteRequest) String() string {
 func (*GetInviteRequest) ProtoMessage() {}
 
 func (x *GetInviteRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[438]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[439]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29377,7 +29537,7 @@ func (x *GetInviteRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInviteRequest.ProtoReflect.Descriptor instead.
 func (*GetInviteRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{438}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{439}
 }
 
 func (x *GetInviteRequest) GetTenantId() string {
@@ -29410,7 +29570,7 @@ type GetInviteResponse struct {
 
 func (x *GetInviteResponse) Reset() {
 	*x = GetInviteResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[439]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[440]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29422,7 +29582,7 @@ func (x *GetInviteResponse) String() string {
 func (*GetInviteResponse) ProtoMessage() {}
 
 func (x *GetInviteResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[439]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[440]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29435,7 +29595,7 @@ func (x *GetInviteResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetInviteResponse.ProtoReflect.Descriptor instead.
 func (*GetInviteResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{439}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{440}
 }
 
 func (x *GetInviteResponse) GetEmail() string {
@@ -29478,7 +29638,7 @@ type BeginInviteRegistrationRequest struct {
 
 func (x *BeginInviteRegistrationRequest) Reset() {
 	*x = BeginInviteRegistrationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[440]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[441]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29490,7 +29650,7 @@ func (x *BeginInviteRegistrationRequest) String() string {
 func (*BeginInviteRegistrationRequest) ProtoMessage() {}
 
 func (x *BeginInviteRegistrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[440]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[441]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29503,7 +29663,7 @@ func (x *BeginInviteRegistrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginInviteRegistrationRequest.ProtoReflect.Descriptor instead.
 func (*BeginInviteRegistrationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{440}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{441}
 }
 
 func (x *BeginInviteRegistrationRequest) GetTenantId() string {
@@ -29533,7 +29693,7 @@ type BeginInviteRegistrationResponse struct {
 
 func (x *BeginInviteRegistrationResponse) Reset() {
 	*x = BeginInviteRegistrationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[441]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[442]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29545,7 +29705,7 @@ func (x *BeginInviteRegistrationResponse) String() string {
 func (*BeginInviteRegistrationResponse) ProtoMessage() {}
 
 func (x *BeginInviteRegistrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[441]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[442]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29558,7 +29718,7 @@ func (x *BeginInviteRegistrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BeginInviteRegistrationResponse.ProtoReflect.Descriptor instead.
 func (*BeginInviteRegistrationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{441}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{442}
 }
 
 func (x *BeginInviteRegistrationResponse) GetSessionId() string {
@@ -29590,7 +29750,7 @@ type FinishInviteRegistrationRequest struct {
 
 func (x *FinishInviteRegistrationRequest) Reset() {
 	*x = FinishInviteRegistrationRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[442]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[443]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29602,7 +29762,7 @@ func (x *FinishInviteRegistrationRequest) String() string {
 func (*FinishInviteRegistrationRequest) ProtoMessage() {}
 
 func (x *FinishInviteRegistrationRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[442]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[443]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29615,7 +29775,7 @@ func (x *FinishInviteRegistrationRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishInviteRegistrationRequest.ProtoReflect.Descriptor instead.
 func (*FinishInviteRegistrationRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{442}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{443}
 }
 
 func (x *FinishInviteRegistrationRequest) GetTenantId() string {
@@ -29657,7 +29817,7 @@ type FinishInviteRegistrationResponse struct {
 
 func (x *FinishInviteRegistrationResponse) Reset() {
 	*x = FinishInviteRegistrationResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[443]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[444]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29669,7 +29829,7 @@ func (x *FinishInviteRegistrationResponse) String() string {
 func (*FinishInviteRegistrationResponse) ProtoMessage() {}
 
 func (x *FinishInviteRegistrationResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[443]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[444]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29682,7 +29842,7 @@ func (x *FinishInviteRegistrationResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FinishInviteRegistrationResponse.ProtoReflect.Descriptor instead.
 func (*FinishInviteRegistrationResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{443}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{444}
 }
 
 func (x *FinishInviteRegistrationResponse) GetUserId() uint64 {
@@ -29707,7 +29867,7 @@ type ActivateInvitePIVRequest struct {
 
 func (x *ActivateInvitePIVRequest) Reset() {
 	*x = ActivateInvitePIVRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[444]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[445]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29719,7 +29879,7 @@ func (x *ActivateInvitePIVRequest) String() string {
 func (*ActivateInvitePIVRequest) ProtoMessage() {}
 
 func (x *ActivateInvitePIVRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[444]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[445]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29732,7 +29892,7 @@ func (x *ActivateInvitePIVRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateInvitePIVRequest.ProtoReflect.Descriptor instead.
 func (*ActivateInvitePIVRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{444}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{445}
 }
 
 func (x *ActivateInvitePIVRequest) GetTenantId() string {
@@ -29766,7 +29926,7 @@ type ActivateInvitePIVResponse struct {
 
 func (x *ActivateInvitePIVResponse) Reset() {
 	*x = ActivateInvitePIVResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[445]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[446]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29778,7 +29938,7 @@ func (x *ActivateInvitePIVResponse) String() string {
 func (*ActivateInvitePIVResponse) ProtoMessage() {}
 
 func (x *ActivateInvitePIVResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[445]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[446]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29791,7 +29951,7 @@ func (x *ActivateInvitePIVResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActivateInvitePIVResponse.ProtoReflect.Descriptor instead.
 func (*ActivateInvitePIVResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{445}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{446}
 }
 
 func (x *ActivateInvitePIVResponse) GetUserId() uint64 {
@@ -29813,7 +29973,7 @@ type SSHKeyRef struct {
 
 func (x *SSHKeyRef) Reset() {
 	*x = SSHKeyRef{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[446]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[447]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29825,7 +29985,7 @@ func (x *SSHKeyRef) String() string {
 func (*SSHKeyRef) ProtoMessage() {}
 
 func (x *SSHKeyRef) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[446]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[447]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29838,7 +29998,7 @@ func (x *SSHKeyRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHKeyRef.ProtoReflect.Descriptor instead.
 func (*SSHKeyRef) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{446}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{447}
 }
 
 func (x *SSHKeyRef) GetScope() string {
@@ -29882,7 +30042,7 @@ type SSHKeyInfo struct {
 
 func (x *SSHKeyInfo) Reset() {
 	*x = SSHKeyInfo{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[447]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[448]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -29894,7 +30054,7 @@ func (x *SSHKeyInfo) String() string {
 func (*SSHKeyInfo) ProtoMessage() {}
 
 func (x *SSHKeyInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[447]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[448]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -29907,7 +30067,7 @@ func (x *SSHKeyInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHKeyInfo.ProtoReflect.Descriptor instead.
 func (*SSHKeyInfo) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{447}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{448}
 }
 
 func (x *SSHKeyInfo) GetScope() string {
@@ -29995,7 +30155,7 @@ type SSHGenerateKeyRequest struct {
 
 func (x *SSHGenerateKeyRequest) Reset() {
 	*x = SSHGenerateKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[448]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[449]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30007,7 +30167,7 @@ func (x *SSHGenerateKeyRequest) String() string {
 func (*SSHGenerateKeyRequest) ProtoMessage() {}
 
 func (x *SSHGenerateKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[448]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[449]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30020,7 +30180,7 @@ func (x *SSHGenerateKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHGenerateKeyRequest.ProtoReflect.Descriptor instead.
 func (*SSHGenerateKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{448}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{449}
 }
 
 func (x *SSHGenerateKeyRequest) GetScope() string {
@@ -30085,7 +30245,7 @@ type SSHImportKeyRequest struct {
 
 func (x *SSHImportKeyRequest) Reset() {
 	*x = SSHImportKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[449]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[450]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30097,7 +30257,7 @@ func (x *SSHImportKeyRequest) String() string {
 func (*SSHImportKeyRequest) ProtoMessage() {}
 
 func (x *SSHImportKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[449]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[450]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30110,7 +30270,7 @@ func (x *SSHImportKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHImportKeyRequest.ProtoReflect.Descriptor instead.
 func (*SSHImportKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{449}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{450}
 }
 
 func (x *SSHImportKeyRequest) GetScope() string {
@@ -30157,7 +30317,7 @@ type SSHKeyResponse struct {
 
 func (x *SSHKeyResponse) Reset() {
 	*x = SSHKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[450]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[451]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30169,7 +30329,7 @@ func (x *SSHKeyResponse) String() string {
 func (*SSHKeyResponse) ProtoMessage() {}
 
 func (x *SSHKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[450]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[451]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30182,7 +30342,7 @@ func (x *SSHKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHKeyResponse.ProtoReflect.Descriptor instead.
 func (*SSHKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{450}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{451}
 }
 
 func (x *SSHKeyResponse) GetKey() *SSHKeyInfo {
@@ -30202,7 +30362,7 @@ type SSHListKeysRequest struct {
 
 func (x *SSHListKeysRequest) Reset() {
 	*x = SSHListKeysRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[451]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[452]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30214,7 +30374,7 @@ func (x *SSHListKeysRequest) String() string {
 func (*SSHListKeysRequest) ProtoMessage() {}
 
 func (x *SSHListKeysRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[451]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[452]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30227,7 +30387,7 @@ func (x *SSHListKeysRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListKeysRequest.ProtoReflect.Descriptor instead.
 func (*SSHListKeysRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{451}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{452}
 }
 
 func (x *SSHListKeysRequest) GetScope() string {
@@ -30253,7 +30413,7 @@ type SSHListKeysResponse struct {
 
 func (x *SSHListKeysResponse) Reset() {
 	*x = SSHListKeysResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[452]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[453]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30265,7 +30425,7 @@ func (x *SSHListKeysResponse) String() string {
 func (*SSHListKeysResponse) ProtoMessage() {}
 
 func (x *SSHListKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[452]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[453]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30278,7 +30438,7 @@ func (x *SSHListKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListKeysResponse.ProtoReflect.Descriptor instead.
 func (*SSHListKeysResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{452}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{453}
 }
 
 func (x *SSHListKeysResponse) GetKeys() []*SSHKeyInfo {
@@ -30299,7 +30459,7 @@ type SSHPublicKeyResponse struct {
 
 func (x *SSHPublicKeyResponse) Reset() {
 	*x = SSHPublicKeyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[453]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[454]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30311,7 +30471,7 @@ func (x *SSHPublicKeyResponse) String() string {
 func (*SSHPublicKeyResponse) ProtoMessage() {}
 
 func (x *SSHPublicKeyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[453]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[454]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30324,7 +30484,7 @@ func (x *SSHPublicKeyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHPublicKeyResponse.ProtoReflect.Descriptor instead.
 func (*SSHPublicKeyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{453}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{454}
 }
 
 func (x *SSHPublicKeyResponse) GetAlgorithm() string {
@@ -30359,7 +30519,7 @@ type SSHSignRequest struct {
 
 func (x *SSHSignRequest) Reset() {
 	*x = SSHSignRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[454]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[455]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30371,7 +30531,7 @@ func (x *SSHSignRequest) String() string {
 func (*SSHSignRequest) ProtoMessage() {}
 
 func (x *SSHSignRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[454]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[455]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30384,7 +30544,7 @@ func (x *SSHSignRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHSignRequest.ProtoReflect.Descriptor instead.
 func (*SSHSignRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{454}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{455}
 }
 
 func (x *SSHSignRequest) GetKey() *SSHKeyRef {
@@ -30418,7 +30578,7 @@ type SSHSignResponse struct {
 
 func (x *SSHSignResponse) Reset() {
 	*x = SSHSignResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[455]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[456]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30430,7 +30590,7 @@ func (x *SSHSignResponse) String() string {
 func (*SSHSignResponse) ProtoMessage() {}
 
 func (x *SSHSignResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[455]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[456]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30443,7 +30603,7 @@ func (x *SSHSignResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHSignResponse.ProtoReflect.Descriptor instead.
 func (*SSHSignResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{455}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{456}
 }
 
 func (x *SSHSignResponse) GetFormat() string {
@@ -30479,7 +30639,7 @@ type SSHPin struct {
 
 func (x *SSHPin) Reset() {
 	*x = SSHPin{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[456]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[457]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30491,7 +30651,7 @@ func (x *SSHPin) String() string {
 func (*SSHPin) ProtoMessage() {}
 
 func (x *SSHPin) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[456]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[457]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30504,7 +30664,7 @@ func (x *SSHPin) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHPin.ProtoReflect.Descriptor instead.
 func (*SSHPin) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{456}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{457}
 }
 
 func (x *SSHPin) GetScope() string {
@@ -30581,7 +30741,7 @@ type SSHAddKnownHostRequest struct {
 
 func (x *SSHAddKnownHostRequest) Reset() {
 	*x = SSHAddKnownHostRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[457]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[458]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30593,7 +30753,7 @@ func (x *SSHAddKnownHostRequest) String() string {
 func (*SSHAddKnownHostRequest) ProtoMessage() {}
 
 func (x *SSHAddKnownHostRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[457]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[458]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30606,7 +30766,7 @@ func (x *SSHAddKnownHostRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHAddKnownHostRequest.ProtoReflect.Descriptor instead.
 func (*SSHAddKnownHostRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{457}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{458}
 }
 
 func (x *SSHAddKnownHostRequest) GetScope() string {
@@ -30668,7 +30828,7 @@ type SSHListKnownHostsRequest struct {
 
 func (x *SSHListKnownHostsRequest) Reset() {
 	*x = SSHListKnownHostsRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[458]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[459]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30680,7 +30840,7 @@ func (x *SSHListKnownHostsRequest) String() string {
 func (*SSHListKnownHostsRequest) ProtoMessage() {}
 
 func (x *SSHListKnownHostsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[458]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[459]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30693,7 +30853,7 @@ func (x *SSHListKnownHostsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListKnownHostsRequest.ProtoReflect.Descriptor instead.
 func (*SSHListKnownHostsRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{458}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{459}
 }
 
 func (x *SSHListKnownHostsRequest) GetScope() string {
@@ -30719,7 +30879,7 @@ type SSHListKnownHostsResponse struct {
 
 func (x *SSHListKnownHostsResponse) Reset() {
 	*x = SSHListKnownHostsResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[459]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[460]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30731,7 +30891,7 @@ func (x *SSHListKnownHostsResponse) String() string {
 func (*SSHListKnownHostsResponse) ProtoMessage() {}
 
 func (x *SSHListKnownHostsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[459]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[460]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30744,7 +30904,7 @@ func (x *SSHListKnownHostsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListKnownHostsResponse.ProtoReflect.Descriptor instead.
 func (*SSHListKnownHostsResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{459}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{460}
 }
 
 func (x *SSHListKnownHostsResponse) GetPins() []*SSHPin {
@@ -30765,7 +30925,7 @@ type SSHRemoveKnownHostRequest struct {
 
 func (x *SSHRemoveKnownHostRequest) Reset() {
 	*x = SSHRemoveKnownHostRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[460]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[461]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30777,7 +30937,7 @@ func (x *SSHRemoveKnownHostRequest) String() string {
 func (*SSHRemoveKnownHostRequest) ProtoMessage() {}
 
 func (x *SSHRemoveKnownHostRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[460]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[461]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30790,7 +30950,7 @@ func (x *SSHRemoveKnownHostRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHRemoveKnownHostRequest.ProtoReflect.Descriptor instead.
 func (*SSHRemoveKnownHostRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{460}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{461}
 }
 
 func (x *SSHRemoveKnownHostRequest) GetScope() string {
@@ -30829,7 +30989,7 @@ type SSHAuthorizedEntry struct {
 
 func (x *SSHAuthorizedEntry) Reset() {
 	*x = SSHAuthorizedEntry{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[461]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[462]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30841,7 +31001,7 @@ func (x *SSHAuthorizedEntry) String() string {
 func (*SSHAuthorizedEntry) ProtoMessage() {}
 
 func (x *SSHAuthorizedEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[461]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[462]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30854,7 +31014,7 @@ func (x *SSHAuthorizedEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHAuthorizedEntry.ProtoReflect.Descriptor instead.
 func (*SSHAuthorizedEntry) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{461}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{462}
 }
 
 func (x *SSHAuthorizedEntry) GetScope() string {
@@ -30913,7 +31073,7 @@ type SSHAddAuthorizedKeyRequest struct {
 
 func (x *SSHAddAuthorizedKeyRequest) Reset() {
 	*x = SSHAddAuthorizedKeyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[462]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[463]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -30925,7 +31085,7 @@ func (x *SSHAddAuthorizedKeyRequest) String() string {
 func (*SSHAddAuthorizedKeyRequest) ProtoMessage() {}
 
 func (x *SSHAddAuthorizedKeyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[462]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[463]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -30938,7 +31098,7 @@ func (x *SSHAddAuthorizedKeyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHAddAuthorizedKeyRequest.ProtoReflect.Descriptor instead.
 func (*SSHAddAuthorizedKeyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{462}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{463}
 }
 
 func (x *SSHAddAuthorizedKeyRequest) GetScope() string {
@@ -30993,7 +31153,7 @@ type SSHListAuthorizedKeysRequest struct {
 
 func (x *SSHListAuthorizedKeysRequest) Reset() {
 	*x = SSHListAuthorizedKeysRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[463]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[464]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -31005,7 +31165,7 @@ func (x *SSHListAuthorizedKeysRequest) String() string {
 func (*SSHListAuthorizedKeysRequest) ProtoMessage() {}
 
 func (x *SSHListAuthorizedKeysRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[463]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[464]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -31018,7 +31178,7 @@ func (x *SSHListAuthorizedKeysRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListAuthorizedKeysRequest.ProtoReflect.Descriptor instead.
 func (*SSHListAuthorizedKeysRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{463}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{464}
 }
 
 func (x *SSHListAuthorizedKeysRequest) GetScope() string {
@@ -31044,7 +31204,7 @@ type SSHListAuthorizedKeysResponse struct {
 
 func (x *SSHListAuthorizedKeysResponse) Reset() {
 	*x = SSHListAuthorizedKeysResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[464]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[465]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -31056,7 +31216,7 @@ func (x *SSHListAuthorizedKeysResponse) String() string {
 func (*SSHListAuthorizedKeysResponse) ProtoMessage() {}
 
 func (x *SSHListAuthorizedKeysResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[464]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[465]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -31069,7 +31229,7 @@ func (x *SSHListAuthorizedKeysResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHListAuthorizedKeysResponse.ProtoReflect.Descriptor instead.
 func (*SSHListAuthorizedKeysResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{464}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{465}
 }
 
 func (x *SSHListAuthorizedKeysResponse) GetEntries() []*SSHAuthorizedEntry {
@@ -31090,7 +31250,7 @@ type SSHAuthorizedKeyRef struct {
 
 func (x *SSHAuthorizedKeyRef) Reset() {
 	*x = SSHAuthorizedKeyRef{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[465]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[466]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -31102,7 +31262,7 @@ func (x *SSHAuthorizedKeyRef) String() string {
 func (*SSHAuthorizedKeyRef) ProtoMessage() {}
 
 func (x *SSHAuthorizedKeyRef) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[465]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[466]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -31115,7 +31275,7 @@ func (x *SSHAuthorizedKeyRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SSHAuthorizedKeyRef.ProtoReflect.Descriptor instead.
 func (*SSHAuthorizedKeyRef) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{465}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{466}
 }
 
 func (x *SSHAuthorizedKeyRef) GetScope() string {
@@ -31148,7 +31308,7 @@ type GetCredentialStrategyRequest struct {
 
 func (x *GetCredentialStrategyRequest) Reset() {
 	*x = GetCredentialStrategyRequest{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[466]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[467]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -31160,7 +31320,7 @@ func (x *GetCredentialStrategyRequest) String() string {
 func (*GetCredentialStrategyRequest) ProtoMessage() {}
 
 func (x *GetCredentialStrategyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[466]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[467]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -31173,7 +31333,7 @@ func (x *GetCredentialStrategyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use GetCredentialStrategyRequest.ProtoReflect.Descriptor instead.
 func (*GetCredentialStrategyRequest) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{466}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{467}
 }
 
 // CredentialStrategyResponse mirrors REST GET /api/v1/credentials/strategy.
@@ -31190,7 +31350,7 @@ type CredentialStrategyResponse struct {
 
 func (x *CredentialStrategyResponse) Reset() {
 	*x = CredentialStrategyResponse{}
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[467]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[468]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -31202,7 +31362,7 @@ func (x *CredentialStrategyResponse) String() string {
 func (*CredentialStrategyResponse) ProtoMessage() {}
 
 func (x *CredentialStrategyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[467]
+	mi := &file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[468]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -31215,7 +31375,7 @@ func (x *CredentialStrategyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialStrategyResponse.ProtoReflect.Descriptor instead.
 func (*CredentialStrategyResponse) Descriptor() ([]byte, []int) {
-	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{467}
+	return file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP(), []int{468}
 }
 
 func (x *CredentialStrategyResponse) GetStrategy() string {
@@ -31419,22 +31579,39 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"rotated_at\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\trotatedAt\x12\x1f\n" +
 	"\vkey_version\x18\x06 \x01(\rR\n" +
 	"keyVersion\x12@\n" +
-	"\x1ccertificate_reissue_required\x18\a \x01(\bR\x1acertificateReissueRequired\"g\n" +
+	"\x1ccertificate_reissue_required\x18\a \x01(\bR\x1acertificateReissueRequired\"\xf2\x01\n" +
 	"\x12OTAImageKeyRequest\x12\x19\n" +
 	"\bboard_id\x18\x01 \x01(\tR\aboardId\x12\x18\n" +
 	"\abackend\x18\x02 \x01(\tR\abackend\x12\x1c\n" +
-	"\talgorithm\x18\x03 \x01(\tR\talgorithm\"\x94\x01\n" +
+	"\talgorithm\x18\x03 \x01(\tR\talgorithm\x120\n" +
+	"\x14post_quantum_backend\x18\x04 \x01(\tR\x12postQuantumBackend\x12\x1d\n" +
+	"\n" +
+	"hss_levels\x18\x05 \x01(\rR\thssLevels\x12\x19\n" +
+	"\blms_type\x18\x06 \x01(\tR\almsType\x12\x1d\n" +
+	"\n" +
+	"lmots_type\x18\a \x01(\tR\tlmotsType\"\x8f\x02\n" +
 	"\x19OTAImagePublicKeyResponse\x12\x15\n" +
 	"\x06key_id\x18\x01 \x01(\tR\x05keyId\x12\x19\n" +
 	"\bboard_id\x18\x02 \x01(\tR\aboardId\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\rR\aversion\x12\x10\n" +
 	"\x03raw\x18\x04 \x01(\fR\x03raw\x12\x19\n" +
-	"\bcose_key\x18\x05 \x01(\fR\acoseKey\"\x84\x01\n" +
+	"\bcose_key\x18\x05 \x01(\fR\acoseKey\x12\x1c\n" +
+	"\talgorithm\x18\x06 \x01(\tR\talgorithm\x12(\n" +
+	"\x10post_quantum_raw\x18\a \x01(\fR\x0epostQuantumRaw\x121\n" +
+	"\x15post_quantum_cose_key\x18\b \x01(\fR\x12postQuantumCoseKey\"\xb0\x01\n" +
 	"\x13SignOTAImageRequest\x12\x19\n" +
 	"\bboard_id\x18\x01 \x01(\tR\aboardId\x12\x18\n" +
 	"\abackend\x18\x02 \x01(\tR\abackend\x12\x12\n" +
 	"\x04data\x18\x03 \x01(\fR\x04data\x12$\n" +
-	"\x0edata_is_digest\x18\x04 \x01(\bR\fdataIsDigest\"\x9c\x01\n" +
+	"\x0edata_is_digest\x18\x04 \x01(\bR\fdataIsDigest\x12*\n" +
+	"\x11post_quantum_data\x18\x05 \x01(\fR\x0fpostQuantumData\"\xbd\x01\n" +
+	"\x14OTAImageSignResponse\x12\x1c\n" +
+	"\tsignature\x18\x01 \x01(\fR\tsignature\x12\x1f\n" +
+	"\vkey_version\x18\x02 \x01(\rR\n" +
+	"keyVersion\x12\x12\n" +
+	"\x04hash\x18\x03 \x01(\tR\x04hash\x12\x1c\n" +
+	"\talgorithm\x18\x04 \x01(\tR\talgorithm\x124\n" +
+	"\x16post_quantum_signature\x18\x05 \x01(\fR\x14postQuantumSignature\"\x9c\x01\n" +
 	"\x11PairDeviceRequest\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12!\n" +
@@ -33710,7 +33887,7 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x13RESIDENT_KEY_OP_MAC\x10\x02\x12\x1e\n" +
 	"\x1aRESIDENT_KEY_OP_VERIFY_MAC\x10\x03\x12\x18\n" +
 	"\x14RESIDENT_KEY_OP_WRAP\x10\x04\x12\x1a\n" +
-	"\x16RESIDENT_KEY_OP_UNWRAP\x10\x052\x9c\xc0\x01\n" +
+	"\x16RESIDENT_KEY_OP_UNWRAP\x10\x052\xa4\xc0\x01\n" +
 	"\x0fKeystoreService\x12J\n" +
 	"\x06Health\x12\x16.xkms.v1.HealthRequest\x1a\x17.xkms.v1.HealthResponse\"\x0f\xc2\xf3\x18\vkeys:health\x12^\n" +
 	"\fListBackends\x12\x1c.xkms.v1.ListBackendsRequest\x1a\x1d.xkms.v1.ListBackendsResponse\"\x11\xc2\xf3\x18\rbackends:list\x12d\n" +
@@ -33724,8 +33901,8 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\tRotateKey\x12\x19.xkms.v1.RotateKeyRequest\x1a\x1a.xkms.v1.RotateKeyResponse\"\x0f\xc2\xf3\x18\vkeys:rotate\x12_\n" +
 	"\x11CreateOTAImageKey\x12\x1b.xkms.v1.OTAImageKeyRequest\x1a\x1c.xkms.v1.GenerateKeyResponse\"\x0f\xc2\xf3\x18\vkeys:create\x12]\n" +
 	"\x11RotateOTAImageKey\x12\x1b.xkms.v1.OTAImageKeyRequest\x1a\x1a.xkms.v1.RotateKeyResponse\"\x0f\xc2\xf3\x18\vkeys:rotate\x12h\n" +
-	"\x17ExportOTAImagePublicKey\x12\x1b.xkms.v1.OTAImageKeyRequest\x1a\".xkms.v1.OTAImagePublicKeyResponse\"\f\xc2\xf3\x18\bkeys:get\x12R\n" +
-	"\fSignOTAImage\x12\x1c.xkms.v1.SignOTAImageRequest\x1a\x15.xkms.v1.SignResponse\"\r\xc2\xf3\x18\tkeys:sign\x12V\n" +
+	"\x17ExportOTAImagePublicKey\x12\x1b.xkms.v1.OTAImageKeyRequest\x1a\".xkms.v1.OTAImagePublicKeyResponse\"\f\xc2\xf3\x18\bkeys:get\x12Z\n" +
+	"\fSignOTAImage\x12\x1c.xkms.v1.SignOTAImageRequest\x1a\x1d.xkms.v1.OTAImageSignResponse\"\r\xc2\xf3\x18\tkeys:sign\x12V\n" +
 	"\n" +
 	"PairDevice\x12\x1a.xkms.v1.PairDeviceRequest\x1a\x1b.xkms.v1.PairDeviceResponse\"\x0f\xc2\xf3\x18\vdevice:pair\x12^\n" +
 	"\fRevokeDevice\x12\x1c.xkms.v1.RevokeDeviceRequest\x1a\x1d.xkms.v1.RevokeDeviceResponse\"\x11\xc2\xf3\x18\rdevice:revoke\x12Z\n" +
@@ -33992,7 +34169,7 @@ func file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDescGZIP() []byte {
 }
 
 var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_enumTypes = make([]protoimpl.EnumInfo, 5)
-var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes = make([]protoimpl.MessageInfo, 482)
+var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes = make([]protoimpl.MessageInfo, 483)
 var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_goTypes = []any{
 	(KeyAlgorithm)(0),                                // 0: xkms.v1.KeyAlgorithm
 	(KeyStatus)(0),                                   // 1: xkms.v1.KeyStatus
@@ -34039,625 +34216,626 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_goTypes = []any{
 	(*OTAImageKeyRequest)(nil),                       // 42: xkms.v1.OTAImageKeyRequest
 	(*OTAImagePublicKeyResponse)(nil),                // 43: xkms.v1.OTAImagePublicKeyResponse
 	(*SignOTAImageRequest)(nil),                      // 44: xkms.v1.SignOTAImageRequest
-	(*PairDeviceRequest)(nil),                        // 45: xkms.v1.PairDeviceRequest
-	(*PairDeviceResponse)(nil),                       // 46: xkms.v1.PairDeviceResponse
-	(*RevokeDeviceRequest)(nil),                      // 47: xkms.v1.RevokeDeviceRequest
-	(*RevokeDeviceResponse)(nil),                     // 48: xkms.v1.RevokeDeviceResponse
-	(*ShareDeviceRequest)(nil),                       // 49: xkms.v1.ShareDeviceRequest
-	(*ShareDeviceResponse)(nil),                      // 50: xkms.v1.ShareDeviceResponse
-	(*UnshareDeviceRequest)(nil),                     // 51: xkms.v1.UnshareDeviceRequest
-	(*UnshareDeviceResponse)(nil),                    // 52: xkms.v1.UnshareDeviceResponse
-	(*SyncDevicesRequest)(nil),                       // 53: xkms.v1.SyncDevicesRequest
-	(*DeviceShare)(nil),                              // 54: xkms.v1.DeviceShare
-	(*DeviceRecord)(nil),                             // 55: xkms.v1.DeviceRecord
-	(*SyncDevicesResponse)(nil),                      // 56: xkms.v1.SyncDevicesResponse
-	(*KeyVersionInfo)(nil),                           // 57: xkms.v1.KeyVersionInfo
-	(*ListKeyVersionsRequest)(nil),                   // 58: xkms.v1.ListKeyVersionsRequest
-	(*ListKeyVersionsResponse)(nil),                  // 59: xkms.v1.ListKeyVersionsResponse
-	(*EnableKeyVersionRequest)(nil),                  // 60: xkms.v1.EnableKeyVersionRequest
-	(*EnableKeyVersionResponse)(nil),                 // 61: xkms.v1.EnableKeyVersionResponse
-	(*DisableKeyVersionRequest)(nil),                 // 62: xkms.v1.DisableKeyVersionRequest
-	(*DisableKeyVersionResponse)(nil),                // 63: xkms.v1.DisableKeyVersionResponse
-	(*EnableAllKeyVersionsRequest)(nil),              // 64: xkms.v1.EnableAllKeyVersionsRequest
-	(*EnableAllKeyVersionsResponse)(nil),             // 65: xkms.v1.EnableAllKeyVersionsResponse
-	(*DisableAllKeyVersionsRequest)(nil),             // 66: xkms.v1.DisableAllKeyVersionsRequest
-	(*DisableAllKeyVersionsResponse)(nil),            // 67: xkms.v1.DisableAllKeyVersionsResponse
-	(*RetireKeyVersionRequest)(nil),                  // 68: xkms.v1.RetireKeyVersionRequest
-	(*RetireKeyVersionResponse)(nil),                 // 69: xkms.v1.RetireKeyVersionResponse
-	(*RotateScopeKeysRequest)(nil),                   // 70: xkms.v1.RotateScopeKeysRequest
-	(*KeyRotationResult)(nil),                        // 71: xkms.v1.KeyRotationResult
-	(*RotateScopeKeysResponse)(nil),                  // 72: xkms.v1.RotateScopeKeysResponse
-	(*EncryptRequest)(nil),                           // 73: xkms.v1.EncryptRequest
-	(*EncryptResponse)(nil),                          // 74: xkms.v1.EncryptResponse
-	(*DecryptRequest)(nil),                           // 75: xkms.v1.DecryptRequest
-	(*DecryptResponse)(nil),                          // 76: xkms.v1.DecryptResponse
-	(*RewrapRequest)(nil),                            // 77: xkms.v1.RewrapRequest
-	(*RewrapResponse)(nil),                           // 78: xkms.v1.RewrapResponse
-	(*EncryptBatchItem)(nil),                         // 79: xkms.v1.EncryptBatchItem
-	(*EncryptBatchRequest)(nil),                      // 80: xkms.v1.EncryptBatchRequest
-	(*EncryptBatchResult)(nil),                       // 81: xkms.v1.EncryptBatchResult
-	(*EncryptBatchResponse)(nil),                     // 82: xkms.v1.EncryptBatchResponse
-	(*DecryptBatchItem)(nil),                         // 83: xkms.v1.DecryptBatchItem
-	(*DecryptBatchRequest)(nil),                      // 84: xkms.v1.DecryptBatchRequest
-	(*DecryptBatchResult)(nil),                       // 85: xkms.v1.DecryptBatchResult
-	(*DecryptBatchResponse)(nil),                     // 86: xkms.v1.DecryptBatchResponse
-	(*GenerateDataKeyRequest)(nil),                   // 87: xkms.v1.GenerateDataKeyRequest
-	(*GenerateDataKeyResponse)(nil),                  // 88: xkms.v1.GenerateDataKeyResponse
-	(*GenerateWrappedDataKeyResponse)(nil),           // 89: xkms.v1.GenerateWrappedDataKeyResponse
-	(*GenerateHMACRequest)(nil),                      // 90: xkms.v1.GenerateHMACRequest
-	(*GenerateHMACResponse)(nil),                     // 91: xkms.v1.GenerateHMACResponse
-	(*VerifyHMACRequest)(nil),                        // 92: xkms.v1.VerifyHMACRequest
-	(*VerifyHMACResponse)(nil),                       // 93: xkms.v1.VerifyHMACResponse
-	(*GenerateRandomRequest)(nil),                    // 94: xkms.v1.GenerateRandomRequest
-	(*GenerateRandomResponse)(nil),                   // 95: xkms.v1.GenerateRandomResponse
-	(*HashRequest)(nil),                              // 96: xkms.v1.HashRequest
-	(*HashResponse)(nil),                             // 97: xkms.v1.HashResponse
-	(*GetPublicKeyRequest)(nil),                      // 98: xkms.v1.GetPublicKeyRequest
-	(*GetPublicKeyResponse)(nil),                     // 99: xkms.v1.GetPublicKeyResponse
-	(*RevokeKeyRequest)(nil),                         // 100: xkms.v1.RevokeKeyRequest
-	(*RevokeKeyResponse)(nil),                        // 101: xkms.v1.RevokeKeyResponse
-	(*UpdateKeyStatusRequest)(nil),                   // 102: xkms.v1.UpdateKeyStatusRequest
-	(*UpdateKeyStatusResponse)(nil),                  // 103: xkms.v1.UpdateKeyStatusResponse
-	(*ScheduleKeyDeletionRequest)(nil),               // 104: xkms.v1.ScheduleKeyDeletionRequest
-	(*CancelKeyDeletionRequest)(nil),                 // 105: xkms.v1.CancelKeyDeletionRequest
-	(*KeyDeletionResponse)(nil),                      // 106: xkms.v1.KeyDeletionResponse
-	(*GetKeyMetadataRequest)(nil),                    // 107: xkms.v1.GetKeyMetadataRequest
-	(*GetKeyMetadataResponse)(nil),                   // 108: xkms.v1.GetKeyMetadataResponse
-	(*UpdateKeyMetadataRequest)(nil),                 // 109: xkms.v1.UpdateKeyMetadataRequest
-	(*UpdateKeyMetadataResponse)(nil),                // 110: xkms.v1.UpdateKeyMetadataResponse
-	(*SetKeyPolicyRequest)(nil),                      // 111: xkms.v1.SetKeyPolicyRequest
-	(*SetKeyPolicyResponse)(nil),                     // 112: xkms.v1.SetKeyPolicyResponse
-	(*GetKeyPolicyRequest)(nil),                      // 113: xkms.v1.GetKeyPolicyRequest
-	(*GetKeyPolicyResponse)(nil),                     // 114: xkms.v1.GetKeyPolicyResponse
-	(*DeleteKeyPolicyRequest)(nil),                   // 115: xkms.v1.DeleteKeyPolicyRequest
-	(*DeleteKeyPolicyResponse)(nil),                  // 116: xkms.v1.DeleteKeyPolicyResponse
-	(*SetKeyRotationPolicyRequest)(nil),              // 117: xkms.v1.SetKeyRotationPolicyRequest
-	(*SetKeyRotationPolicyResponse)(nil),             // 118: xkms.v1.SetKeyRotationPolicyResponse
-	(*GetKeyRotationPolicyRequest)(nil),              // 119: xkms.v1.GetKeyRotationPolicyRequest
-	(*GetKeyRotationPolicyResponse)(nil),             // 120: xkms.v1.GetKeyRotationPolicyResponse
-	(*DeleteKeyRotationPolicyRequest)(nil),           // 121: xkms.v1.DeleteKeyRotationPolicyRequest
-	(*DeleteKeyRotationPolicyResponse)(nil),          // 122: xkms.v1.DeleteKeyRotationPolicyResponse
-	(*GetSupportedAlgorithmsRequest)(nil),            // 123: xkms.v1.GetSupportedAlgorithmsRequest
-	(*GetSupportedAlgorithmsResponse)(nil),           // 124: xkms.v1.GetSupportedAlgorithmsResponse
-	(*BackendStatusRequest)(nil),                     // 125: xkms.v1.BackendStatusRequest
-	(*BackendStatusResponse)(nil),                    // 126: xkms.v1.BackendStatusResponse
-	(*BackendTestRequest)(nil),                       // 127: xkms.v1.BackendTestRequest
-	(*BackendTestResponse)(nil),                      // 128: xkms.v1.BackendTestResponse
-	(*SetKeySafetyRequest)(nil),                      // 129: xkms.v1.SetKeySafetyRequest
-	(*SetKeySafetyResponse)(nil),                     // 130: xkms.v1.SetKeySafetyResponse
-	(*ClearKeySafetyRequest)(nil),                    // 131: xkms.v1.ClearKeySafetyRequest
-	(*ClearKeySafetyResponse)(nil),                   // 132: xkms.v1.ClearKeySafetyResponse
-	(*SafetyCheckRequest)(nil),                       // 133: xkms.v1.SafetyCheckRequest
-	(*SafetyCheckResponse)(nil),                      // 134: xkms.v1.SafetyCheckResponse
-	(*SafetyReportRequest)(nil),                      // 135: xkms.v1.SafetyReportRequest
-	(*SafetyReportResponse)(nil),                     // 136: xkms.v1.SafetyReportResponse
-	(*KeyMetadata)(nil),                              // 137: xkms.v1.KeyMetadata
-	(*KeyUsageStats)(nil),                            // 138: xkms.v1.KeyUsageStats
-	(*KeyPolicy)(nil),                                // 139: xkms.v1.KeyPolicy
-	(*RotationPolicy)(nil),                           // 140: xkms.v1.RotationPolicy
-	(*SafetyWarning)(nil),                            // 141: xkms.v1.SafetyWarning
-	(*EncryptAsymRequest)(nil),                       // 142: xkms.v1.EncryptAsymRequest
-	(*EncryptAsymResponse)(nil),                      // 143: xkms.v1.EncryptAsymResponse
-	(*DeriveKeyRequest)(nil),                         // 144: xkms.v1.DeriveKeyRequest
-	(*DeriveKeyResponse)(nil),                        // 145: xkms.v1.DeriveKeyResponse
-	(*DeriveKeyECDHRequest)(nil),                     // 146: xkms.v1.DeriveKeyECDHRequest
-	(*DeriveKeyECDHResponse)(nil),                    // 147: xkms.v1.DeriveKeyECDHResponse
-	(*DerivedKeyHandle)(nil),                         // 148: xkms.v1.DerivedKeyHandle
-	(*TPMDerivedKeyHandle)(nil),                      // 149: xkms.v1.TPMDerivedKeyHandle
-	(*DerivedKeyTemplate)(nil),                       // 150: xkms.v1.DerivedKeyTemplate
-	(*OperationParams)(nil),                          // 151: xkms.v1.OperationParams
-	(*DeriveKeyECDHSecureRequest)(nil),               // 152: xkms.v1.DeriveKeyECDHSecureRequest
-	(*DeriveKeyECDHSecureResponse)(nil),              // 153: xkms.v1.DeriveKeyECDHSecureResponse
-	(*UseResidentKeyRequest)(nil),                    // 154: xkms.v1.UseResidentKeyRequest
-	(*UseResidentKeyResponse)(nil),                   // 155: xkms.v1.UseResidentKeyResponse
-	(*DestroyResidentKeyRequest)(nil),                // 156: xkms.v1.DestroyResidentKeyRequest
-	(*DestroyResidentKeyResponse)(nil),               // 157: xkms.v1.DestroyResidentKeyResponse
-	(*GenerateEphemeralECDHRequest)(nil),             // 158: xkms.v1.GenerateEphemeralECDHRequest
-	(*GenerateEphemeralECDHResponse)(nil),            // 159: xkms.v1.GenerateEphemeralECDHResponse
-	(*SaveCertRequest)(nil),                          // 160: xkms.v1.SaveCertRequest
-	(*SaveCertResponse)(nil),                         // 161: xkms.v1.SaveCertResponse
-	(*GetCertRequest)(nil),                           // 162: xkms.v1.GetCertRequest
-	(*GetCertResponse)(nil),                          // 163: xkms.v1.GetCertResponse
-	(*DeleteCertRequest)(nil),                        // 164: xkms.v1.DeleteCertRequest
-	(*DeleteCertResponse)(nil),                       // 165: xkms.v1.DeleteCertResponse
-	(*ListCertsRequest)(nil),                         // 166: xkms.v1.ListCertsRequest
-	(*ListCertsResponse)(nil),                        // 167: xkms.v1.ListCertsResponse
-	(*CertExistsRequest)(nil),                        // 168: xkms.v1.CertExistsRequest
-	(*CertExistsResponse)(nil),                       // 169: xkms.v1.CertExistsResponse
-	(*SaveCertChainRequest)(nil),                     // 170: xkms.v1.SaveCertChainRequest
-	(*SaveCertChainResponse)(nil),                    // 171: xkms.v1.SaveCertChainResponse
-	(*GetCertChainRequest)(nil),                      // 172: xkms.v1.GetCertChainRequest
-	(*GetCertChainResponse)(nil),                     // 173: xkms.v1.GetCertChainResponse
-	(*GetTLSCertificateRequest)(nil),                 // 174: xkms.v1.GetTLSCertificateRequest
-	(*GetTLSCertificateResponse)(nil),                // 175: xkms.v1.GetTLSCertificateResponse
-	(*GetImportParametersRequest)(nil),               // 176: xkms.v1.GetImportParametersRequest
-	(*GetImportParametersResponse)(nil),              // 177: xkms.v1.GetImportParametersResponse
-	(*WrapKeyRequest)(nil),                           // 178: xkms.v1.WrapKeyRequest
-	(*WrapKeyResponse)(nil),                          // 179: xkms.v1.WrapKeyResponse
-	(*UnwrapKeyRequest)(nil),                         // 180: xkms.v1.UnwrapKeyRequest
-	(*UnwrapKeyResponse)(nil),                        // 181: xkms.v1.UnwrapKeyResponse
-	(*WrapKeyByIDRequest)(nil),                       // 182: xkms.v1.WrapKeyByIDRequest
-	(*WrapKeyByIDResponse)(nil),                      // 183: xkms.v1.WrapKeyByIDResponse
-	(*UnwrapKeyByIDRequest)(nil),                     // 184: xkms.v1.UnwrapKeyByIDRequest
-	(*UnwrapKeyByIDResponse)(nil),                    // 185: xkms.v1.UnwrapKeyByIDResponse
-	(*ImportKeyRequest)(nil),                         // 186: xkms.v1.ImportKeyRequest
-	(*ImportKeyResponse)(nil),                        // 187: xkms.v1.ImportKeyResponse
-	(*ExportKeyRequest)(nil),                         // 188: xkms.v1.ExportKeyRequest
-	(*ExportKeyResponse)(nil),                        // 189: xkms.v1.ExportKeyResponse
-	(*ExportKeyMaterialRequest)(nil),                 // 190: xkms.v1.ExportKeyMaterialRequest
-	(*ExportKeyMaterialResponse)(nil),                // 191: xkms.v1.ExportKeyMaterialResponse
-	(*CopyKeyRequest)(nil),                           // 192: xkms.v1.CopyKeyRequest
-	(*CopyKeyResponse)(nil),                          // 193: xkms.v1.CopyKeyResponse
-	(*SealRequest)(nil),                              // 194: xkms.v1.SealRequest
-	(*SealResponse)(nil),                             // 195: xkms.v1.SealResponse
-	(*UnsealRequest)(nil),                            // 196: xkms.v1.UnsealRequest
-	(*UnsealResponse)(nil),                           // 197: xkms.v1.UnsealResponse
-	(*CanSealRequest)(nil),                           // 198: xkms.v1.CanSealRequest
-	(*CanSealResponse)(nil),                          // 199: xkms.v1.CanSealResponse
-	(*AttestKeyRequest)(nil),                         // 200: xkms.v1.AttestKeyRequest
-	(*AttestKeyResponse)(nil),                        // 201: xkms.v1.AttestKeyResponse
-	(*FrostKeyInfo)(nil),                             // 202: xkms.v1.FrostKeyInfo
-	(*FrostKeyPackage)(nil),                          // 203: xkms.v1.FrostKeyPackage
-	(*FrostCommitment)(nil),                          // 204: xkms.v1.FrostCommitment
-	(*FrostSignatureShare)(nil),                      // 205: xkms.v1.FrostSignatureShare
-	(*FrostGenerateKeyRequest)(nil),                  // 206: xkms.v1.FrostGenerateKeyRequest
-	(*FrostGenerateKeyResponse)(nil),                 // 207: xkms.v1.FrostGenerateKeyResponse
-	(*FrostImportKeyRequest)(nil),                    // 208: xkms.v1.FrostImportKeyRequest
-	(*FrostImportKeyResponse)(nil),                   // 209: xkms.v1.FrostImportKeyResponse
-	(*FrostListKeysRequest)(nil),                     // 210: xkms.v1.FrostListKeysRequest
-	(*FrostListKeysResponse)(nil),                    // 211: xkms.v1.FrostListKeysResponse
-	(*FrostGetKeyRequest)(nil),                       // 212: xkms.v1.FrostGetKeyRequest
-	(*FrostGetKeyResponse)(nil),                      // 213: xkms.v1.FrostGetKeyResponse
-	(*FrostDeleteKeyRequest)(nil),                    // 214: xkms.v1.FrostDeleteKeyRequest
-	(*FrostDeleteKeyResponse)(nil),                   // 215: xkms.v1.FrostDeleteKeyResponse
-	(*FrostGenerateNoncesRequest)(nil),               // 216: xkms.v1.FrostGenerateNoncesRequest
-	(*FrostGenerateNoncesResponse)(nil),              // 217: xkms.v1.FrostGenerateNoncesResponse
-	(*FrostSignRoundRequest)(nil),                    // 218: xkms.v1.FrostSignRoundRequest
-	(*FrostSignRoundResponse)(nil),                   // 219: xkms.v1.FrostSignRoundResponse
-	(*FrostAggregateRequest)(nil),                    // 220: xkms.v1.FrostAggregateRequest
-	(*FrostAggregateResponse)(nil),                   // 221: xkms.v1.FrostAggregateResponse
-	(*FrostVerifyRequest)(nil),                       // 222: xkms.v1.FrostVerifyRequest
-	(*FrostVerifyResponse)(nil),                      // 223: xkms.v1.FrostVerifyResponse
-	(*GetCABundleRequest)(nil),                       // 224: xkms.v1.GetCABundleRequest
-	(*GetCABundleResponse)(nil),                      // 225: xkms.v1.GetCABundleResponse
-	(*GetCACertificateRequest)(nil),                  // 226: xkms.v1.GetCACertificateRequest
-	(*GetCACertificateResponse)(nil),                 // 227: xkms.v1.GetCACertificateResponse
-	(*SignCSRRequest)(nil),                           // 228: xkms.v1.SignCSRRequest
-	(*SignCSRResponse)(nil),                          // 229: xkms.v1.SignCSRResponse
-	(*IssueCertificateRequest)(nil),                  // 230: xkms.v1.IssueCertificateRequest
-	(*IssueCertificateResponse)(nil),                 // 231: xkms.v1.IssueCertificateResponse
-	(*RevokeCertificateRequest)(nil),                 // 232: xkms.v1.RevokeCertificateRequest
-	(*RevokeCertificateResponse)(nil),                // 233: xkms.v1.RevokeCertificateResponse
-	(*GenerateCRLRequest)(nil),                       // 234: xkms.v1.GenerateCRLRequest
-	(*GenerateCRLResponse)(nil),                      // 235: xkms.v1.GenerateCRLResponse
-	(*IsRevokedRequest)(nil),                         // 236: xkms.v1.IsRevokedRequest
-	(*IsRevokedResponse)(nil),                        // 237: xkms.v1.IsRevokedResponse
-	(*OfflineSigningRequest)(nil),                    // 238: xkms.v1.OfflineSigningRequest
-	(*OfflineSigningRequestsRequest)(nil),            // 239: xkms.v1.OfflineSigningRequestsRequest
-	(*OfflineSigningRequestsResponse)(nil),           // 240: xkms.v1.OfflineSigningRequestsResponse
-	(*ImportIssuedCARequest)(nil),                    // 241: xkms.v1.ImportIssuedCARequest
-	(*ImportIssuedCAResponse)(nil),                   // 242: xkms.v1.ImportIssuedCAResponse
-	(*IssueAKCertificateRequest)(nil),                // 243: xkms.v1.IssueAKCertificateRequest
-	(*IssueAKCertificateResponse)(nil),               // 244: xkms.v1.IssueAKCertificateResponse
-	(*SignTCGCSRRequest)(nil),                        // 245: xkms.v1.SignTCGCSRRequest
-	(*SignTCGCSRResponse)(nil),                       // 246: xkms.v1.SignTCGCSRResponse
-	(*EnrollDeviceRequest)(nil),                      // 247: xkms.v1.EnrollDeviceRequest
-	(*EnrollDeviceResponse)(nil),                     // 248: xkms.v1.EnrollDeviceResponse
-	(*CompleteDeviceEnrollmentRequest)(nil),          // 249: xkms.v1.CompleteDeviceEnrollmentRequest
-	(*CompleteDeviceEnrollmentResponse)(nil),         // 250: xkms.v1.CompleteDeviceEnrollmentResponse
-	(*IssueLAKCertificateRequest)(nil),               // 251: xkms.v1.IssueLAKCertificateRequest
-	(*IssueLAKCertificateResponse)(nil),              // 252: xkms.v1.IssueLAKCertificateResponse
-	(*BootstrapListenerKeysResponse)(nil),            // 253: xkms.v1.BootstrapListenerKeysResponse
-	(*SetSOPINRequest)(nil),                          // 254: xkms.v1.SetSOPINRequest
-	(*SetUserPINRequest)(nil),                        // 255: xkms.v1.SetUserPINRequest
-	(*ChangeSOPINRequest)(nil),                       // 256: xkms.v1.ChangeSOPINRequest
-	(*ChangeUserPINRequest)(nil),                     // 257: xkms.v1.ChangeUserPINRequest
-	(*VerifySOPINRequest)(nil),                       // 258: xkms.v1.VerifySOPINRequest
-	(*VerifyUserPINRequest)(nil),                     // 259: xkms.v1.VerifyUserPINRequest
-	(*LockoutStatusResponse)(nil),                    // 260: xkms.v1.LockoutStatusResponse
-	(*ResetLockoutRequest)(nil),                      // 261: xkms.v1.ResetLockoutRequest
-	(*PIVSlotStatus)(nil),                            // 262: xkms.v1.PIVSlotStatus
-	(*ListPIVSlotsRequest)(nil),                      // 263: xkms.v1.ListPIVSlotsRequest
-	(*ListPIVSlotsResponse)(nil),                     // 264: xkms.v1.ListPIVSlotsResponse
-	(*GetPIVCertificateRequest)(nil),                 // 265: xkms.v1.GetPIVCertificateRequest
-	(*GetPIVCertificateResponse)(nil),                // 266: xkms.v1.GetPIVCertificateResponse
-	(*StorePIVCertificateRequest)(nil),               // 267: xkms.v1.StorePIVCertificateRequest
-	(*DeletePIVCertificateRequest)(nil),              // 268: xkms.v1.DeletePIVCertificateRequest
-	(*GeneratePIVKeyRequest)(nil),                    // 269: xkms.v1.GeneratePIVKeyRequest
-	(*GeneratePIVKeyResponse)(nil),                   // 270: xkms.v1.GeneratePIVKeyResponse
-	(*GeneratePIVCSRRequest)(nil),                    // 271: xkms.v1.GeneratePIVCSRRequest
-	(*GeneratePIVCSRResponse)(nil),                   // 272: xkms.v1.GeneratePIVCSRResponse
-	(*AlgorithmsRequest)(nil),                        // 273: xkms.v1.AlgorithmsRequest
-	(*AlgorithmInfo)(nil),                            // 274: xkms.v1.AlgorithmInfo
-	(*AlgorithmsResponse)(nil),                       // 275: xkms.v1.AlgorithmsResponse
-	(*AllowedAlgorithms)(nil),                        // 276: xkms.v1.AllowedAlgorithms
-	(*AllowedUse)(nil),                               // 277: xkms.v1.AllowedUse
-	(*TenantInfo)(nil),                               // 278: xkms.v1.TenantInfo
-	(*TenantQuotas)(nil),                             // 279: xkms.v1.TenantQuotas
-	(*TenantEntitlements)(nil),                       // 280: xkms.v1.TenantEntitlements
-	(*UpdateTenantEntitlementsRequest)(nil),          // 281: xkms.v1.UpdateTenantEntitlementsRequest
-	(*UpdateTenantEntitlementsResponse)(nil),         // 282: xkms.v1.UpdateTenantEntitlementsResponse
-	(*UpdateTenantQuotasRequest)(nil),                // 283: xkms.v1.UpdateTenantQuotasRequest
-	(*UpdateTenantQuotasResponse)(nil),               // 284: xkms.v1.UpdateTenantQuotasResponse
-	(*CreateTenantRequest)(nil),                      // 285: xkms.v1.CreateTenantRequest
-	(*CreateTenantResponse)(nil),                     // 286: xkms.v1.CreateTenantResponse
-	(*GetTenantRequest)(nil),                         // 287: xkms.v1.GetTenantRequest
-	(*GetTenantResponse)(nil),                        // 288: xkms.v1.GetTenantResponse
-	(*ListTenantsRequest)(nil),                       // 289: xkms.v1.ListTenantsRequest
-	(*ListTenantsResponse)(nil),                      // 290: xkms.v1.ListTenantsResponse
-	(*DeleteTenantRequest)(nil),                      // 291: xkms.v1.DeleteTenantRequest
-	(*PasswordEntry)(nil),                            // 292: xkms.v1.PasswordEntry
-	(*PasswordAddRequest)(nil),                       // 293: xkms.v1.PasswordAddRequest
-	(*PasswordAddResponse)(nil),                      // 294: xkms.v1.PasswordAddResponse
-	(*PasswordGetRequest)(nil),                       // 295: xkms.v1.PasswordGetRequest
-	(*PasswordGetResponse)(nil),                      // 296: xkms.v1.PasswordGetResponse
-	(*PasswordListRequest)(nil),                      // 297: xkms.v1.PasswordListRequest
-	(*PasswordListResponse)(nil),                     // 298: xkms.v1.PasswordListResponse
-	(*PasswordUpdateRequest)(nil),                    // 299: xkms.v1.PasswordUpdateRequest
-	(*PasswordUpdateResponse)(nil),                   // 300: xkms.v1.PasswordUpdateResponse
-	(*PasswordDeleteRequest)(nil),                    // 301: xkms.v1.PasswordDeleteRequest
-	(*PasswordDeleteResponse)(nil),                   // 302: xkms.v1.PasswordDeleteResponse
-	(*PKCS11StatePutRequest)(nil),                    // 303: xkms.v1.PKCS11StatePutRequest
-	(*PKCS11StatePutResponse)(nil),                   // 304: xkms.v1.PKCS11StatePutResponse
-	(*PKCS11StatePutIfAbsentRequest)(nil),            // 305: xkms.v1.PKCS11StatePutIfAbsentRequest
-	(*PKCS11StatePutIfAbsentResponse)(nil),           // 306: xkms.v1.PKCS11StatePutIfAbsentResponse
-	(*PKCS11StateCASRequest)(nil),                    // 307: xkms.v1.PKCS11StateCASRequest
-	(*PKCS11StateCASResponse)(nil),                   // 308: xkms.v1.PKCS11StateCASResponse
-	(*PKCS11StateCADRequest)(nil),                    // 309: xkms.v1.PKCS11StateCADRequest
-	(*PKCS11StateCADResponse)(nil),                   // 310: xkms.v1.PKCS11StateCADResponse
-	(*PKCS11StateGetRequest)(nil),                    // 311: xkms.v1.PKCS11StateGetRequest
-	(*PKCS11StateGetResponse)(nil),                   // 312: xkms.v1.PKCS11StateGetResponse
-	(*PKCS11StateDeleteRequest)(nil),                 // 313: xkms.v1.PKCS11StateDeleteRequest
-	(*PKCS11StateDeleteResponse)(nil),                // 314: xkms.v1.PKCS11StateDeleteResponse
-	(*PKCS11StateListRequest)(nil),                   // 315: xkms.v1.PKCS11StateListRequest
-	(*PKCS11StateListResponse)(nil),                  // 316: xkms.v1.PKCS11StateListResponse
-	(*SealStorePutRequest)(nil),                      // 317: xkms.v1.SealStorePutRequest
-	(*SealStorePutResponse)(nil),                     // 318: xkms.v1.SealStorePutResponse
-	(*SealStoreGetRequest)(nil),                      // 319: xkms.v1.SealStoreGetRequest
-	(*SealStoreGetResponse)(nil),                     // 320: xkms.v1.SealStoreGetResponse
-	(*SealStoreDeleteRequest)(nil),                   // 321: xkms.v1.SealStoreDeleteRequest
-	(*SealStoreDeleteResponse)(nil),                  // 322: xkms.v1.SealStoreDeleteResponse
-	(*SealStoreListRequest)(nil),                     // 323: xkms.v1.SealStoreListRequest
-	(*SealStoreListResponse)(nil),                    // 324: xkms.v1.SealStoreListResponse
-	(*SealStoreResealRequest)(nil),                   // 325: xkms.v1.SealStoreResealRequest
-	(*SealStoreResealResponse)(nil),                  // 326: xkms.v1.SealStoreResealResponse
-	(*SealStoreStatusRequest)(nil),                   // 327: xkms.v1.SealStoreStatusRequest
-	(*SealStoreStatusResponse)(nil),                  // 328: xkms.v1.SealStoreStatusResponse
-	(*PasswordVaultCredential)(nil),                  // 329: xkms.v1.PasswordVaultCredential
-	(*PasswordVaultKeyRef)(nil),                      // 330: xkms.v1.PasswordVaultKeyRef
-	(*PasswordStoreUnlockRequest)(nil),               // 331: xkms.v1.PasswordStoreUnlockRequest
-	(*PasswordVaultFactor)(nil),                      // 332: xkms.v1.PasswordVaultFactor
-	(*PasswordVaultStatusRequest)(nil),               // 333: xkms.v1.PasswordVaultStatusRequest
-	(*PasswordVaultStatusResponse)(nil),              // 334: xkms.v1.PasswordVaultStatusResponse
-	(*PasswordVaultEnrollRequest)(nil),               // 335: xkms.v1.PasswordVaultEnrollRequest
-	(*PasswordVaultEnrollResponse)(nil),              // 336: xkms.v1.PasswordVaultEnrollResponse
-	(*PasswordVaultRotateRequest)(nil),               // 337: xkms.v1.PasswordVaultRotateRequest
-	(*PasswordVaultRemoveFactorRequest)(nil),         // 338: xkms.v1.PasswordVaultRemoveFactorRequest
-	(*PasswordVaultRemoveFactorResponse)(nil),        // 339: xkms.v1.PasswordVaultRemoveFactorResponse
-	(*PasswordVaultRecoverRequest)(nil),              // 340: xkms.v1.PasswordVaultRecoverRequest
-	(*PasswordStoreLockRequest)(nil),                 // 341: xkms.v1.PasswordStoreLockRequest
-	(*PasswordStoreStatusRequest)(nil),               // 342: xkms.v1.PasswordStoreStatusRequest
-	(*PasswordStoreStatusResponse)(nil),              // 343: xkms.v1.PasswordStoreStatusResponse
-	(*PasswordGenerateRequest)(nil),                  // 344: xkms.v1.PasswordGenerateRequest
-	(*PasswordGenerateResponse)(nil),                 // 345: xkms.v1.PasswordGenerateResponse
-	(*PasswordStoreSetAccessModeRequest)(nil),        // 346: xkms.v1.PasswordStoreSetAccessModeRequest
-	(*PasswordStoreSetAccessModeResponse)(nil),       // 347: xkms.v1.PasswordStoreSetAccessModeResponse
-	(*TPMPolicyCondition)(nil),                       // 348: xkms.v1.TPMPolicyCondition
-	(*TPMPolicyBranch)(nil),                          // 349: xkms.v1.TPMPolicyBranch
-	(*TPMPolicyReference)(nil),                       // 350: xkms.v1.TPMPolicyReference
-	(*TPMPolicy)(nil),                                // 351: xkms.v1.TPMPolicy
-	(*TPMPolicyCreateRequest)(nil),                   // 352: xkms.v1.TPMPolicyCreateRequest
-	(*TPMPolicyDescriptionRequest)(nil),              // 353: xkms.v1.TPMPolicyDescriptionRequest
-	(*TPMPolicyRequest)(nil),                         // 354: xkms.v1.TPMPolicyRequest
-	(*TPMPolicyUpdateRequest)(nil),                   // 355: xkms.v1.TPMPolicyUpdateRequest
-	(*TPMPolicyListRequest)(nil),                     // 356: xkms.v1.TPMPolicyListRequest
-	(*TPMPolicyListResponse)(nil),                    // 357: xkms.v1.TPMPolicyListResponse
-	(*TPMPolicyDeleteRequest)(nil),                   // 358: xkms.v1.TPMPolicyDeleteRequest
-	(*TPMPolicyDeleteResponse)(nil),                  // 359: xkms.v1.TPMPolicyDeleteResponse
-	(*TrustRoot)(nil),                                // 360: xkms.v1.TrustRoot
-	(*TrustRootListRequest)(nil),                     // 361: xkms.v1.TrustRootListRequest
-	(*TrustRootListResponse)(nil),                    // 362: xkms.v1.TrustRootListResponse
-	(*CryptoPolicyRequest)(nil),                      // 363: xkms.v1.CryptoPolicyRequest
-	(*CryptoPolicySetRequest)(nil),                   // 364: xkms.v1.CryptoPolicySetRequest
-	(*CryptoPolicy)(nil),                             // 365: xkms.v1.CryptoPolicy
-	(*CryptoPolicyDocument)(nil),                     // 366: xkms.v1.CryptoPolicyDocument
-	(*CryptoPolicyUse)(nil),                          // 367: xkms.v1.CryptoPolicyUse
-	(*CryptoPolicyRetirement)(nil),                   // 368: xkms.v1.CryptoPolicyRetirement
-	(*TrustRootRequest)(nil),                         // 369: xkms.v1.TrustRootRequest
-	(*TrustRootImportRequest)(nil),                   // 370: xkms.v1.TrustRootImportRequest
-	(*TrustRootImportResponse)(nil),                  // 371: xkms.v1.TrustRootImportResponse
-	(*TrustRootRemoveResponse)(nil),                  // 372: xkms.v1.TrustRootRemoveResponse
-	(*TPMPolicyBranchVerification)(nil),              // 373: xkms.v1.TPMPolicyBranchVerification
-	(*TPMPolicyVerifyResponse)(nil),                  // 374: xkms.v1.TPMPolicyVerifyResponse
-	(*TPMPolicyObjectsResponse)(nil),                 // 375: xkms.v1.TPMPolicyObjectsResponse
-	(*TPMPolicyAutoUnsealRequest)(nil),               // 376: xkms.v1.TPMPolicyAutoUnsealRequest
-	(*TPMObjectPolicyRequest)(nil),                   // 377: xkms.v1.TPMObjectPolicyRequest
-	(*TPMObjectPolicyResponse)(nil),                  // 378: xkms.v1.TPMObjectPolicyResponse
-	(*TPMAuthorityRotateRequest)(nil),                // 379: xkms.v1.TPMAuthorityRotateRequest
-	(*TPMAuthorityRotateResponse)(nil),               // 380: xkms.v1.TPMAuthorityRotateResponse
-	(*TenantTPMModeRequest)(nil),                     // 381: xkms.v1.TenantTPMModeRequest
-	(*TenantTPMModeResponse)(nil),                    // 382: xkms.v1.TenantTPMModeResponse
-	(*SetTenantTPMModeRequest)(nil),                  // 383: xkms.v1.SetTenantTPMModeRequest
-	(*TenantVTPMRequest)(nil),                        // 384: xkms.v1.TenantVTPMRequest
-	(*TenantVTPMStatusResponse)(nil),                 // 385: xkms.v1.TenantVTPMStatusResponse
-	(*OIDCCredentialRef)(nil),                        // 386: xkms.v1.OIDCCredentialRef
-	(*OIDCCredentialConfig)(nil),                     // 387: xkms.v1.OIDCCredentialConfig
-	(*OIDCCredentialTokens)(nil),                     // 388: xkms.v1.OIDCCredentialTokens
-	(*OIDCCredentialCreateRequest)(nil),              // 389: xkms.v1.OIDCCredentialCreateRequest
-	(*OIDCCredentialImportRequest)(nil),              // 390: xkms.v1.OIDCCredentialImportRequest
-	(*OIDCCredentialListRequest)(nil),                // 391: xkms.v1.OIDCCredentialListRequest
-	(*OIDCCredentialListResponse)(nil),               // 392: xkms.v1.OIDCCredentialListResponse
-	(*OIDCCredentialDeleteResponse)(nil),             // 393: xkms.v1.OIDCCredentialDeleteResponse
-	(*OIDCDeviceLogin)(nil),                          // 394: xkms.v1.OIDCDeviceLogin
-	(*OIDCCredential)(nil),                           // 395: xkms.v1.OIDCCredential
-	(*OIDCAccessToken)(nil),                          // 396: xkms.v1.OIDCAccessToken
-	(*PeerAttestationChallengeRequest)(nil),          // 397: xkms.v1.PeerAttestationChallengeRequest
-	(*PeerAttestationChallengeResponse)(nil),         // 398: xkms.v1.PeerAttestationChallengeResponse
-	(*SubmitPeerAttestationRequest)(nil),             // 399: xkms.v1.SubmitPeerAttestationRequest
-	(*SubmitPeerAttestationResponse)(nil),            // 400: xkms.v1.SubmitPeerAttestationResponse
-	(*SigningKeyBinding)(nil),                        // 401: xkms.v1.SigningKeyBinding
-	(*SetSigningKeyBindingRequest)(nil),              // 402: xkms.v1.SetSigningKeyBindingRequest
-	(*GetSigningKeyBindingRequest)(nil),              // 403: xkms.v1.GetSigningKeyBindingRequest
-	(*ListSigningKeyBindingsRequest)(nil),            // 404: xkms.v1.ListSigningKeyBindingsRequest
-	(*ListSigningKeyBindingsResponse)(nil),           // 405: xkms.v1.ListSigningKeyBindingsResponse
-	(*DeleteSigningKeyBindingRequest)(nil),           // 406: xkms.v1.DeleteSigningKeyBindingRequest
-	(*DeleteSigningKeyBindingResponse)(nil),          // 407: xkms.v1.DeleteSigningKeyBindingResponse
-	(*ResolveSigningKeyRequest)(nil),                 // 408: xkms.v1.ResolveSigningKeyRequest
-	(*SigningKeyResolution)(nil),                     // 409: xkms.v1.SigningKeyResolution
-	(*SignReleaseCoRIMRequest)(nil),                  // 410: xkms.v1.SignReleaseCoRIMRequest
-	(*SignReleaseCoRIMResponse)(nil),                 // 411: xkms.v1.SignReleaseCoRIMResponse
-	(*AttestationEndorsement)(nil),                   // 412: xkms.v1.AttestationEndorsement
-	(*PutAttestationEndorsementRequest)(nil),         // 413: xkms.v1.PutAttestationEndorsementRequest
-	(*ListAttestationEndorsementsRequest)(nil),       // 414: xkms.v1.ListAttestationEndorsementsRequest
-	(*ListAttestationEndorsementsResponse)(nil),      // 415: xkms.v1.ListAttestationEndorsementsResponse
-	(*DeleteAttestationEndorsementRequest)(nil),      // 416: xkms.v1.DeleteAttestationEndorsementRequest
-	(*DeleteAttestationEndorsementResponse)(nil),     // 417: xkms.v1.DeleteAttestationEndorsementResponse
-	(*AttestationReferenceValues)(nil),               // 418: xkms.v1.AttestationReferenceValues
-	(*PutAttestationReferenceValuesRequest)(nil),     // 419: xkms.v1.PutAttestationReferenceValuesRequest
-	(*GetAttestationReferenceValuesRequest)(nil),     // 420: xkms.v1.GetAttestationReferenceValuesRequest
-	(*ListAttestationReferenceValuesRequest)(nil),    // 421: xkms.v1.ListAttestationReferenceValuesRequest
-	(*ListAttestationReferenceValuesResponse)(nil),   // 422: xkms.v1.ListAttestationReferenceValuesResponse
-	(*DeleteAttestationReferenceValuesRequest)(nil),  // 423: xkms.v1.DeleteAttestationReferenceValuesRequest
-	(*DeleteAttestationReferenceValuesResponse)(nil), // 424: xkms.v1.DeleteAttestationReferenceValuesResponse
-	(*AppraiseAttestationQuoteRequest)(nil),          // 425: xkms.v1.AppraiseAttestationQuoteRequest
-	(*AttestationLaunchLog)(nil),                     // 426: xkms.v1.AttestationLaunchLog
-	(*AttestationMeasurementLogEntry)(nil),           // 427: xkms.v1.AttestationMeasurementLogEntry
-	(*AttestationAppraisalCheck)(nil),                // 428: xkms.v1.AttestationAppraisalCheck
-	(*AttestationResult)(nil),                        // 429: xkms.v1.AttestationResult
-	(*AttestationIMAMeasurements)(nil),               // 430: xkms.v1.AttestationIMAMeasurements
-	(*AttestationLaunchEntry)(nil),                   // 431: xkms.v1.AttestationLaunchEntry
-	(*AttestationPolicyException)(nil),               // 432: xkms.v1.AttestationPolicyException
-	(*AttestationStageClaim)(nil),                    // 433: xkms.v1.AttestationStageClaim
-	(*TrustRootListPosition)(nil),                    // 434: xkms.v1.TrustRootListPosition
-	(*BeginRegistrationRequest)(nil),                 // 435: xkms.v1.BeginRegistrationRequest
-	(*BeginRegistrationResponse)(nil),                // 436: xkms.v1.BeginRegistrationResponse
-	(*FinishRegistrationRequest)(nil),                // 437: xkms.v1.FinishRegistrationRequest
-	(*FinishRegistrationResponse)(nil),               // 438: xkms.v1.FinishRegistrationResponse
-	(*BeginAuthenticationRequest)(nil),               // 439: xkms.v1.BeginAuthenticationRequest
-	(*BeginAuthenticationResponse)(nil),              // 440: xkms.v1.BeginAuthenticationResponse
-	(*FinishAuthenticationRequest)(nil),              // 441: xkms.v1.FinishAuthenticationRequest
-	(*FinishAuthenticationResponse)(nil),             // 442: xkms.v1.FinishAuthenticationResponse
-	(*GetInviteRequest)(nil),                         // 443: xkms.v1.GetInviteRequest
-	(*GetInviteResponse)(nil),                        // 444: xkms.v1.GetInviteResponse
-	(*BeginInviteRegistrationRequest)(nil),           // 445: xkms.v1.BeginInviteRegistrationRequest
-	(*BeginInviteRegistrationResponse)(nil),          // 446: xkms.v1.BeginInviteRegistrationResponse
-	(*FinishInviteRegistrationRequest)(nil),          // 447: xkms.v1.FinishInviteRegistrationRequest
-	(*FinishInviteRegistrationResponse)(nil),         // 448: xkms.v1.FinishInviteRegistrationResponse
-	(*ActivateInvitePIVRequest)(nil),                 // 449: xkms.v1.ActivateInvitePIVRequest
-	(*ActivateInvitePIVResponse)(nil),                // 450: xkms.v1.ActivateInvitePIVResponse
-	(*SSHKeyRef)(nil),                                // 451: xkms.v1.SSHKeyRef
-	(*SSHKeyInfo)(nil),                               // 452: xkms.v1.SSHKeyInfo
-	(*SSHGenerateKeyRequest)(nil),                    // 453: xkms.v1.SSHGenerateKeyRequest
-	(*SSHImportKeyRequest)(nil),                      // 454: xkms.v1.SSHImportKeyRequest
-	(*SSHKeyResponse)(nil),                           // 455: xkms.v1.SSHKeyResponse
-	(*SSHListKeysRequest)(nil),                       // 456: xkms.v1.SSHListKeysRequest
-	(*SSHListKeysResponse)(nil),                      // 457: xkms.v1.SSHListKeysResponse
-	(*SSHPublicKeyResponse)(nil),                     // 458: xkms.v1.SSHPublicKeyResponse
-	(*SSHSignRequest)(nil),                           // 459: xkms.v1.SSHSignRequest
-	(*SSHSignResponse)(nil),                          // 460: xkms.v1.SSHSignResponse
-	(*SSHPin)(nil),                                   // 461: xkms.v1.SSHPin
-	(*SSHAddKnownHostRequest)(nil),                   // 462: xkms.v1.SSHAddKnownHostRequest
-	(*SSHListKnownHostsRequest)(nil),                 // 463: xkms.v1.SSHListKnownHostsRequest
-	(*SSHListKnownHostsResponse)(nil),                // 464: xkms.v1.SSHListKnownHostsResponse
-	(*SSHRemoveKnownHostRequest)(nil),                // 465: xkms.v1.SSHRemoveKnownHostRequest
-	(*SSHAuthorizedEntry)(nil),                       // 466: xkms.v1.SSHAuthorizedEntry
-	(*SSHAddAuthorizedKeyRequest)(nil),               // 467: xkms.v1.SSHAddAuthorizedKeyRequest
-	(*SSHListAuthorizedKeysRequest)(nil),             // 468: xkms.v1.SSHListAuthorizedKeysRequest
-	(*SSHListAuthorizedKeysResponse)(nil),            // 469: xkms.v1.SSHListAuthorizedKeysResponse
-	(*SSHAuthorizedKeyRef)(nil),                      // 470: xkms.v1.SSHAuthorizedKeyRef
-	(*GetCredentialStrategyRequest)(nil),             // 471: xkms.v1.GetCredentialStrategyRequest
-	(*CredentialStrategyResponse)(nil),               // 472: xkms.v1.CredentialStrategyResponse
-	nil,                                              // 473: xkms.v1.UpdateKeyMetadataRequest.TagsEntry
-	nil,                                              // 474: xkms.v1.BackendStatusResponse.CapabilitiesEntry
-	nil,                                              // 475: xkms.v1.KeyMetadata.TagsEntry
-	nil,                                              // 476: xkms.v1.KeyUsageStats.OperationsEntry
-	nil,                                              // 477: xkms.v1.WrapKeyResponse.MetadataEntry
-	nil,                                              // 478: xkms.v1.UnwrapKeyRequest.MetadataEntry
-	nil,                                              // 479: xkms.v1.ImportKeyRequest.MetadataEntry
-	nil,                                              // 480: xkms.v1.ExportKeyResponse.MetadataEntry
-	nil,                                              // 481: xkms.v1.SealResponse.MetadataEntry
-	nil,                                              // 482: xkms.v1.UnsealRequest.MetadataEntry
-	nil,                                              // 483: xkms.v1.FrostKeyPackage.VerificationSharesEntry
-	nil,                                              // 484: xkms.v1.TPMPolicyCondition.PcrValuesEntry
-	nil,                                              // 485: xkms.v1.SubmitPeerAttestationRequest.PcrsEntry
-	nil,                                              // 486: xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntry
-	(*timestamppb.Timestamp)(nil),                    // 487: google.protobuf.Timestamp
-	(*emptypb.Empty)(nil),                            // 488: google.protobuf.Empty
+	(*OTAImageSignResponse)(nil),                     // 45: xkms.v1.OTAImageSignResponse
+	(*PairDeviceRequest)(nil),                        // 46: xkms.v1.PairDeviceRequest
+	(*PairDeviceResponse)(nil),                       // 47: xkms.v1.PairDeviceResponse
+	(*RevokeDeviceRequest)(nil),                      // 48: xkms.v1.RevokeDeviceRequest
+	(*RevokeDeviceResponse)(nil),                     // 49: xkms.v1.RevokeDeviceResponse
+	(*ShareDeviceRequest)(nil),                       // 50: xkms.v1.ShareDeviceRequest
+	(*ShareDeviceResponse)(nil),                      // 51: xkms.v1.ShareDeviceResponse
+	(*UnshareDeviceRequest)(nil),                     // 52: xkms.v1.UnshareDeviceRequest
+	(*UnshareDeviceResponse)(nil),                    // 53: xkms.v1.UnshareDeviceResponse
+	(*SyncDevicesRequest)(nil),                       // 54: xkms.v1.SyncDevicesRequest
+	(*DeviceShare)(nil),                              // 55: xkms.v1.DeviceShare
+	(*DeviceRecord)(nil),                             // 56: xkms.v1.DeviceRecord
+	(*SyncDevicesResponse)(nil),                      // 57: xkms.v1.SyncDevicesResponse
+	(*KeyVersionInfo)(nil),                           // 58: xkms.v1.KeyVersionInfo
+	(*ListKeyVersionsRequest)(nil),                   // 59: xkms.v1.ListKeyVersionsRequest
+	(*ListKeyVersionsResponse)(nil),                  // 60: xkms.v1.ListKeyVersionsResponse
+	(*EnableKeyVersionRequest)(nil),                  // 61: xkms.v1.EnableKeyVersionRequest
+	(*EnableKeyVersionResponse)(nil),                 // 62: xkms.v1.EnableKeyVersionResponse
+	(*DisableKeyVersionRequest)(nil),                 // 63: xkms.v1.DisableKeyVersionRequest
+	(*DisableKeyVersionResponse)(nil),                // 64: xkms.v1.DisableKeyVersionResponse
+	(*EnableAllKeyVersionsRequest)(nil),              // 65: xkms.v1.EnableAllKeyVersionsRequest
+	(*EnableAllKeyVersionsResponse)(nil),             // 66: xkms.v1.EnableAllKeyVersionsResponse
+	(*DisableAllKeyVersionsRequest)(nil),             // 67: xkms.v1.DisableAllKeyVersionsRequest
+	(*DisableAllKeyVersionsResponse)(nil),            // 68: xkms.v1.DisableAllKeyVersionsResponse
+	(*RetireKeyVersionRequest)(nil),                  // 69: xkms.v1.RetireKeyVersionRequest
+	(*RetireKeyVersionResponse)(nil),                 // 70: xkms.v1.RetireKeyVersionResponse
+	(*RotateScopeKeysRequest)(nil),                   // 71: xkms.v1.RotateScopeKeysRequest
+	(*KeyRotationResult)(nil),                        // 72: xkms.v1.KeyRotationResult
+	(*RotateScopeKeysResponse)(nil),                  // 73: xkms.v1.RotateScopeKeysResponse
+	(*EncryptRequest)(nil),                           // 74: xkms.v1.EncryptRequest
+	(*EncryptResponse)(nil),                          // 75: xkms.v1.EncryptResponse
+	(*DecryptRequest)(nil),                           // 76: xkms.v1.DecryptRequest
+	(*DecryptResponse)(nil),                          // 77: xkms.v1.DecryptResponse
+	(*RewrapRequest)(nil),                            // 78: xkms.v1.RewrapRequest
+	(*RewrapResponse)(nil),                           // 79: xkms.v1.RewrapResponse
+	(*EncryptBatchItem)(nil),                         // 80: xkms.v1.EncryptBatchItem
+	(*EncryptBatchRequest)(nil),                      // 81: xkms.v1.EncryptBatchRequest
+	(*EncryptBatchResult)(nil),                       // 82: xkms.v1.EncryptBatchResult
+	(*EncryptBatchResponse)(nil),                     // 83: xkms.v1.EncryptBatchResponse
+	(*DecryptBatchItem)(nil),                         // 84: xkms.v1.DecryptBatchItem
+	(*DecryptBatchRequest)(nil),                      // 85: xkms.v1.DecryptBatchRequest
+	(*DecryptBatchResult)(nil),                       // 86: xkms.v1.DecryptBatchResult
+	(*DecryptBatchResponse)(nil),                     // 87: xkms.v1.DecryptBatchResponse
+	(*GenerateDataKeyRequest)(nil),                   // 88: xkms.v1.GenerateDataKeyRequest
+	(*GenerateDataKeyResponse)(nil),                  // 89: xkms.v1.GenerateDataKeyResponse
+	(*GenerateWrappedDataKeyResponse)(nil),           // 90: xkms.v1.GenerateWrappedDataKeyResponse
+	(*GenerateHMACRequest)(nil),                      // 91: xkms.v1.GenerateHMACRequest
+	(*GenerateHMACResponse)(nil),                     // 92: xkms.v1.GenerateHMACResponse
+	(*VerifyHMACRequest)(nil),                        // 93: xkms.v1.VerifyHMACRequest
+	(*VerifyHMACResponse)(nil),                       // 94: xkms.v1.VerifyHMACResponse
+	(*GenerateRandomRequest)(nil),                    // 95: xkms.v1.GenerateRandomRequest
+	(*GenerateRandomResponse)(nil),                   // 96: xkms.v1.GenerateRandomResponse
+	(*HashRequest)(nil),                              // 97: xkms.v1.HashRequest
+	(*HashResponse)(nil),                             // 98: xkms.v1.HashResponse
+	(*GetPublicKeyRequest)(nil),                      // 99: xkms.v1.GetPublicKeyRequest
+	(*GetPublicKeyResponse)(nil),                     // 100: xkms.v1.GetPublicKeyResponse
+	(*RevokeKeyRequest)(nil),                         // 101: xkms.v1.RevokeKeyRequest
+	(*RevokeKeyResponse)(nil),                        // 102: xkms.v1.RevokeKeyResponse
+	(*UpdateKeyStatusRequest)(nil),                   // 103: xkms.v1.UpdateKeyStatusRequest
+	(*UpdateKeyStatusResponse)(nil),                  // 104: xkms.v1.UpdateKeyStatusResponse
+	(*ScheduleKeyDeletionRequest)(nil),               // 105: xkms.v1.ScheduleKeyDeletionRequest
+	(*CancelKeyDeletionRequest)(nil),                 // 106: xkms.v1.CancelKeyDeletionRequest
+	(*KeyDeletionResponse)(nil),                      // 107: xkms.v1.KeyDeletionResponse
+	(*GetKeyMetadataRequest)(nil),                    // 108: xkms.v1.GetKeyMetadataRequest
+	(*GetKeyMetadataResponse)(nil),                   // 109: xkms.v1.GetKeyMetadataResponse
+	(*UpdateKeyMetadataRequest)(nil),                 // 110: xkms.v1.UpdateKeyMetadataRequest
+	(*UpdateKeyMetadataResponse)(nil),                // 111: xkms.v1.UpdateKeyMetadataResponse
+	(*SetKeyPolicyRequest)(nil),                      // 112: xkms.v1.SetKeyPolicyRequest
+	(*SetKeyPolicyResponse)(nil),                     // 113: xkms.v1.SetKeyPolicyResponse
+	(*GetKeyPolicyRequest)(nil),                      // 114: xkms.v1.GetKeyPolicyRequest
+	(*GetKeyPolicyResponse)(nil),                     // 115: xkms.v1.GetKeyPolicyResponse
+	(*DeleteKeyPolicyRequest)(nil),                   // 116: xkms.v1.DeleteKeyPolicyRequest
+	(*DeleteKeyPolicyResponse)(nil),                  // 117: xkms.v1.DeleteKeyPolicyResponse
+	(*SetKeyRotationPolicyRequest)(nil),              // 118: xkms.v1.SetKeyRotationPolicyRequest
+	(*SetKeyRotationPolicyResponse)(nil),             // 119: xkms.v1.SetKeyRotationPolicyResponse
+	(*GetKeyRotationPolicyRequest)(nil),              // 120: xkms.v1.GetKeyRotationPolicyRequest
+	(*GetKeyRotationPolicyResponse)(nil),             // 121: xkms.v1.GetKeyRotationPolicyResponse
+	(*DeleteKeyRotationPolicyRequest)(nil),           // 122: xkms.v1.DeleteKeyRotationPolicyRequest
+	(*DeleteKeyRotationPolicyResponse)(nil),          // 123: xkms.v1.DeleteKeyRotationPolicyResponse
+	(*GetSupportedAlgorithmsRequest)(nil),            // 124: xkms.v1.GetSupportedAlgorithmsRequest
+	(*GetSupportedAlgorithmsResponse)(nil),           // 125: xkms.v1.GetSupportedAlgorithmsResponse
+	(*BackendStatusRequest)(nil),                     // 126: xkms.v1.BackendStatusRequest
+	(*BackendStatusResponse)(nil),                    // 127: xkms.v1.BackendStatusResponse
+	(*BackendTestRequest)(nil),                       // 128: xkms.v1.BackendTestRequest
+	(*BackendTestResponse)(nil),                      // 129: xkms.v1.BackendTestResponse
+	(*SetKeySafetyRequest)(nil),                      // 130: xkms.v1.SetKeySafetyRequest
+	(*SetKeySafetyResponse)(nil),                     // 131: xkms.v1.SetKeySafetyResponse
+	(*ClearKeySafetyRequest)(nil),                    // 132: xkms.v1.ClearKeySafetyRequest
+	(*ClearKeySafetyResponse)(nil),                   // 133: xkms.v1.ClearKeySafetyResponse
+	(*SafetyCheckRequest)(nil),                       // 134: xkms.v1.SafetyCheckRequest
+	(*SafetyCheckResponse)(nil),                      // 135: xkms.v1.SafetyCheckResponse
+	(*SafetyReportRequest)(nil),                      // 136: xkms.v1.SafetyReportRequest
+	(*SafetyReportResponse)(nil),                     // 137: xkms.v1.SafetyReportResponse
+	(*KeyMetadata)(nil),                              // 138: xkms.v1.KeyMetadata
+	(*KeyUsageStats)(nil),                            // 139: xkms.v1.KeyUsageStats
+	(*KeyPolicy)(nil),                                // 140: xkms.v1.KeyPolicy
+	(*RotationPolicy)(nil),                           // 141: xkms.v1.RotationPolicy
+	(*SafetyWarning)(nil),                            // 142: xkms.v1.SafetyWarning
+	(*EncryptAsymRequest)(nil),                       // 143: xkms.v1.EncryptAsymRequest
+	(*EncryptAsymResponse)(nil),                      // 144: xkms.v1.EncryptAsymResponse
+	(*DeriveKeyRequest)(nil),                         // 145: xkms.v1.DeriveKeyRequest
+	(*DeriveKeyResponse)(nil),                        // 146: xkms.v1.DeriveKeyResponse
+	(*DeriveKeyECDHRequest)(nil),                     // 147: xkms.v1.DeriveKeyECDHRequest
+	(*DeriveKeyECDHResponse)(nil),                    // 148: xkms.v1.DeriveKeyECDHResponse
+	(*DerivedKeyHandle)(nil),                         // 149: xkms.v1.DerivedKeyHandle
+	(*TPMDerivedKeyHandle)(nil),                      // 150: xkms.v1.TPMDerivedKeyHandle
+	(*DerivedKeyTemplate)(nil),                       // 151: xkms.v1.DerivedKeyTemplate
+	(*OperationParams)(nil),                          // 152: xkms.v1.OperationParams
+	(*DeriveKeyECDHSecureRequest)(nil),               // 153: xkms.v1.DeriveKeyECDHSecureRequest
+	(*DeriveKeyECDHSecureResponse)(nil),              // 154: xkms.v1.DeriveKeyECDHSecureResponse
+	(*UseResidentKeyRequest)(nil),                    // 155: xkms.v1.UseResidentKeyRequest
+	(*UseResidentKeyResponse)(nil),                   // 156: xkms.v1.UseResidentKeyResponse
+	(*DestroyResidentKeyRequest)(nil),                // 157: xkms.v1.DestroyResidentKeyRequest
+	(*DestroyResidentKeyResponse)(nil),               // 158: xkms.v1.DestroyResidentKeyResponse
+	(*GenerateEphemeralECDHRequest)(nil),             // 159: xkms.v1.GenerateEphemeralECDHRequest
+	(*GenerateEphemeralECDHResponse)(nil),            // 160: xkms.v1.GenerateEphemeralECDHResponse
+	(*SaveCertRequest)(nil),                          // 161: xkms.v1.SaveCertRequest
+	(*SaveCertResponse)(nil),                         // 162: xkms.v1.SaveCertResponse
+	(*GetCertRequest)(nil),                           // 163: xkms.v1.GetCertRequest
+	(*GetCertResponse)(nil),                          // 164: xkms.v1.GetCertResponse
+	(*DeleteCertRequest)(nil),                        // 165: xkms.v1.DeleteCertRequest
+	(*DeleteCertResponse)(nil),                       // 166: xkms.v1.DeleteCertResponse
+	(*ListCertsRequest)(nil),                         // 167: xkms.v1.ListCertsRequest
+	(*ListCertsResponse)(nil),                        // 168: xkms.v1.ListCertsResponse
+	(*CertExistsRequest)(nil),                        // 169: xkms.v1.CertExistsRequest
+	(*CertExistsResponse)(nil),                       // 170: xkms.v1.CertExistsResponse
+	(*SaveCertChainRequest)(nil),                     // 171: xkms.v1.SaveCertChainRequest
+	(*SaveCertChainResponse)(nil),                    // 172: xkms.v1.SaveCertChainResponse
+	(*GetCertChainRequest)(nil),                      // 173: xkms.v1.GetCertChainRequest
+	(*GetCertChainResponse)(nil),                     // 174: xkms.v1.GetCertChainResponse
+	(*GetTLSCertificateRequest)(nil),                 // 175: xkms.v1.GetTLSCertificateRequest
+	(*GetTLSCertificateResponse)(nil),                // 176: xkms.v1.GetTLSCertificateResponse
+	(*GetImportParametersRequest)(nil),               // 177: xkms.v1.GetImportParametersRequest
+	(*GetImportParametersResponse)(nil),              // 178: xkms.v1.GetImportParametersResponse
+	(*WrapKeyRequest)(nil),                           // 179: xkms.v1.WrapKeyRequest
+	(*WrapKeyResponse)(nil),                          // 180: xkms.v1.WrapKeyResponse
+	(*UnwrapKeyRequest)(nil),                         // 181: xkms.v1.UnwrapKeyRequest
+	(*UnwrapKeyResponse)(nil),                        // 182: xkms.v1.UnwrapKeyResponse
+	(*WrapKeyByIDRequest)(nil),                       // 183: xkms.v1.WrapKeyByIDRequest
+	(*WrapKeyByIDResponse)(nil),                      // 184: xkms.v1.WrapKeyByIDResponse
+	(*UnwrapKeyByIDRequest)(nil),                     // 185: xkms.v1.UnwrapKeyByIDRequest
+	(*UnwrapKeyByIDResponse)(nil),                    // 186: xkms.v1.UnwrapKeyByIDResponse
+	(*ImportKeyRequest)(nil),                         // 187: xkms.v1.ImportKeyRequest
+	(*ImportKeyResponse)(nil),                        // 188: xkms.v1.ImportKeyResponse
+	(*ExportKeyRequest)(nil),                         // 189: xkms.v1.ExportKeyRequest
+	(*ExportKeyResponse)(nil),                        // 190: xkms.v1.ExportKeyResponse
+	(*ExportKeyMaterialRequest)(nil),                 // 191: xkms.v1.ExportKeyMaterialRequest
+	(*ExportKeyMaterialResponse)(nil),                // 192: xkms.v1.ExportKeyMaterialResponse
+	(*CopyKeyRequest)(nil),                           // 193: xkms.v1.CopyKeyRequest
+	(*CopyKeyResponse)(nil),                          // 194: xkms.v1.CopyKeyResponse
+	(*SealRequest)(nil),                              // 195: xkms.v1.SealRequest
+	(*SealResponse)(nil),                             // 196: xkms.v1.SealResponse
+	(*UnsealRequest)(nil),                            // 197: xkms.v1.UnsealRequest
+	(*UnsealResponse)(nil),                           // 198: xkms.v1.UnsealResponse
+	(*CanSealRequest)(nil),                           // 199: xkms.v1.CanSealRequest
+	(*CanSealResponse)(nil),                          // 200: xkms.v1.CanSealResponse
+	(*AttestKeyRequest)(nil),                         // 201: xkms.v1.AttestKeyRequest
+	(*AttestKeyResponse)(nil),                        // 202: xkms.v1.AttestKeyResponse
+	(*FrostKeyInfo)(nil),                             // 203: xkms.v1.FrostKeyInfo
+	(*FrostKeyPackage)(nil),                          // 204: xkms.v1.FrostKeyPackage
+	(*FrostCommitment)(nil),                          // 205: xkms.v1.FrostCommitment
+	(*FrostSignatureShare)(nil),                      // 206: xkms.v1.FrostSignatureShare
+	(*FrostGenerateKeyRequest)(nil),                  // 207: xkms.v1.FrostGenerateKeyRequest
+	(*FrostGenerateKeyResponse)(nil),                 // 208: xkms.v1.FrostGenerateKeyResponse
+	(*FrostImportKeyRequest)(nil),                    // 209: xkms.v1.FrostImportKeyRequest
+	(*FrostImportKeyResponse)(nil),                   // 210: xkms.v1.FrostImportKeyResponse
+	(*FrostListKeysRequest)(nil),                     // 211: xkms.v1.FrostListKeysRequest
+	(*FrostListKeysResponse)(nil),                    // 212: xkms.v1.FrostListKeysResponse
+	(*FrostGetKeyRequest)(nil),                       // 213: xkms.v1.FrostGetKeyRequest
+	(*FrostGetKeyResponse)(nil),                      // 214: xkms.v1.FrostGetKeyResponse
+	(*FrostDeleteKeyRequest)(nil),                    // 215: xkms.v1.FrostDeleteKeyRequest
+	(*FrostDeleteKeyResponse)(nil),                   // 216: xkms.v1.FrostDeleteKeyResponse
+	(*FrostGenerateNoncesRequest)(nil),               // 217: xkms.v1.FrostGenerateNoncesRequest
+	(*FrostGenerateNoncesResponse)(nil),              // 218: xkms.v1.FrostGenerateNoncesResponse
+	(*FrostSignRoundRequest)(nil),                    // 219: xkms.v1.FrostSignRoundRequest
+	(*FrostSignRoundResponse)(nil),                   // 220: xkms.v1.FrostSignRoundResponse
+	(*FrostAggregateRequest)(nil),                    // 221: xkms.v1.FrostAggregateRequest
+	(*FrostAggregateResponse)(nil),                   // 222: xkms.v1.FrostAggregateResponse
+	(*FrostVerifyRequest)(nil),                       // 223: xkms.v1.FrostVerifyRequest
+	(*FrostVerifyResponse)(nil),                      // 224: xkms.v1.FrostVerifyResponse
+	(*GetCABundleRequest)(nil),                       // 225: xkms.v1.GetCABundleRequest
+	(*GetCABundleResponse)(nil),                      // 226: xkms.v1.GetCABundleResponse
+	(*GetCACertificateRequest)(nil),                  // 227: xkms.v1.GetCACertificateRequest
+	(*GetCACertificateResponse)(nil),                 // 228: xkms.v1.GetCACertificateResponse
+	(*SignCSRRequest)(nil),                           // 229: xkms.v1.SignCSRRequest
+	(*SignCSRResponse)(nil),                          // 230: xkms.v1.SignCSRResponse
+	(*IssueCertificateRequest)(nil),                  // 231: xkms.v1.IssueCertificateRequest
+	(*IssueCertificateResponse)(nil),                 // 232: xkms.v1.IssueCertificateResponse
+	(*RevokeCertificateRequest)(nil),                 // 233: xkms.v1.RevokeCertificateRequest
+	(*RevokeCertificateResponse)(nil),                // 234: xkms.v1.RevokeCertificateResponse
+	(*GenerateCRLRequest)(nil),                       // 235: xkms.v1.GenerateCRLRequest
+	(*GenerateCRLResponse)(nil),                      // 236: xkms.v1.GenerateCRLResponse
+	(*IsRevokedRequest)(nil),                         // 237: xkms.v1.IsRevokedRequest
+	(*IsRevokedResponse)(nil),                        // 238: xkms.v1.IsRevokedResponse
+	(*OfflineSigningRequest)(nil),                    // 239: xkms.v1.OfflineSigningRequest
+	(*OfflineSigningRequestsRequest)(nil),            // 240: xkms.v1.OfflineSigningRequestsRequest
+	(*OfflineSigningRequestsResponse)(nil),           // 241: xkms.v1.OfflineSigningRequestsResponse
+	(*ImportIssuedCARequest)(nil),                    // 242: xkms.v1.ImportIssuedCARequest
+	(*ImportIssuedCAResponse)(nil),                   // 243: xkms.v1.ImportIssuedCAResponse
+	(*IssueAKCertificateRequest)(nil),                // 244: xkms.v1.IssueAKCertificateRequest
+	(*IssueAKCertificateResponse)(nil),               // 245: xkms.v1.IssueAKCertificateResponse
+	(*SignTCGCSRRequest)(nil),                        // 246: xkms.v1.SignTCGCSRRequest
+	(*SignTCGCSRResponse)(nil),                       // 247: xkms.v1.SignTCGCSRResponse
+	(*EnrollDeviceRequest)(nil),                      // 248: xkms.v1.EnrollDeviceRequest
+	(*EnrollDeviceResponse)(nil),                     // 249: xkms.v1.EnrollDeviceResponse
+	(*CompleteDeviceEnrollmentRequest)(nil),          // 250: xkms.v1.CompleteDeviceEnrollmentRequest
+	(*CompleteDeviceEnrollmentResponse)(nil),         // 251: xkms.v1.CompleteDeviceEnrollmentResponse
+	(*IssueLAKCertificateRequest)(nil),               // 252: xkms.v1.IssueLAKCertificateRequest
+	(*IssueLAKCertificateResponse)(nil),              // 253: xkms.v1.IssueLAKCertificateResponse
+	(*BootstrapListenerKeysResponse)(nil),            // 254: xkms.v1.BootstrapListenerKeysResponse
+	(*SetSOPINRequest)(nil),                          // 255: xkms.v1.SetSOPINRequest
+	(*SetUserPINRequest)(nil),                        // 256: xkms.v1.SetUserPINRequest
+	(*ChangeSOPINRequest)(nil),                       // 257: xkms.v1.ChangeSOPINRequest
+	(*ChangeUserPINRequest)(nil),                     // 258: xkms.v1.ChangeUserPINRequest
+	(*VerifySOPINRequest)(nil),                       // 259: xkms.v1.VerifySOPINRequest
+	(*VerifyUserPINRequest)(nil),                     // 260: xkms.v1.VerifyUserPINRequest
+	(*LockoutStatusResponse)(nil),                    // 261: xkms.v1.LockoutStatusResponse
+	(*ResetLockoutRequest)(nil),                      // 262: xkms.v1.ResetLockoutRequest
+	(*PIVSlotStatus)(nil),                            // 263: xkms.v1.PIVSlotStatus
+	(*ListPIVSlotsRequest)(nil),                      // 264: xkms.v1.ListPIVSlotsRequest
+	(*ListPIVSlotsResponse)(nil),                     // 265: xkms.v1.ListPIVSlotsResponse
+	(*GetPIVCertificateRequest)(nil),                 // 266: xkms.v1.GetPIVCertificateRequest
+	(*GetPIVCertificateResponse)(nil),                // 267: xkms.v1.GetPIVCertificateResponse
+	(*StorePIVCertificateRequest)(nil),               // 268: xkms.v1.StorePIVCertificateRequest
+	(*DeletePIVCertificateRequest)(nil),              // 269: xkms.v1.DeletePIVCertificateRequest
+	(*GeneratePIVKeyRequest)(nil),                    // 270: xkms.v1.GeneratePIVKeyRequest
+	(*GeneratePIVKeyResponse)(nil),                   // 271: xkms.v1.GeneratePIVKeyResponse
+	(*GeneratePIVCSRRequest)(nil),                    // 272: xkms.v1.GeneratePIVCSRRequest
+	(*GeneratePIVCSRResponse)(nil),                   // 273: xkms.v1.GeneratePIVCSRResponse
+	(*AlgorithmsRequest)(nil),                        // 274: xkms.v1.AlgorithmsRequest
+	(*AlgorithmInfo)(nil),                            // 275: xkms.v1.AlgorithmInfo
+	(*AlgorithmsResponse)(nil),                       // 276: xkms.v1.AlgorithmsResponse
+	(*AllowedAlgorithms)(nil),                        // 277: xkms.v1.AllowedAlgorithms
+	(*AllowedUse)(nil),                               // 278: xkms.v1.AllowedUse
+	(*TenantInfo)(nil),                               // 279: xkms.v1.TenantInfo
+	(*TenantQuotas)(nil),                             // 280: xkms.v1.TenantQuotas
+	(*TenantEntitlements)(nil),                       // 281: xkms.v1.TenantEntitlements
+	(*UpdateTenantEntitlementsRequest)(nil),          // 282: xkms.v1.UpdateTenantEntitlementsRequest
+	(*UpdateTenantEntitlementsResponse)(nil),         // 283: xkms.v1.UpdateTenantEntitlementsResponse
+	(*UpdateTenantQuotasRequest)(nil),                // 284: xkms.v1.UpdateTenantQuotasRequest
+	(*UpdateTenantQuotasResponse)(nil),               // 285: xkms.v1.UpdateTenantQuotasResponse
+	(*CreateTenantRequest)(nil),                      // 286: xkms.v1.CreateTenantRequest
+	(*CreateTenantResponse)(nil),                     // 287: xkms.v1.CreateTenantResponse
+	(*GetTenantRequest)(nil),                         // 288: xkms.v1.GetTenantRequest
+	(*GetTenantResponse)(nil),                        // 289: xkms.v1.GetTenantResponse
+	(*ListTenantsRequest)(nil),                       // 290: xkms.v1.ListTenantsRequest
+	(*ListTenantsResponse)(nil),                      // 291: xkms.v1.ListTenantsResponse
+	(*DeleteTenantRequest)(nil),                      // 292: xkms.v1.DeleteTenantRequest
+	(*PasswordEntry)(nil),                            // 293: xkms.v1.PasswordEntry
+	(*PasswordAddRequest)(nil),                       // 294: xkms.v1.PasswordAddRequest
+	(*PasswordAddResponse)(nil),                      // 295: xkms.v1.PasswordAddResponse
+	(*PasswordGetRequest)(nil),                       // 296: xkms.v1.PasswordGetRequest
+	(*PasswordGetResponse)(nil),                      // 297: xkms.v1.PasswordGetResponse
+	(*PasswordListRequest)(nil),                      // 298: xkms.v1.PasswordListRequest
+	(*PasswordListResponse)(nil),                     // 299: xkms.v1.PasswordListResponse
+	(*PasswordUpdateRequest)(nil),                    // 300: xkms.v1.PasswordUpdateRequest
+	(*PasswordUpdateResponse)(nil),                   // 301: xkms.v1.PasswordUpdateResponse
+	(*PasswordDeleteRequest)(nil),                    // 302: xkms.v1.PasswordDeleteRequest
+	(*PasswordDeleteResponse)(nil),                   // 303: xkms.v1.PasswordDeleteResponse
+	(*PKCS11StatePutRequest)(nil),                    // 304: xkms.v1.PKCS11StatePutRequest
+	(*PKCS11StatePutResponse)(nil),                   // 305: xkms.v1.PKCS11StatePutResponse
+	(*PKCS11StatePutIfAbsentRequest)(nil),            // 306: xkms.v1.PKCS11StatePutIfAbsentRequest
+	(*PKCS11StatePutIfAbsentResponse)(nil),           // 307: xkms.v1.PKCS11StatePutIfAbsentResponse
+	(*PKCS11StateCASRequest)(nil),                    // 308: xkms.v1.PKCS11StateCASRequest
+	(*PKCS11StateCASResponse)(nil),                   // 309: xkms.v1.PKCS11StateCASResponse
+	(*PKCS11StateCADRequest)(nil),                    // 310: xkms.v1.PKCS11StateCADRequest
+	(*PKCS11StateCADResponse)(nil),                   // 311: xkms.v1.PKCS11StateCADResponse
+	(*PKCS11StateGetRequest)(nil),                    // 312: xkms.v1.PKCS11StateGetRequest
+	(*PKCS11StateGetResponse)(nil),                   // 313: xkms.v1.PKCS11StateGetResponse
+	(*PKCS11StateDeleteRequest)(nil),                 // 314: xkms.v1.PKCS11StateDeleteRequest
+	(*PKCS11StateDeleteResponse)(nil),                // 315: xkms.v1.PKCS11StateDeleteResponse
+	(*PKCS11StateListRequest)(nil),                   // 316: xkms.v1.PKCS11StateListRequest
+	(*PKCS11StateListResponse)(nil),                  // 317: xkms.v1.PKCS11StateListResponse
+	(*SealStorePutRequest)(nil),                      // 318: xkms.v1.SealStorePutRequest
+	(*SealStorePutResponse)(nil),                     // 319: xkms.v1.SealStorePutResponse
+	(*SealStoreGetRequest)(nil),                      // 320: xkms.v1.SealStoreGetRequest
+	(*SealStoreGetResponse)(nil),                     // 321: xkms.v1.SealStoreGetResponse
+	(*SealStoreDeleteRequest)(nil),                   // 322: xkms.v1.SealStoreDeleteRequest
+	(*SealStoreDeleteResponse)(nil),                  // 323: xkms.v1.SealStoreDeleteResponse
+	(*SealStoreListRequest)(nil),                     // 324: xkms.v1.SealStoreListRequest
+	(*SealStoreListResponse)(nil),                    // 325: xkms.v1.SealStoreListResponse
+	(*SealStoreResealRequest)(nil),                   // 326: xkms.v1.SealStoreResealRequest
+	(*SealStoreResealResponse)(nil),                  // 327: xkms.v1.SealStoreResealResponse
+	(*SealStoreStatusRequest)(nil),                   // 328: xkms.v1.SealStoreStatusRequest
+	(*SealStoreStatusResponse)(nil),                  // 329: xkms.v1.SealStoreStatusResponse
+	(*PasswordVaultCredential)(nil),                  // 330: xkms.v1.PasswordVaultCredential
+	(*PasswordVaultKeyRef)(nil),                      // 331: xkms.v1.PasswordVaultKeyRef
+	(*PasswordStoreUnlockRequest)(nil),               // 332: xkms.v1.PasswordStoreUnlockRequest
+	(*PasswordVaultFactor)(nil),                      // 333: xkms.v1.PasswordVaultFactor
+	(*PasswordVaultStatusRequest)(nil),               // 334: xkms.v1.PasswordVaultStatusRequest
+	(*PasswordVaultStatusResponse)(nil),              // 335: xkms.v1.PasswordVaultStatusResponse
+	(*PasswordVaultEnrollRequest)(nil),               // 336: xkms.v1.PasswordVaultEnrollRequest
+	(*PasswordVaultEnrollResponse)(nil),              // 337: xkms.v1.PasswordVaultEnrollResponse
+	(*PasswordVaultRotateRequest)(nil),               // 338: xkms.v1.PasswordVaultRotateRequest
+	(*PasswordVaultRemoveFactorRequest)(nil),         // 339: xkms.v1.PasswordVaultRemoveFactorRequest
+	(*PasswordVaultRemoveFactorResponse)(nil),        // 340: xkms.v1.PasswordVaultRemoveFactorResponse
+	(*PasswordVaultRecoverRequest)(nil),              // 341: xkms.v1.PasswordVaultRecoverRequest
+	(*PasswordStoreLockRequest)(nil),                 // 342: xkms.v1.PasswordStoreLockRequest
+	(*PasswordStoreStatusRequest)(nil),               // 343: xkms.v1.PasswordStoreStatusRequest
+	(*PasswordStoreStatusResponse)(nil),              // 344: xkms.v1.PasswordStoreStatusResponse
+	(*PasswordGenerateRequest)(nil),                  // 345: xkms.v1.PasswordGenerateRequest
+	(*PasswordGenerateResponse)(nil),                 // 346: xkms.v1.PasswordGenerateResponse
+	(*PasswordStoreSetAccessModeRequest)(nil),        // 347: xkms.v1.PasswordStoreSetAccessModeRequest
+	(*PasswordStoreSetAccessModeResponse)(nil),       // 348: xkms.v1.PasswordStoreSetAccessModeResponse
+	(*TPMPolicyCondition)(nil),                       // 349: xkms.v1.TPMPolicyCondition
+	(*TPMPolicyBranch)(nil),                          // 350: xkms.v1.TPMPolicyBranch
+	(*TPMPolicyReference)(nil),                       // 351: xkms.v1.TPMPolicyReference
+	(*TPMPolicy)(nil),                                // 352: xkms.v1.TPMPolicy
+	(*TPMPolicyCreateRequest)(nil),                   // 353: xkms.v1.TPMPolicyCreateRequest
+	(*TPMPolicyDescriptionRequest)(nil),              // 354: xkms.v1.TPMPolicyDescriptionRequest
+	(*TPMPolicyRequest)(nil),                         // 355: xkms.v1.TPMPolicyRequest
+	(*TPMPolicyUpdateRequest)(nil),                   // 356: xkms.v1.TPMPolicyUpdateRequest
+	(*TPMPolicyListRequest)(nil),                     // 357: xkms.v1.TPMPolicyListRequest
+	(*TPMPolicyListResponse)(nil),                    // 358: xkms.v1.TPMPolicyListResponse
+	(*TPMPolicyDeleteRequest)(nil),                   // 359: xkms.v1.TPMPolicyDeleteRequest
+	(*TPMPolicyDeleteResponse)(nil),                  // 360: xkms.v1.TPMPolicyDeleteResponse
+	(*TrustRoot)(nil),                                // 361: xkms.v1.TrustRoot
+	(*TrustRootListRequest)(nil),                     // 362: xkms.v1.TrustRootListRequest
+	(*TrustRootListResponse)(nil),                    // 363: xkms.v1.TrustRootListResponse
+	(*CryptoPolicyRequest)(nil),                      // 364: xkms.v1.CryptoPolicyRequest
+	(*CryptoPolicySetRequest)(nil),                   // 365: xkms.v1.CryptoPolicySetRequest
+	(*CryptoPolicy)(nil),                             // 366: xkms.v1.CryptoPolicy
+	(*CryptoPolicyDocument)(nil),                     // 367: xkms.v1.CryptoPolicyDocument
+	(*CryptoPolicyUse)(nil),                          // 368: xkms.v1.CryptoPolicyUse
+	(*CryptoPolicyRetirement)(nil),                   // 369: xkms.v1.CryptoPolicyRetirement
+	(*TrustRootRequest)(nil),                         // 370: xkms.v1.TrustRootRequest
+	(*TrustRootImportRequest)(nil),                   // 371: xkms.v1.TrustRootImportRequest
+	(*TrustRootImportResponse)(nil),                  // 372: xkms.v1.TrustRootImportResponse
+	(*TrustRootRemoveResponse)(nil),                  // 373: xkms.v1.TrustRootRemoveResponse
+	(*TPMPolicyBranchVerification)(nil),              // 374: xkms.v1.TPMPolicyBranchVerification
+	(*TPMPolicyVerifyResponse)(nil),                  // 375: xkms.v1.TPMPolicyVerifyResponse
+	(*TPMPolicyObjectsResponse)(nil),                 // 376: xkms.v1.TPMPolicyObjectsResponse
+	(*TPMPolicyAutoUnsealRequest)(nil),               // 377: xkms.v1.TPMPolicyAutoUnsealRequest
+	(*TPMObjectPolicyRequest)(nil),                   // 378: xkms.v1.TPMObjectPolicyRequest
+	(*TPMObjectPolicyResponse)(nil),                  // 379: xkms.v1.TPMObjectPolicyResponse
+	(*TPMAuthorityRotateRequest)(nil),                // 380: xkms.v1.TPMAuthorityRotateRequest
+	(*TPMAuthorityRotateResponse)(nil),               // 381: xkms.v1.TPMAuthorityRotateResponse
+	(*TenantTPMModeRequest)(nil),                     // 382: xkms.v1.TenantTPMModeRequest
+	(*TenantTPMModeResponse)(nil),                    // 383: xkms.v1.TenantTPMModeResponse
+	(*SetTenantTPMModeRequest)(nil),                  // 384: xkms.v1.SetTenantTPMModeRequest
+	(*TenantVTPMRequest)(nil),                        // 385: xkms.v1.TenantVTPMRequest
+	(*TenantVTPMStatusResponse)(nil),                 // 386: xkms.v1.TenantVTPMStatusResponse
+	(*OIDCCredentialRef)(nil),                        // 387: xkms.v1.OIDCCredentialRef
+	(*OIDCCredentialConfig)(nil),                     // 388: xkms.v1.OIDCCredentialConfig
+	(*OIDCCredentialTokens)(nil),                     // 389: xkms.v1.OIDCCredentialTokens
+	(*OIDCCredentialCreateRequest)(nil),              // 390: xkms.v1.OIDCCredentialCreateRequest
+	(*OIDCCredentialImportRequest)(nil),              // 391: xkms.v1.OIDCCredentialImportRequest
+	(*OIDCCredentialListRequest)(nil),                // 392: xkms.v1.OIDCCredentialListRequest
+	(*OIDCCredentialListResponse)(nil),               // 393: xkms.v1.OIDCCredentialListResponse
+	(*OIDCCredentialDeleteResponse)(nil),             // 394: xkms.v1.OIDCCredentialDeleteResponse
+	(*OIDCDeviceLogin)(nil),                          // 395: xkms.v1.OIDCDeviceLogin
+	(*OIDCCredential)(nil),                           // 396: xkms.v1.OIDCCredential
+	(*OIDCAccessToken)(nil),                          // 397: xkms.v1.OIDCAccessToken
+	(*PeerAttestationChallengeRequest)(nil),          // 398: xkms.v1.PeerAttestationChallengeRequest
+	(*PeerAttestationChallengeResponse)(nil),         // 399: xkms.v1.PeerAttestationChallengeResponse
+	(*SubmitPeerAttestationRequest)(nil),             // 400: xkms.v1.SubmitPeerAttestationRequest
+	(*SubmitPeerAttestationResponse)(nil),            // 401: xkms.v1.SubmitPeerAttestationResponse
+	(*SigningKeyBinding)(nil),                        // 402: xkms.v1.SigningKeyBinding
+	(*SetSigningKeyBindingRequest)(nil),              // 403: xkms.v1.SetSigningKeyBindingRequest
+	(*GetSigningKeyBindingRequest)(nil),              // 404: xkms.v1.GetSigningKeyBindingRequest
+	(*ListSigningKeyBindingsRequest)(nil),            // 405: xkms.v1.ListSigningKeyBindingsRequest
+	(*ListSigningKeyBindingsResponse)(nil),           // 406: xkms.v1.ListSigningKeyBindingsResponse
+	(*DeleteSigningKeyBindingRequest)(nil),           // 407: xkms.v1.DeleteSigningKeyBindingRequest
+	(*DeleteSigningKeyBindingResponse)(nil),          // 408: xkms.v1.DeleteSigningKeyBindingResponse
+	(*ResolveSigningKeyRequest)(nil),                 // 409: xkms.v1.ResolveSigningKeyRequest
+	(*SigningKeyResolution)(nil),                     // 410: xkms.v1.SigningKeyResolution
+	(*SignReleaseCoRIMRequest)(nil),                  // 411: xkms.v1.SignReleaseCoRIMRequest
+	(*SignReleaseCoRIMResponse)(nil),                 // 412: xkms.v1.SignReleaseCoRIMResponse
+	(*AttestationEndorsement)(nil),                   // 413: xkms.v1.AttestationEndorsement
+	(*PutAttestationEndorsementRequest)(nil),         // 414: xkms.v1.PutAttestationEndorsementRequest
+	(*ListAttestationEndorsementsRequest)(nil),       // 415: xkms.v1.ListAttestationEndorsementsRequest
+	(*ListAttestationEndorsementsResponse)(nil),      // 416: xkms.v1.ListAttestationEndorsementsResponse
+	(*DeleteAttestationEndorsementRequest)(nil),      // 417: xkms.v1.DeleteAttestationEndorsementRequest
+	(*DeleteAttestationEndorsementResponse)(nil),     // 418: xkms.v1.DeleteAttestationEndorsementResponse
+	(*AttestationReferenceValues)(nil),               // 419: xkms.v1.AttestationReferenceValues
+	(*PutAttestationReferenceValuesRequest)(nil),     // 420: xkms.v1.PutAttestationReferenceValuesRequest
+	(*GetAttestationReferenceValuesRequest)(nil),     // 421: xkms.v1.GetAttestationReferenceValuesRequest
+	(*ListAttestationReferenceValuesRequest)(nil),    // 422: xkms.v1.ListAttestationReferenceValuesRequest
+	(*ListAttestationReferenceValuesResponse)(nil),   // 423: xkms.v1.ListAttestationReferenceValuesResponse
+	(*DeleteAttestationReferenceValuesRequest)(nil),  // 424: xkms.v1.DeleteAttestationReferenceValuesRequest
+	(*DeleteAttestationReferenceValuesResponse)(nil), // 425: xkms.v1.DeleteAttestationReferenceValuesResponse
+	(*AppraiseAttestationQuoteRequest)(nil),          // 426: xkms.v1.AppraiseAttestationQuoteRequest
+	(*AttestationLaunchLog)(nil),                     // 427: xkms.v1.AttestationLaunchLog
+	(*AttestationMeasurementLogEntry)(nil),           // 428: xkms.v1.AttestationMeasurementLogEntry
+	(*AttestationAppraisalCheck)(nil),                // 429: xkms.v1.AttestationAppraisalCheck
+	(*AttestationResult)(nil),                        // 430: xkms.v1.AttestationResult
+	(*AttestationIMAMeasurements)(nil),               // 431: xkms.v1.AttestationIMAMeasurements
+	(*AttestationLaunchEntry)(nil),                   // 432: xkms.v1.AttestationLaunchEntry
+	(*AttestationPolicyException)(nil),               // 433: xkms.v1.AttestationPolicyException
+	(*AttestationStageClaim)(nil),                    // 434: xkms.v1.AttestationStageClaim
+	(*TrustRootListPosition)(nil),                    // 435: xkms.v1.TrustRootListPosition
+	(*BeginRegistrationRequest)(nil),                 // 436: xkms.v1.BeginRegistrationRequest
+	(*BeginRegistrationResponse)(nil),                // 437: xkms.v1.BeginRegistrationResponse
+	(*FinishRegistrationRequest)(nil),                // 438: xkms.v1.FinishRegistrationRequest
+	(*FinishRegistrationResponse)(nil),               // 439: xkms.v1.FinishRegistrationResponse
+	(*BeginAuthenticationRequest)(nil),               // 440: xkms.v1.BeginAuthenticationRequest
+	(*BeginAuthenticationResponse)(nil),              // 441: xkms.v1.BeginAuthenticationResponse
+	(*FinishAuthenticationRequest)(nil),              // 442: xkms.v1.FinishAuthenticationRequest
+	(*FinishAuthenticationResponse)(nil),             // 443: xkms.v1.FinishAuthenticationResponse
+	(*GetInviteRequest)(nil),                         // 444: xkms.v1.GetInviteRequest
+	(*GetInviteResponse)(nil),                        // 445: xkms.v1.GetInviteResponse
+	(*BeginInviteRegistrationRequest)(nil),           // 446: xkms.v1.BeginInviteRegistrationRequest
+	(*BeginInviteRegistrationResponse)(nil),          // 447: xkms.v1.BeginInviteRegistrationResponse
+	(*FinishInviteRegistrationRequest)(nil),          // 448: xkms.v1.FinishInviteRegistrationRequest
+	(*FinishInviteRegistrationResponse)(nil),         // 449: xkms.v1.FinishInviteRegistrationResponse
+	(*ActivateInvitePIVRequest)(nil),                 // 450: xkms.v1.ActivateInvitePIVRequest
+	(*ActivateInvitePIVResponse)(nil),                // 451: xkms.v1.ActivateInvitePIVResponse
+	(*SSHKeyRef)(nil),                                // 452: xkms.v1.SSHKeyRef
+	(*SSHKeyInfo)(nil),                               // 453: xkms.v1.SSHKeyInfo
+	(*SSHGenerateKeyRequest)(nil),                    // 454: xkms.v1.SSHGenerateKeyRequest
+	(*SSHImportKeyRequest)(nil),                      // 455: xkms.v1.SSHImportKeyRequest
+	(*SSHKeyResponse)(nil),                           // 456: xkms.v1.SSHKeyResponse
+	(*SSHListKeysRequest)(nil),                       // 457: xkms.v1.SSHListKeysRequest
+	(*SSHListKeysResponse)(nil),                      // 458: xkms.v1.SSHListKeysResponse
+	(*SSHPublicKeyResponse)(nil),                     // 459: xkms.v1.SSHPublicKeyResponse
+	(*SSHSignRequest)(nil),                           // 460: xkms.v1.SSHSignRequest
+	(*SSHSignResponse)(nil),                          // 461: xkms.v1.SSHSignResponse
+	(*SSHPin)(nil),                                   // 462: xkms.v1.SSHPin
+	(*SSHAddKnownHostRequest)(nil),                   // 463: xkms.v1.SSHAddKnownHostRequest
+	(*SSHListKnownHostsRequest)(nil),                 // 464: xkms.v1.SSHListKnownHostsRequest
+	(*SSHListKnownHostsResponse)(nil),                // 465: xkms.v1.SSHListKnownHostsResponse
+	(*SSHRemoveKnownHostRequest)(nil),                // 466: xkms.v1.SSHRemoveKnownHostRequest
+	(*SSHAuthorizedEntry)(nil),                       // 467: xkms.v1.SSHAuthorizedEntry
+	(*SSHAddAuthorizedKeyRequest)(nil),               // 468: xkms.v1.SSHAddAuthorizedKeyRequest
+	(*SSHListAuthorizedKeysRequest)(nil),             // 469: xkms.v1.SSHListAuthorizedKeysRequest
+	(*SSHListAuthorizedKeysResponse)(nil),            // 470: xkms.v1.SSHListAuthorizedKeysResponse
+	(*SSHAuthorizedKeyRef)(nil),                      // 471: xkms.v1.SSHAuthorizedKeyRef
+	(*GetCredentialStrategyRequest)(nil),             // 472: xkms.v1.GetCredentialStrategyRequest
+	(*CredentialStrategyResponse)(nil),               // 473: xkms.v1.CredentialStrategyResponse
+	nil,                                              // 474: xkms.v1.UpdateKeyMetadataRequest.TagsEntry
+	nil,                                              // 475: xkms.v1.BackendStatusResponse.CapabilitiesEntry
+	nil,                                              // 476: xkms.v1.KeyMetadata.TagsEntry
+	nil,                                              // 477: xkms.v1.KeyUsageStats.OperationsEntry
+	nil,                                              // 478: xkms.v1.WrapKeyResponse.MetadataEntry
+	nil,                                              // 479: xkms.v1.UnwrapKeyRequest.MetadataEntry
+	nil,                                              // 480: xkms.v1.ImportKeyRequest.MetadataEntry
+	nil,                                              // 481: xkms.v1.ExportKeyResponse.MetadataEntry
+	nil,                                              // 482: xkms.v1.SealResponse.MetadataEntry
+	nil,                                              // 483: xkms.v1.UnsealRequest.MetadataEntry
+	nil,                                              // 484: xkms.v1.FrostKeyPackage.VerificationSharesEntry
+	nil,                                              // 485: xkms.v1.TPMPolicyCondition.PcrValuesEntry
+	nil,                                              // 486: xkms.v1.SubmitPeerAttestationRequest.PcrsEntry
+	nil,                                              // 487: xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntry
+	(*timestamppb.Timestamp)(nil),                    // 488: google.protobuf.Timestamp
+	(*emptypb.Empty)(nil),                            // 489: google.protobuf.Empty
 }
 var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
-	487, // 0: xkms.v1.InviteInfo.expires_at:type_name -> google.protobuf.Timestamp
+	488, // 0: xkms.v1.InviteInfo.expires_at:type_name -> google.protobuf.Timestamp
 	5,   // 1: xkms.v1.UserResponse.user:type_name -> xkms.v1.UserInfo
 	7,   // 2: xkms.v1.UserResponse.invite:type_name -> xkms.v1.InviteInfo
 	5,   // 3: xkms.v1.ListUsersResponse.users:type_name -> xkms.v1.UserInfo
 	18,  // 4: xkms.v1.ListUserCredentialsResponse.credentials:type_name -> xkms.v1.UserCredential
 	22,  // 5: xkms.v1.ListBackendsResponse.backends:type_name -> xkms.v1.BackendInfo
 	22,  // 6: xkms.v1.GetBackendInfoResponse.backend:type_name -> xkms.v1.BackendInfo
-	487, // 7: xkms.v1.GenerateKeyResponse.created_at:type_name -> google.protobuf.Timestamp
-	487, // 8: xkms.v1.KeyInfo.created_at:type_name -> google.protobuf.Timestamp
+	488, // 7: xkms.v1.GenerateKeyResponse.created_at:type_name -> google.protobuf.Timestamp
+	488, // 8: xkms.v1.KeyInfo.created_at:type_name -> google.protobuf.Timestamp
 	29,  // 9: xkms.v1.ListKeysResponse.keys:type_name -> xkms.v1.KeyInfo
 	29,  // 10: xkms.v1.GetKeyResponse.key:type_name -> xkms.v1.KeyInfo
-	487, // 11: xkms.v1.RotateKeyResponse.rotated_at:type_name -> google.protobuf.Timestamp
-	487, // 12: xkms.v1.DeviceShare.shared_at:type_name -> google.protobuf.Timestamp
-	487, // 13: xkms.v1.DeviceRecord.paired_at:type_name -> google.protobuf.Timestamp
-	487, // 14: xkms.v1.DeviceRecord.revoked_at:type_name -> google.protobuf.Timestamp
-	54,  // 15: xkms.v1.DeviceRecord.shares:type_name -> xkms.v1.DeviceShare
-	55,  // 16: xkms.v1.SyncDevicesResponse.devices:type_name -> xkms.v1.DeviceRecord
-	57,  // 17: xkms.v1.ListKeyVersionsResponse.versions:type_name -> xkms.v1.KeyVersionInfo
-	71,  // 18: xkms.v1.RotateScopeKeysResponse.results:type_name -> xkms.v1.KeyRotationResult
-	75,  // 19: xkms.v1.RewrapRequest.source:type_name -> xkms.v1.DecryptRequest
-	74,  // 20: xkms.v1.RewrapResponse.wrapped:type_name -> xkms.v1.EncryptResponse
-	79,  // 21: xkms.v1.EncryptBatchRequest.items:type_name -> xkms.v1.EncryptBatchItem
-	74,  // 22: xkms.v1.EncryptBatchResult.result:type_name -> xkms.v1.EncryptResponse
-	81,  // 23: xkms.v1.EncryptBatchResponse.results:type_name -> xkms.v1.EncryptBatchResult
-	83,  // 24: xkms.v1.DecryptBatchRequest.items:type_name -> xkms.v1.DecryptBatchItem
-	85,  // 25: xkms.v1.DecryptBatchResponse.results:type_name -> xkms.v1.DecryptBatchResult
-	74,  // 26: xkms.v1.GenerateDataKeyResponse.wrapped:type_name -> xkms.v1.EncryptResponse
-	74,  // 27: xkms.v1.GenerateWrappedDataKeyResponse.wrapped:type_name -> xkms.v1.EncryptResponse
+	488, // 11: xkms.v1.RotateKeyResponse.rotated_at:type_name -> google.protobuf.Timestamp
+	488, // 12: xkms.v1.DeviceShare.shared_at:type_name -> google.protobuf.Timestamp
+	488, // 13: xkms.v1.DeviceRecord.paired_at:type_name -> google.protobuf.Timestamp
+	488, // 14: xkms.v1.DeviceRecord.revoked_at:type_name -> google.protobuf.Timestamp
+	55,  // 15: xkms.v1.DeviceRecord.shares:type_name -> xkms.v1.DeviceShare
+	56,  // 16: xkms.v1.SyncDevicesResponse.devices:type_name -> xkms.v1.DeviceRecord
+	58,  // 17: xkms.v1.ListKeyVersionsResponse.versions:type_name -> xkms.v1.KeyVersionInfo
+	72,  // 18: xkms.v1.RotateScopeKeysResponse.results:type_name -> xkms.v1.KeyRotationResult
+	76,  // 19: xkms.v1.RewrapRequest.source:type_name -> xkms.v1.DecryptRequest
+	75,  // 20: xkms.v1.RewrapResponse.wrapped:type_name -> xkms.v1.EncryptResponse
+	80,  // 21: xkms.v1.EncryptBatchRequest.items:type_name -> xkms.v1.EncryptBatchItem
+	75,  // 22: xkms.v1.EncryptBatchResult.result:type_name -> xkms.v1.EncryptResponse
+	82,  // 23: xkms.v1.EncryptBatchResponse.results:type_name -> xkms.v1.EncryptBatchResult
+	84,  // 24: xkms.v1.DecryptBatchRequest.items:type_name -> xkms.v1.DecryptBatchItem
+	86,  // 25: xkms.v1.DecryptBatchResponse.results:type_name -> xkms.v1.DecryptBatchResult
+	75,  // 26: xkms.v1.GenerateDataKeyResponse.wrapped:type_name -> xkms.v1.EncryptResponse
+	75,  // 27: xkms.v1.GenerateWrappedDataKeyResponse.wrapped:type_name -> xkms.v1.EncryptResponse
 	0,   // 28: xkms.v1.GetPublicKeyResponse.algorithm:type_name -> xkms.v1.KeyAlgorithm
 	1,   // 29: xkms.v1.RevokeKeyResponse.status:type_name -> xkms.v1.KeyStatus
 	1,   // 30: xkms.v1.UpdateKeyStatusRequest.status:type_name -> xkms.v1.KeyStatus
 	1,   // 31: xkms.v1.UpdateKeyStatusResponse.status:type_name -> xkms.v1.KeyStatus
 	1,   // 32: xkms.v1.KeyDeletionResponse.status:type_name -> xkms.v1.KeyStatus
-	137, // 33: xkms.v1.GetKeyMetadataResponse.metadata:type_name -> xkms.v1.KeyMetadata
-	473, // 34: xkms.v1.UpdateKeyMetadataRequest.tags:type_name -> xkms.v1.UpdateKeyMetadataRequest.TagsEntry
-	137, // 35: xkms.v1.UpdateKeyMetadataResponse.metadata:type_name -> xkms.v1.KeyMetadata
-	139, // 36: xkms.v1.SetKeyPolicyRequest.policy:type_name -> xkms.v1.KeyPolicy
-	139, // 37: xkms.v1.GetKeyPolicyResponse.policy:type_name -> xkms.v1.KeyPolicy
-	140, // 38: xkms.v1.SetKeyRotationPolicyRequest.policy:type_name -> xkms.v1.RotationPolicy
-	140, // 39: xkms.v1.SetKeyRotationPolicyResponse.policy:type_name -> xkms.v1.RotationPolicy
-	140, // 40: xkms.v1.GetKeyRotationPolicyResponse.policy:type_name -> xkms.v1.RotationPolicy
-	474, // 41: xkms.v1.BackendStatusResponse.capabilities:type_name -> xkms.v1.BackendStatusResponse.CapabilitiesEntry
-	141, // 42: xkms.v1.SafetyCheckResponse.warnings:type_name -> xkms.v1.SafetyWarning
-	141, // 43: xkms.v1.SafetyReportResponse.all_items:type_name -> xkms.v1.SafetyWarning
+	138, // 33: xkms.v1.GetKeyMetadataResponse.metadata:type_name -> xkms.v1.KeyMetadata
+	474, // 34: xkms.v1.UpdateKeyMetadataRequest.tags:type_name -> xkms.v1.UpdateKeyMetadataRequest.TagsEntry
+	138, // 35: xkms.v1.UpdateKeyMetadataResponse.metadata:type_name -> xkms.v1.KeyMetadata
+	140, // 36: xkms.v1.SetKeyPolicyRequest.policy:type_name -> xkms.v1.KeyPolicy
+	140, // 37: xkms.v1.GetKeyPolicyResponse.policy:type_name -> xkms.v1.KeyPolicy
+	141, // 38: xkms.v1.SetKeyRotationPolicyRequest.policy:type_name -> xkms.v1.RotationPolicy
+	141, // 39: xkms.v1.SetKeyRotationPolicyResponse.policy:type_name -> xkms.v1.RotationPolicy
+	141, // 40: xkms.v1.GetKeyRotationPolicyResponse.policy:type_name -> xkms.v1.RotationPolicy
+	475, // 41: xkms.v1.BackendStatusResponse.capabilities:type_name -> xkms.v1.BackendStatusResponse.CapabilitiesEntry
+	142, // 42: xkms.v1.SafetyCheckResponse.warnings:type_name -> xkms.v1.SafetyWarning
+	142, // 43: xkms.v1.SafetyReportResponse.all_items:type_name -> xkms.v1.SafetyWarning
 	0,   // 44: xkms.v1.KeyMetadata.algorithm:type_name -> xkms.v1.KeyAlgorithm
 	1,   // 45: xkms.v1.KeyMetadata.status:type_name -> xkms.v1.KeyStatus
 	2,   // 46: xkms.v1.KeyMetadata.usage:type_name -> xkms.v1.KeyUsage
-	140, // 47: xkms.v1.KeyMetadata.rotation_policy:type_name -> xkms.v1.RotationPolicy
-	475, // 48: xkms.v1.KeyMetadata.tags:type_name -> xkms.v1.KeyMetadata.TagsEntry
-	138, // 49: xkms.v1.KeyMetadata.usage_stats:type_name -> xkms.v1.KeyUsageStats
-	476, // 50: xkms.v1.KeyUsageStats.operations:type_name -> xkms.v1.KeyUsageStats.OperationsEntry
+	141, // 47: xkms.v1.KeyMetadata.rotation_policy:type_name -> xkms.v1.RotationPolicy
+	476, // 48: xkms.v1.KeyMetadata.tags:type_name -> xkms.v1.KeyMetadata.TagsEntry
+	139, // 49: xkms.v1.KeyMetadata.usage_stats:type_name -> xkms.v1.KeyUsageStats
+	477, // 50: xkms.v1.KeyUsageStats.operations:type_name -> xkms.v1.KeyUsageStats.OperationsEntry
 	2,   // 51: xkms.v1.KeyPolicy.allowed_operations:type_name -> xkms.v1.KeyUsage
-	149, // 52: xkms.v1.DerivedKeyHandle.tpm_handle:type_name -> xkms.v1.TPMDerivedKeyHandle
+	150, // 52: xkms.v1.DerivedKeyHandle.tpm_handle:type_name -> xkms.v1.TPMDerivedKeyHandle
 	3,   // 53: xkms.v1.DeriveKeyECDHSecureRequest.derivation_mode:type_name -> xkms.v1.KeyDerivationMode
-	150, // 54: xkms.v1.DeriveKeyECDHSecureRequest.derived_key_template:type_name -> xkms.v1.DerivedKeyTemplate
+	151, // 54: xkms.v1.DeriveKeyECDHSecureRequest.derived_key_template:type_name -> xkms.v1.DerivedKeyTemplate
 	3,   // 55: xkms.v1.DeriveKeyECDHSecureResponse.mode:type_name -> xkms.v1.KeyDerivationMode
-	148, // 56: xkms.v1.DeriveKeyECDHSecureResponse.handle:type_name -> xkms.v1.DerivedKeyHandle
-	148, // 57: xkms.v1.UseResidentKeyRequest.handle:type_name -> xkms.v1.DerivedKeyHandle
+	149, // 56: xkms.v1.DeriveKeyECDHSecureResponse.handle:type_name -> xkms.v1.DerivedKeyHandle
+	149, // 57: xkms.v1.UseResidentKeyRequest.handle:type_name -> xkms.v1.DerivedKeyHandle
 	4,   // 58: xkms.v1.UseResidentKeyRequest.operation:type_name -> xkms.v1.ResidentKeyOperation
-	151, // 59: xkms.v1.UseResidentKeyRequest.params:type_name -> xkms.v1.OperationParams
-	148, // 60: xkms.v1.DestroyResidentKeyRequest.handle:type_name -> xkms.v1.DerivedKeyHandle
+	152, // 59: xkms.v1.UseResidentKeyRequest.params:type_name -> xkms.v1.OperationParams
+	149, // 60: xkms.v1.DestroyResidentKeyRequest.handle:type_name -> xkms.v1.DerivedKeyHandle
 	3,   // 61: xkms.v1.GenerateEphemeralECDHRequest.derivation_mode:type_name -> xkms.v1.KeyDerivationMode
 	3,   // 62: xkms.v1.GenerateEphemeralECDHResponse.mode:type_name -> xkms.v1.KeyDerivationMode
-	148, // 63: xkms.v1.GenerateEphemeralECDHResponse.handle:type_name -> xkms.v1.DerivedKeyHandle
-	487, // 64: xkms.v1.GetImportParametersResponse.expires_at:type_name -> google.protobuf.Timestamp
-	477, // 65: xkms.v1.WrapKeyResponse.metadata:type_name -> xkms.v1.WrapKeyResponse.MetadataEntry
-	478, // 66: xkms.v1.UnwrapKeyRequest.metadata:type_name -> xkms.v1.UnwrapKeyRequest.MetadataEntry
-	479, // 67: xkms.v1.ImportKeyRequest.metadata:type_name -> xkms.v1.ImportKeyRequest.MetadataEntry
-	480, // 68: xkms.v1.ExportKeyResponse.metadata:type_name -> xkms.v1.ExportKeyResponse.MetadataEntry
-	481, // 69: xkms.v1.SealResponse.metadata:type_name -> xkms.v1.SealResponse.MetadataEntry
-	482, // 70: xkms.v1.UnsealRequest.metadata:type_name -> xkms.v1.UnsealRequest.MetadataEntry
-	487, // 71: xkms.v1.FrostKeyInfo.created_at:type_name -> google.protobuf.Timestamp
-	483, // 72: xkms.v1.FrostKeyPackage.verification_shares:type_name -> xkms.v1.FrostKeyPackage.VerificationSharesEntry
-	203, // 73: xkms.v1.FrostGenerateKeyResponse.packages:type_name -> xkms.v1.FrostKeyPackage
-	487, // 74: xkms.v1.FrostGenerateKeyResponse.created_at:type_name -> google.protobuf.Timestamp
-	203, // 75: xkms.v1.FrostImportKeyRequest.package:type_name -> xkms.v1.FrostKeyPackage
-	202, // 76: xkms.v1.FrostListKeysResponse.keys:type_name -> xkms.v1.FrostKeyInfo
-	202, // 77: xkms.v1.FrostGetKeyResponse.key:type_name -> xkms.v1.FrostKeyInfo
-	204, // 78: xkms.v1.FrostSignRoundRequest.commitments:type_name -> xkms.v1.FrostCommitment
-	204, // 79: xkms.v1.FrostAggregateRequest.commitments:type_name -> xkms.v1.FrostCommitment
-	205, // 80: xkms.v1.FrostAggregateRequest.shares:type_name -> xkms.v1.FrostSignatureShare
-	487, // 81: xkms.v1.IsRevokedResponse.revoked_at:type_name -> google.protobuf.Timestamp
-	238, // 82: xkms.v1.OfflineSigningRequestsResponse.requests:type_name -> xkms.v1.OfflineSigningRequest
-	262, // 83: xkms.v1.ListPIVSlotsResponse.slots:type_name -> xkms.v1.PIVSlotStatus
-	274, // 84: xkms.v1.AlgorithmsResponse.signing:type_name -> xkms.v1.AlgorithmInfo
-	274, // 85: xkms.v1.AlgorithmsResponse.key_encapsulation:type_name -> xkms.v1.AlgorithmInfo
-	276, // 86: xkms.v1.AlgorithmsResponse.allowed:type_name -> xkms.v1.AllowedAlgorithms
-	277, // 87: xkms.v1.AllowedAlgorithms.uses:type_name -> xkms.v1.AllowedUse
-	279, // 88: xkms.v1.TenantInfo.quotas:type_name -> xkms.v1.TenantQuotas
-	280, // 89: xkms.v1.TenantInfo.entitlements:type_name -> xkms.v1.TenantEntitlements
-	280, // 90: xkms.v1.UpdateTenantEntitlementsRequest.entitlements:type_name -> xkms.v1.TenantEntitlements
-	278, // 91: xkms.v1.UpdateTenantEntitlementsResponse.tenant:type_name -> xkms.v1.TenantInfo
-	279, // 92: xkms.v1.UpdateTenantQuotasRequest.quotas:type_name -> xkms.v1.TenantQuotas
-	278, // 93: xkms.v1.UpdateTenantQuotasResponse.tenant:type_name -> xkms.v1.TenantInfo
-	278, // 94: xkms.v1.CreateTenantResponse.tenant:type_name -> xkms.v1.TenantInfo
-	278, // 95: xkms.v1.GetTenantResponse.tenant:type_name -> xkms.v1.TenantInfo
-	278, // 96: xkms.v1.ListTenantsResponse.tenants:type_name -> xkms.v1.TenantInfo
-	487, // 97: xkms.v1.PasswordEntry.expires_at:type_name -> google.protobuf.Timestamp
-	487, // 98: xkms.v1.PasswordEntry.created_at:type_name -> google.protobuf.Timestamp
-	487, // 99: xkms.v1.PasswordEntry.updated_at:type_name -> google.protobuf.Timestamp
-	292, // 100: xkms.v1.PasswordGetResponse.entry:type_name -> xkms.v1.PasswordEntry
-	292, // 101: xkms.v1.PasswordListResponse.passwords:type_name -> xkms.v1.PasswordEntry
-	330, // 102: xkms.v1.PasswordVaultCredential.key_ref:type_name -> xkms.v1.PasswordVaultKeyRef
-	329, // 103: xkms.v1.PasswordStoreUnlockRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
-	330, // 104: xkms.v1.PasswordVaultFactor.key_ref:type_name -> xkms.v1.PasswordVaultKeyRef
-	332, // 105: xkms.v1.PasswordVaultStatusResponse.factors:type_name -> xkms.v1.PasswordVaultFactor
-	329, // 106: xkms.v1.PasswordVaultEnrollRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
-	332, // 107: xkms.v1.PasswordVaultEnrollResponse.factor:type_name -> xkms.v1.PasswordVaultFactor
-	329, // 108: xkms.v1.PasswordVaultRotateRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
-	329, // 109: xkms.v1.PasswordVaultRecoverRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
-	484, // 110: xkms.v1.TPMPolicyCondition.pcr_values:type_name -> xkms.v1.TPMPolicyCondition.PcrValuesEntry
-	348, // 111: xkms.v1.TPMPolicyBranch.conditions:type_name -> xkms.v1.TPMPolicyCondition
-	350, // 112: xkms.v1.TPMPolicyBranch.reference:type_name -> xkms.v1.TPMPolicyReference
-	349, // 113: xkms.v1.TPMPolicy.branches:type_name -> xkms.v1.TPMPolicyBranch
-	349, // 114: xkms.v1.TPMPolicyCreateRequest.branches:type_name -> xkms.v1.TPMPolicyBranch
-	351, // 115: xkms.v1.TPMPolicyListResponse.policies:type_name -> xkms.v1.TPMPolicy
-	360, // 116: xkms.v1.TrustRootListResponse.roots:type_name -> xkms.v1.TrustRoot
-	366, // 117: xkms.v1.CryptoPolicySetRequest.policy:type_name -> xkms.v1.CryptoPolicyDocument
-	366, // 118: xkms.v1.CryptoPolicy.policy:type_name -> xkms.v1.CryptoPolicyDocument
-	367, // 119: xkms.v1.CryptoPolicyDocument.uses:type_name -> xkms.v1.CryptoPolicyUse
-	368, // 120: xkms.v1.CryptoPolicyUse.retired:type_name -> xkms.v1.CryptoPolicyRetirement
-	487, // 121: xkms.v1.CryptoPolicyRetirement.verify_until:type_name -> google.protobuf.Timestamp
-	350, // 122: xkms.v1.TPMPolicyBranchVerification.reference:type_name -> xkms.v1.TPMPolicyReference
-	373, // 123: xkms.v1.TPMPolicyVerifyResponse.branches:type_name -> xkms.v1.TPMPolicyBranchVerification
-	487, // 124: xkms.v1.OIDCCredentialTokens.expires_at:type_name -> google.protobuf.Timestamp
-	386, // 125: xkms.v1.OIDCCredentialCreateRequest.ref:type_name -> xkms.v1.OIDCCredentialRef
-	387, // 126: xkms.v1.OIDCCredentialCreateRequest.config:type_name -> xkms.v1.OIDCCredentialConfig
-	388, // 127: xkms.v1.OIDCCredentialCreateRequest.tokens:type_name -> xkms.v1.OIDCCredentialTokens
-	386, // 128: xkms.v1.OIDCCredentialImportRequest.ref:type_name -> xkms.v1.OIDCCredentialRef
-	388, // 129: xkms.v1.OIDCCredentialImportRequest.tokens:type_name -> xkms.v1.OIDCCredentialTokens
-	395, // 130: xkms.v1.OIDCCredentialListResponse.credentials:type_name -> xkms.v1.OIDCCredential
-	487, // 131: xkms.v1.OIDCDeviceLogin.expires_at:type_name -> google.protobuf.Timestamp
-	386, // 132: xkms.v1.OIDCCredential.ref:type_name -> xkms.v1.OIDCCredentialRef
-	387, // 133: xkms.v1.OIDCCredential.config:type_name -> xkms.v1.OIDCCredentialConfig
-	487, // 134: xkms.v1.OIDCCredential.expires_at:type_name -> google.protobuf.Timestamp
-	487, // 135: xkms.v1.OIDCCredential.last_refresh:type_name -> google.protobuf.Timestamp
-	394, // 136: xkms.v1.OIDCCredential.device_login:type_name -> xkms.v1.OIDCDeviceLogin
-	487, // 137: xkms.v1.OIDCCredential.created_at:type_name -> google.protobuf.Timestamp
-	487, // 138: xkms.v1.OIDCCredential.updated_at:type_name -> google.protobuf.Timestamp
-	487, // 139: xkms.v1.OIDCAccessToken.expires_at:type_name -> google.protobuf.Timestamp
-	487, // 140: xkms.v1.PeerAttestationChallengeResponse.expires_at:type_name -> google.protobuf.Timestamp
-	485, // 141: xkms.v1.SubmitPeerAttestationRequest.pcrs:type_name -> xkms.v1.SubmitPeerAttestationRequest.PcrsEntry
-	487, // 142: xkms.v1.SigningKeyBinding.updated_at:type_name -> google.protobuf.Timestamp
-	401, // 143: xkms.v1.ListSigningKeyBindingsResponse.bindings:type_name -> xkms.v1.SigningKeyBinding
-	487, // 144: xkms.v1.AttestationEndorsement.created_at:type_name -> google.protobuf.Timestamp
-	412, // 145: xkms.v1.ListAttestationEndorsementsResponse.endorsements:type_name -> xkms.v1.AttestationEndorsement
-	487, // 146: xkms.v1.AttestationReferenceValues.not_before:type_name -> google.protobuf.Timestamp
-	487, // 147: xkms.v1.AttestationReferenceValues.not_after:type_name -> google.protobuf.Timestamp
-	487, // 148: xkms.v1.AttestationReferenceValues.stored_at:type_name -> google.protobuf.Timestamp
-	418, // 149: xkms.v1.ListAttestationReferenceValuesResponse.reference_values:type_name -> xkms.v1.AttestationReferenceValues
-	486, // 150: xkms.v1.AppraiseAttestationQuoteRequest.pcrs:type_name -> xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntry
-	426, // 151: xkms.v1.AppraiseAttestationQuoteRequest.launch_log:type_name -> xkms.v1.AttestationLaunchLog
-	427, // 152: xkms.v1.AttestationLaunchLog.entries:type_name -> xkms.v1.AttestationMeasurementLogEntry
-	487, // 153: xkms.v1.AttestationMeasurementLogEntry.recorded_at:type_name -> google.protobuf.Timestamp
-	428, // 154: xkms.v1.AttestationResult.checks:type_name -> xkms.v1.AttestationAppraisalCheck
-	487, // 155: xkms.v1.AttestationResult.appraised_at:type_name -> google.protobuf.Timestamp
-	434, // 156: xkms.v1.AttestationResult.trust_root_lists:type_name -> xkms.v1.TrustRootListPosition
-	431, // 157: xkms.v1.AttestationResult.launch_entries:type_name -> xkms.v1.AttestationLaunchEntry
-	432, // 158: xkms.v1.AttestationResult.policy_exceptions:type_name -> xkms.v1.AttestationPolicyException
-	433, // 159: xkms.v1.AttestationResult.firmware_stages:type_name -> xkms.v1.AttestationStageClaim
-	433, // 160: xkms.v1.AttestationResult.boot_stages:type_name -> xkms.v1.AttestationStageClaim
-	433, // 161: xkms.v1.AttestationResult.uefi_firmware:type_name -> xkms.v1.AttestationStageClaim
-	433, // 162: xkms.v1.AttestationResult.uefi_boot:type_name -> xkms.v1.AttestationStageClaim
-	430, // 163: xkms.v1.AttestationResult.ima_measurements:type_name -> xkms.v1.AttestationIMAMeasurements
-	487, // 164: xkms.v1.TrustRootListPosition.issued_at:type_name -> google.protobuf.Timestamp
-	487, // 165: xkms.v1.GetInviteResponse.expires_at:type_name -> google.protobuf.Timestamp
-	487, // 166: xkms.v1.SSHKeyInfo.created_at:type_name -> google.protobuf.Timestamp
-	452, // 167: xkms.v1.SSHKeyResponse.key:type_name -> xkms.v1.SSHKeyInfo
-	452, // 168: xkms.v1.SSHListKeysResponse.keys:type_name -> xkms.v1.SSHKeyInfo
-	451, // 169: xkms.v1.SSHSignRequest.key:type_name -> xkms.v1.SSHKeyRef
-	487, // 170: xkms.v1.SSHPin.added_at:type_name -> google.protobuf.Timestamp
-	461, // 171: xkms.v1.SSHListKnownHostsResponse.pins:type_name -> xkms.v1.SSHPin
-	466, // 172: xkms.v1.SSHListAuthorizedKeysResponse.entries:type_name -> xkms.v1.SSHAuthorizedEntry
+	149, // 63: xkms.v1.GenerateEphemeralECDHResponse.handle:type_name -> xkms.v1.DerivedKeyHandle
+	488, // 64: xkms.v1.GetImportParametersResponse.expires_at:type_name -> google.protobuf.Timestamp
+	478, // 65: xkms.v1.WrapKeyResponse.metadata:type_name -> xkms.v1.WrapKeyResponse.MetadataEntry
+	479, // 66: xkms.v1.UnwrapKeyRequest.metadata:type_name -> xkms.v1.UnwrapKeyRequest.MetadataEntry
+	480, // 67: xkms.v1.ImportKeyRequest.metadata:type_name -> xkms.v1.ImportKeyRequest.MetadataEntry
+	481, // 68: xkms.v1.ExportKeyResponse.metadata:type_name -> xkms.v1.ExportKeyResponse.MetadataEntry
+	482, // 69: xkms.v1.SealResponse.metadata:type_name -> xkms.v1.SealResponse.MetadataEntry
+	483, // 70: xkms.v1.UnsealRequest.metadata:type_name -> xkms.v1.UnsealRequest.MetadataEntry
+	488, // 71: xkms.v1.FrostKeyInfo.created_at:type_name -> google.protobuf.Timestamp
+	484, // 72: xkms.v1.FrostKeyPackage.verification_shares:type_name -> xkms.v1.FrostKeyPackage.VerificationSharesEntry
+	204, // 73: xkms.v1.FrostGenerateKeyResponse.packages:type_name -> xkms.v1.FrostKeyPackage
+	488, // 74: xkms.v1.FrostGenerateKeyResponse.created_at:type_name -> google.protobuf.Timestamp
+	204, // 75: xkms.v1.FrostImportKeyRequest.package:type_name -> xkms.v1.FrostKeyPackage
+	203, // 76: xkms.v1.FrostListKeysResponse.keys:type_name -> xkms.v1.FrostKeyInfo
+	203, // 77: xkms.v1.FrostGetKeyResponse.key:type_name -> xkms.v1.FrostKeyInfo
+	205, // 78: xkms.v1.FrostSignRoundRequest.commitments:type_name -> xkms.v1.FrostCommitment
+	205, // 79: xkms.v1.FrostAggregateRequest.commitments:type_name -> xkms.v1.FrostCommitment
+	206, // 80: xkms.v1.FrostAggregateRequest.shares:type_name -> xkms.v1.FrostSignatureShare
+	488, // 81: xkms.v1.IsRevokedResponse.revoked_at:type_name -> google.protobuf.Timestamp
+	239, // 82: xkms.v1.OfflineSigningRequestsResponse.requests:type_name -> xkms.v1.OfflineSigningRequest
+	263, // 83: xkms.v1.ListPIVSlotsResponse.slots:type_name -> xkms.v1.PIVSlotStatus
+	275, // 84: xkms.v1.AlgorithmsResponse.signing:type_name -> xkms.v1.AlgorithmInfo
+	275, // 85: xkms.v1.AlgorithmsResponse.key_encapsulation:type_name -> xkms.v1.AlgorithmInfo
+	277, // 86: xkms.v1.AlgorithmsResponse.allowed:type_name -> xkms.v1.AllowedAlgorithms
+	278, // 87: xkms.v1.AllowedAlgorithms.uses:type_name -> xkms.v1.AllowedUse
+	280, // 88: xkms.v1.TenantInfo.quotas:type_name -> xkms.v1.TenantQuotas
+	281, // 89: xkms.v1.TenantInfo.entitlements:type_name -> xkms.v1.TenantEntitlements
+	281, // 90: xkms.v1.UpdateTenantEntitlementsRequest.entitlements:type_name -> xkms.v1.TenantEntitlements
+	279, // 91: xkms.v1.UpdateTenantEntitlementsResponse.tenant:type_name -> xkms.v1.TenantInfo
+	280, // 92: xkms.v1.UpdateTenantQuotasRequest.quotas:type_name -> xkms.v1.TenantQuotas
+	279, // 93: xkms.v1.UpdateTenantQuotasResponse.tenant:type_name -> xkms.v1.TenantInfo
+	279, // 94: xkms.v1.CreateTenantResponse.tenant:type_name -> xkms.v1.TenantInfo
+	279, // 95: xkms.v1.GetTenantResponse.tenant:type_name -> xkms.v1.TenantInfo
+	279, // 96: xkms.v1.ListTenantsResponse.tenants:type_name -> xkms.v1.TenantInfo
+	488, // 97: xkms.v1.PasswordEntry.expires_at:type_name -> google.protobuf.Timestamp
+	488, // 98: xkms.v1.PasswordEntry.created_at:type_name -> google.protobuf.Timestamp
+	488, // 99: xkms.v1.PasswordEntry.updated_at:type_name -> google.protobuf.Timestamp
+	293, // 100: xkms.v1.PasswordGetResponse.entry:type_name -> xkms.v1.PasswordEntry
+	293, // 101: xkms.v1.PasswordListResponse.passwords:type_name -> xkms.v1.PasswordEntry
+	331, // 102: xkms.v1.PasswordVaultCredential.key_ref:type_name -> xkms.v1.PasswordVaultKeyRef
+	330, // 103: xkms.v1.PasswordStoreUnlockRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
+	331, // 104: xkms.v1.PasswordVaultFactor.key_ref:type_name -> xkms.v1.PasswordVaultKeyRef
+	333, // 105: xkms.v1.PasswordVaultStatusResponse.factors:type_name -> xkms.v1.PasswordVaultFactor
+	330, // 106: xkms.v1.PasswordVaultEnrollRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
+	333, // 107: xkms.v1.PasswordVaultEnrollResponse.factor:type_name -> xkms.v1.PasswordVaultFactor
+	330, // 108: xkms.v1.PasswordVaultRotateRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
+	330, // 109: xkms.v1.PasswordVaultRecoverRequest.credential:type_name -> xkms.v1.PasswordVaultCredential
+	485, // 110: xkms.v1.TPMPolicyCondition.pcr_values:type_name -> xkms.v1.TPMPolicyCondition.PcrValuesEntry
+	349, // 111: xkms.v1.TPMPolicyBranch.conditions:type_name -> xkms.v1.TPMPolicyCondition
+	351, // 112: xkms.v1.TPMPolicyBranch.reference:type_name -> xkms.v1.TPMPolicyReference
+	350, // 113: xkms.v1.TPMPolicy.branches:type_name -> xkms.v1.TPMPolicyBranch
+	350, // 114: xkms.v1.TPMPolicyCreateRequest.branches:type_name -> xkms.v1.TPMPolicyBranch
+	352, // 115: xkms.v1.TPMPolicyListResponse.policies:type_name -> xkms.v1.TPMPolicy
+	361, // 116: xkms.v1.TrustRootListResponse.roots:type_name -> xkms.v1.TrustRoot
+	367, // 117: xkms.v1.CryptoPolicySetRequest.policy:type_name -> xkms.v1.CryptoPolicyDocument
+	367, // 118: xkms.v1.CryptoPolicy.policy:type_name -> xkms.v1.CryptoPolicyDocument
+	368, // 119: xkms.v1.CryptoPolicyDocument.uses:type_name -> xkms.v1.CryptoPolicyUse
+	369, // 120: xkms.v1.CryptoPolicyUse.retired:type_name -> xkms.v1.CryptoPolicyRetirement
+	488, // 121: xkms.v1.CryptoPolicyRetirement.verify_until:type_name -> google.protobuf.Timestamp
+	351, // 122: xkms.v1.TPMPolicyBranchVerification.reference:type_name -> xkms.v1.TPMPolicyReference
+	374, // 123: xkms.v1.TPMPolicyVerifyResponse.branches:type_name -> xkms.v1.TPMPolicyBranchVerification
+	488, // 124: xkms.v1.OIDCCredentialTokens.expires_at:type_name -> google.protobuf.Timestamp
+	387, // 125: xkms.v1.OIDCCredentialCreateRequest.ref:type_name -> xkms.v1.OIDCCredentialRef
+	388, // 126: xkms.v1.OIDCCredentialCreateRequest.config:type_name -> xkms.v1.OIDCCredentialConfig
+	389, // 127: xkms.v1.OIDCCredentialCreateRequest.tokens:type_name -> xkms.v1.OIDCCredentialTokens
+	387, // 128: xkms.v1.OIDCCredentialImportRequest.ref:type_name -> xkms.v1.OIDCCredentialRef
+	389, // 129: xkms.v1.OIDCCredentialImportRequest.tokens:type_name -> xkms.v1.OIDCCredentialTokens
+	396, // 130: xkms.v1.OIDCCredentialListResponse.credentials:type_name -> xkms.v1.OIDCCredential
+	488, // 131: xkms.v1.OIDCDeviceLogin.expires_at:type_name -> google.protobuf.Timestamp
+	387, // 132: xkms.v1.OIDCCredential.ref:type_name -> xkms.v1.OIDCCredentialRef
+	388, // 133: xkms.v1.OIDCCredential.config:type_name -> xkms.v1.OIDCCredentialConfig
+	488, // 134: xkms.v1.OIDCCredential.expires_at:type_name -> google.protobuf.Timestamp
+	488, // 135: xkms.v1.OIDCCredential.last_refresh:type_name -> google.protobuf.Timestamp
+	395, // 136: xkms.v1.OIDCCredential.device_login:type_name -> xkms.v1.OIDCDeviceLogin
+	488, // 137: xkms.v1.OIDCCredential.created_at:type_name -> google.protobuf.Timestamp
+	488, // 138: xkms.v1.OIDCCredential.updated_at:type_name -> google.protobuf.Timestamp
+	488, // 139: xkms.v1.OIDCAccessToken.expires_at:type_name -> google.protobuf.Timestamp
+	488, // 140: xkms.v1.PeerAttestationChallengeResponse.expires_at:type_name -> google.protobuf.Timestamp
+	486, // 141: xkms.v1.SubmitPeerAttestationRequest.pcrs:type_name -> xkms.v1.SubmitPeerAttestationRequest.PcrsEntry
+	488, // 142: xkms.v1.SigningKeyBinding.updated_at:type_name -> google.protobuf.Timestamp
+	402, // 143: xkms.v1.ListSigningKeyBindingsResponse.bindings:type_name -> xkms.v1.SigningKeyBinding
+	488, // 144: xkms.v1.AttestationEndorsement.created_at:type_name -> google.protobuf.Timestamp
+	413, // 145: xkms.v1.ListAttestationEndorsementsResponse.endorsements:type_name -> xkms.v1.AttestationEndorsement
+	488, // 146: xkms.v1.AttestationReferenceValues.not_before:type_name -> google.protobuf.Timestamp
+	488, // 147: xkms.v1.AttestationReferenceValues.not_after:type_name -> google.protobuf.Timestamp
+	488, // 148: xkms.v1.AttestationReferenceValues.stored_at:type_name -> google.protobuf.Timestamp
+	419, // 149: xkms.v1.ListAttestationReferenceValuesResponse.reference_values:type_name -> xkms.v1.AttestationReferenceValues
+	487, // 150: xkms.v1.AppraiseAttestationQuoteRequest.pcrs:type_name -> xkms.v1.AppraiseAttestationQuoteRequest.PcrsEntry
+	427, // 151: xkms.v1.AppraiseAttestationQuoteRequest.launch_log:type_name -> xkms.v1.AttestationLaunchLog
+	428, // 152: xkms.v1.AttestationLaunchLog.entries:type_name -> xkms.v1.AttestationMeasurementLogEntry
+	488, // 153: xkms.v1.AttestationMeasurementLogEntry.recorded_at:type_name -> google.protobuf.Timestamp
+	429, // 154: xkms.v1.AttestationResult.checks:type_name -> xkms.v1.AttestationAppraisalCheck
+	488, // 155: xkms.v1.AttestationResult.appraised_at:type_name -> google.protobuf.Timestamp
+	435, // 156: xkms.v1.AttestationResult.trust_root_lists:type_name -> xkms.v1.TrustRootListPosition
+	432, // 157: xkms.v1.AttestationResult.launch_entries:type_name -> xkms.v1.AttestationLaunchEntry
+	433, // 158: xkms.v1.AttestationResult.policy_exceptions:type_name -> xkms.v1.AttestationPolicyException
+	434, // 159: xkms.v1.AttestationResult.firmware_stages:type_name -> xkms.v1.AttestationStageClaim
+	434, // 160: xkms.v1.AttestationResult.boot_stages:type_name -> xkms.v1.AttestationStageClaim
+	434, // 161: xkms.v1.AttestationResult.uefi_firmware:type_name -> xkms.v1.AttestationStageClaim
+	434, // 162: xkms.v1.AttestationResult.uefi_boot:type_name -> xkms.v1.AttestationStageClaim
+	431, // 163: xkms.v1.AttestationResult.ima_measurements:type_name -> xkms.v1.AttestationIMAMeasurements
+	488, // 164: xkms.v1.TrustRootListPosition.issued_at:type_name -> google.protobuf.Timestamp
+	488, // 165: xkms.v1.GetInviteResponse.expires_at:type_name -> google.protobuf.Timestamp
+	488, // 166: xkms.v1.SSHKeyInfo.created_at:type_name -> google.protobuf.Timestamp
+	453, // 167: xkms.v1.SSHKeyResponse.key:type_name -> xkms.v1.SSHKeyInfo
+	453, // 168: xkms.v1.SSHListKeysResponse.keys:type_name -> xkms.v1.SSHKeyInfo
+	452, // 169: xkms.v1.SSHSignRequest.key:type_name -> xkms.v1.SSHKeyRef
+	488, // 170: xkms.v1.SSHPin.added_at:type_name -> google.protobuf.Timestamp
+	462, // 171: xkms.v1.SSHListKnownHostsResponse.pins:type_name -> xkms.v1.SSHPin
+	467, // 172: xkms.v1.SSHListAuthorizedKeysResponse.entries:type_name -> xkms.v1.SSHAuthorizedEntry
 	20,  // 173: xkms.v1.KeystoreService.Health:input_type -> xkms.v1.HealthRequest
 	23,  // 174: xkms.v1.KeystoreService.ListBackends:input_type -> xkms.v1.ListBackendsRequest
 	25,  // 175: xkms.v1.KeystoreService.GetBackendInfo:input_type -> xkms.v1.GetBackendInfoRequest
@@ -34672,201 +34850,201 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	42,  // 184: xkms.v1.KeystoreService.RotateOTAImageKey:input_type -> xkms.v1.OTAImageKeyRequest
 	42,  // 185: xkms.v1.KeystoreService.ExportOTAImagePublicKey:input_type -> xkms.v1.OTAImageKeyRequest
 	44,  // 186: xkms.v1.KeystoreService.SignOTAImage:input_type -> xkms.v1.SignOTAImageRequest
-	45,  // 187: xkms.v1.KeystoreService.PairDevice:input_type -> xkms.v1.PairDeviceRequest
-	47,  // 188: xkms.v1.KeystoreService.RevokeDevice:input_type -> xkms.v1.RevokeDeviceRequest
-	49,  // 189: xkms.v1.KeystoreService.ShareDevice:input_type -> xkms.v1.ShareDeviceRequest
-	51,  // 190: xkms.v1.KeystoreService.UnshareDevice:input_type -> xkms.v1.UnshareDeviceRequest
-	53,  // 191: xkms.v1.KeystoreService.SyncDevices:input_type -> xkms.v1.SyncDevicesRequest
-	58,  // 192: xkms.v1.KeystoreService.ListKeyVersions:input_type -> xkms.v1.ListKeyVersionsRequest
-	60,  // 193: xkms.v1.KeystoreService.EnableKeyVersion:input_type -> xkms.v1.EnableKeyVersionRequest
-	62,  // 194: xkms.v1.KeystoreService.DisableKeyVersion:input_type -> xkms.v1.DisableKeyVersionRequest
-	64,  // 195: xkms.v1.KeystoreService.EnableAllKeyVersions:input_type -> xkms.v1.EnableAllKeyVersionsRequest
-	66,  // 196: xkms.v1.KeystoreService.DisableAllKeyVersions:input_type -> xkms.v1.DisableAllKeyVersionsRequest
-	68,  // 197: xkms.v1.KeystoreService.RetireKeyVersion:input_type -> xkms.v1.RetireKeyVersionRequest
-	70,  // 198: xkms.v1.KeystoreService.RotateScopeKeys:input_type -> xkms.v1.RotateScopeKeysRequest
-	73,  // 199: xkms.v1.KeystoreService.Encrypt:input_type -> xkms.v1.EncryptRequest
-	75,  // 200: xkms.v1.KeystoreService.Decrypt:input_type -> xkms.v1.DecryptRequest
-	142, // 201: xkms.v1.KeystoreService.EncryptAsym:input_type -> xkms.v1.EncryptAsymRequest
-	77,  // 202: xkms.v1.KeystoreService.Rewrap:input_type -> xkms.v1.RewrapRequest
-	80,  // 203: xkms.v1.KeystoreService.EncryptBatch:input_type -> xkms.v1.EncryptBatchRequest
-	84,  // 204: xkms.v1.KeystoreService.DecryptBatch:input_type -> xkms.v1.DecryptBatchRequest
-	87,  // 205: xkms.v1.KeystoreService.GenerateDataKey:input_type -> xkms.v1.GenerateDataKeyRequest
-	87,  // 206: xkms.v1.KeystoreService.GenerateWrappedDataKey:input_type -> xkms.v1.GenerateDataKeyRequest
-	90,  // 207: xkms.v1.KeystoreService.GenerateHMAC:input_type -> xkms.v1.GenerateHMACRequest
-	92,  // 208: xkms.v1.KeystoreService.VerifyHMAC:input_type -> xkms.v1.VerifyHMACRequest
-	94,  // 209: xkms.v1.KeystoreService.GenerateRandom:input_type -> xkms.v1.GenerateRandomRequest
-	96,  // 210: xkms.v1.KeystoreService.Hash:input_type -> xkms.v1.HashRequest
-	98,  // 211: xkms.v1.KeystoreService.GetPublicKey:input_type -> xkms.v1.GetPublicKeyRequest
-	100, // 212: xkms.v1.KeystoreService.RevokeKey:input_type -> xkms.v1.RevokeKeyRequest
-	102, // 213: xkms.v1.KeystoreService.UpdateKeyStatus:input_type -> xkms.v1.UpdateKeyStatusRequest
-	104, // 214: xkms.v1.KeystoreService.ScheduleKeyDeletion:input_type -> xkms.v1.ScheduleKeyDeletionRequest
-	105, // 215: xkms.v1.KeystoreService.CancelKeyDeletion:input_type -> xkms.v1.CancelKeyDeletionRequest
-	107, // 216: xkms.v1.KeystoreService.GetKeyMetadata:input_type -> xkms.v1.GetKeyMetadataRequest
-	109, // 217: xkms.v1.KeystoreService.UpdateKeyMetadata:input_type -> xkms.v1.UpdateKeyMetadataRequest
-	111, // 218: xkms.v1.KeystoreService.SetKeyPolicy:input_type -> xkms.v1.SetKeyPolicyRequest
-	113, // 219: xkms.v1.KeystoreService.GetKeyPolicy:input_type -> xkms.v1.GetKeyPolicyRequest
-	115, // 220: xkms.v1.KeystoreService.DeleteKeyPolicy:input_type -> xkms.v1.DeleteKeyPolicyRequest
-	117, // 221: xkms.v1.KeystoreService.SetKeyRotationPolicy:input_type -> xkms.v1.SetKeyRotationPolicyRequest
-	119, // 222: xkms.v1.KeystoreService.GetKeyRotationPolicy:input_type -> xkms.v1.GetKeyRotationPolicyRequest
-	121, // 223: xkms.v1.KeystoreService.DeleteKeyRotationPolicy:input_type -> xkms.v1.DeleteKeyRotationPolicyRequest
-	123, // 224: xkms.v1.KeystoreService.GetSupportedAlgorithms:input_type -> xkms.v1.GetSupportedAlgorithmsRequest
-	125, // 225: xkms.v1.KeystoreService.BackendStatus:input_type -> xkms.v1.BackendStatusRequest
-	127, // 226: xkms.v1.KeystoreService.BackendTest:input_type -> xkms.v1.BackendTestRequest
-	129, // 227: xkms.v1.KeystoreService.SetKeySafety:input_type -> xkms.v1.SetKeySafetyRequest
-	131, // 228: xkms.v1.KeystoreService.ClearKeySafety:input_type -> xkms.v1.ClearKeySafetyRequest
-	133, // 229: xkms.v1.KeystoreService.SafetyCheck:input_type -> xkms.v1.SafetyCheckRequest
-	135, // 230: xkms.v1.KeystoreService.SafetyReport:input_type -> xkms.v1.SafetyReportRequest
-	144, // 231: xkms.v1.KeystoreService.DeriveKey:input_type -> xkms.v1.DeriveKeyRequest
-	146, // 232: xkms.v1.KeystoreService.DeriveKeyECDH:input_type -> xkms.v1.DeriveKeyECDHRequest
-	152, // 233: xkms.v1.KeystoreService.DeriveKeyECDHSecure:input_type -> xkms.v1.DeriveKeyECDHSecureRequest
-	154, // 234: xkms.v1.KeystoreService.UseResidentKey:input_type -> xkms.v1.UseResidentKeyRequest
-	156, // 235: xkms.v1.KeystoreService.DestroyResidentKey:input_type -> xkms.v1.DestroyResidentKeyRequest
-	158, // 236: xkms.v1.KeystoreService.GenerateEphemeralECDH:input_type -> xkms.v1.GenerateEphemeralECDHRequest
-	160, // 237: xkms.v1.KeystoreService.SaveCert:input_type -> xkms.v1.SaveCertRequest
-	162, // 238: xkms.v1.KeystoreService.GetCert:input_type -> xkms.v1.GetCertRequest
-	164, // 239: xkms.v1.KeystoreService.DeleteCert:input_type -> xkms.v1.DeleteCertRequest
-	166, // 240: xkms.v1.KeystoreService.ListCerts:input_type -> xkms.v1.ListCertsRequest
-	168, // 241: xkms.v1.KeystoreService.CertExists:input_type -> xkms.v1.CertExistsRequest
-	170, // 242: xkms.v1.KeystoreService.SaveCertChain:input_type -> xkms.v1.SaveCertChainRequest
-	172, // 243: xkms.v1.KeystoreService.GetCertChain:input_type -> xkms.v1.GetCertChainRequest
-	174, // 244: xkms.v1.KeystoreService.GetTLSCertificate:input_type -> xkms.v1.GetTLSCertificateRequest
-	176, // 245: xkms.v1.KeystoreService.GetImportParameters:input_type -> xkms.v1.GetImportParametersRequest
-	178, // 246: xkms.v1.KeystoreService.WrapKey:input_type -> xkms.v1.WrapKeyRequest
-	180, // 247: xkms.v1.KeystoreService.UnwrapKey:input_type -> xkms.v1.UnwrapKeyRequest
-	182, // 248: xkms.v1.KeystoreService.WrapKeyByID:input_type -> xkms.v1.WrapKeyByIDRequest
-	184, // 249: xkms.v1.KeystoreService.UnwrapKeyByID:input_type -> xkms.v1.UnwrapKeyByIDRequest
-	186, // 250: xkms.v1.KeystoreService.ImportKey:input_type -> xkms.v1.ImportKeyRequest
-	188, // 251: xkms.v1.KeystoreService.ExportKey:input_type -> xkms.v1.ExportKeyRequest
-	190, // 252: xkms.v1.KeystoreService.ExportKeyMaterial:input_type -> xkms.v1.ExportKeyMaterialRequest
-	192, // 253: xkms.v1.KeystoreService.CopyKey:input_type -> xkms.v1.CopyKeyRequest
-	194, // 254: xkms.v1.KeystoreService.Seal:input_type -> xkms.v1.SealRequest
-	196, // 255: xkms.v1.KeystoreService.Unseal:input_type -> xkms.v1.UnsealRequest
-	198, // 256: xkms.v1.KeystoreService.CanSeal:input_type -> xkms.v1.CanSealRequest
-	200, // 257: xkms.v1.KeystoreService.AttestKey:input_type -> xkms.v1.AttestKeyRequest
-	206, // 258: xkms.v1.KeystoreService.FrostGenerateKey:input_type -> xkms.v1.FrostGenerateKeyRequest
-	208, // 259: xkms.v1.KeystoreService.FrostImportKey:input_type -> xkms.v1.FrostImportKeyRequest
-	210, // 260: xkms.v1.KeystoreService.FrostListKeys:input_type -> xkms.v1.FrostListKeysRequest
-	212, // 261: xkms.v1.KeystoreService.FrostGetKey:input_type -> xkms.v1.FrostGetKeyRequest
-	214, // 262: xkms.v1.KeystoreService.FrostDeleteKey:input_type -> xkms.v1.FrostDeleteKeyRequest
-	216, // 263: xkms.v1.KeystoreService.FrostGenerateNonces:input_type -> xkms.v1.FrostGenerateNoncesRequest
-	218, // 264: xkms.v1.KeystoreService.FrostSignRound:input_type -> xkms.v1.FrostSignRoundRequest
-	220, // 265: xkms.v1.KeystoreService.FrostAggregate:input_type -> xkms.v1.FrostAggregateRequest
-	222, // 266: xkms.v1.KeystoreService.FrostVerify:input_type -> xkms.v1.FrostVerifyRequest
-	224, // 267: xkms.v1.KeystoreService.GetCABundle:input_type -> xkms.v1.GetCABundleRequest
-	226, // 268: xkms.v1.KeystoreService.GetCACertificate:input_type -> xkms.v1.GetCACertificateRequest
-	228, // 269: xkms.v1.KeystoreService.SignCSR:input_type -> xkms.v1.SignCSRRequest
-	230, // 270: xkms.v1.KeystoreService.IssueCertificate:input_type -> xkms.v1.IssueCertificateRequest
-	232, // 271: xkms.v1.KeystoreService.RevokeCertificate:input_type -> xkms.v1.RevokeCertificateRequest
-	234, // 272: xkms.v1.KeystoreService.GenerateCRL:input_type -> xkms.v1.GenerateCRLRequest
-	236, // 273: xkms.v1.KeystoreService.IsRevoked:input_type -> xkms.v1.IsRevokedRequest
-	239, // 274: xkms.v1.KeystoreService.OfflineSigningRequests:input_type -> xkms.v1.OfflineSigningRequestsRequest
-	241, // 275: xkms.v1.KeystoreService.ImportIssuedCA:input_type -> xkms.v1.ImportIssuedCARequest
-	243, // 276: xkms.v1.KeystoreService.IssueAKCertificate:input_type -> xkms.v1.IssueAKCertificateRequest
-	245, // 277: xkms.v1.KeystoreService.SignTCGCSR:input_type -> xkms.v1.SignTCGCSRRequest
-	247, // 278: xkms.v1.KeystoreService.EnrollDevice:input_type -> xkms.v1.EnrollDeviceRequest
-	249, // 279: xkms.v1.KeystoreService.CompleteDeviceEnrollment:input_type -> xkms.v1.CompleteDeviceEnrollmentRequest
-	251, // 280: xkms.v1.KeystoreService.IssueLAKCertificate:input_type -> xkms.v1.IssueLAKCertificateRequest
-	488, // 281: xkms.v1.KeystoreService.BootstrapListenerKeys:input_type -> google.protobuf.Empty
-	254, // 282: xkms.v1.KeystoreService.SetSOPIN:input_type -> xkms.v1.SetSOPINRequest
-	255, // 283: xkms.v1.KeystoreService.SetUserPIN:input_type -> xkms.v1.SetUserPINRequest
-	256, // 284: xkms.v1.KeystoreService.ChangeSOPIN:input_type -> xkms.v1.ChangeSOPINRequest
-	257, // 285: xkms.v1.KeystoreService.ChangeUserPIN:input_type -> xkms.v1.ChangeUserPINRequest
-	258, // 286: xkms.v1.KeystoreService.VerifySOPIN:input_type -> xkms.v1.VerifySOPINRequest
-	259, // 287: xkms.v1.KeystoreService.VerifyUserPIN:input_type -> xkms.v1.VerifyUserPINRequest
-	488, // 288: xkms.v1.KeystoreService.GetLockoutStatus:input_type -> google.protobuf.Empty
-	261, // 289: xkms.v1.KeystoreService.ResetLockout:input_type -> xkms.v1.ResetLockoutRequest
-	263, // 290: xkms.v1.KeystoreService.ListPIVSlots:input_type -> xkms.v1.ListPIVSlotsRequest
-	265, // 291: xkms.v1.KeystoreService.GetPIVCertificate:input_type -> xkms.v1.GetPIVCertificateRequest
-	267, // 292: xkms.v1.KeystoreService.StorePIVCertificate:input_type -> xkms.v1.StorePIVCertificateRequest
-	268, // 293: xkms.v1.KeystoreService.DeletePIVCertificate:input_type -> xkms.v1.DeletePIVCertificateRequest
-	269, // 294: xkms.v1.KeystoreService.GeneratePIVKey:input_type -> xkms.v1.GeneratePIVKeyRequest
-	267, // 295: xkms.v1.KeystoreService.ImportPIVCertificate:input_type -> xkms.v1.StorePIVCertificateRequest
-	265, // 296: xkms.v1.KeystoreService.ExportPIVCertificate:input_type -> xkms.v1.GetPIVCertificateRequest
-	271, // 297: xkms.v1.KeystoreService.GeneratePIVCSR:input_type -> xkms.v1.GeneratePIVCSRRequest
-	273, // 298: xkms.v1.KeystoreService.Algorithms:input_type -> xkms.v1.AlgorithmsRequest
-	285, // 299: xkms.v1.KeystoreService.CreateTenant:input_type -> xkms.v1.CreateTenantRequest
-	287, // 300: xkms.v1.KeystoreService.GetTenant:input_type -> xkms.v1.GetTenantRequest
-	289, // 301: xkms.v1.KeystoreService.ListTenants:input_type -> xkms.v1.ListTenantsRequest
-	291, // 302: xkms.v1.KeystoreService.DeleteTenant:input_type -> xkms.v1.DeleteTenantRequest
-	281, // 303: xkms.v1.KeystoreService.UpdateTenantEntitlements:input_type -> xkms.v1.UpdateTenantEntitlementsRequest
-	283, // 304: xkms.v1.KeystoreService.UpdateTenantQuotas:input_type -> xkms.v1.UpdateTenantQuotasRequest
-	293, // 305: xkms.v1.KeystoreService.PasswordAdd:input_type -> xkms.v1.PasswordAddRequest
-	295, // 306: xkms.v1.KeystoreService.PasswordGet:input_type -> xkms.v1.PasswordGetRequest
-	297, // 307: xkms.v1.KeystoreService.PasswordList:input_type -> xkms.v1.PasswordListRequest
-	299, // 308: xkms.v1.KeystoreService.PasswordUpdate:input_type -> xkms.v1.PasswordUpdateRequest
-	301, // 309: xkms.v1.KeystoreService.PasswordDelete:input_type -> xkms.v1.PasswordDeleteRequest
-	331, // 310: xkms.v1.KeystoreService.PasswordStoreUnlock:input_type -> xkms.v1.PasswordStoreUnlockRequest
-	333, // 311: xkms.v1.KeystoreService.PasswordVaultStatus:input_type -> xkms.v1.PasswordVaultStatusRequest
-	335, // 312: xkms.v1.KeystoreService.PasswordVaultEnroll:input_type -> xkms.v1.PasswordVaultEnrollRequest
-	337, // 313: xkms.v1.KeystoreService.PasswordVaultRotate:input_type -> xkms.v1.PasswordVaultRotateRequest
-	338, // 314: xkms.v1.KeystoreService.PasswordVaultRemoveFactor:input_type -> xkms.v1.PasswordVaultRemoveFactorRequest
-	340, // 315: xkms.v1.KeystoreService.PasswordVaultRecover:input_type -> xkms.v1.PasswordVaultRecoverRequest
-	341, // 316: xkms.v1.KeystoreService.PasswordStoreLock:input_type -> xkms.v1.PasswordStoreLockRequest
-	342, // 317: xkms.v1.KeystoreService.PasswordStoreStatus:input_type -> xkms.v1.PasswordStoreStatusRequest
-	344, // 318: xkms.v1.KeystoreService.PasswordGenerate:input_type -> xkms.v1.PasswordGenerateRequest
-	346, // 319: xkms.v1.KeystoreService.PasswordStoreSetAccessMode:input_type -> xkms.v1.PasswordStoreSetAccessModeRequest
-	352, // 320: xkms.v1.KeystoreService.TPMPolicyCreate:input_type -> xkms.v1.TPMPolicyCreateRequest
-	354, // 321: xkms.v1.KeystoreService.TPMPolicyGet:input_type -> xkms.v1.TPMPolicyRequest
-	356, // 322: xkms.v1.KeystoreService.TPMPolicyList:input_type -> xkms.v1.TPMPolicyListRequest
-	355, // 323: xkms.v1.KeystoreService.TPMPolicyUpdate:input_type -> xkms.v1.TPMPolicyUpdateRequest
-	354, // 324: xkms.v1.KeystoreService.TPMPolicyRevoke:input_type -> xkms.v1.TPMPolicyRequest
-	354, // 325: xkms.v1.KeystoreService.TPMPolicyVerify:input_type -> xkms.v1.TPMPolicyRequest
-	358, // 326: xkms.v1.KeystoreService.TPMPolicyDelete:input_type -> xkms.v1.TPMPolicyDeleteRequest
-	354, // 327: xkms.v1.KeystoreService.TPMPolicyObjects:input_type -> xkms.v1.TPMPolicyRequest
-	376, // 328: xkms.v1.KeystoreService.TPMPolicySetAutoUnseal:input_type -> xkms.v1.TPMPolicyAutoUnsealRequest
-	353, // 329: xkms.v1.KeystoreService.TPMPolicySetDescription:input_type -> xkms.v1.TPMPolicyDescriptionRequest
-	377, // 330: xkms.v1.KeystoreService.TPMObjectPolicy:input_type -> xkms.v1.TPMObjectPolicyRequest
-	379, // 331: xkms.v1.KeystoreService.TPMPolicyRotateAuthority:input_type -> xkms.v1.TPMAuthorityRotateRequest
-	381, // 332: xkms.v1.KeystoreService.GetTenantTPMMode:input_type -> xkms.v1.TenantTPMModeRequest
-	383, // 333: xkms.v1.KeystoreService.SetTenantTPMMode:input_type -> xkms.v1.SetTenantTPMModeRequest
-	384, // 334: xkms.v1.KeystoreService.TenantVTPMStatus:input_type -> xkms.v1.TenantVTPMRequest
-	384, // 335: xkms.v1.KeystoreService.TenantVTPMStart:input_type -> xkms.v1.TenantVTPMRequest
-	384, // 336: xkms.v1.KeystoreService.TenantVTPMStop:input_type -> xkms.v1.TenantVTPMRequest
-	361, // 337: xkms.v1.KeystoreService.TrustRootList:input_type -> xkms.v1.TrustRootListRequest
-	369, // 338: xkms.v1.KeystoreService.TrustRootGet:input_type -> xkms.v1.TrustRootRequest
-	370, // 339: xkms.v1.KeystoreService.TrustRootImport:input_type -> xkms.v1.TrustRootImportRequest
-	369, // 340: xkms.v1.KeystoreService.TrustRootQuarantine:input_type -> xkms.v1.TrustRootRequest
-	369, // 341: xkms.v1.KeystoreService.TrustRootRemove:input_type -> xkms.v1.TrustRootRequest
-	363, // 342: xkms.v1.KeystoreService.CryptoPolicyGet:input_type -> xkms.v1.CryptoPolicyRequest
-	364, // 343: xkms.v1.KeystoreService.CryptoPolicySet:input_type -> xkms.v1.CryptoPolicySetRequest
-	389, // 344: xkms.v1.KeystoreService.OIDCCredentialCreate:input_type -> xkms.v1.OIDCCredentialCreateRequest
-	390, // 345: xkms.v1.KeystoreService.OIDCCredentialImport:input_type -> xkms.v1.OIDCCredentialImportRequest
-	386, // 346: xkms.v1.KeystoreService.OIDCCredentialGet:input_type -> xkms.v1.OIDCCredentialRef
-	391, // 347: xkms.v1.KeystoreService.OIDCCredentialList:input_type -> xkms.v1.OIDCCredentialListRequest
-	386, // 348: xkms.v1.KeystoreService.OIDCCredentialDelete:input_type -> xkms.v1.OIDCCredentialRef
-	386, // 349: xkms.v1.KeystoreService.OIDCCredentialRefresh:input_type -> xkms.v1.OIDCCredentialRef
-	386, // 350: xkms.v1.KeystoreService.OIDCCredentialGetAccessToken:input_type -> xkms.v1.OIDCCredentialRef
-	386, // 351: xkms.v1.KeystoreService.OIDCCredentialDeviceStart:input_type -> xkms.v1.OIDCCredentialRef
-	386, // 352: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:input_type -> xkms.v1.OIDCCredentialRef
-	397, // 353: xkms.v1.KeystoreService.PeerAttestationChallenge:input_type -> xkms.v1.PeerAttestationChallengeRequest
-	399, // 354: xkms.v1.KeystoreService.SubmitPeerAttestation:input_type -> xkms.v1.SubmitPeerAttestationRequest
-	402, // 355: xkms.v1.KeystoreService.SetSigningKeyBinding:input_type -> xkms.v1.SetSigningKeyBindingRequest
-	403, // 356: xkms.v1.KeystoreService.GetSigningKeyBinding:input_type -> xkms.v1.GetSigningKeyBindingRequest
-	404, // 357: xkms.v1.KeystoreService.ListSigningKeyBindings:input_type -> xkms.v1.ListSigningKeyBindingsRequest
-	406, // 358: xkms.v1.KeystoreService.DeleteSigningKeyBinding:input_type -> xkms.v1.DeleteSigningKeyBindingRequest
-	408, // 359: xkms.v1.KeystoreService.ResolveSigningKey:input_type -> xkms.v1.ResolveSigningKeyRequest
-	410, // 360: xkms.v1.KeystoreService.SignReleaseCoRIM:input_type -> xkms.v1.SignReleaseCoRIMRequest
-	413, // 361: xkms.v1.KeystoreService.PutAttestationEndorsement:input_type -> xkms.v1.PutAttestationEndorsementRequest
-	414, // 362: xkms.v1.KeystoreService.ListAttestationEndorsements:input_type -> xkms.v1.ListAttestationEndorsementsRequest
-	416, // 363: xkms.v1.KeystoreService.DeleteAttestationEndorsement:input_type -> xkms.v1.DeleteAttestationEndorsementRequest
-	419, // 364: xkms.v1.KeystoreService.PutAttestationReferenceValues:input_type -> xkms.v1.PutAttestationReferenceValuesRequest
-	420, // 365: xkms.v1.KeystoreService.GetAttestationReferenceValues:input_type -> xkms.v1.GetAttestationReferenceValuesRequest
-	421, // 366: xkms.v1.KeystoreService.ListAttestationReferenceValues:input_type -> xkms.v1.ListAttestationReferenceValuesRequest
-	423, // 367: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:input_type -> xkms.v1.DeleteAttestationReferenceValuesRequest
-	425, // 368: xkms.v1.KeystoreService.AppraiseAttestationQuote:input_type -> xkms.v1.AppraiseAttestationQuoteRequest
-	303, // 369: xkms.v1.KeystoreService.PKCS11StatePut:input_type -> xkms.v1.PKCS11StatePutRequest
-	305, // 370: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:input_type -> xkms.v1.PKCS11StatePutIfAbsentRequest
-	307, // 371: xkms.v1.KeystoreService.PKCS11StateCAS:input_type -> xkms.v1.PKCS11StateCASRequest
-	309, // 372: xkms.v1.KeystoreService.PKCS11StateCAD:input_type -> xkms.v1.PKCS11StateCADRequest
-	311, // 373: xkms.v1.KeystoreService.PKCS11StateGet:input_type -> xkms.v1.PKCS11StateGetRequest
-	313, // 374: xkms.v1.KeystoreService.PKCS11StateDelete:input_type -> xkms.v1.PKCS11StateDeleteRequest
-	315, // 375: xkms.v1.KeystoreService.PKCS11StateList:input_type -> xkms.v1.PKCS11StateListRequest
-	317, // 376: xkms.v1.KeystoreService.SealStorePut:input_type -> xkms.v1.SealStorePutRequest
-	319, // 377: xkms.v1.KeystoreService.SealStoreGet:input_type -> xkms.v1.SealStoreGetRequest
-	321, // 378: xkms.v1.KeystoreService.SealStoreDelete:input_type -> xkms.v1.SealStoreDeleteRequest
-	323, // 379: xkms.v1.KeystoreService.SealStoreList:input_type -> xkms.v1.SealStoreListRequest
-	325, // 380: xkms.v1.KeystoreService.SealStoreReseal:input_type -> xkms.v1.SealStoreResealRequest
-	327, // 381: xkms.v1.KeystoreService.SealStoreStatus:input_type -> xkms.v1.SealStoreStatusRequest
+	46,  // 187: xkms.v1.KeystoreService.PairDevice:input_type -> xkms.v1.PairDeviceRequest
+	48,  // 188: xkms.v1.KeystoreService.RevokeDevice:input_type -> xkms.v1.RevokeDeviceRequest
+	50,  // 189: xkms.v1.KeystoreService.ShareDevice:input_type -> xkms.v1.ShareDeviceRequest
+	52,  // 190: xkms.v1.KeystoreService.UnshareDevice:input_type -> xkms.v1.UnshareDeviceRequest
+	54,  // 191: xkms.v1.KeystoreService.SyncDevices:input_type -> xkms.v1.SyncDevicesRequest
+	59,  // 192: xkms.v1.KeystoreService.ListKeyVersions:input_type -> xkms.v1.ListKeyVersionsRequest
+	61,  // 193: xkms.v1.KeystoreService.EnableKeyVersion:input_type -> xkms.v1.EnableKeyVersionRequest
+	63,  // 194: xkms.v1.KeystoreService.DisableKeyVersion:input_type -> xkms.v1.DisableKeyVersionRequest
+	65,  // 195: xkms.v1.KeystoreService.EnableAllKeyVersions:input_type -> xkms.v1.EnableAllKeyVersionsRequest
+	67,  // 196: xkms.v1.KeystoreService.DisableAllKeyVersions:input_type -> xkms.v1.DisableAllKeyVersionsRequest
+	69,  // 197: xkms.v1.KeystoreService.RetireKeyVersion:input_type -> xkms.v1.RetireKeyVersionRequest
+	71,  // 198: xkms.v1.KeystoreService.RotateScopeKeys:input_type -> xkms.v1.RotateScopeKeysRequest
+	74,  // 199: xkms.v1.KeystoreService.Encrypt:input_type -> xkms.v1.EncryptRequest
+	76,  // 200: xkms.v1.KeystoreService.Decrypt:input_type -> xkms.v1.DecryptRequest
+	143, // 201: xkms.v1.KeystoreService.EncryptAsym:input_type -> xkms.v1.EncryptAsymRequest
+	78,  // 202: xkms.v1.KeystoreService.Rewrap:input_type -> xkms.v1.RewrapRequest
+	81,  // 203: xkms.v1.KeystoreService.EncryptBatch:input_type -> xkms.v1.EncryptBatchRequest
+	85,  // 204: xkms.v1.KeystoreService.DecryptBatch:input_type -> xkms.v1.DecryptBatchRequest
+	88,  // 205: xkms.v1.KeystoreService.GenerateDataKey:input_type -> xkms.v1.GenerateDataKeyRequest
+	88,  // 206: xkms.v1.KeystoreService.GenerateWrappedDataKey:input_type -> xkms.v1.GenerateDataKeyRequest
+	91,  // 207: xkms.v1.KeystoreService.GenerateHMAC:input_type -> xkms.v1.GenerateHMACRequest
+	93,  // 208: xkms.v1.KeystoreService.VerifyHMAC:input_type -> xkms.v1.VerifyHMACRequest
+	95,  // 209: xkms.v1.KeystoreService.GenerateRandom:input_type -> xkms.v1.GenerateRandomRequest
+	97,  // 210: xkms.v1.KeystoreService.Hash:input_type -> xkms.v1.HashRequest
+	99,  // 211: xkms.v1.KeystoreService.GetPublicKey:input_type -> xkms.v1.GetPublicKeyRequest
+	101, // 212: xkms.v1.KeystoreService.RevokeKey:input_type -> xkms.v1.RevokeKeyRequest
+	103, // 213: xkms.v1.KeystoreService.UpdateKeyStatus:input_type -> xkms.v1.UpdateKeyStatusRequest
+	105, // 214: xkms.v1.KeystoreService.ScheduleKeyDeletion:input_type -> xkms.v1.ScheduleKeyDeletionRequest
+	106, // 215: xkms.v1.KeystoreService.CancelKeyDeletion:input_type -> xkms.v1.CancelKeyDeletionRequest
+	108, // 216: xkms.v1.KeystoreService.GetKeyMetadata:input_type -> xkms.v1.GetKeyMetadataRequest
+	110, // 217: xkms.v1.KeystoreService.UpdateKeyMetadata:input_type -> xkms.v1.UpdateKeyMetadataRequest
+	112, // 218: xkms.v1.KeystoreService.SetKeyPolicy:input_type -> xkms.v1.SetKeyPolicyRequest
+	114, // 219: xkms.v1.KeystoreService.GetKeyPolicy:input_type -> xkms.v1.GetKeyPolicyRequest
+	116, // 220: xkms.v1.KeystoreService.DeleteKeyPolicy:input_type -> xkms.v1.DeleteKeyPolicyRequest
+	118, // 221: xkms.v1.KeystoreService.SetKeyRotationPolicy:input_type -> xkms.v1.SetKeyRotationPolicyRequest
+	120, // 222: xkms.v1.KeystoreService.GetKeyRotationPolicy:input_type -> xkms.v1.GetKeyRotationPolicyRequest
+	122, // 223: xkms.v1.KeystoreService.DeleteKeyRotationPolicy:input_type -> xkms.v1.DeleteKeyRotationPolicyRequest
+	124, // 224: xkms.v1.KeystoreService.GetSupportedAlgorithms:input_type -> xkms.v1.GetSupportedAlgorithmsRequest
+	126, // 225: xkms.v1.KeystoreService.BackendStatus:input_type -> xkms.v1.BackendStatusRequest
+	128, // 226: xkms.v1.KeystoreService.BackendTest:input_type -> xkms.v1.BackendTestRequest
+	130, // 227: xkms.v1.KeystoreService.SetKeySafety:input_type -> xkms.v1.SetKeySafetyRequest
+	132, // 228: xkms.v1.KeystoreService.ClearKeySafety:input_type -> xkms.v1.ClearKeySafetyRequest
+	134, // 229: xkms.v1.KeystoreService.SafetyCheck:input_type -> xkms.v1.SafetyCheckRequest
+	136, // 230: xkms.v1.KeystoreService.SafetyReport:input_type -> xkms.v1.SafetyReportRequest
+	145, // 231: xkms.v1.KeystoreService.DeriveKey:input_type -> xkms.v1.DeriveKeyRequest
+	147, // 232: xkms.v1.KeystoreService.DeriveKeyECDH:input_type -> xkms.v1.DeriveKeyECDHRequest
+	153, // 233: xkms.v1.KeystoreService.DeriveKeyECDHSecure:input_type -> xkms.v1.DeriveKeyECDHSecureRequest
+	155, // 234: xkms.v1.KeystoreService.UseResidentKey:input_type -> xkms.v1.UseResidentKeyRequest
+	157, // 235: xkms.v1.KeystoreService.DestroyResidentKey:input_type -> xkms.v1.DestroyResidentKeyRequest
+	159, // 236: xkms.v1.KeystoreService.GenerateEphemeralECDH:input_type -> xkms.v1.GenerateEphemeralECDHRequest
+	161, // 237: xkms.v1.KeystoreService.SaveCert:input_type -> xkms.v1.SaveCertRequest
+	163, // 238: xkms.v1.KeystoreService.GetCert:input_type -> xkms.v1.GetCertRequest
+	165, // 239: xkms.v1.KeystoreService.DeleteCert:input_type -> xkms.v1.DeleteCertRequest
+	167, // 240: xkms.v1.KeystoreService.ListCerts:input_type -> xkms.v1.ListCertsRequest
+	169, // 241: xkms.v1.KeystoreService.CertExists:input_type -> xkms.v1.CertExistsRequest
+	171, // 242: xkms.v1.KeystoreService.SaveCertChain:input_type -> xkms.v1.SaveCertChainRequest
+	173, // 243: xkms.v1.KeystoreService.GetCertChain:input_type -> xkms.v1.GetCertChainRequest
+	175, // 244: xkms.v1.KeystoreService.GetTLSCertificate:input_type -> xkms.v1.GetTLSCertificateRequest
+	177, // 245: xkms.v1.KeystoreService.GetImportParameters:input_type -> xkms.v1.GetImportParametersRequest
+	179, // 246: xkms.v1.KeystoreService.WrapKey:input_type -> xkms.v1.WrapKeyRequest
+	181, // 247: xkms.v1.KeystoreService.UnwrapKey:input_type -> xkms.v1.UnwrapKeyRequest
+	183, // 248: xkms.v1.KeystoreService.WrapKeyByID:input_type -> xkms.v1.WrapKeyByIDRequest
+	185, // 249: xkms.v1.KeystoreService.UnwrapKeyByID:input_type -> xkms.v1.UnwrapKeyByIDRequest
+	187, // 250: xkms.v1.KeystoreService.ImportKey:input_type -> xkms.v1.ImportKeyRequest
+	189, // 251: xkms.v1.KeystoreService.ExportKey:input_type -> xkms.v1.ExportKeyRequest
+	191, // 252: xkms.v1.KeystoreService.ExportKeyMaterial:input_type -> xkms.v1.ExportKeyMaterialRequest
+	193, // 253: xkms.v1.KeystoreService.CopyKey:input_type -> xkms.v1.CopyKeyRequest
+	195, // 254: xkms.v1.KeystoreService.Seal:input_type -> xkms.v1.SealRequest
+	197, // 255: xkms.v1.KeystoreService.Unseal:input_type -> xkms.v1.UnsealRequest
+	199, // 256: xkms.v1.KeystoreService.CanSeal:input_type -> xkms.v1.CanSealRequest
+	201, // 257: xkms.v1.KeystoreService.AttestKey:input_type -> xkms.v1.AttestKeyRequest
+	207, // 258: xkms.v1.KeystoreService.FrostGenerateKey:input_type -> xkms.v1.FrostGenerateKeyRequest
+	209, // 259: xkms.v1.KeystoreService.FrostImportKey:input_type -> xkms.v1.FrostImportKeyRequest
+	211, // 260: xkms.v1.KeystoreService.FrostListKeys:input_type -> xkms.v1.FrostListKeysRequest
+	213, // 261: xkms.v1.KeystoreService.FrostGetKey:input_type -> xkms.v1.FrostGetKeyRequest
+	215, // 262: xkms.v1.KeystoreService.FrostDeleteKey:input_type -> xkms.v1.FrostDeleteKeyRequest
+	217, // 263: xkms.v1.KeystoreService.FrostGenerateNonces:input_type -> xkms.v1.FrostGenerateNoncesRequest
+	219, // 264: xkms.v1.KeystoreService.FrostSignRound:input_type -> xkms.v1.FrostSignRoundRequest
+	221, // 265: xkms.v1.KeystoreService.FrostAggregate:input_type -> xkms.v1.FrostAggregateRequest
+	223, // 266: xkms.v1.KeystoreService.FrostVerify:input_type -> xkms.v1.FrostVerifyRequest
+	225, // 267: xkms.v1.KeystoreService.GetCABundle:input_type -> xkms.v1.GetCABundleRequest
+	227, // 268: xkms.v1.KeystoreService.GetCACertificate:input_type -> xkms.v1.GetCACertificateRequest
+	229, // 269: xkms.v1.KeystoreService.SignCSR:input_type -> xkms.v1.SignCSRRequest
+	231, // 270: xkms.v1.KeystoreService.IssueCertificate:input_type -> xkms.v1.IssueCertificateRequest
+	233, // 271: xkms.v1.KeystoreService.RevokeCertificate:input_type -> xkms.v1.RevokeCertificateRequest
+	235, // 272: xkms.v1.KeystoreService.GenerateCRL:input_type -> xkms.v1.GenerateCRLRequest
+	237, // 273: xkms.v1.KeystoreService.IsRevoked:input_type -> xkms.v1.IsRevokedRequest
+	240, // 274: xkms.v1.KeystoreService.OfflineSigningRequests:input_type -> xkms.v1.OfflineSigningRequestsRequest
+	242, // 275: xkms.v1.KeystoreService.ImportIssuedCA:input_type -> xkms.v1.ImportIssuedCARequest
+	244, // 276: xkms.v1.KeystoreService.IssueAKCertificate:input_type -> xkms.v1.IssueAKCertificateRequest
+	246, // 277: xkms.v1.KeystoreService.SignTCGCSR:input_type -> xkms.v1.SignTCGCSRRequest
+	248, // 278: xkms.v1.KeystoreService.EnrollDevice:input_type -> xkms.v1.EnrollDeviceRequest
+	250, // 279: xkms.v1.KeystoreService.CompleteDeviceEnrollment:input_type -> xkms.v1.CompleteDeviceEnrollmentRequest
+	252, // 280: xkms.v1.KeystoreService.IssueLAKCertificate:input_type -> xkms.v1.IssueLAKCertificateRequest
+	489, // 281: xkms.v1.KeystoreService.BootstrapListenerKeys:input_type -> google.protobuf.Empty
+	255, // 282: xkms.v1.KeystoreService.SetSOPIN:input_type -> xkms.v1.SetSOPINRequest
+	256, // 283: xkms.v1.KeystoreService.SetUserPIN:input_type -> xkms.v1.SetUserPINRequest
+	257, // 284: xkms.v1.KeystoreService.ChangeSOPIN:input_type -> xkms.v1.ChangeSOPINRequest
+	258, // 285: xkms.v1.KeystoreService.ChangeUserPIN:input_type -> xkms.v1.ChangeUserPINRequest
+	259, // 286: xkms.v1.KeystoreService.VerifySOPIN:input_type -> xkms.v1.VerifySOPINRequest
+	260, // 287: xkms.v1.KeystoreService.VerifyUserPIN:input_type -> xkms.v1.VerifyUserPINRequest
+	489, // 288: xkms.v1.KeystoreService.GetLockoutStatus:input_type -> google.protobuf.Empty
+	262, // 289: xkms.v1.KeystoreService.ResetLockout:input_type -> xkms.v1.ResetLockoutRequest
+	264, // 290: xkms.v1.KeystoreService.ListPIVSlots:input_type -> xkms.v1.ListPIVSlotsRequest
+	266, // 291: xkms.v1.KeystoreService.GetPIVCertificate:input_type -> xkms.v1.GetPIVCertificateRequest
+	268, // 292: xkms.v1.KeystoreService.StorePIVCertificate:input_type -> xkms.v1.StorePIVCertificateRequest
+	269, // 293: xkms.v1.KeystoreService.DeletePIVCertificate:input_type -> xkms.v1.DeletePIVCertificateRequest
+	270, // 294: xkms.v1.KeystoreService.GeneratePIVKey:input_type -> xkms.v1.GeneratePIVKeyRequest
+	268, // 295: xkms.v1.KeystoreService.ImportPIVCertificate:input_type -> xkms.v1.StorePIVCertificateRequest
+	266, // 296: xkms.v1.KeystoreService.ExportPIVCertificate:input_type -> xkms.v1.GetPIVCertificateRequest
+	272, // 297: xkms.v1.KeystoreService.GeneratePIVCSR:input_type -> xkms.v1.GeneratePIVCSRRequest
+	274, // 298: xkms.v1.KeystoreService.Algorithms:input_type -> xkms.v1.AlgorithmsRequest
+	286, // 299: xkms.v1.KeystoreService.CreateTenant:input_type -> xkms.v1.CreateTenantRequest
+	288, // 300: xkms.v1.KeystoreService.GetTenant:input_type -> xkms.v1.GetTenantRequest
+	290, // 301: xkms.v1.KeystoreService.ListTenants:input_type -> xkms.v1.ListTenantsRequest
+	292, // 302: xkms.v1.KeystoreService.DeleteTenant:input_type -> xkms.v1.DeleteTenantRequest
+	282, // 303: xkms.v1.KeystoreService.UpdateTenantEntitlements:input_type -> xkms.v1.UpdateTenantEntitlementsRequest
+	284, // 304: xkms.v1.KeystoreService.UpdateTenantQuotas:input_type -> xkms.v1.UpdateTenantQuotasRequest
+	294, // 305: xkms.v1.KeystoreService.PasswordAdd:input_type -> xkms.v1.PasswordAddRequest
+	296, // 306: xkms.v1.KeystoreService.PasswordGet:input_type -> xkms.v1.PasswordGetRequest
+	298, // 307: xkms.v1.KeystoreService.PasswordList:input_type -> xkms.v1.PasswordListRequest
+	300, // 308: xkms.v1.KeystoreService.PasswordUpdate:input_type -> xkms.v1.PasswordUpdateRequest
+	302, // 309: xkms.v1.KeystoreService.PasswordDelete:input_type -> xkms.v1.PasswordDeleteRequest
+	332, // 310: xkms.v1.KeystoreService.PasswordStoreUnlock:input_type -> xkms.v1.PasswordStoreUnlockRequest
+	334, // 311: xkms.v1.KeystoreService.PasswordVaultStatus:input_type -> xkms.v1.PasswordVaultStatusRequest
+	336, // 312: xkms.v1.KeystoreService.PasswordVaultEnroll:input_type -> xkms.v1.PasswordVaultEnrollRequest
+	338, // 313: xkms.v1.KeystoreService.PasswordVaultRotate:input_type -> xkms.v1.PasswordVaultRotateRequest
+	339, // 314: xkms.v1.KeystoreService.PasswordVaultRemoveFactor:input_type -> xkms.v1.PasswordVaultRemoveFactorRequest
+	341, // 315: xkms.v1.KeystoreService.PasswordVaultRecover:input_type -> xkms.v1.PasswordVaultRecoverRequest
+	342, // 316: xkms.v1.KeystoreService.PasswordStoreLock:input_type -> xkms.v1.PasswordStoreLockRequest
+	343, // 317: xkms.v1.KeystoreService.PasswordStoreStatus:input_type -> xkms.v1.PasswordStoreStatusRequest
+	345, // 318: xkms.v1.KeystoreService.PasswordGenerate:input_type -> xkms.v1.PasswordGenerateRequest
+	347, // 319: xkms.v1.KeystoreService.PasswordStoreSetAccessMode:input_type -> xkms.v1.PasswordStoreSetAccessModeRequest
+	353, // 320: xkms.v1.KeystoreService.TPMPolicyCreate:input_type -> xkms.v1.TPMPolicyCreateRequest
+	355, // 321: xkms.v1.KeystoreService.TPMPolicyGet:input_type -> xkms.v1.TPMPolicyRequest
+	357, // 322: xkms.v1.KeystoreService.TPMPolicyList:input_type -> xkms.v1.TPMPolicyListRequest
+	356, // 323: xkms.v1.KeystoreService.TPMPolicyUpdate:input_type -> xkms.v1.TPMPolicyUpdateRequest
+	355, // 324: xkms.v1.KeystoreService.TPMPolicyRevoke:input_type -> xkms.v1.TPMPolicyRequest
+	355, // 325: xkms.v1.KeystoreService.TPMPolicyVerify:input_type -> xkms.v1.TPMPolicyRequest
+	359, // 326: xkms.v1.KeystoreService.TPMPolicyDelete:input_type -> xkms.v1.TPMPolicyDeleteRequest
+	355, // 327: xkms.v1.KeystoreService.TPMPolicyObjects:input_type -> xkms.v1.TPMPolicyRequest
+	377, // 328: xkms.v1.KeystoreService.TPMPolicySetAutoUnseal:input_type -> xkms.v1.TPMPolicyAutoUnsealRequest
+	354, // 329: xkms.v1.KeystoreService.TPMPolicySetDescription:input_type -> xkms.v1.TPMPolicyDescriptionRequest
+	378, // 330: xkms.v1.KeystoreService.TPMObjectPolicy:input_type -> xkms.v1.TPMObjectPolicyRequest
+	380, // 331: xkms.v1.KeystoreService.TPMPolicyRotateAuthority:input_type -> xkms.v1.TPMAuthorityRotateRequest
+	382, // 332: xkms.v1.KeystoreService.GetTenantTPMMode:input_type -> xkms.v1.TenantTPMModeRequest
+	384, // 333: xkms.v1.KeystoreService.SetTenantTPMMode:input_type -> xkms.v1.SetTenantTPMModeRequest
+	385, // 334: xkms.v1.KeystoreService.TenantVTPMStatus:input_type -> xkms.v1.TenantVTPMRequest
+	385, // 335: xkms.v1.KeystoreService.TenantVTPMStart:input_type -> xkms.v1.TenantVTPMRequest
+	385, // 336: xkms.v1.KeystoreService.TenantVTPMStop:input_type -> xkms.v1.TenantVTPMRequest
+	362, // 337: xkms.v1.KeystoreService.TrustRootList:input_type -> xkms.v1.TrustRootListRequest
+	370, // 338: xkms.v1.KeystoreService.TrustRootGet:input_type -> xkms.v1.TrustRootRequest
+	371, // 339: xkms.v1.KeystoreService.TrustRootImport:input_type -> xkms.v1.TrustRootImportRequest
+	370, // 340: xkms.v1.KeystoreService.TrustRootQuarantine:input_type -> xkms.v1.TrustRootRequest
+	370, // 341: xkms.v1.KeystoreService.TrustRootRemove:input_type -> xkms.v1.TrustRootRequest
+	364, // 342: xkms.v1.KeystoreService.CryptoPolicyGet:input_type -> xkms.v1.CryptoPolicyRequest
+	365, // 343: xkms.v1.KeystoreService.CryptoPolicySet:input_type -> xkms.v1.CryptoPolicySetRequest
+	390, // 344: xkms.v1.KeystoreService.OIDCCredentialCreate:input_type -> xkms.v1.OIDCCredentialCreateRequest
+	391, // 345: xkms.v1.KeystoreService.OIDCCredentialImport:input_type -> xkms.v1.OIDCCredentialImportRequest
+	387, // 346: xkms.v1.KeystoreService.OIDCCredentialGet:input_type -> xkms.v1.OIDCCredentialRef
+	392, // 347: xkms.v1.KeystoreService.OIDCCredentialList:input_type -> xkms.v1.OIDCCredentialListRequest
+	387, // 348: xkms.v1.KeystoreService.OIDCCredentialDelete:input_type -> xkms.v1.OIDCCredentialRef
+	387, // 349: xkms.v1.KeystoreService.OIDCCredentialRefresh:input_type -> xkms.v1.OIDCCredentialRef
+	387, // 350: xkms.v1.KeystoreService.OIDCCredentialGetAccessToken:input_type -> xkms.v1.OIDCCredentialRef
+	387, // 351: xkms.v1.KeystoreService.OIDCCredentialDeviceStart:input_type -> xkms.v1.OIDCCredentialRef
+	387, // 352: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:input_type -> xkms.v1.OIDCCredentialRef
+	398, // 353: xkms.v1.KeystoreService.PeerAttestationChallenge:input_type -> xkms.v1.PeerAttestationChallengeRequest
+	400, // 354: xkms.v1.KeystoreService.SubmitPeerAttestation:input_type -> xkms.v1.SubmitPeerAttestationRequest
+	403, // 355: xkms.v1.KeystoreService.SetSigningKeyBinding:input_type -> xkms.v1.SetSigningKeyBindingRequest
+	404, // 356: xkms.v1.KeystoreService.GetSigningKeyBinding:input_type -> xkms.v1.GetSigningKeyBindingRequest
+	405, // 357: xkms.v1.KeystoreService.ListSigningKeyBindings:input_type -> xkms.v1.ListSigningKeyBindingsRequest
+	407, // 358: xkms.v1.KeystoreService.DeleteSigningKeyBinding:input_type -> xkms.v1.DeleteSigningKeyBindingRequest
+	409, // 359: xkms.v1.KeystoreService.ResolveSigningKey:input_type -> xkms.v1.ResolveSigningKeyRequest
+	411, // 360: xkms.v1.KeystoreService.SignReleaseCoRIM:input_type -> xkms.v1.SignReleaseCoRIMRequest
+	414, // 361: xkms.v1.KeystoreService.PutAttestationEndorsement:input_type -> xkms.v1.PutAttestationEndorsementRequest
+	415, // 362: xkms.v1.KeystoreService.ListAttestationEndorsements:input_type -> xkms.v1.ListAttestationEndorsementsRequest
+	417, // 363: xkms.v1.KeystoreService.DeleteAttestationEndorsement:input_type -> xkms.v1.DeleteAttestationEndorsementRequest
+	420, // 364: xkms.v1.KeystoreService.PutAttestationReferenceValues:input_type -> xkms.v1.PutAttestationReferenceValuesRequest
+	421, // 365: xkms.v1.KeystoreService.GetAttestationReferenceValues:input_type -> xkms.v1.GetAttestationReferenceValuesRequest
+	422, // 366: xkms.v1.KeystoreService.ListAttestationReferenceValues:input_type -> xkms.v1.ListAttestationReferenceValuesRequest
+	424, // 367: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:input_type -> xkms.v1.DeleteAttestationReferenceValuesRequest
+	426, // 368: xkms.v1.KeystoreService.AppraiseAttestationQuote:input_type -> xkms.v1.AppraiseAttestationQuoteRequest
+	304, // 369: xkms.v1.KeystoreService.PKCS11StatePut:input_type -> xkms.v1.PKCS11StatePutRequest
+	306, // 370: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:input_type -> xkms.v1.PKCS11StatePutIfAbsentRequest
+	308, // 371: xkms.v1.KeystoreService.PKCS11StateCAS:input_type -> xkms.v1.PKCS11StateCASRequest
+	310, // 372: xkms.v1.KeystoreService.PKCS11StateCAD:input_type -> xkms.v1.PKCS11StateCADRequest
+	312, // 373: xkms.v1.KeystoreService.PKCS11StateGet:input_type -> xkms.v1.PKCS11StateGetRequest
+	314, // 374: xkms.v1.KeystoreService.PKCS11StateDelete:input_type -> xkms.v1.PKCS11StateDeleteRequest
+	316, // 375: xkms.v1.KeystoreService.PKCS11StateList:input_type -> xkms.v1.PKCS11StateListRequest
+	318, // 376: xkms.v1.KeystoreService.SealStorePut:input_type -> xkms.v1.SealStorePutRequest
+	320, // 377: xkms.v1.KeystoreService.SealStoreGet:input_type -> xkms.v1.SealStoreGetRequest
+	322, // 378: xkms.v1.KeystoreService.SealStoreDelete:input_type -> xkms.v1.SealStoreDeleteRequest
+	324, // 379: xkms.v1.KeystoreService.SealStoreList:input_type -> xkms.v1.SealStoreListRequest
+	326, // 380: xkms.v1.KeystoreService.SealStoreReseal:input_type -> xkms.v1.SealStoreResealRequest
+	328, // 381: xkms.v1.KeystoreService.SealStoreStatus:input_type -> xkms.v1.SealStoreStatusRequest
 	6,   // 382: xkms.v1.KeystoreService.CreateUser:input_type -> xkms.v1.CreateUserRequest
 	9,   // 383: xkms.v1.KeystoreService.ListUsers:input_type -> xkms.v1.ListUsersRequest
 	11,  // 384: xkms.v1.KeystoreService.GetUser:input_type -> xkms.v1.GetUserRequest
@@ -34875,28 +35053,28 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	15,  // 387: xkms.v1.KeystoreService.DisableUser:input_type -> xkms.v1.DisableUserRequest
 	16,  // 388: xkms.v1.KeystoreService.BindUserCert:input_type -> xkms.v1.BindUserCertRequest
 	17,  // 389: xkms.v1.KeystoreService.ListUserCredentials:input_type -> xkms.v1.ListUserCredentialsRequest
-	471, // 390: xkms.v1.KeystoreService.GetCredentialStrategy:input_type -> xkms.v1.GetCredentialStrategyRequest
-	435, // 391: xkms.v1.KeystoreService.BeginRegistration:input_type -> xkms.v1.BeginRegistrationRequest
-	437, // 392: xkms.v1.KeystoreService.FinishRegistration:input_type -> xkms.v1.FinishRegistrationRequest
-	439, // 393: xkms.v1.KeystoreService.BeginAuthentication:input_type -> xkms.v1.BeginAuthenticationRequest
-	441, // 394: xkms.v1.KeystoreService.FinishAuthentication:input_type -> xkms.v1.FinishAuthenticationRequest
-	443, // 395: xkms.v1.KeystoreService.GetInvite:input_type -> xkms.v1.GetInviteRequest
-	445, // 396: xkms.v1.KeystoreService.BeginInviteRegistration:input_type -> xkms.v1.BeginInviteRegistrationRequest
-	447, // 397: xkms.v1.KeystoreService.FinishInviteRegistration:input_type -> xkms.v1.FinishInviteRegistrationRequest
-	449, // 398: xkms.v1.KeystoreService.ActivateInvitePIV:input_type -> xkms.v1.ActivateInvitePIVRequest
-	453, // 399: xkms.v1.KeystoreService.SSHGenerateKey:input_type -> xkms.v1.SSHGenerateKeyRequest
-	454, // 400: xkms.v1.KeystoreService.SSHImportKey:input_type -> xkms.v1.SSHImportKeyRequest
-	456, // 401: xkms.v1.KeystoreService.SSHListKeys:input_type -> xkms.v1.SSHListKeysRequest
-	451, // 402: xkms.v1.KeystoreService.SSHGetKey:input_type -> xkms.v1.SSHKeyRef
-	451, // 403: xkms.v1.KeystoreService.SSHDeleteKey:input_type -> xkms.v1.SSHKeyRef
-	451, // 404: xkms.v1.KeystoreService.SSHExportPublic:input_type -> xkms.v1.SSHKeyRef
-	459, // 405: xkms.v1.KeystoreService.SSHSign:input_type -> xkms.v1.SSHSignRequest
-	462, // 406: xkms.v1.KeystoreService.SSHAddKnownHost:input_type -> xkms.v1.SSHAddKnownHostRequest
-	463, // 407: xkms.v1.KeystoreService.SSHListKnownHosts:input_type -> xkms.v1.SSHListKnownHostsRequest
-	465, // 408: xkms.v1.KeystoreService.SSHRemoveKnownHost:input_type -> xkms.v1.SSHRemoveKnownHostRequest
-	467, // 409: xkms.v1.KeystoreService.SSHAddAuthorizedKey:input_type -> xkms.v1.SSHAddAuthorizedKeyRequest
-	468, // 410: xkms.v1.KeystoreService.SSHListAuthorizedKeys:input_type -> xkms.v1.SSHListAuthorizedKeysRequest
-	470, // 411: xkms.v1.KeystoreService.SSHRemoveAuthorizedKey:input_type -> xkms.v1.SSHAuthorizedKeyRef
+	472, // 390: xkms.v1.KeystoreService.GetCredentialStrategy:input_type -> xkms.v1.GetCredentialStrategyRequest
+	436, // 391: xkms.v1.KeystoreService.BeginRegistration:input_type -> xkms.v1.BeginRegistrationRequest
+	438, // 392: xkms.v1.KeystoreService.FinishRegistration:input_type -> xkms.v1.FinishRegistrationRequest
+	440, // 393: xkms.v1.KeystoreService.BeginAuthentication:input_type -> xkms.v1.BeginAuthenticationRequest
+	442, // 394: xkms.v1.KeystoreService.FinishAuthentication:input_type -> xkms.v1.FinishAuthenticationRequest
+	444, // 395: xkms.v1.KeystoreService.GetInvite:input_type -> xkms.v1.GetInviteRequest
+	446, // 396: xkms.v1.KeystoreService.BeginInviteRegistration:input_type -> xkms.v1.BeginInviteRegistrationRequest
+	448, // 397: xkms.v1.KeystoreService.FinishInviteRegistration:input_type -> xkms.v1.FinishInviteRegistrationRequest
+	450, // 398: xkms.v1.KeystoreService.ActivateInvitePIV:input_type -> xkms.v1.ActivateInvitePIVRequest
+	454, // 399: xkms.v1.KeystoreService.SSHGenerateKey:input_type -> xkms.v1.SSHGenerateKeyRequest
+	455, // 400: xkms.v1.KeystoreService.SSHImportKey:input_type -> xkms.v1.SSHImportKeyRequest
+	457, // 401: xkms.v1.KeystoreService.SSHListKeys:input_type -> xkms.v1.SSHListKeysRequest
+	452, // 402: xkms.v1.KeystoreService.SSHGetKey:input_type -> xkms.v1.SSHKeyRef
+	452, // 403: xkms.v1.KeystoreService.SSHDeleteKey:input_type -> xkms.v1.SSHKeyRef
+	452, // 404: xkms.v1.KeystoreService.SSHExportPublic:input_type -> xkms.v1.SSHKeyRef
+	460, // 405: xkms.v1.KeystoreService.SSHSign:input_type -> xkms.v1.SSHSignRequest
+	463, // 406: xkms.v1.KeystoreService.SSHAddKnownHost:input_type -> xkms.v1.SSHAddKnownHostRequest
+	464, // 407: xkms.v1.KeystoreService.SSHListKnownHosts:input_type -> xkms.v1.SSHListKnownHostsRequest
+	466, // 408: xkms.v1.KeystoreService.SSHRemoveKnownHost:input_type -> xkms.v1.SSHRemoveKnownHostRequest
+	468, // 409: xkms.v1.KeystoreService.SSHAddAuthorizedKey:input_type -> xkms.v1.SSHAddAuthorizedKeyRequest
+	469, // 410: xkms.v1.KeystoreService.SSHListAuthorizedKeys:input_type -> xkms.v1.SSHListAuthorizedKeysRequest
+	471, // 411: xkms.v1.KeystoreService.SSHRemoveAuthorizedKey:input_type -> xkms.v1.SSHAuthorizedKeyRef
 	21,  // 412: xkms.v1.KeystoreService.Health:output_type -> xkms.v1.HealthResponse
 	24,  // 413: xkms.v1.KeystoreService.ListBackends:output_type -> xkms.v1.ListBackendsResponse
 	26,  // 414: xkms.v1.KeystoreService.GetBackendInfo:output_type -> xkms.v1.GetBackendInfoResponse
@@ -34910,202 +35088,202 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	28,  // 422: xkms.v1.KeystoreService.CreateOTAImageKey:output_type -> xkms.v1.GenerateKeyResponse
 	41,  // 423: xkms.v1.KeystoreService.RotateOTAImageKey:output_type -> xkms.v1.RotateKeyResponse
 	43,  // 424: xkms.v1.KeystoreService.ExportOTAImagePublicKey:output_type -> xkms.v1.OTAImagePublicKeyResponse
-	35,  // 425: xkms.v1.KeystoreService.SignOTAImage:output_type -> xkms.v1.SignResponse
-	46,  // 426: xkms.v1.KeystoreService.PairDevice:output_type -> xkms.v1.PairDeviceResponse
-	48,  // 427: xkms.v1.KeystoreService.RevokeDevice:output_type -> xkms.v1.RevokeDeviceResponse
-	50,  // 428: xkms.v1.KeystoreService.ShareDevice:output_type -> xkms.v1.ShareDeviceResponse
-	52,  // 429: xkms.v1.KeystoreService.UnshareDevice:output_type -> xkms.v1.UnshareDeviceResponse
-	56,  // 430: xkms.v1.KeystoreService.SyncDevices:output_type -> xkms.v1.SyncDevicesResponse
-	59,  // 431: xkms.v1.KeystoreService.ListKeyVersions:output_type -> xkms.v1.ListKeyVersionsResponse
-	61,  // 432: xkms.v1.KeystoreService.EnableKeyVersion:output_type -> xkms.v1.EnableKeyVersionResponse
-	63,  // 433: xkms.v1.KeystoreService.DisableKeyVersion:output_type -> xkms.v1.DisableKeyVersionResponse
-	65,  // 434: xkms.v1.KeystoreService.EnableAllKeyVersions:output_type -> xkms.v1.EnableAllKeyVersionsResponse
-	67,  // 435: xkms.v1.KeystoreService.DisableAllKeyVersions:output_type -> xkms.v1.DisableAllKeyVersionsResponse
-	69,  // 436: xkms.v1.KeystoreService.RetireKeyVersion:output_type -> xkms.v1.RetireKeyVersionResponse
-	72,  // 437: xkms.v1.KeystoreService.RotateScopeKeys:output_type -> xkms.v1.RotateScopeKeysResponse
-	74,  // 438: xkms.v1.KeystoreService.Encrypt:output_type -> xkms.v1.EncryptResponse
-	76,  // 439: xkms.v1.KeystoreService.Decrypt:output_type -> xkms.v1.DecryptResponse
-	143, // 440: xkms.v1.KeystoreService.EncryptAsym:output_type -> xkms.v1.EncryptAsymResponse
-	78,  // 441: xkms.v1.KeystoreService.Rewrap:output_type -> xkms.v1.RewrapResponse
-	82,  // 442: xkms.v1.KeystoreService.EncryptBatch:output_type -> xkms.v1.EncryptBatchResponse
-	86,  // 443: xkms.v1.KeystoreService.DecryptBatch:output_type -> xkms.v1.DecryptBatchResponse
-	88,  // 444: xkms.v1.KeystoreService.GenerateDataKey:output_type -> xkms.v1.GenerateDataKeyResponse
-	89,  // 445: xkms.v1.KeystoreService.GenerateWrappedDataKey:output_type -> xkms.v1.GenerateWrappedDataKeyResponse
-	91,  // 446: xkms.v1.KeystoreService.GenerateHMAC:output_type -> xkms.v1.GenerateHMACResponse
-	93,  // 447: xkms.v1.KeystoreService.VerifyHMAC:output_type -> xkms.v1.VerifyHMACResponse
-	95,  // 448: xkms.v1.KeystoreService.GenerateRandom:output_type -> xkms.v1.GenerateRandomResponse
-	97,  // 449: xkms.v1.KeystoreService.Hash:output_type -> xkms.v1.HashResponse
-	99,  // 450: xkms.v1.KeystoreService.GetPublicKey:output_type -> xkms.v1.GetPublicKeyResponse
-	101, // 451: xkms.v1.KeystoreService.RevokeKey:output_type -> xkms.v1.RevokeKeyResponse
-	103, // 452: xkms.v1.KeystoreService.UpdateKeyStatus:output_type -> xkms.v1.UpdateKeyStatusResponse
-	106, // 453: xkms.v1.KeystoreService.ScheduleKeyDeletion:output_type -> xkms.v1.KeyDeletionResponse
-	106, // 454: xkms.v1.KeystoreService.CancelKeyDeletion:output_type -> xkms.v1.KeyDeletionResponse
-	108, // 455: xkms.v1.KeystoreService.GetKeyMetadata:output_type -> xkms.v1.GetKeyMetadataResponse
-	110, // 456: xkms.v1.KeystoreService.UpdateKeyMetadata:output_type -> xkms.v1.UpdateKeyMetadataResponse
-	112, // 457: xkms.v1.KeystoreService.SetKeyPolicy:output_type -> xkms.v1.SetKeyPolicyResponse
-	114, // 458: xkms.v1.KeystoreService.GetKeyPolicy:output_type -> xkms.v1.GetKeyPolicyResponse
-	116, // 459: xkms.v1.KeystoreService.DeleteKeyPolicy:output_type -> xkms.v1.DeleteKeyPolicyResponse
-	118, // 460: xkms.v1.KeystoreService.SetKeyRotationPolicy:output_type -> xkms.v1.SetKeyRotationPolicyResponse
-	120, // 461: xkms.v1.KeystoreService.GetKeyRotationPolicy:output_type -> xkms.v1.GetKeyRotationPolicyResponse
-	122, // 462: xkms.v1.KeystoreService.DeleteKeyRotationPolicy:output_type -> xkms.v1.DeleteKeyRotationPolicyResponse
-	124, // 463: xkms.v1.KeystoreService.GetSupportedAlgorithms:output_type -> xkms.v1.GetSupportedAlgorithmsResponse
-	126, // 464: xkms.v1.KeystoreService.BackendStatus:output_type -> xkms.v1.BackendStatusResponse
-	128, // 465: xkms.v1.KeystoreService.BackendTest:output_type -> xkms.v1.BackendTestResponse
-	130, // 466: xkms.v1.KeystoreService.SetKeySafety:output_type -> xkms.v1.SetKeySafetyResponse
-	132, // 467: xkms.v1.KeystoreService.ClearKeySafety:output_type -> xkms.v1.ClearKeySafetyResponse
-	134, // 468: xkms.v1.KeystoreService.SafetyCheck:output_type -> xkms.v1.SafetyCheckResponse
-	136, // 469: xkms.v1.KeystoreService.SafetyReport:output_type -> xkms.v1.SafetyReportResponse
-	145, // 470: xkms.v1.KeystoreService.DeriveKey:output_type -> xkms.v1.DeriveKeyResponse
-	147, // 471: xkms.v1.KeystoreService.DeriveKeyECDH:output_type -> xkms.v1.DeriveKeyECDHResponse
-	153, // 472: xkms.v1.KeystoreService.DeriveKeyECDHSecure:output_type -> xkms.v1.DeriveKeyECDHSecureResponse
-	155, // 473: xkms.v1.KeystoreService.UseResidentKey:output_type -> xkms.v1.UseResidentKeyResponse
-	157, // 474: xkms.v1.KeystoreService.DestroyResidentKey:output_type -> xkms.v1.DestroyResidentKeyResponse
-	159, // 475: xkms.v1.KeystoreService.GenerateEphemeralECDH:output_type -> xkms.v1.GenerateEphemeralECDHResponse
-	161, // 476: xkms.v1.KeystoreService.SaveCert:output_type -> xkms.v1.SaveCertResponse
-	163, // 477: xkms.v1.KeystoreService.GetCert:output_type -> xkms.v1.GetCertResponse
-	165, // 478: xkms.v1.KeystoreService.DeleteCert:output_type -> xkms.v1.DeleteCertResponse
-	167, // 479: xkms.v1.KeystoreService.ListCerts:output_type -> xkms.v1.ListCertsResponse
-	169, // 480: xkms.v1.KeystoreService.CertExists:output_type -> xkms.v1.CertExistsResponse
-	171, // 481: xkms.v1.KeystoreService.SaveCertChain:output_type -> xkms.v1.SaveCertChainResponse
-	173, // 482: xkms.v1.KeystoreService.GetCertChain:output_type -> xkms.v1.GetCertChainResponse
-	175, // 483: xkms.v1.KeystoreService.GetTLSCertificate:output_type -> xkms.v1.GetTLSCertificateResponse
-	177, // 484: xkms.v1.KeystoreService.GetImportParameters:output_type -> xkms.v1.GetImportParametersResponse
-	179, // 485: xkms.v1.KeystoreService.WrapKey:output_type -> xkms.v1.WrapKeyResponse
-	181, // 486: xkms.v1.KeystoreService.UnwrapKey:output_type -> xkms.v1.UnwrapKeyResponse
-	183, // 487: xkms.v1.KeystoreService.WrapKeyByID:output_type -> xkms.v1.WrapKeyByIDResponse
-	185, // 488: xkms.v1.KeystoreService.UnwrapKeyByID:output_type -> xkms.v1.UnwrapKeyByIDResponse
-	187, // 489: xkms.v1.KeystoreService.ImportKey:output_type -> xkms.v1.ImportKeyResponse
-	189, // 490: xkms.v1.KeystoreService.ExportKey:output_type -> xkms.v1.ExportKeyResponse
-	191, // 491: xkms.v1.KeystoreService.ExportKeyMaterial:output_type -> xkms.v1.ExportKeyMaterialResponse
-	193, // 492: xkms.v1.KeystoreService.CopyKey:output_type -> xkms.v1.CopyKeyResponse
-	195, // 493: xkms.v1.KeystoreService.Seal:output_type -> xkms.v1.SealResponse
-	197, // 494: xkms.v1.KeystoreService.Unseal:output_type -> xkms.v1.UnsealResponse
-	199, // 495: xkms.v1.KeystoreService.CanSeal:output_type -> xkms.v1.CanSealResponse
-	201, // 496: xkms.v1.KeystoreService.AttestKey:output_type -> xkms.v1.AttestKeyResponse
-	207, // 497: xkms.v1.KeystoreService.FrostGenerateKey:output_type -> xkms.v1.FrostGenerateKeyResponse
-	209, // 498: xkms.v1.KeystoreService.FrostImportKey:output_type -> xkms.v1.FrostImportKeyResponse
-	211, // 499: xkms.v1.KeystoreService.FrostListKeys:output_type -> xkms.v1.FrostListKeysResponse
-	213, // 500: xkms.v1.KeystoreService.FrostGetKey:output_type -> xkms.v1.FrostGetKeyResponse
-	215, // 501: xkms.v1.KeystoreService.FrostDeleteKey:output_type -> xkms.v1.FrostDeleteKeyResponse
-	217, // 502: xkms.v1.KeystoreService.FrostGenerateNonces:output_type -> xkms.v1.FrostGenerateNoncesResponse
-	219, // 503: xkms.v1.KeystoreService.FrostSignRound:output_type -> xkms.v1.FrostSignRoundResponse
-	221, // 504: xkms.v1.KeystoreService.FrostAggregate:output_type -> xkms.v1.FrostAggregateResponse
-	223, // 505: xkms.v1.KeystoreService.FrostVerify:output_type -> xkms.v1.FrostVerifyResponse
-	225, // 506: xkms.v1.KeystoreService.GetCABundle:output_type -> xkms.v1.GetCABundleResponse
-	227, // 507: xkms.v1.KeystoreService.GetCACertificate:output_type -> xkms.v1.GetCACertificateResponse
-	229, // 508: xkms.v1.KeystoreService.SignCSR:output_type -> xkms.v1.SignCSRResponse
-	231, // 509: xkms.v1.KeystoreService.IssueCertificate:output_type -> xkms.v1.IssueCertificateResponse
-	233, // 510: xkms.v1.KeystoreService.RevokeCertificate:output_type -> xkms.v1.RevokeCertificateResponse
-	235, // 511: xkms.v1.KeystoreService.GenerateCRL:output_type -> xkms.v1.GenerateCRLResponse
-	237, // 512: xkms.v1.KeystoreService.IsRevoked:output_type -> xkms.v1.IsRevokedResponse
-	240, // 513: xkms.v1.KeystoreService.OfflineSigningRequests:output_type -> xkms.v1.OfflineSigningRequestsResponse
-	242, // 514: xkms.v1.KeystoreService.ImportIssuedCA:output_type -> xkms.v1.ImportIssuedCAResponse
-	244, // 515: xkms.v1.KeystoreService.IssueAKCertificate:output_type -> xkms.v1.IssueAKCertificateResponse
-	246, // 516: xkms.v1.KeystoreService.SignTCGCSR:output_type -> xkms.v1.SignTCGCSRResponse
-	248, // 517: xkms.v1.KeystoreService.EnrollDevice:output_type -> xkms.v1.EnrollDeviceResponse
-	250, // 518: xkms.v1.KeystoreService.CompleteDeviceEnrollment:output_type -> xkms.v1.CompleteDeviceEnrollmentResponse
-	252, // 519: xkms.v1.KeystoreService.IssueLAKCertificate:output_type -> xkms.v1.IssueLAKCertificateResponse
-	253, // 520: xkms.v1.KeystoreService.BootstrapListenerKeys:output_type -> xkms.v1.BootstrapListenerKeysResponse
-	488, // 521: xkms.v1.KeystoreService.SetSOPIN:output_type -> google.protobuf.Empty
-	488, // 522: xkms.v1.KeystoreService.SetUserPIN:output_type -> google.protobuf.Empty
-	488, // 523: xkms.v1.KeystoreService.ChangeSOPIN:output_type -> google.protobuf.Empty
-	488, // 524: xkms.v1.KeystoreService.ChangeUserPIN:output_type -> google.protobuf.Empty
-	488, // 525: xkms.v1.KeystoreService.VerifySOPIN:output_type -> google.protobuf.Empty
-	488, // 526: xkms.v1.KeystoreService.VerifyUserPIN:output_type -> google.protobuf.Empty
-	260, // 527: xkms.v1.KeystoreService.GetLockoutStatus:output_type -> xkms.v1.LockoutStatusResponse
-	488, // 528: xkms.v1.KeystoreService.ResetLockout:output_type -> google.protobuf.Empty
-	264, // 529: xkms.v1.KeystoreService.ListPIVSlots:output_type -> xkms.v1.ListPIVSlotsResponse
-	266, // 530: xkms.v1.KeystoreService.GetPIVCertificate:output_type -> xkms.v1.GetPIVCertificateResponse
-	488, // 531: xkms.v1.KeystoreService.StorePIVCertificate:output_type -> google.protobuf.Empty
-	488, // 532: xkms.v1.KeystoreService.DeletePIVCertificate:output_type -> google.protobuf.Empty
-	270, // 533: xkms.v1.KeystoreService.GeneratePIVKey:output_type -> xkms.v1.GeneratePIVKeyResponse
-	488, // 534: xkms.v1.KeystoreService.ImportPIVCertificate:output_type -> google.protobuf.Empty
-	266, // 535: xkms.v1.KeystoreService.ExportPIVCertificate:output_type -> xkms.v1.GetPIVCertificateResponse
-	272, // 536: xkms.v1.KeystoreService.GeneratePIVCSR:output_type -> xkms.v1.GeneratePIVCSRResponse
-	275, // 537: xkms.v1.KeystoreService.Algorithms:output_type -> xkms.v1.AlgorithmsResponse
-	286, // 538: xkms.v1.KeystoreService.CreateTenant:output_type -> xkms.v1.CreateTenantResponse
-	288, // 539: xkms.v1.KeystoreService.GetTenant:output_type -> xkms.v1.GetTenantResponse
-	290, // 540: xkms.v1.KeystoreService.ListTenants:output_type -> xkms.v1.ListTenantsResponse
-	488, // 541: xkms.v1.KeystoreService.DeleteTenant:output_type -> google.protobuf.Empty
-	282, // 542: xkms.v1.KeystoreService.UpdateTenantEntitlements:output_type -> xkms.v1.UpdateTenantEntitlementsResponse
-	284, // 543: xkms.v1.KeystoreService.UpdateTenantQuotas:output_type -> xkms.v1.UpdateTenantQuotasResponse
-	294, // 544: xkms.v1.KeystoreService.PasswordAdd:output_type -> xkms.v1.PasswordAddResponse
-	296, // 545: xkms.v1.KeystoreService.PasswordGet:output_type -> xkms.v1.PasswordGetResponse
-	298, // 546: xkms.v1.KeystoreService.PasswordList:output_type -> xkms.v1.PasswordListResponse
-	300, // 547: xkms.v1.KeystoreService.PasswordUpdate:output_type -> xkms.v1.PasswordUpdateResponse
-	302, // 548: xkms.v1.KeystoreService.PasswordDelete:output_type -> xkms.v1.PasswordDeleteResponse
-	343, // 549: xkms.v1.KeystoreService.PasswordStoreUnlock:output_type -> xkms.v1.PasswordStoreStatusResponse
-	334, // 550: xkms.v1.KeystoreService.PasswordVaultStatus:output_type -> xkms.v1.PasswordVaultStatusResponse
-	336, // 551: xkms.v1.KeystoreService.PasswordVaultEnroll:output_type -> xkms.v1.PasswordVaultEnrollResponse
-	336, // 552: xkms.v1.KeystoreService.PasswordVaultRotate:output_type -> xkms.v1.PasswordVaultEnrollResponse
-	339, // 553: xkms.v1.KeystoreService.PasswordVaultRemoveFactor:output_type -> xkms.v1.PasswordVaultRemoveFactorResponse
-	336, // 554: xkms.v1.KeystoreService.PasswordVaultRecover:output_type -> xkms.v1.PasswordVaultEnrollResponse
-	343, // 555: xkms.v1.KeystoreService.PasswordStoreLock:output_type -> xkms.v1.PasswordStoreStatusResponse
-	343, // 556: xkms.v1.KeystoreService.PasswordStoreStatus:output_type -> xkms.v1.PasswordStoreStatusResponse
-	345, // 557: xkms.v1.KeystoreService.PasswordGenerate:output_type -> xkms.v1.PasswordGenerateResponse
-	347, // 558: xkms.v1.KeystoreService.PasswordStoreSetAccessMode:output_type -> xkms.v1.PasswordStoreSetAccessModeResponse
-	351, // 559: xkms.v1.KeystoreService.TPMPolicyCreate:output_type -> xkms.v1.TPMPolicy
-	351, // 560: xkms.v1.KeystoreService.TPMPolicyGet:output_type -> xkms.v1.TPMPolicy
-	357, // 561: xkms.v1.KeystoreService.TPMPolicyList:output_type -> xkms.v1.TPMPolicyListResponse
-	351, // 562: xkms.v1.KeystoreService.TPMPolicyUpdate:output_type -> xkms.v1.TPMPolicy
-	351, // 563: xkms.v1.KeystoreService.TPMPolicyRevoke:output_type -> xkms.v1.TPMPolicy
-	374, // 564: xkms.v1.KeystoreService.TPMPolicyVerify:output_type -> xkms.v1.TPMPolicyVerifyResponse
-	359, // 565: xkms.v1.KeystoreService.TPMPolicyDelete:output_type -> xkms.v1.TPMPolicyDeleteResponse
-	375, // 566: xkms.v1.KeystoreService.TPMPolicyObjects:output_type -> xkms.v1.TPMPolicyObjectsResponse
-	351, // 567: xkms.v1.KeystoreService.TPMPolicySetAutoUnseal:output_type -> xkms.v1.TPMPolicy
-	351, // 568: xkms.v1.KeystoreService.TPMPolicySetDescription:output_type -> xkms.v1.TPMPolicy
-	378, // 569: xkms.v1.KeystoreService.TPMObjectPolicy:output_type -> xkms.v1.TPMObjectPolicyResponse
-	380, // 570: xkms.v1.KeystoreService.TPMPolicyRotateAuthority:output_type -> xkms.v1.TPMAuthorityRotateResponse
-	382, // 571: xkms.v1.KeystoreService.GetTenantTPMMode:output_type -> xkms.v1.TenantTPMModeResponse
-	382, // 572: xkms.v1.KeystoreService.SetTenantTPMMode:output_type -> xkms.v1.TenantTPMModeResponse
-	385, // 573: xkms.v1.KeystoreService.TenantVTPMStatus:output_type -> xkms.v1.TenantVTPMStatusResponse
-	385, // 574: xkms.v1.KeystoreService.TenantVTPMStart:output_type -> xkms.v1.TenantVTPMStatusResponse
-	385, // 575: xkms.v1.KeystoreService.TenantVTPMStop:output_type -> xkms.v1.TenantVTPMStatusResponse
-	362, // 576: xkms.v1.KeystoreService.TrustRootList:output_type -> xkms.v1.TrustRootListResponse
-	360, // 577: xkms.v1.KeystoreService.TrustRootGet:output_type -> xkms.v1.TrustRoot
-	371, // 578: xkms.v1.KeystoreService.TrustRootImport:output_type -> xkms.v1.TrustRootImportResponse
-	360, // 579: xkms.v1.KeystoreService.TrustRootQuarantine:output_type -> xkms.v1.TrustRoot
-	372, // 580: xkms.v1.KeystoreService.TrustRootRemove:output_type -> xkms.v1.TrustRootRemoveResponse
-	365, // 581: xkms.v1.KeystoreService.CryptoPolicyGet:output_type -> xkms.v1.CryptoPolicy
-	365, // 582: xkms.v1.KeystoreService.CryptoPolicySet:output_type -> xkms.v1.CryptoPolicy
-	395, // 583: xkms.v1.KeystoreService.OIDCCredentialCreate:output_type -> xkms.v1.OIDCCredential
-	395, // 584: xkms.v1.KeystoreService.OIDCCredentialImport:output_type -> xkms.v1.OIDCCredential
-	395, // 585: xkms.v1.KeystoreService.OIDCCredentialGet:output_type -> xkms.v1.OIDCCredential
-	392, // 586: xkms.v1.KeystoreService.OIDCCredentialList:output_type -> xkms.v1.OIDCCredentialListResponse
-	393, // 587: xkms.v1.KeystoreService.OIDCCredentialDelete:output_type -> xkms.v1.OIDCCredentialDeleteResponse
-	395, // 588: xkms.v1.KeystoreService.OIDCCredentialRefresh:output_type -> xkms.v1.OIDCCredential
-	396, // 589: xkms.v1.KeystoreService.OIDCCredentialGetAccessToken:output_type -> xkms.v1.OIDCAccessToken
-	395, // 590: xkms.v1.KeystoreService.OIDCCredentialDeviceStart:output_type -> xkms.v1.OIDCCredential
-	395, // 591: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:output_type -> xkms.v1.OIDCCredential
-	398, // 592: xkms.v1.KeystoreService.PeerAttestationChallenge:output_type -> xkms.v1.PeerAttestationChallengeResponse
-	400, // 593: xkms.v1.KeystoreService.SubmitPeerAttestation:output_type -> xkms.v1.SubmitPeerAttestationResponse
-	401, // 594: xkms.v1.KeystoreService.SetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
-	401, // 595: xkms.v1.KeystoreService.GetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
-	405, // 596: xkms.v1.KeystoreService.ListSigningKeyBindings:output_type -> xkms.v1.ListSigningKeyBindingsResponse
-	407, // 597: xkms.v1.KeystoreService.DeleteSigningKeyBinding:output_type -> xkms.v1.DeleteSigningKeyBindingResponse
-	409, // 598: xkms.v1.KeystoreService.ResolveSigningKey:output_type -> xkms.v1.SigningKeyResolution
-	411, // 599: xkms.v1.KeystoreService.SignReleaseCoRIM:output_type -> xkms.v1.SignReleaseCoRIMResponse
-	412, // 600: xkms.v1.KeystoreService.PutAttestationEndorsement:output_type -> xkms.v1.AttestationEndorsement
-	415, // 601: xkms.v1.KeystoreService.ListAttestationEndorsements:output_type -> xkms.v1.ListAttestationEndorsementsResponse
-	417, // 602: xkms.v1.KeystoreService.DeleteAttestationEndorsement:output_type -> xkms.v1.DeleteAttestationEndorsementResponse
-	418, // 603: xkms.v1.KeystoreService.PutAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
-	418, // 604: xkms.v1.KeystoreService.GetAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
-	422, // 605: xkms.v1.KeystoreService.ListAttestationReferenceValues:output_type -> xkms.v1.ListAttestationReferenceValuesResponse
-	424, // 606: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:output_type -> xkms.v1.DeleteAttestationReferenceValuesResponse
-	429, // 607: xkms.v1.KeystoreService.AppraiseAttestationQuote:output_type -> xkms.v1.AttestationResult
-	304, // 608: xkms.v1.KeystoreService.PKCS11StatePut:output_type -> xkms.v1.PKCS11StatePutResponse
-	306, // 609: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:output_type -> xkms.v1.PKCS11StatePutIfAbsentResponse
-	308, // 610: xkms.v1.KeystoreService.PKCS11StateCAS:output_type -> xkms.v1.PKCS11StateCASResponse
-	310, // 611: xkms.v1.KeystoreService.PKCS11StateCAD:output_type -> xkms.v1.PKCS11StateCADResponse
-	312, // 612: xkms.v1.KeystoreService.PKCS11StateGet:output_type -> xkms.v1.PKCS11StateGetResponse
-	314, // 613: xkms.v1.KeystoreService.PKCS11StateDelete:output_type -> xkms.v1.PKCS11StateDeleteResponse
-	316, // 614: xkms.v1.KeystoreService.PKCS11StateList:output_type -> xkms.v1.PKCS11StateListResponse
-	318, // 615: xkms.v1.KeystoreService.SealStorePut:output_type -> xkms.v1.SealStorePutResponse
-	320, // 616: xkms.v1.KeystoreService.SealStoreGet:output_type -> xkms.v1.SealStoreGetResponse
-	322, // 617: xkms.v1.KeystoreService.SealStoreDelete:output_type -> xkms.v1.SealStoreDeleteResponse
-	324, // 618: xkms.v1.KeystoreService.SealStoreList:output_type -> xkms.v1.SealStoreListResponse
-	326, // 619: xkms.v1.KeystoreService.SealStoreReseal:output_type -> xkms.v1.SealStoreResealResponse
-	328, // 620: xkms.v1.KeystoreService.SealStoreStatus:output_type -> xkms.v1.SealStoreStatusResponse
+	45,  // 425: xkms.v1.KeystoreService.SignOTAImage:output_type -> xkms.v1.OTAImageSignResponse
+	47,  // 426: xkms.v1.KeystoreService.PairDevice:output_type -> xkms.v1.PairDeviceResponse
+	49,  // 427: xkms.v1.KeystoreService.RevokeDevice:output_type -> xkms.v1.RevokeDeviceResponse
+	51,  // 428: xkms.v1.KeystoreService.ShareDevice:output_type -> xkms.v1.ShareDeviceResponse
+	53,  // 429: xkms.v1.KeystoreService.UnshareDevice:output_type -> xkms.v1.UnshareDeviceResponse
+	57,  // 430: xkms.v1.KeystoreService.SyncDevices:output_type -> xkms.v1.SyncDevicesResponse
+	60,  // 431: xkms.v1.KeystoreService.ListKeyVersions:output_type -> xkms.v1.ListKeyVersionsResponse
+	62,  // 432: xkms.v1.KeystoreService.EnableKeyVersion:output_type -> xkms.v1.EnableKeyVersionResponse
+	64,  // 433: xkms.v1.KeystoreService.DisableKeyVersion:output_type -> xkms.v1.DisableKeyVersionResponse
+	66,  // 434: xkms.v1.KeystoreService.EnableAllKeyVersions:output_type -> xkms.v1.EnableAllKeyVersionsResponse
+	68,  // 435: xkms.v1.KeystoreService.DisableAllKeyVersions:output_type -> xkms.v1.DisableAllKeyVersionsResponse
+	70,  // 436: xkms.v1.KeystoreService.RetireKeyVersion:output_type -> xkms.v1.RetireKeyVersionResponse
+	73,  // 437: xkms.v1.KeystoreService.RotateScopeKeys:output_type -> xkms.v1.RotateScopeKeysResponse
+	75,  // 438: xkms.v1.KeystoreService.Encrypt:output_type -> xkms.v1.EncryptResponse
+	77,  // 439: xkms.v1.KeystoreService.Decrypt:output_type -> xkms.v1.DecryptResponse
+	144, // 440: xkms.v1.KeystoreService.EncryptAsym:output_type -> xkms.v1.EncryptAsymResponse
+	79,  // 441: xkms.v1.KeystoreService.Rewrap:output_type -> xkms.v1.RewrapResponse
+	83,  // 442: xkms.v1.KeystoreService.EncryptBatch:output_type -> xkms.v1.EncryptBatchResponse
+	87,  // 443: xkms.v1.KeystoreService.DecryptBatch:output_type -> xkms.v1.DecryptBatchResponse
+	89,  // 444: xkms.v1.KeystoreService.GenerateDataKey:output_type -> xkms.v1.GenerateDataKeyResponse
+	90,  // 445: xkms.v1.KeystoreService.GenerateWrappedDataKey:output_type -> xkms.v1.GenerateWrappedDataKeyResponse
+	92,  // 446: xkms.v1.KeystoreService.GenerateHMAC:output_type -> xkms.v1.GenerateHMACResponse
+	94,  // 447: xkms.v1.KeystoreService.VerifyHMAC:output_type -> xkms.v1.VerifyHMACResponse
+	96,  // 448: xkms.v1.KeystoreService.GenerateRandom:output_type -> xkms.v1.GenerateRandomResponse
+	98,  // 449: xkms.v1.KeystoreService.Hash:output_type -> xkms.v1.HashResponse
+	100, // 450: xkms.v1.KeystoreService.GetPublicKey:output_type -> xkms.v1.GetPublicKeyResponse
+	102, // 451: xkms.v1.KeystoreService.RevokeKey:output_type -> xkms.v1.RevokeKeyResponse
+	104, // 452: xkms.v1.KeystoreService.UpdateKeyStatus:output_type -> xkms.v1.UpdateKeyStatusResponse
+	107, // 453: xkms.v1.KeystoreService.ScheduleKeyDeletion:output_type -> xkms.v1.KeyDeletionResponse
+	107, // 454: xkms.v1.KeystoreService.CancelKeyDeletion:output_type -> xkms.v1.KeyDeletionResponse
+	109, // 455: xkms.v1.KeystoreService.GetKeyMetadata:output_type -> xkms.v1.GetKeyMetadataResponse
+	111, // 456: xkms.v1.KeystoreService.UpdateKeyMetadata:output_type -> xkms.v1.UpdateKeyMetadataResponse
+	113, // 457: xkms.v1.KeystoreService.SetKeyPolicy:output_type -> xkms.v1.SetKeyPolicyResponse
+	115, // 458: xkms.v1.KeystoreService.GetKeyPolicy:output_type -> xkms.v1.GetKeyPolicyResponse
+	117, // 459: xkms.v1.KeystoreService.DeleteKeyPolicy:output_type -> xkms.v1.DeleteKeyPolicyResponse
+	119, // 460: xkms.v1.KeystoreService.SetKeyRotationPolicy:output_type -> xkms.v1.SetKeyRotationPolicyResponse
+	121, // 461: xkms.v1.KeystoreService.GetKeyRotationPolicy:output_type -> xkms.v1.GetKeyRotationPolicyResponse
+	123, // 462: xkms.v1.KeystoreService.DeleteKeyRotationPolicy:output_type -> xkms.v1.DeleteKeyRotationPolicyResponse
+	125, // 463: xkms.v1.KeystoreService.GetSupportedAlgorithms:output_type -> xkms.v1.GetSupportedAlgorithmsResponse
+	127, // 464: xkms.v1.KeystoreService.BackendStatus:output_type -> xkms.v1.BackendStatusResponse
+	129, // 465: xkms.v1.KeystoreService.BackendTest:output_type -> xkms.v1.BackendTestResponse
+	131, // 466: xkms.v1.KeystoreService.SetKeySafety:output_type -> xkms.v1.SetKeySafetyResponse
+	133, // 467: xkms.v1.KeystoreService.ClearKeySafety:output_type -> xkms.v1.ClearKeySafetyResponse
+	135, // 468: xkms.v1.KeystoreService.SafetyCheck:output_type -> xkms.v1.SafetyCheckResponse
+	137, // 469: xkms.v1.KeystoreService.SafetyReport:output_type -> xkms.v1.SafetyReportResponse
+	146, // 470: xkms.v1.KeystoreService.DeriveKey:output_type -> xkms.v1.DeriveKeyResponse
+	148, // 471: xkms.v1.KeystoreService.DeriveKeyECDH:output_type -> xkms.v1.DeriveKeyECDHResponse
+	154, // 472: xkms.v1.KeystoreService.DeriveKeyECDHSecure:output_type -> xkms.v1.DeriveKeyECDHSecureResponse
+	156, // 473: xkms.v1.KeystoreService.UseResidentKey:output_type -> xkms.v1.UseResidentKeyResponse
+	158, // 474: xkms.v1.KeystoreService.DestroyResidentKey:output_type -> xkms.v1.DestroyResidentKeyResponse
+	160, // 475: xkms.v1.KeystoreService.GenerateEphemeralECDH:output_type -> xkms.v1.GenerateEphemeralECDHResponse
+	162, // 476: xkms.v1.KeystoreService.SaveCert:output_type -> xkms.v1.SaveCertResponse
+	164, // 477: xkms.v1.KeystoreService.GetCert:output_type -> xkms.v1.GetCertResponse
+	166, // 478: xkms.v1.KeystoreService.DeleteCert:output_type -> xkms.v1.DeleteCertResponse
+	168, // 479: xkms.v1.KeystoreService.ListCerts:output_type -> xkms.v1.ListCertsResponse
+	170, // 480: xkms.v1.KeystoreService.CertExists:output_type -> xkms.v1.CertExistsResponse
+	172, // 481: xkms.v1.KeystoreService.SaveCertChain:output_type -> xkms.v1.SaveCertChainResponse
+	174, // 482: xkms.v1.KeystoreService.GetCertChain:output_type -> xkms.v1.GetCertChainResponse
+	176, // 483: xkms.v1.KeystoreService.GetTLSCertificate:output_type -> xkms.v1.GetTLSCertificateResponse
+	178, // 484: xkms.v1.KeystoreService.GetImportParameters:output_type -> xkms.v1.GetImportParametersResponse
+	180, // 485: xkms.v1.KeystoreService.WrapKey:output_type -> xkms.v1.WrapKeyResponse
+	182, // 486: xkms.v1.KeystoreService.UnwrapKey:output_type -> xkms.v1.UnwrapKeyResponse
+	184, // 487: xkms.v1.KeystoreService.WrapKeyByID:output_type -> xkms.v1.WrapKeyByIDResponse
+	186, // 488: xkms.v1.KeystoreService.UnwrapKeyByID:output_type -> xkms.v1.UnwrapKeyByIDResponse
+	188, // 489: xkms.v1.KeystoreService.ImportKey:output_type -> xkms.v1.ImportKeyResponse
+	190, // 490: xkms.v1.KeystoreService.ExportKey:output_type -> xkms.v1.ExportKeyResponse
+	192, // 491: xkms.v1.KeystoreService.ExportKeyMaterial:output_type -> xkms.v1.ExportKeyMaterialResponse
+	194, // 492: xkms.v1.KeystoreService.CopyKey:output_type -> xkms.v1.CopyKeyResponse
+	196, // 493: xkms.v1.KeystoreService.Seal:output_type -> xkms.v1.SealResponse
+	198, // 494: xkms.v1.KeystoreService.Unseal:output_type -> xkms.v1.UnsealResponse
+	200, // 495: xkms.v1.KeystoreService.CanSeal:output_type -> xkms.v1.CanSealResponse
+	202, // 496: xkms.v1.KeystoreService.AttestKey:output_type -> xkms.v1.AttestKeyResponse
+	208, // 497: xkms.v1.KeystoreService.FrostGenerateKey:output_type -> xkms.v1.FrostGenerateKeyResponse
+	210, // 498: xkms.v1.KeystoreService.FrostImportKey:output_type -> xkms.v1.FrostImportKeyResponse
+	212, // 499: xkms.v1.KeystoreService.FrostListKeys:output_type -> xkms.v1.FrostListKeysResponse
+	214, // 500: xkms.v1.KeystoreService.FrostGetKey:output_type -> xkms.v1.FrostGetKeyResponse
+	216, // 501: xkms.v1.KeystoreService.FrostDeleteKey:output_type -> xkms.v1.FrostDeleteKeyResponse
+	218, // 502: xkms.v1.KeystoreService.FrostGenerateNonces:output_type -> xkms.v1.FrostGenerateNoncesResponse
+	220, // 503: xkms.v1.KeystoreService.FrostSignRound:output_type -> xkms.v1.FrostSignRoundResponse
+	222, // 504: xkms.v1.KeystoreService.FrostAggregate:output_type -> xkms.v1.FrostAggregateResponse
+	224, // 505: xkms.v1.KeystoreService.FrostVerify:output_type -> xkms.v1.FrostVerifyResponse
+	226, // 506: xkms.v1.KeystoreService.GetCABundle:output_type -> xkms.v1.GetCABundleResponse
+	228, // 507: xkms.v1.KeystoreService.GetCACertificate:output_type -> xkms.v1.GetCACertificateResponse
+	230, // 508: xkms.v1.KeystoreService.SignCSR:output_type -> xkms.v1.SignCSRResponse
+	232, // 509: xkms.v1.KeystoreService.IssueCertificate:output_type -> xkms.v1.IssueCertificateResponse
+	234, // 510: xkms.v1.KeystoreService.RevokeCertificate:output_type -> xkms.v1.RevokeCertificateResponse
+	236, // 511: xkms.v1.KeystoreService.GenerateCRL:output_type -> xkms.v1.GenerateCRLResponse
+	238, // 512: xkms.v1.KeystoreService.IsRevoked:output_type -> xkms.v1.IsRevokedResponse
+	241, // 513: xkms.v1.KeystoreService.OfflineSigningRequests:output_type -> xkms.v1.OfflineSigningRequestsResponse
+	243, // 514: xkms.v1.KeystoreService.ImportIssuedCA:output_type -> xkms.v1.ImportIssuedCAResponse
+	245, // 515: xkms.v1.KeystoreService.IssueAKCertificate:output_type -> xkms.v1.IssueAKCertificateResponse
+	247, // 516: xkms.v1.KeystoreService.SignTCGCSR:output_type -> xkms.v1.SignTCGCSRResponse
+	249, // 517: xkms.v1.KeystoreService.EnrollDevice:output_type -> xkms.v1.EnrollDeviceResponse
+	251, // 518: xkms.v1.KeystoreService.CompleteDeviceEnrollment:output_type -> xkms.v1.CompleteDeviceEnrollmentResponse
+	253, // 519: xkms.v1.KeystoreService.IssueLAKCertificate:output_type -> xkms.v1.IssueLAKCertificateResponse
+	254, // 520: xkms.v1.KeystoreService.BootstrapListenerKeys:output_type -> xkms.v1.BootstrapListenerKeysResponse
+	489, // 521: xkms.v1.KeystoreService.SetSOPIN:output_type -> google.protobuf.Empty
+	489, // 522: xkms.v1.KeystoreService.SetUserPIN:output_type -> google.protobuf.Empty
+	489, // 523: xkms.v1.KeystoreService.ChangeSOPIN:output_type -> google.protobuf.Empty
+	489, // 524: xkms.v1.KeystoreService.ChangeUserPIN:output_type -> google.protobuf.Empty
+	489, // 525: xkms.v1.KeystoreService.VerifySOPIN:output_type -> google.protobuf.Empty
+	489, // 526: xkms.v1.KeystoreService.VerifyUserPIN:output_type -> google.protobuf.Empty
+	261, // 527: xkms.v1.KeystoreService.GetLockoutStatus:output_type -> xkms.v1.LockoutStatusResponse
+	489, // 528: xkms.v1.KeystoreService.ResetLockout:output_type -> google.protobuf.Empty
+	265, // 529: xkms.v1.KeystoreService.ListPIVSlots:output_type -> xkms.v1.ListPIVSlotsResponse
+	267, // 530: xkms.v1.KeystoreService.GetPIVCertificate:output_type -> xkms.v1.GetPIVCertificateResponse
+	489, // 531: xkms.v1.KeystoreService.StorePIVCertificate:output_type -> google.protobuf.Empty
+	489, // 532: xkms.v1.KeystoreService.DeletePIVCertificate:output_type -> google.protobuf.Empty
+	271, // 533: xkms.v1.KeystoreService.GeneratePIVKey:output_type -> xkms.v1.GeneratePIVKeyResponse
+	489, // 534: xkms.v1.KeystoreService.ImportPIVCertificate:output_type -> google.protobuf.Empty
+	267, // 535: xkms.v1.KeystoreService.ExportPIVCertificate:output_type -> xkms.v1.GetPIVCertificateResponse
+	273, // 536: xkms.v1.KeystoreService.GeneratePIVCSR:output_type -> xkms.v1.GeneratePIVCSRResponse
+	276, // 537: xkms.v1.KeystoreService.Algorithms:output_type -> xkms.v1.AlgorithmsResponse
+	287, // 538: xkms.v1.KeystoreService.CreateTenant:output_type -> xkms.v1.CreateTenantResponse
+	289, // 539: xkms.v1.KeystoreService.GetTenant:output_type -> xkms.v1.GetTenantResponse
+	291, // 540: xkms.v1.KeystoreService.ListTenants:output_type -> xkms.v1.ListTenantsResponse
+	489, // 541: xkms.v1.KeystoreService.DeleteTenant:output_type -> google.protobuf.Empty
+	283, // 542: xkms.v1.KeystoreService.UpdateTenantEntitlements:output_type -> xkms.v1.UpdateTenantEntitlementsResponse
+	285, // 543: xkms.v1.KeystoreService.UpdateTenantQuotas:output_type -> xkms.v1.UpdateTenantQuotasResponse
+	295, // 544: xkms.v1.KeystoreService.PasswordAdd:output_type -> xkms.v1.PasswordAddResponse
+	297, // 545: xkms.v1.KeystoreService.PasswordGet:output_type -> xkms.v1.PasswordGetResponse
+	299, // 546: xkms.v1.KeystoreService.PasswordList:output_type -> xkms.v1.PasswordListResponse
+	301, // 547: xkms.v1.KeystoreService.PasswordUpdate:output_type -> xkms.v1.PasswordUpdateResponse
+	303, // 548: xkms.v1.KeystoreService.PasswordDelete:output_type -> xkms.v1.PasswordDeleteResponse
+	344, // 549: xkms.v1.KeystoreService.PasswordStoreUnlock:output_type -> xkms.v1.PasswordStoreStatusResponse
+	335, // 550: xkms.v1.KeystoreService.PasswordVaultStatus:output_type -> xkms.v1.PasswordVaultStatusResponse
+	337, // 551: xkms.v1.KeystoreService.PasswordVaultEnroll:output_type -> xkms.v1.PasswordVaultEnrollResponse
+	337, // 552: xkms.v1.KeystoreService.PasswordVaultRotate:output_type -> xkms.v1.PasswordVaultEnrollResponse
+	340, // 553: xkms.v1.KeystoreService.PasswordVaultRemoveFactor:output_type -> xkms.v1.PasswordVaultRemoveFactorResponse
+	337, // 554: xkms.v1.KeystoreService.PasswordVaultRecover:output_type -> xkms.v1.PasswordVaultEnrollResponse
+	344, // 555: xkms.v1.KeystoreService.PasswordStoreLock:output_type -> xkms.v1.PasswordStoreStatusResponse
+	344, // 556: xkms.v1.KeystoreService.PasswordStoreStatus:output_type -> xkms.v1.PasswordStoreStatusResponse
+	346, // 557: xkms.v1.KeystoreService.PasswordGenerate:output_type -> xkms.v1.PasswordGenerateResponse
+	348, // 558: xkms.v1.KeystoreService.PasswordStoreSetAccessMode:output_type -> xkms.v1.PasswordStoreSetAccessModeResponse
+	352, // 559: xkms.v1.KeystoreService.TPMPolicyCreate:output_type -> xkms.v1.TPMPolicy
+	352, // 560: xkms.v1.KeystoreService.TPMPolicyGet:output_type -> xkms.v1.TPMPolicy
+	358, // 561: xkms.v1.KeystoreService.TPMPolicyList:output_type -> xkms.v1.TPMPolicyListResponse
+	352, // 562: xkms.v1.KeystoreService.TPMPolicyUpdate:output_type -> xkms.v1.TPMPolicy
+	352, // 563: xkms.v1.KeystoreService.TPMPolicyRevoke:output_type -> xkms.v1.TPMPolicy
+	375, // 564: xkms.v1.KeystoreService.TPMPolicyVerify:output_type -> xkms.v1.TPMPolicyVerifyResponse
+	360, // 565: xkms.v1.KeystoreService.TPMPolicyDelete:output_type -> xkms.v1.TPMPolicyDeleteResponse
+	376, // 566: xkms.v1.KeystoreService.TPMPolicyObjects:output_type -> xkms.v1.TPMPolicyObjectsResponse
+	352, // 567: xkms.v1.KeystoreService.TPMPolicySetAutoUnseal:output_type -> xkms.v1.TPMPolicy
+	352, // 568: xkms.v1.KeystoreService.TPMPolicySetDescription:output_type -> xkms.v1.TPMPolicy
+	379, // 569: xkms.v1.KeystoreService.TPMObjectPolicy:output_type -> xkms.v1.TPMObjectPolicyResponse
+	381, // 570: xkms.v1.KeystoreService.TPMPolicyRotateAuthority:output_type -> xkms.v1.TPMAuthorityRotateResponse
+	383, // 571: xkms.v1.KeystoreService.GetTenantTPMMode:output_type -> xkms.v1.TenantTPMModeResponse
+	383, // 572: xkms.v1.KeystoreService.SetTenantTPMMode:output_type -> xkms.v1.TenantTPMModeResponse
+	386, // 573: xkms.v1.KeystoreService.TenantVTPMStatus:output_type -> xkms.v1.TenantVTPMStatusResponse
+	386, // 574: xkms.v1.KeystoreService.TenantVTPMStart:output_type -> xkms.v1.TenantVTPMStatusResponse
+	386, // 575: xkms.v1.KeystoreService.TenantVTPMStop:output_type -> xkms.v1.TenantVTPMStatusResponse
+	363, // 576: xkms.v1.KeystoreService.TrustRootList:output_type -> xkms.v1.TrustRootListResponse
+	361, // 577: xkms.v1.KeystoreService.TrustRootGet:output_type -> xkms.v1.TrustRoot
+	372, // 578: xkms.v1.KeystoreService.TrustRootImport:output_type -> xkms.v1.TrustRootImportResponse
+	361, // 579: xkms.v1.KeystoreService.TrustRootQuarantine:output_type -> xkms.v1.TrustRoot
+	373, // 580: xkms.v1.KeystoreService.TrustRootRemove:output_type -> xkms.v1.TrustRootRemoveResponse
+	366, // 581: xkms.v1.KeystoreService.CryptoPolicyGet:output_type -> xkms.v1.CryptoPolicy
+	366, // 582: xkms.v1.KeystoreService.CryptoPolicySet:output_type -> xkms.v1.CryptoPolicy
+	396, // 583: xkms.v1.KeystoreService.OIDCCredentialCreate:output_type -> xkms.v1.OIDCCredential
+	396, // 584: xkms.v1.KeystoreService.OIDCCredentialImport:output_type -> xkms.v1.OIDCCredential
+	396, // 585: xkms.v1.KeystoreService.OIDCCredentialGet:output_type -> xkms.v1.OIDCCredential
+	393, // 586: xkms.v1.KeystoreService.OIDCCredentialList:output_type -> xkms.v1.OIDCCredentialListResponse
+	394, // 587: xkms.v1.KeystoreService.OIDCCredentialDelete:output_type -> xkms.v1.OIDCCredentialDeleteResponse
+	396, // 588: xkms.v1.KeystoreService.OIDCCredentialRefresh:output_type -> xkms.v1.OIDCCredential
+	397, // 589: xkms.v1.KeystoreService.OIDCCredentialGetAccessToken:output_type -> xkms.v1.OIDCAccessToken
+	396, // 590: xkms.v1.KeystoreService.OIDCCredentialDeviceStart:output_type -> xkms.v1.OIDCCredential
+	396, // 591: xkms.v1.KeystoreService.OIDCCredentialDevicePoll:output_type -> xkms.v1.OIDCCredential
+	399, // 592: xkms.v1.KeystoreService.PeerAttestationChallenge:output_type -> xkms.v1.PeerAttestationChallengeResponse
+	401, // 593: xkms.v1.KeystoreService.SubmitPeerAttestation:output_type -> xkms.v1.SubmitPeerAttestationResponse
+	402, // 594: xkms.v1.KeystoreService.SetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
+	402, // 595: xkms.v1.KeystoreService.GetSigningKeyBinding:output_type -> xkms.v1.SigningKeyBinding
+	406, // 596: xkms.v1.KeystoreService.ListSigningKeyBindings:output_type -> xkms.v1.ListSigningKeyBindingsResponse
+	408, // 597: xkms.v1.KeystoreService.DeleteSigningKeyBinding:output_type -> xkms.v1.DeleteSigningKeyBindingResponse
+	410, // 598: xkms.v1.KeystoreService.ResolveSigningKey:output_type -> xkms.v1.SigningKeyResolution
+	412, // 599: xkms.v1.KeystoreService.SignReleaseCoRIM:output_type -> xkms.v1.SignReleaseCoRIMResponse
+	413, // 600: xkms.v1.KeystoreService.PutAttestationEndorsement:output_type -> xkms.v1.AttestationEndorsement
+	416, // 601: xkms.v1.KeystoreService.ListAttestationEndorsements:output_type -> xkms.v1.ListAttestationEndorsementsResponse
+	418, // 602: xkms.v1.KeystoreService.DeleteAttestationEndorsement:output_type -> xkms.v1.DeleteAttestationEndorsementResponse
+	419, // 603: xkms.v1.KeystoreService.PutAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
+	419, // 604: xkms.v1.KeystoreService.GetAttestationReferenceValues:output_type -> xkms.v1.AttestationReferenceValues
+	423, // 605: xkms.v1.KeystoreService.ListAttestationReferenceValues:output_type -> xkms.v1.ListAttestationReferenceValuesResponse
+	425, // 606: xkms.v1.KeystoreService.DeleteAttestationReferenceValues:output_type -> xkms.v1.DeleteAttestationReferenceValuesResponse
+	430, // 607: xkms.v1.KeystoreService.AppraiseAttestationQuote:output_type -> xkms.v1.AttestationResult
+	305, // 608: xkms.v1.KeystoreService.PKCS11StatePut:output_type -> xkms.v1.PKCS11StatePutResponse
+	307, // 609: xkms.v1.KeystoreService.PKCS11StatePutIfAbsent:output_type -> xkms.v1.PKCS11StatePutIfAbsentResponse
+	309, // 610: xkms.v1.KeystoreService.PKCS11StateCAS:output_type -> xkms.v1.PKCS11StateCASResponse
+	311, // 611: xkms.v1.KeystoreService.PKCS11StateCAD:output_type -> xkms.v1.PKCS11StateCADResponse
+	313, // 612: xkms.v1.KeystoreService.PKCS11StateGet:output_type -> xkms.v1.PKCS11StateGetResponse
+	315, // 613: xkms.v1.KeystoreService.PKCS11StateDelete:output_type -> xkms.v1.PKCS11StateDeleteResponse
+	317, // 614: xkms.v1.KeystoreService.PKCS11StateList:output_type -> xkms.v1.PKCS11StateListResponse
+	319, // 615: xkms.v1.KeystoreService.SealStorePut:output_type -> xkms.v1.SealStorePutResponse
+	321, // 616: xkms.v1.KeystoreService.SealStoreGet:output_type -> xkms.v1.SealStoreGetResponse
+	323, // 617: xkms.v1.KeystoreService.SealStoreDelete:output_type -> xkms.v1.SealStoreDeleteResponse
+	325, // 618: xkms.v1.KeystoreService.SealStoreList:output_type -> xkms.v1.SealStoreListResponse
+	327, // 619: xkms.v1.KeystoreService.SealStoreReseal:output_type -> xkms.v1.SealStoreResealResponse
+	329, // 620: xkms.v1.KeystoreService.SealStoreStatus:output_type -> xkms.v1.SealStoreStatusResponse
 	8,   // 621: xkms.v1.KeystoreService.CreateUser:output_type -> xkms.v1.UserResponse
 	10,  // 622: xkms.v1.KeystoreService.ListUsers:output_type -> xkms.v1.ListUsersResponse
 	8,   // 623: xkms.v1.KeystoreService.GetUser:output_type -> xkms.v1.UserResponse
@@ -35114,28 +35292,28 @@ var file_pkg_api_grpc_proto_xkmsv1_xkms_proto_depIdxs = []int32{
 	8,   // 626: xkms.v1.KeystoreService.DisableUser:output_type -> xkms.v1.UserResponse
 	8,   // 627: xkms.v1.KeystoreService.BindUserCert:output_type -> xkms.v1.UserResponse
 	19,  // 628: xkms.v1.KeystoreService.ListUserCredentials:output_type -> xkms.v1.ListUserCredentialsResponse
-	472, // 629: xkms.v1.KeystoreService.GetCredentialStrategy:output_type -> xkms.v1.CredentialStrategyResponse
-	436, // 630: xkms.v1.KeystoreService.BeginRegistration:output_type -> xkms.v1.BeginRegistrationResponse
-	438, // 631: xkms.v1.KeystoreService.FinishRegistration:output_type -> xkms.v1.FinishRegistrationResponse
-	440, // 632: xkms.v1.KeystoreService.BeginAuthentication:output_type -> xkms.v1.BeginAuthenticationResponse
-	442, // 633: xkms.v1.KeystoreService.FinishAuthentication:output_type -> xkms.v1.FinishAuthenticationResponse
-	444, // 634: xkms.v1.KeystoreService.GetInvite:output_type -> xkms.v1.GetInviteResponse
-	446, // 635: xkms.v1.KeystoreService.BeginInviteRegistration:output_type -> xkms.v1.BeginInviteRegistrationResponse
-	448, // 636: xkms.v1.KeystoreService.FinishInviteRegistration:output_type -> xkms.v1.FinishInviteRegistrationResponse
-	450, // 637: xkms.v1.KeystoreService.ActivateInvitePIV:output_type -> xkms.v1.ActivateInvitePIVResponse
-	455, // 638: xkms.v1.KeystoreService.SSHGenerateKey:output_type -> xkms.v1.SSHKeyResponse
-	455, // 639: xkms.v1.KeystoreService.SSHImportKey:output_type -> xkms.v1.SSHKeyResponse
-	457, // 640: xkms.v1.KeystoreService.SSHListKeys:output_type -> xkms.v1.SSHListKeysResponse
-	455, // 641: xkms.v1.KeystoreService.SSHGetKey:output_type -> xkms.v1.SSHKeyResponse
-	488, // 642: xkms.v1.KeystoreService.SSHDeleteKey:output_type -> google.protobuf.Empty
-	458, // 643: xkms.v1.KeystoreService.SSHExportPublic:output_type -> xkms.v1.SSHPublicKeyResponse
-	460, // 644: xkms.v1.KeystoreService.SSHSign:output_type -> xkms.v1.SSHSignResponse
-	488, // 645: xkms.v1.KeystoreService.SSHAddKnownHost:output_type -> google.protobuf.Empty
-	464, // 646: xkms.v1.KeystoreService.SSHListKnownHosts:output_type -> xkms.v1.SSHListKnownHostsResponse
-	488, // 647: xkms.v1.KeystoreService.SSHRemoveKnownHost:output_type -> google.protobuf.Empty
-	488, // 648: xkms.v1.KeystoreService.SSHAddAuthorizedKey:output_type -> google.protobuf.Empty
-	469, // 649: xkms.v1.KeystoreService.SSHListAuthorizedKeys:output_type -> xkms.v1.SSHListAuthorizedKeysResponse
-	488, // 650: xkms.v1.KeystoreService.SSHRemoveAuthorizedKey:output_type -> google.protobuf.Empty
+	473, // 629: xkms.v1.KeystoreService.GetCredentialStrategy:output_type -> xkms.v1.CredentialStrategyResponse
+	437, // 630: xkms.v1.KeystoreService.BeginRegistration:output_type -> xkms.v1.BeginRegistrationResponse
+	439, // 631: xkms.v1.KeystoreService.FinishRegistration:output_type -> xkms.v1.FinishRegistrationResponse
+	441, // 632: xkms.v1.KeystoreService.BeginAuthentication:output_type -> xkms.v1.BeginAuthenticationResponse
+	443, // 633: xkms.v1.KeystoreService.FinishAuthentication:output_type -> xkms.v1.FinishAuthenticationResponse
+	445, // 634: xkms.v1.KeystoreService.GetInvite:output_type -> xkms.v1.GetInviteResponse
+	447, // 635: xkms.v1.KeystoreService.BeginInviteRegistration:output_type -> xkms.v1.BeginInviteRegistrationResponse
+	449, // 636: xkms.v1.KeystoreService.FinishInviteRegistration:output_type -> xkms.v1.FinishInviteRegistrationResponse
+	451, // 637: xkms.v1.KeystoreService.ActivateInvitePIV:output_type -> xkms.v1.ActivateInvitePIVResponse
+	456, // 638: xkms.v1.KeystoreService.SSHGenerateKey:output_type -> xkms.v1.SSHKeyResponse
+	456, // 639: xkms.v1.KeystoreService.SSHImportKey:output_type -> xkms.v1.SSHKeyResponse
+	458, // 640: xkms.v1.KeystoreService.SSHListKeys:output_type -> xkms.v1.SSHListKeysResponse
+	456, // 641: xkms.v1.KeystoreService.SSHGetKey:output_type -> xkms.v1.SSHKeyResponse
+	489, // 642: xkms.v1.KeystoreService.SSHDeleteKey:output_type -> google.protobuf.Empty
+	459, // 643: xkms.v1.KeystoreService.SSHExportPublic:output_type -> xkms.v1.SSHPublicKeyResponse
+	461, // 644: xkms.v1.KeystoreService.SSHSign:output_type -> xkms.v1.SSHSignResponse
+	489, // 645: xkms.v1.KeystoreService.SSHAddKnownHost:output_type -> google.protobuf.Empty
+	465, // 646: xkms.v1.KeystoreService.SSHListKnownHosts:output_type -> xkms.v1.SSHListKnownHostsResponse
+	489, // 647: xkms.v1.KeystoreService.SSHRemoveKnownHost:output_type -> google.protobuf.Empty
+	489, // 648: xkms.v1.KeystoreService.SSHAddAuthorizedKey:output_type -> google.protobuf.Empty
+	470, // 649: xkms.v1.KeystoreService.SSHListAuthorizedKeys:output_type -> xkms.v1.SSHListAuthorizedKeysResponse
+	489, // 650: xkms.v1.KeystoreService.SSHRemoveAuthorizedKey:output_type -> google.protobuf.Empty
 	412, // [412:651] is the sub-list for method output_type
 	173, // [173:412] is the sub-list for method input_type
 	173, // [173:173] is the sub-list for extension type_name
@@ -35148,18 +35326,18 @@ func file_pkg_api_grpc_proto_xkmsv1_xkms_proto_init() {
 	if File_pkg_api_grpc_proto_xkmsv1_xkms_proto != nil {
 		return
 	}
-	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[104].OneofWrappers = []any{}
-	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[181].OneofWrappers = []any{}
-	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[294].OneofWrappers = []any{}
-	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[420].OneofWrappers = []any{}
-	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[428].OneofWrappers = []any{}
+	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[105].OneofWrappers = []any{}
+	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[182].OneofWrappers = []any{}
+	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[295].OneofWrappers = []any{}
+	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[421].OneofWrappers = []any{}
+	file_pkg_api_grpc_proto_xkmsv1_xkms_proto_msgTypes[429].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc), len(file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc)),
 			NumEnums:      5,
-			NumMessages:   482,
+			NumMessages:   483,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

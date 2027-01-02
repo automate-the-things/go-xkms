@@ -22,15 +22,18 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"fmt"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -97,7 +100,7 @@ func TestOTAImageKeyHandlers_CreateRotateSign(t *testing.T) {
 		Backend: crossTenantSource, Data: digest[:], DataIsDigest: true,
 	})
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
-	var signed SignResponse
+	var signed transport.OTAImageSignResponse
 	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &signed))
 	assert.Equal(t, uint32(2), signed.KeyVersion, "signs with the current version")
 	assert.True(t, verifyOTASignature(t, otaPublicKey(t, rotated.PublicKeyPEM), digest[:], signed.Signature),
@@ -272,4 +275,114 @@ func TestOTAImageKeyHandlers_BoardKeyIsPerTenant(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
 	assert.Equal(t, uint32(1), again.Version)
 	assert.Equal(t, keyA.Raw, again.Raw, "tenant B's create did not replace tenant A's key")
+}
+
+// TestOTAImageKeyHandlers_PairFields checks that each field of a key pair goes
+// from the body, or the query of an export, to the service, and that each
+// field of a pair's answer has its name in the response.
+func TestOTAImageKeyHandlers_PairFields(t *testing.T) {
+	wantKey := &transport.OTAImageKeyRequest{
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumBackend: "pq-store", HSSLevels: 3,
+		LMSType: "LMS_SHA256_M32_H10", LMOTSType: "LMOTS_SHA256_N32_W4",
+	}
+
+	var keyBody OTAImageKeyRequest
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"backend": "software", "algorithm": "ECDSA-SHA256+HSS-LMS",
+		"post_quantum_backend": "pq-store", "hss_levels": 3,
+		"lms_type": "LMS_SHA256_M32_H10", "lmots_type": "LMOTS_SHA256_N32_W4"}`), &keyBody))
+	assert.Equal(t, wantKey, keyBody.serviceRequest(keyBody.Backend, "cm4"))
+
+	keyQuery, err := otaImageKeyQuery(url.Values{
+		"backend": {"software"}, "algorithm": {"ECDSA-SHA256+HSS-LMS"},
+		"post_quantum_backend": {"pq-store"}, "hss_levels": {"3"},
+		"lms_type": {"LMS_SHA256_M32_H10"}, "lmots_type": {"LMOTS_SHA256_N32_W4"},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, wantKey, keyQuery.serviceRequest(keyQuery.Backend, "cm4"))
+
+	signBody, err := json.Marshal(map[string]any{
+		"backend": "software", "data": []byte("classical-digest"),
+		"data_is_digest": true, "post_quantum_data": []byte("post-quantum-data"),
+	})
+	require.NoError(t, err)
+	var sign OTAImageSignRequest
+	require.NoError(t, json.Unmarshal(signBody, &sign))
+	assert.Equal(t, &transport.OTAImageSignRequest{
+		Backend: "software", BoardID: "cm4", Data: []byte("classical-digest"),
+		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+	}, sign.serviceRequest(sign.Backend, "cm4"))
+
+	// The export and sign handlers write the service's answer as it is.
+	w := httptest.NewRecorder()
+	writeJSON(w, &transport.OTAImagePublicKeyResponse{
+		KeyID: "ota-image-cm4", BoardID: "cm4", Version: 7,
+		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCOSEKey: []byte("post-quantum-cose-key"),
+	}, http.StatusOK)
+	wantPublicKey, err := json.Marshal(map[string]any{
+		"key_id": "ota-image-cm4", "board_id": "cm4", "version": 7,
+		"raw": []byte("raw"), "cose_key": []byte("cose-key"), "algorithm": "ECDSA-SHA256+HSS-LMS",
+		"post_quantum_raw":      []byte("post-quantum-raw"),
+		"post_quantum_cose_key": []byte("post-quantum-cose-key"),
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(wantPublicKey), w.Body.String())
+
+	w = httptest.NewRecorder()
+	writeJSON(w, &transport.OTAImageSignResponse{
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
+		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
+	}, http.StatusOK)
+	wantSignature, err := json.Marshal(map[string]any{
+		"signature": []byte("signature"), "algorithm": "ECDSA-SHA256+HSS-LMS", "key_version": 7,
+		"hash": "SHA-256", "post_quantum_signature": []byte("post-quantum-signature"),
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(wantSignature), w.Body.String())
+}
+
+// TestOTAImageKeyHandlers_PairRefused sends each field of a key pair on its
+// own. The service refuses each one, so none is lost on the way to it.
+func TestOTAImageKeyHandlers_PairRefused(t *testing.T) {
+	h, _ := crossTenantHandlerContext(t)
+	router := otaImageRouter(h)
+	base := "/api/v1/ota-image-keys/" + otaTestBoard
+	export := func(query url.Values) *httptest.ResponseRecorder {
+		query.Set("backend", crossTenantSource)
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, tenantIdentityRequest(t, http.MethodGet, base+"/public-key?"+query.Encode(), nil, crossTenantA))
+		return w
+	}
+
+	w := serveOTA(t, router, base, OTAImageKeyRequest{Backend: crossTenantSource})
+	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
+	w = export(url.Values{"algorithm": {"ES256"}})
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+
+	for name, value := range map[string]any{
+		"algorithm":            "ECDSA-SHA256+HSS-LMS",
+		"post_quantum_backend": "pq-store",
+		"hss_levels":           3,
+		"lms_type":             "LMS_SHA256_M32_H10",
+		"lmots_type":           "LMOTS_SHA256_N32_W4",
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := map[string]any{"backend": crossTenantSource, name: value}
+			for _, path := range []string{"/api/v1/ota-image-keys/new-board", base + "/rotate"} {
+				w := serveOTA(t, router, path, body)
+				assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+			}
+			w := export(url.Values{name: {fmt.Sprint(value)}})
+			assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+		})
+	}
+
+	w = export(url.Values{"hss_levels": {"three"}})
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	w = serveOTA(t, router, base+"/sign", OTAImageSignRequest{
+		Backend: crossTenantSource, Data: []byte("image"), PostQuantumData: []byte("image"),
+	})
+	assert.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
 }
