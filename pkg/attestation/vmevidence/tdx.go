@@ -134,6 +134,7 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 		Measurement: bytes.Clone(q.body[tdxBodyOffMRTD : tdxBodyOffMRTD+tdxMRTDLen]),
 		Leaf:        leaf,
 		chain:       paths[0],
+		paths:       paths,
 	}
 	copy(res.ReportData[:], q.body[tdxBodyOffReportData:])
 	if v.coll != nil {

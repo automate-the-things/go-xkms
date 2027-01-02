@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"hash"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -228,6 +229,12 @@ func bindingParams(hashName string, suites []string) ([]byte, error) {
 // SNPCollateral is a tenant's cache of SEV-SNP appraisal collateral, filled
 // ahead of appraisal: AppraiseSNP reads it and makes no network call.
 type SNPCollateral interface {
+	// Snapshot returns the whole of the tenant's collateral as the cache
+	// holds it at one time: the lists of every product, the reference values
+	// and the reference signers. No later change of the cache reaches what
+	// it returns. AppraiseSNP takes one and reads everything from it, so no
+	// report passes on parts of two states that each refuse it.
+	Snapshot(ctx context.Context) (SNPCollateral, error)
 	// AMDCRLs returns every DER certificate revocation list the tenant's
 	// cache holds for product ("Milan", "Genoa"), nil when none is cached.
 	// The one the product's ARK signs, which covers the ASK and ASVK, is
@@ -283,9 +290,11 @@ type SNPAppraisal struct {
 // key or under other parameters.
 //
 // coll is the tenant's cached collateral; the appraisal makes no network
-// call. The ASK or ASVK must be covered by a CRL coll holds for the
-// report's product, signed by the ARK and current at the time of the
-// appraisal, that does not list it, and so must any further intermediate of
+// call, and reads the lists, the reference values and the reference signers
+// from one snapshot of it. The chain, the lists and the signed reference
+// values are all judged at the time AppraiseSNP began. The ASK or ASVK must be
+// covered by a CRL coll holds for the report's product, signed by the ARK and
+// current at that time, that does not list it, and so must any further intermediate of
 // the verified chain, and any report-signing certificate that is not a VCEK
 // issued by the product's ASK or a VLEK issued by its ASVK, by a CRL its
 // issuer signed: missing, stale, partial or unauthenticated collateral is
@@ -293,7 +302,10 @@ type SNPAppraisal struct {
 // VCEK or VLEK is held in the same way to a CRL of the ASK or ASVK that
 // issued it when coll holds one. AMD publishes no such CRL; without one the appraisal goes on, and a
 // revoked report-signing certificate is not detected by a list. Of several
-// verified chains, coll is asked about the one Verify accepted (unrevokedPath).
+// verified chains, that holds of the one Verify accepted (unrevokedPath). A
+// revocation that a valid CRL of coll states for a certificate of another one
+// refuses the report too when the accepted chain has that certificate's key,
+// as the leaf's issuer or below its root.
 //
 // The Verifier must also hold the tenant's collateral view
 // (WithCollateral), so Verify has checked the chain against it: without
@@ -302,6 +314,8 @@ type SNPAppraisal struct {
 // collateral.ErrRevoked. Every other refusal wraps one of the package's
 // sentinels.
 func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report []byte, chain [][]byte, binding SNPBinding, ref SNPReference) (*SNPAppraisal, error) {
+	// One time for the chain, the lists and the signed reference values.
+	v = v.atOneMoment()
 	if err := checkSNPReference(ref); err != nil {
 		return nil, err
 	}
@@ -334,7 +348,10 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 	if err != nil {
 		return nil, err
 	}
-	if err := checkSNPRevocation(ctx, coll, product, res.chain, v.now()); err != nil {
+	if coll, err = snpSnapshot(ctx, coll); err != nil {
+		return nil, err
+	}
+	if err := checkSNPRevocation(ctx, coll, product, res.chain, res.paths, v.now()); err != nil {
 		return nil, err
 	}
 	tcb := snpTCBFromReported(res.ReportedTCB)
@@ -355,6 +372,18 @@ func (v *Verifier) AppraiseSNP(ctx context.Context, coll SNPCollateral, report [
 		return nil, err
 	}
 	return &SNPAppraisal{Result: res, TCB: tcb, VMPL: vmpl, Product: product}, nil
+}
+
+// snpSnapshot returns the one state of coll that an appraisal reads.
+func snpSnapshot(ctx context.Context, coll SNPCollateral) (SNPCollateral, error) {
+	state, err := coll.Snapshot(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("%w: take a snapshot: %w", ErrCollateral, err)
+	}
+	if state == nil {
+		return nil, fmt.Errorf("%w: no snapshot", ErrCollateral)
+	}
+	return state, nil
 }
 
 // checkSNPReference refuses a reference that would accept every report: no
@@ -408,21 +437,49 @@ func snpProduct(chain []*x509.Certificate) (string, error) {
 // carries the CRL Sign key usage: one with no Key Usage extension is refused
 // too, which CheckSignatureFrom alone would accept. The ASK and ASVK that AMD
 // publishes lack that usage, so a CRL signed by one of them is refused.
-func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string, chain []*x509.Certificate, now time.Time) error {
-	ders, err := coll.AMDCRLs(ctx, product)
-	if err != nil {
-		return fmt.Errorf("%w: read the %s CRLs: %w", ErrCollateral, product, err)
+//
+// None of these refusals hides a revocation. A valid CRL that revokes a
+// certificate of any of paths, the leaf's verified paths, refuses chain first
+// under the rule of revokedKeys. For a path that ends at another product's
+// ARK it is that product's CRLs that count; coll need not hold any.
+func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string, chain []*x509.Certificate, paths [][]*x509.Certificate, now time.Time) error {
+	crls, fault := snpCRLs(ctx, coll, product)
+	if fault == nil && len(crls) == 0 {
+		fault = fmt.Errorf("%w: no %s CRL is cached", ErrCollateral, product)
 	}
-	if len(ders) == 0 {
-		return fmt.Errorf("%w: no %s CRL is cached", ErrCollateral, product)
-	}
-	crls := make([]*x509.RevocationList, 0, len(ders))
-	for _, der := range ders {
-		crl, err := x509.ParseRevocationList(der)
+	all := slices.Clone(crls)
+	read := map[string]bool{product: true}
+	for _, path := range paths {
+		other, err := snpProduct(path)
 		if err != nil {
-			return fmt.Errorf("%w: %s CRL: %w", ErrCollateral, product, err)
+			return err
 		}
-		crls = append(crls, crl)
+		if read[other] {
+			continue
+		}
+		read[other] = true
+		more, err := snpCRLs(ctx, coll, other)
+		if fault == nil {
+			fault = err
+		}
+		all = append(all, more...)
+	}
+	keys := collectRevokedKeys(paths, func(cert, issuer *x509.Certificate) error {
+		for _, crl := range all {
+			if !bytes.Equal(crl.RawIssuer, issuer.RawSubject) {
+				continue
+			}
+			if err := crl.check(cert, issuer, now); errors.Is(err, ErrRevoked) {
+				return err
+			}
+		}
+		return nil
+	})
+	if err := keys.refuses(chain); err != nil {
+		return err
+	}
+	if fault != nil {
+		return fault
 	}
 	rootIdx := len(chain) - 1
 	for i, cert := range chain[:rootIdx] {
@@ -432,30 +489,68 @@ func checkSNPRevocation(ctx context.Context, coll SNPCollateral, product string,
 			if !bytes.Equal(crl.RawIssuer, issuer.RawSubject) {
 				continue
 			}
-			if issuer.KeyUsage&x509.KeyUsageCRLSign == 0 {
-				return fmt.Errorf("%w: %s CRL of %q: its issuer lacks the CRL Sign key usage", ErrCollateral, product, issuer.Subject.CommonName)
-			}
-			if err := crl.CheckSignatureFrom(issuer); err != nil {
-				return fmt.Errorf("%w: %s CRL of %q: signature: %w", ErrCollateral, product, issuer.Subject.CommonName, err)
-			}
-			if err := checkCompleteCRL(crl); err != nil {
-				return fmt.Errorf("%w: %s CRL of %q: %w", ErrCollateral, product, issuer.Subject.CommonName, err)
-			}
-			if now.Before(crl.ThisUpdate) {
-				return fmt.Errorf("%w: %s CRL of %q not valid before %s", ErrCollateral, product, issuer.Subject.CommonName, crl.ThisUpdate.UTC().Format(time.RFC3339))
-			}
-			if crl.NextUpdate.IsZero() || !now.Before(crl.NextUpdate) {
-				return fmt.Errorf("%w: %s CRL of %q stale since %s", ErrCollateral, product, issuer.Subject.CommonName, crl.NextUpdate.UTC().Format(time.RFC3339))
-			}
-			for _, entry := range crl.RevokedCertificateEntries {
-				if entry.SerialNumber != nil && entry.SerialNumber.Cmp(cert.SerialNumber) == 0 {
-					return fmt.Errorf("%w: %q serial %s is on the %s CRL of %q", ErrRevoked, cert.Subject.CommonName, cert.SerialNumber, product, issuer.Subject.CommonName)
-				}
+			if err := crl.check(cert, issuer, now); err != nil {
+				return err
 			}
 			covered = true
 		}
 		if !covered && snpchain.NeedsIssuerList(chain, i) {
 			return fmt.Errorf("%w: no current %s CRL of %q covers %q", ErrCollateral, product, issuer.Subject.CommonName, cert.Subject.CommonName)
+		}
+	}
+	return nil
+}
+
+// snpCRL is a CRL the appraisal's collateral holds for product.
+type snpCRL struct {
+	*x509.RevocationList
+	product string
+}
+
+// snpCRLs reads and parses the CRLs coll holds for product. It returns those
+// that parse also when another does not, with the error of the first.
+func snpCRLs(ctx context.Context, coll SNPCollateral, product string) ([]snpCRL, error) {
+	ders, err := coll.AMDCRLs(ctx, product)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read the %s CRLs: %w", ErrCollateral, product, err)
+	}
+	var fault error
+	crls := make([]snpCRL, 0, len(ders))
+	for _, der := range ders {
+		crl, err := x509.ParseRevocationList(der)
+		if err != nil {
+			if fault == nil {
+				fault = fmt.Errorf("%w: %s CRL: %w", ErrCollateral, product, err)
+			}
+			continue
+		}
+		crls = append(crls, snpCRL{RevocationList: crl, product: product})
+	}
+	return crls, fault
+}
+
+// check authenticates c, a CRL that names issuer, and returns ErrRevoked when
+// it lists cert, a certificate issuer signed, and ErrCollateral when it is not
+// one the appraisal can rely on at now.
+func (c snpCRL) check(cert, issuer *x509.Certificate, now time.Time) error {
+	if issuer.KeyUsage&x509.KeyUsageCRLSign == 0 {
+		return fmt.Errorf("%w: %s CRL of %q: its issuer lacks the CRL Sign key usage", ErrCollateral, c.product, issuer.Subject.CommonName)
+	}
+	if err := c.CheckSignatureFrom(issuer); err != nil {
+		return fmt.Errorf("%w: %s CRL of %q: signature: %w", ErrCollateral, c.product, issuer.Subject.CommonName, err)
+	}
+	if err := checkCompleteCRL(c.RevocationList); err != nil {
+		return fmt.Errorf("%w: %s CRL of %q: %w", ErrCollateral, c.product, issuer.Subject.CommonName, err)
+	}
+	if now.Before(c.ThisUpdate) {
+		return fmt.Errorf("%w: %s CRL of %q not valid before %s", ErrCollateral, c.product, issuer.Subject.CommonName, c.ThisUpdate.UTC().Format(time.RFC3339))
+	}
+	if c.NextUpdate.IsZero() || !now.Before(c.NextUpdate) {
+		return fmt.Errorf("%w: %s CRL of %q stale since %s", ErrCollateral, c.product, issuer.Subject.CommonName, c.NextUpdate.UTC().Format(time.RFC3339))
+	}
+	for _, entry := range c.RevokedCertificateEntries {
+		if entry.SerialNumber != nil && entry.SerialNumber.Cmp(cert.SerialNumber) == 0 {
+			return fmt.Errorf("%w: %q serial %s is on the %s CRL of %q", ErrRevoked, cert.Subject.CommonName, cert.SerialNumber, c.product, issuer.Subject.CommonName)
 		}
 	}
 	return nil
@@ -498,7 +593,7 @@ func checkCompleteCRL(crl *x509.RevocationList) error {
 }
 
 // snpMeasurements reads the signed CoRIM coll stores under name, verifies it
-// now against the tenant's current reference signers (the CA certificates
+// at v's time against the tenant's current reference signers (the CA certificates
 // as x5chain anchors, then each pinned key), and returns its SEV-SNP
 // reference-value triples: vendor SNPReferenceVendor, model
 // SNPReferenceModel or an SNPProductModel.

@@ -17,6 +17,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"slices"
 	"sync"
 )
 
@@ -213,6 +215,30 @@ func (e *entries) merge(p *parsed) {
 type View struct {
 	cache  *Cache
 	tenant string
+}
+
+// Snapshot returns a view of the tenant's collateral as the cache holds it
+// now. No later Put reaches it, so several checks through it, and the
+// certificates it returns, belong to one state of the cache.
+func (v *View) Snapshot() *View {
+	if v == nil || v.cache == nil {
+		return v
+	}
+	own := NewCache(nil)
+	_ = v.read(func(e *entries) error {
+		if e != nil {
+			// Put replaces an entry and never changes one, so copies of the
+			// containers are enough.
+			own.tenants[v.tenant] = &entries{
+				certs:      slices.Clone(e.certs),
+				crls:       maps.Clone(e.crls),
+				tcbInfo:    maps.Clone(e.tcbInfo),
+				qeIdentity: maps.Clone(e.qeIdentity),
+			}
+		}
+		return nil
+	})
+	return own.Tenant(v.tenant)
 }
 
 // read runs f under the cache's read lock with the tenant's entries, nil

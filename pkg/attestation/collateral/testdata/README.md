@@ -12,7 +12,7 @@ private key is copied, and all files are copied unchanged. The tests of
 | `amd-milan-ask-ark.pem` | the ASK `SEV-Milan`, then `ARK-Milan` | to 2045 |
 | `amd-milan-asvk-ark.pem` | the ASVK `SEV-VLEK-Milan`, then `ARK-Milan` | to 2045 |
 | `amd-milan-vlek.der` | a VLEK, subject `SEV-VLEK`, issued by `SEV-VLEK-Milan` | 2024-12-10 to 2025-12-10 |
-| `amd-milan-ark.crl` | the revocation list of `ARK-Milan`, number 0x14, naming no certificate | 2026-11-24 to 2027-01-09 |
+| `amd-milan-ark.crl` | the revocation list of `ARK-Milan`, number 0x0E, naming no certificate | 2026-11-24 to 2027-01-09 |
 
 Sources:
 
