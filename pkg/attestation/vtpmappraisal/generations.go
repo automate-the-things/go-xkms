@@ -20,6 +20,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
+	"time"
 	"unicode/utf8"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -41,6 +43,10 @@ const (
 	// generationFormatVersion is the stored form this code writes, and the
 	// only one it reads.
 	generationFormatVersion = 1
+
+	// generationStoreTimeout bounds a store call whose context has no
+	// deadline, as the DAO bounds its own.
+	generationStoreTimeout = 30 * time.Second
 )
 
 // generationEntity is the stored form of one VM's generation.
@@ -51,32 +57,33 @@ type generationEntity struct {
 	Key        string `json:"key"`
 	Generation uint64 `json:"generation"`
 
-	// stored is the JSON the record was read from, nil on one made here.
+	// stored is the value the record was read from, byte for byte, and nil on
+	// one made here.
 	stored []byte
 }
 
-// UnmarshalJSON reads the record and keeps the JSON it was read from.
+// UnmarshalJSON reads the key and the format version, and the rest only of a
+// record of generationFormatVersion: another version may store it in a form
+// this code does not know.
 func (e *generationEntity) UnmarshalJSON(data []byte) error {
+	var header struct {
+		FormatVersion int    `json:"format_version"`
+		Key           string `json:"key"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return err
+	}
+	if header.FormatVersion != generationFormatVersion {
+		*e = generationEntity{FormatVersion: header.FormatVersion, Key: header.Key}
+		return nil
+	}
 	type fields generationEntity
 	var f fields
 	if err := json.Unmarshal(data, &f); err != nil {
 		return err
 	}
 	*e = generationEntity(f)
-	e.stored = bytes.Clone(data)
 	return nil
-}
-
-// MarshalJSON returns a record that was read as it was stored. The DAO's
-// conditional writes compare these bytes with the store's, so a record of
-// another format version, whose fields this code does not know, still
-// matches itself. A record that was read is never changed and saved.
-func (e *generationEntity) MarshalJSON() ([]byte, error) {
-	if e.stored != nil {
-		return e.stored, nil
-	}
-	type fields generationEntity
-	return json.Marshal((*fields)(e))
 }
 
 // EntityID returns the entity ID.
@@ -84,6 +91,103 @@ func (e *generationEntity) EntityID() uint64 { return e.ID }
 
 // SetEntityID sets the entity ID.
 func (e *generationEntity) SetEntityID(id uint64) { e.ID = id }
+
+// generationDAO is the records' DAO with its read by natural key and its
+// conditional writes made on the store itself. The DAO compares the store's
+// bytes with an encoding of the record it is given, and encoding/json drops
+// insignificant whitespace, so a record stored with any would never match.
+type generationDAO struct {
+	qrdbsdk.GenericDAO[*generationEntity]
+	kv  qrdbsdk.KVStore
+	ids qrdbsdk.DeterministicIDGenerator
+}
+
+// GetByNaturalKey returns the record under key with the bytes it is stored
+// in. Its ID is the one key derives, which is where it was found.
+func (d *generationDAO) GetByNaturalKey(ctx context.Context, key string) (*generationEntity, error) {
+	ctx, cancel := generationStoreContext(ctx)
+	defer cancel()
+	id := d.ids.IDForValue(key)
+	stored, err := d.get(ctx, generationStoreKey(id))
+	if qrdbsdk.IsNotFound(err) || err == nil && stored == nil {
+		return nil, qrdbsdk.DAONotFoundError{EntityType: generationsEntityType, ID: id}
+	}
+	if err != nil {
+		return nil, err
+	}
+	e := &generationEntity{}
+	if err := json.Unmarshal(stored, e); err != nil {
+		return nil, err
+	}
+	if err := qrdbsdk.VerifyNaturalKey(e, generationsEntityType, d.ids.FieldName(), key); err != nil {
+		return nil, err
+	}
+	e.ID, e.stored = id, bytes.Clone(stored)
+	return e, nil
+}
+
+// get returns the value under key, and no value without an error only when
+// the store holds none. Some stores answer an absent key with an error and others with
+// no value, which may also be how they answer an empty one.
+func (d *generationDAO) get(ctx context.Context, key string) ([]byte, error) {
+	stored, err := d.kv.Get(ctx, key)
+	if err != nil || stored != nil {
+		return stored, err
+	}
+	exists, err := d.kv.Exists(ctx, key)
+	if err != nil {
+		return nil, fmt.Errorf("confirm that %s is absent: %w", key, err)
+	}
+	if !exists {
+		return nil, nil
+	}
+	// A record written since the first read has a value now.
+	stored, err = d.kv.Get(ctx, key)
+	if err == nil && stored == nil {
+		return nil, fmt.Errorf("%s is stored without a value", key)
+	}
+	return stored, err
+}
+
+// CompareAndSwap stores next while the store holds the bytes expected was
+// read from.
+func (d *generationDAO) CompareAndSwap(ctx context.Context, expected, next *generationEntity) (bool, error) {
+	kv, ok := d.kv.(qrdbsdk.AtomicKVStore)
+	if !ok {
+		return false, &qrdbsdk.DAOAtomicWriteUnsupportedError{EntityType: generationsEntityType}
+	}
+	value, err := json.Marshal(next)
+	if err != nil {
+		return false, err
+	}
+	ctx, cancel := generationStoreContext(ctx)
+	defer cancel()
+	return kv.CompareAndSwap(ctx, generationStoreKey(expected.ID), expected.stored, value)
+}
+
+// DeleteIfMatch removes e while the store holds the bytes it was read from.
+func (d *generationDAO) DeleteIfMatch(ctx context.Context, e *generationEntity) (bool, error) {
+	kv, ok := d.kv.(qrdbsdk.AtomicKVStore)
+	if !ok {
+		return false, &qrdbsdk.DAOAtomicWriteUnsupportedError{EntityType: generationsEntityType}
+	}
+	ctx, cancel := generationStoreContext(ctx)
+	defer cancel()
+	return kv.CompareAndDelete(ctx, generationStoreKey(e.ID), e.stored)
+}
+
+// generationStoreKey is where the DAO keeps the record of an entity ID.
+func generationStoreKey(id uint64) string {
+	return generationsEntityType + "/" + strconv.FormatUint(id, 10)
+}
+
+// generationStoreContext returns ctx, bounded when it has no deadline.
+func generationStoreContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, ok := ctx.Deadline(); ok {
+		return ctx, func() {}
+	}
+	return context.WithTimeout(ctx, generationStoreTimeout)
+}
 
 // GenerationRecords keeps the vTPM state generation of each VM in the
 // Verifier's database: the vTPM's host writes it at a start and the
@@ -101,13 +205,18 @@ var _ GenerationSource = (*GenerationRecords)(nil)
 // NewGenerationRecords opens the generation records on daos.
 // appraisal.DatabaseName must already be ensured on it.
 func NewGenerationRecords(daos *qrdbsdk.DAOFactory) (*GenerationRecords, error) {
+	ids := qrdbsdk.NewCryptoFieldHashGenerator("Key")
 	records, err := dao.New(daos, appraisal.DatabaseName, generationsEntityType,
 		func() *generationEntity { return &generationEntity{} },
-		qrdbsdk.WithIDGenerator(qrdbsdk.NewCryptoFieldHashGenerator("Key")))
+		qrdbsdk.WithIDGenerator(ids))
 	if err != nil {
 		return nil, fmt.Errorf("%w: open %s: %w", ErrGenerationStore, generationsEntityType, err)
 	}
-	return &GenerationRecords{records: records}, nil
+	return &GenerationRecords{records: &generationDAO{
+		GenericDAO: records,
+		kv:         daos.KVStoreForPartition(appraisal.DatabaseName, 0),
+		ids:        ids,
+	}}, nil
 }
 
 // Record keeps generation as vm's. The generation already recorded is
@@ -115,8 +224,11 @@ func NewGenerationRecords(daos *qrdbsdk.DAOFactory) (*GenerationRecords, error) 
 // means unknown, is ErrGenerationInvalid. Every write is conditional on the
 // record it was judged against, so of concurrent calls, in any number of
 // processes, the highest generation stays. A write that loses to another
-// one is judged again for as long as ctx is live; when ctx ends first, the
-// error is ErrGenerationStore with ctx's error, and nothing was written.
+// one is judged again for as long as ctx is live. When ctx ends, the error
+// is ErrGenerationStore with ctx's error. Nothing was written if ctx ended
+// before a write was submitted, or after the store refused one because the
+// record had changed; when it ends while a write is in flight, the
+// generation may have been recorded.
 func (r *GenerationRecords) Record(ctx context.Context, vm VMRef, generation uint64) error {
 	key, err := generationKey(vm)
 	if err != nil {
@@ -125,8 +237,21 @@ func (r *GenerationRecords) Record(ctx context.Context, vm VMRef, generation uin
 	if generation == 0 {
 		return fmt.Errorf("%w: generation 0 of VM %q", ErrGenerationInvalid, vm.VMID)
 	}
+	ended := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: record %q: %w", ErrGenerationStore, key, err)
+		}
+		return nil
+	}
 	for {
+		if err := ended(); err != nil {
+			return err
+		}
 		current, err := r.read(ctx, key)
+		// A read that failed because ctx ended may carry only the store's error.
+		if err := ended(); err != nil {
+			return err
+		}
 		if err != nil {
 			return err
 		}
@@ -149,9 +274,6 @@ func (r *GenerationRecords) Record(ctx context.Context, vm VMRef, generation uin
 		if written {
 			return nil
 		}
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("%w: write %q: the record changed in every attempt: %w", ErrGenerationStore, key, err)
-		}
 	}
 }
 
@@ -172,9 +294,11 @@ func (r *GenerationRecords) Generation(ctx context.Context, vm VMRef) (generatio
 // Forget removes vm's record, whatever its format version. Whatever deletes
 // a vTPM's state calls it, so a VM made again under the same ID can start at
 // generation 1. A VM without a record is no error, also when another call
-// removes it first. Only the record Forget read is removed: one that changed
-// since, as when the VM was forgotten and started again in between, stays,
-// and the error is ErrGenerationStore.
+// removes it first. Only the contents Forget read are removed: a record
+// whose contents changed since stays, and the error is ErrGenerationStore. A
+// VM forgotten and started again in between keeps its new record unless that
+// is byte for byte identical to the one read: an identical record is removed,
+// and one at the same generation stored in other bytes stays.
 func (r *GenerationRecords) Forget(ctx context.Context, vm VMRef) error {
 	key, err := generationKey(vm)
 	if err != nil {
