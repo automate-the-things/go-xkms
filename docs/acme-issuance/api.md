@@ -161,6 +161,62 @@ TPM module (`EKActivator`). A module that cannot answer a credential
 challenge is refused (`ErrEKActivationUnsupported`) before the challenge is
 answered.
 
+### endorse-01 hardware evidence
+
+An endorse-01 answer must also carry evidence from the device's hardware root
+of trust. The challenge object in the authorization carries a `nonce`
+(base64url, 16 bytes). The evidence covers that nonce, and the completing POST
+carries it beside the activation fields:
+
+```json
+{
+  "challengeId": "...",
+  "secret": "...",
+  "format": "<name of a registered evidence format>",
+  "evidence": "<base64url payload of that format>",
+  "key": "<the order's identifier, the EK>"
+}
+```
+
+The server checks the evidence before it spends the activation. It accepts the
+evidence only when all of these hold:
+
+- the format is registered for the root purpose `hardware-root`, and the
+  evidence verifies under a trusted root of that purpose, over this challenge's
+  nonce;
+- `key` is the order's identifier;
+- the account's EAB names both the key (`deviceInfo.ekPublicKeyHash`) and the
+  device the evidence proves (`deviceInfo.hardwareId`; `device_info.hardware_id`
+  in the request that creates the EAB).
+
+Any answer that carries evidence spends the nonce. A refused answer makes the
+challenge `invalid`; the client starts a new order.
+
+A tenant can opt out with the setting `waive_endorse_evidence`
+([admin API](#endorse-01-evidence-waiver)). It is off by default:
+
+| Account | Answer without evidence | Evidence that fails |
+|---|---|---|
+| of a tenant that did not opt out | refused | refused |
+| of a tenant that opted out | the EAB, the EK activation and the approval decide | refused |
+| without a tenant | refused; there is no setting that waives it | refused |
+| of a tenant whose settings cannot be read | refused | refused |
+
+The setting is read when the challenge is answered. An authorization that is
+already `valid` keeps its result when the setting changes.
+
+No hardware-root format ships in xkmsd yet. Until one does, an account can
+complete endorse-01 on xkmsd only in a tenant that opted out.
+
+`acmeclient.RequestEndorsementKeyCertificate` sends evidence when its request
+sets `Evidence`, a function that returns the format's name and the payload for
+a nonce.
+
+The audit record of the challenge (`ENDORSEMENT_VERIFIED`) and of the
+certificate say how the evidence stands. The certificate's record has
+`hardware_evidence` `verified` with the `evidence_format`, or
+`hardware_evidence` `not required`.
+
 ### endorse-01 finalize
 
 An endorse-01 order's finalize CSR MUST carry the TPM's TCG manufacturer code
@@ -206,9 +262,9 @@ enroll-01 validated the order and the CSR's endorsement key and IAK are the ones
 that passed credential activation.
 
 The EK certificate endorse-01 issues uses the `tcg-ek` profile: extended key
-usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:564,644`), and
+usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:566,646`), and
 the TPM's permanent identifier as an otherName in the subjectAltName
-(`pkg/ca/tcg.go:193`).
+(`pkg/ca/tcg.go:194`).
 
 A host that keeps endorsement approvals (`RestService.endorsementApprovals`,
 backed by `endorsement.ApprovalStore`; xkmsd wires one from its ACME
@@ -269,16 +325,16 @@ Each is refused before the CA is called, so the order stays `ready`.
 
 An enroll-01 order finalized with a TCG-CSR-IDEVID is signed by
 `SignTCGCSRIDevID`, which issues two certificates
-(`pkg/acme/server/handlers/order_finalize.go:2087-2119`). The certificate the
+(`pkg/acme/server/handlers/order_finalize.go:2092-2124`). The certificate the
 order then serves is one PEM bundle, in this order:
 
 1. the IAK certificate, Common Name `ca.IAKCommonName` (`iak-` prefix,
-   `pkg/ca/tcg.go:484,503`);
+   `pkg/ca/tcg.go:489,503`);
 2. the IDevID certificate, Common Name `<model>-<serial>` from the CSR's
    `ProdModel` and `ProdSerial` (`order_finalize.go:1957`);
 3. the issuing chain (`appendIssuingChain`). When the cluster CA that
    `raft_enrollment.cluster_ca_cn` names signed, the chain is that CA and its
-   parents up to the root (`appendIssuerPath`).
+   parents up to the root (`clusterIssuerPath`), read before the CA signs.
 
 The parsed enrollment data goes to any `OrderFinalizeHooks` as
 `TCGEnrollmentData`.
@@ -616,13 +672,13 @@ it route by route (`RegisterRoutes`):
 | `/api/v1/tenants/{id}/roles`, `/roles/{roleID}` | CRUD | `roles:*` |
 | `/api/v1/tenants/{id}/users`, `/users/{userID}` | CRUD | `users:*` |
 
-`AdminService.ListTenants`, the RPC and MCP form of `GET /api/v1/tenants`, asks
+`AdminService.ListTenants`, the RPC and MCP form of `GET /api/v1/tenants/`, asks
 a tenant-scoped caller for `tenants:list` on every listener. For a system-tenant
 caller the listeners differ:
 
 | Listener | Permission of a system-tenant caller |
 |---|---|
-| the unified xkmsd REST API; the standalone ACME admin server's gRPC and MCP | `tenants:list:cross` |
+| the unified xkmsd REST API; the standalone ACME admin server's gRPC and MCP, when its authorizer is backed by an RBAC client (see [Authorization on the library server](#authorization-on-the-library-server)) | `tenants:list:cross` |
 | the unified xkmsd gRPC (TCP and Unix socket) and MCP | `tenants:list` and `tenants:list:cross` |
 
 The standalone ACME admin server has no REST route that lists tenants.
@@ -648,6 +704,10 @@ through registration and no other built-in role does. A deployment that wants
 an endorse-only principal creates a qrdb role holding just that permission.
 `acme_eab:create` mints account bindings and does not reach the approve
 route.
+`acme_endorsements:waive_evidence` is the permission to change
+`waive_endorse_evidence` (see [below](#endorse-01-evidence-waiver)). It is
+registered the same way, self-scoped and granted to Admin; Owner holds it
+through registration and no other built-in role does.
 `acme_device_configurations:configure` is the configure-devices permission
 (#2615): who may define (`POST`, body `mac`, `ek_public_key` (base64 PKIX DER)
 or `ek_sha256` (hex), and `template` (base64, at most 4 MiB)) or delete a
@@ -658,11 +718,29 @@ registers this one the same way (`pkg/apimodule`
 it through registration and no other built-in role does. A configuration of
 another tenant is not found; a host with no configuration store answers 501.
 
+#### endorse-01 evidence waiver
+
+`waive_endorse_evidence` in the tenant's `settings` is a boolean, `false` by
+default. `true` lets the tenant's accounts complete endorse-01 without
+[hardware evidence](#endorse-01-hardware-evidence). It applies to that tenant
+only.
+
+- Whoever creates or updates a tenant and changes the value also needs
+  `acme_endorsements:waive_evidence`. Without it the whole request is answered
+  403 and nothing is changed.
+- An update that leaves the field out keeps the stored value. The other fields
+  of `settings` have no such rule: an update that sends `settings` replaces
+  them all.
+- Each change is recorded in the ACME audit trail as `EVIDENCE_WAIVER_CHANGED`,
+  with the caller as the actor and `old_value` and `new_value` in the details,
+  before it is stored. A change that cannot be recorded is not made. When the
+  change is then not stored, a second record has the result `failure`.
+
 Request bodies (`pkg/acme/admin/types.go`):
 
 | Request | Fields |
 |---|---|
-| `CreateTenantRequest` (`:367`) | `id`, `name`, `settings` (`TenantSettingsInfo`, `:350`: `max_certificates`, `max_accounts`, `allowed_key_algorithms`, `allowed_challenge_types`, `certificate_validity_days`, `require_eab`, `allow_endorse_01`, `allow_enroll_01`, `compliance_config`) |
+| `CreateTenantRequest` (`:367`) | `id`, `name`, `settings` (`TenantSettingsInfo`, `:350`: `max_certificates`, `max_accounts`, `allowed_key_algorithms`, `allowed_challenge_types`, `certificate_validity_days`, `require_eab`, `allow_endorse_01`, `allow_enroll_01`, `waive_endorse_evidence`, `compliance_config`) |
 | `UpdateTenantStatusRequest` (`:385`) | `status` |
 | `CreateTenantRootCARequest` (`:390`) | `common_name`, `key_algorithm`, `validity_years` |
 | `CreateTenantIntermediateCARequest` (`:397`) | `common_name`, `parent_type` (`global` or `tenant`), `purpose`, `key_algorithm`, `validity_years`, `set_as_default` |
