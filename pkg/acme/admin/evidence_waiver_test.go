@@ -160,6 +160,14 @@ type failingTenantSaves struct {
 
 func (f *failingTenantSaves) Save(context.Context, *entities.Tenant) error { return f.err }
 
+func (f *failingTenantSaves) SaveIfAbsent(context.Context, *entities.Tenant) (bool, error) {
+	return false, f.err
+}
+
+func (f *failingTenantSaves) CompareAndSwap(context.Context, *entities.Tenant, *entities.Tenant) (bool, error) {
+	return false, f.err
+}
+
 // A tenant created with the waiver needs the permission as a change does,
 // whichever route creates it, and is not created without it.
 func TestEvidenceWaiver_CreateNeedsThePermission(t *testing.T) {
