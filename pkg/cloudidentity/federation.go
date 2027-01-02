@@ -311,37 +311,44 @@ func (s *federationSource) Credential(ctx context.Context, scope string) (*Crede
 // so the proof of the identity reaches the configured endpoint only. It sets
 // presented once the provider has asked for the certificate.
 //
-// net/http uses TLSClientConfig for the handshake with an https proxy too. A
-// proxy that asks for a certificate gets none. The two handshakes are told
-// apart by their order, since proxy and provider can have the same host name.
+// net/http would use TLSClientConfig for the handshake with an https proxy
+// too. So it is told of a plain proxy, and DialContext opens the TLS
+// connection to it: with no certificate, and with its errors marked as the
+// proxy's.
 func (s *federationSource) client(cert *tls.Certificate, presented *atomic.Bool) *http.Client {
-	var toProxy atomic.Bool // the next handshake is with an https proxy
+	var tlsProxy atomic.Bool // the address to dial is that of an https proxy
 	return &http.Client{
 		Transport: &http.Transport{
 			Proxy: func(req *http.Request) (*url.URL, error) {
 				proxy, err := s.proxy(req)
-				toProxy.Store(proxy != nil && proxy.Scheme == "https")
-				return proxy, err
-			},
-			OnProxyConnectResponse: func(context.Context, *url.URL, *http.Request, *http.Response) error {
-				toProxy.Store(false)
-				return nil
+				if err != nil || proxy == nil || proxy.Scheme != "https" {
+					tlsProxy.Store(false)
+					return proxy, err
+				}
+				tlsProxy.Store(true)
+				plain := *proxy
+				plain.Scheme = "http"
+				if plain.Port() == "" {
+					plain.Host = net.JoinHostPort(plain.Hostname(), "443")
+				}
+				return &plain, nil
 			},
 			DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-				conn, err := new(net.Dialer).DialContext(ctx, network, addr)
+				raw, err := new(net.Dialer).DialContext(ctx, network, addr)
 				if err != nil {
 					return nil, err
 				}
-				return &readFirstConn{Conn: conn}, nil
+				conn := &readFirstConn{Conn: raw}
+				if tlsProxy.Load() {
+					return openProxyConn(ctx, conn, addr, s.cfg.RootCAs)
+				}
+				return conn, nil
 			},
 			TLSClientConfig: &tls.Config{
 				MinVersion: tls.VersionTLS12,
 				RootCAs:    s.cfg.RootCAs,
 				GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
-					if toProxy.Load() {
-						return new(tls.Certificate), nil // sends none
-					}
 					presented.Store(true)
 					return cert, nil
 				},
@@ -356,6 +363,51 @@ func (s *federationSource) client(cert *tls.Certificate, presented *atomic.Bool)
 // while the request is being written. net/http drops the connection at the
 // first failed write, with the alert unread. So a failed write passes here for
 // a good one, and its error comes from Read, after all that the peer sent.
+// proxyError is a failure of the TLS connection to an https proxy.
+type proxyError struct{ error }
+
+// Unwrap returns the failure.
+func (e proxyError) Unwrap() error { return e.error }
+
+// proxyConn is the TLS connection to an https proxy. The provider's runs over
+// it and passes its errors on, so each is a proxyError, save the io.EOF of a
+// proper end.
+type proxyConn struct{ net.Conn }
+
+// openProxyConn makes the TLS connection to the proxy at addr over conn, which
+// it closes on a failure.
+func openProxyConn(ctx context.Context, conn net.Conn, addr string, roots *x509.CertPool) (net.Conn, error) {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		_ = conn.Close()
+		return nil, proxyError{err}
+	}
+	tlsConn := tls.Client(conn, &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: host})
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		return nil, proxyError{err}
+	}
+	return proxyConn{tlsConn}, nil
+}
+
+// Read implements net.Conn.
+func (c proxyConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if err != nil && !errors.Is(err, io.EOF) {
+		err = proxyError{err}
+	}
+	return n, err
+}
+
+// Write implements net.Conn.
+func (c proxyConn) Write(b []byte) (int, error) {
+	n, err := c.Conn.Write(b)
+	if err != nil {
+		err = proxyError{err}
+	}
+	return n, err
+}
+
 type readFirstConn struct {
 	net.Conn
 	writeErr atomic.Pointer[error]
@@ -382,7 +434,8 @@ func (c *readFirstConn) Read(b []byte) (int, error) {
 
 // certificateRefused reports whether err is an alert by which the peer refuses
 // the certificate presented to it. The caller knows that one was presented:
-// without it the same alert is about something else.
+// without it the same alert is about something else. An https proxy is
+// presented none, so its alert is never a refusal.
 //
 // crypto/tls reports an alert of the peer as a *net.OpError with the Op
 // "remote error". A failure on our side, such as a server certificate that
@@ -390,6 +443,10 @@ func (c *readFirstConn) Read(b []byte) (int, error) {
 // kind of tls.AlertError, which only QUIC returns, so its number is read by
 // reflection.
 func certificateRefused(err error) bool {
+	var byProxy proxyError
+	if errors.As(err, &byProxy) {
+		return false
+	}
 	var op *net.OpError
 	if !errors.As(err, &op) || op.Op != "remote error" {
 		return false
