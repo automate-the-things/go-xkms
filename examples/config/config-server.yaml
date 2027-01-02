@@ -1,14 +1,13 @@
 # Example configuration for unified go-xkms server
-# Supports all protocols: Unix socket (local), REST, gRPC, QUIC, MCP
+# Supports all protocols: Unix socket (local), REST with HTTP/3, gRPC, MCP
 #
 # By default, xkmsd only listens on Unix socket for local IPC.
 # This example enables all protocols for demonstration purposes.
 
 server:
   host: 0.0.0.0
-  rest_port: 8443
+  rest_port: 8443  # TCP, and UDP for HTTP/3
   grpc_port: 9443
-  quic_port: 8444
   mcp_port: 9444
 
 # Protocol settings
@@ -18,8 +17,12 @@ protocols:
   unix: true    # Local Unix socket (default: true)
   rest: true    # REST/HTTP API (enable for remote access)
   grpc: true    # gRPC API (enable for remote access)
-  quic: true    # QUIC/HTTP3 API (enable for remote access)
   mcp: true     # MCP JSON-RPC API (enable for AI/LLM integration)
+
+# HTTP/3 has no port and no protocol switch of its own: it is served beside TCP
+# on rest_port, over UDP. false makes the REST port TCP only.
+rest:
+  http3: true
 
 # Unix socket configuration
 unix:
@@ -31,14 +34,19 @@ logging:
 
 tls:
   enabled: true
-  cert_file: /etc/xkms/server.crt
-  key_file: /etc/xkms/server.key
-  ca_file: /etc/xkms/ca.crt
+  # The embedded CA below issues the server certificate for this name on the
+  # first start. Set it to the host name clients use. To serve a certificate of
+  # your own instead, remove server_cn and set cert_file and key_file.
+  server_cn: localhost
 
   # Client certificate verification (mTLS)
   client_auth: require_and_verify  # none, request, require, verify, require_and_verify
+  # The CA of the administrator certificate, both written by `xkmsd init
+  # --data-dir /var/lib/xkms`. A sealed node verifies clients against this list
+  # alone, so without the entry nobody can unseal it. Add the CAs of any other
+  # clients; those the embedded CA issues need no entry.
   client_cas:
-    - /etc/xkms/client-ca.crt
+    - /var/lib/xkms/ca-bundle.pem
 
   # TLS version
   min_version: TLS1.2
@@ -49,6 +57,18 @@ auth:
   enabled: true
   type: mtls  # noop, mtls, jwt, adaptive
   mtls: true
+
+# Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
+# never auto-unseals: an operator unseals the node after every start. For an
+# unattended start configure a hardware strategy ("tpm2" or "pkcs11").
+barrier:
+  enabled: true
+  strategy: passphrase
+  # A sealed node serves its unseal window on server.host, and xkmsd refuses to
+  # do that beyond loopback without this setting. The window is not
+  # authenticated: restrict the port to a trusted management network, or set
+  # server.host to 127.0.0.1 and remove this line.
+  sealed_window_allow_remote: true
 
 ratelimit:
   enabled: true
@@ -72,6 +92,11 @@ datastore:
 default_backend: pkcs8
 
 backends:
+  # Holds the key of the embedded CA at the end of this file.
+  software:
+    enabled: true
+    path: /var/lib/xkms/ca-keys
+
   pkcs8:
     enabled: true
     path: /var/lib/xkms/keys
@@ -85,14 +110,18 @@ backends:
   # pkcs11:
   #   enabled: true
   #   library: /usr/lib/softhsm/libsofthsm2.so
-  #   token_label: xkms-token
-  #   pin: 1234
+  #   token: xkms-token  # the token label
+  #   pin: credential://pkcs11-pin  # a stored credential; a literal PIN is refused
 
   # awskms:
   #   enabled: true
   #   region: us-east-1
-  #   access_key_id: ${AWS_ACCESS_KEY_ID}
-  #   secret_access_key: ${AWS_SECRET_ACCESS_KEY}
+  #   access_key: my-access-key-id
+  #   secret_key: credential://aws-secret-key  # a stored credential; a literal is refused
+  #   # Needed when this section serves a seal (barrier.strategy or
+  #   # credentials.seal_strategy): "instance" is the identity the provider
+  #   # gives this machine, "preseal" a credential sealed to its TPM.
+  #   credential_source: instance
 
   # gcpkms:
   #   enabled: true
@@ -100,17 +129,38 @@ backends:
   #   location: global
   #   key_ring: xkms
   #   credentials_file: /etc/xkms/gcp-credentials.json
+  #   credential_source: instance  # for a seal, as under awskms
 
   # azurekv:
   #   enabled: true
   #   vault_url: https://my-vault.vault.azure.net/
-  #   tenant_id: ${AZURE_TENANT_ID}
-  #   client_id: ${AZURE_CLIENT_ID}
-  #   client_secret: ${AZURE_CLIENT_SECRET}
+  #   tenant_id: my-tenant-id
+  #   client_id: my-client-id
+  #   client_secret: credential://azure-client-secret  # a stored credential; a literal is refused
+  #   credential_source: instance  # for a seal, as under awskms
   #   allow_local_vault_url: false  # dev-only: permits a localhost/127.0.0.1 vault_url
 
   # vault:
   #   enabled: true
   #   address: https://vault.example.com:8200
-  #   token: ${VAULT_TOKEN}
+  #   token: credential://vault-token  # a stored credential; a literal is refused
   #   mount_path: xkms
+
+# Embedded certificate authority: xkmsd creates this root on the first start and
+# issues its own TLS server certificate from it.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+          store: "software"  # a hardware backend enabled above is better; "pkcs8" is not a CA store
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365

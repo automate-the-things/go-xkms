@@ -28,10 +28,10 @@
 //     the key object its ECDH and deletion use as non-exportable and held
 //     outside software ([types.KeyCustodyReporter]; a backend that reports no
 //     custody, or an extractability attribute it does not disclose, is
-//     refused), or the caller gives no measured claims that the key is
-//     non-exportable and in local hardware ([CustodyClaims]). Nothing in
-//     go-xkms computes those claims yet, so no key of a shipped backend is
-//     accepted. Custody is checked once, when the manifest key is built. An
+//     refused), or no verification measured the key non-exportable and in
+//     local hardware ([CustodyClaims], which a caller cannot fill in).
+//     Nothing in go-xkms computes those claims yet, so every backend ECDH
+//     key is refused, and with it every hybrid key. Custody is checked once, when the manifest key is built. An
 //     ML-KEM key is refused when it does not report itself hardware-backed;
 //     that report is its own and no claim proves it. The provider refuses
 //     a key whose private half is in process memory and any manifest key
