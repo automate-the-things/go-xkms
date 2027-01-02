@@ -287,12 +287,12 @@ func TestDeleteTenant_RecordsAwaited(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(fake)
 	svc.AwaitTenantRecords()
-	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), ErrTenantRecordsPending)
+	require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), ErrTenantRecordsPending)
 	assert.Empty(t, fake.deletedID)
 
 	records := &releaseRecords{}
 	svc.SetTenantRecords(records)
-	require.NoError(t, svc.DeleteTenant(context.Background(), "acme"))
+	require.NoError(t, svc.DeleteTenant(systemCtx(), "acme"))
 	assert.Equal(t, "acme", fake.deletedID)
 	assert.True(t, records.released)
 }
@@ -305,7 +305,7 @@ func TestDeleteTenant_RecordReadFailureIsNotMissing(t *testing.T) {
 	svc.SetTenantRecords(&endedRecords{readErr: unreadable})
 	svc.SetTenantService(&fakeTenantServicer{getErr: qrdbsdk.ErrTenantMissing})
 
-	err := svc.DeleteTenant(context.Background(), "acme")
+	err := svc.DeleteTenant(systemCtx(), "acme")
 	require.ErrorIs(t, err, unreadable)
 	var recordErr *TenantRecordError
 	require.ErrorAs(t, err, &recordErr)
@@ -321,13 +321,13 @@ func TestDeleteTenant_RecordsPreparedAndEnded(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantRecords(records)
 	svc.SetTenantService(fake)
-	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), errTenantNotPrepared)
+	require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), errTenantNotPrepared)
 	assert.Empty(t, fake.deletedID)
 
 	failure := errors.New("delete did not commit")
 	records.unprepared = false
 	svc.SetTenantService(failingDeleteTenants{fakeTenantServicer: fake, err: failure})
-	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), failure)
+	require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), failure)
 	assert.Equal(t, 1, records.ended)
 	assert.False(t, records.released)
 }
@@ -424,22 +424,22 @@ func TestCreateTenant_RecordsPreparedBeforeCreation(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(tenants)
 	svc.AwaitTenantRecords()
-	_, err := svc.CreateTenant(context.Background(), req)
+	_, err := svc.CreateTenant(systemCtx(), req)
 	require.ErrorIs(t, err, ErrTenantRecordsPending)
-	_, err = svc.CreateTenantWithAdmin(context.Background(), req, TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, nil)
+	_, err = svc.CreateTenantWithAdmin(systemCtx(), req, TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, nil)
 	require.ErrorIs(t, err, ErrTenantRecordsPending)
 	assert.Empty(t, records.calls)
 
 	svc.SetTenantRecords(records)
 	records.prepareErr = errors.New("a key is left")
-	_, err = svc.CreateTenant(context.Background(), req)
+	_, err = svc.CreateTenant(systemCtx(), req)
 	require.ErrorIs(t, err, records.prepareErr)
 	var recordErr *TenantRecordError
 	require.ErrorAs(t, err, &recordErr)
 	assert.Equal(t, []string{"prepare creation"}, records.calls)
 
 	records.calls, records.prepareErr = nil, nil
-	_, err = svc.CreateTenant(context.Background(), req)
+	_, err = svc.CreateTenant(systemCtx(), req)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"prepare creation", "create", "create record"}, records.calls)
 }
@@ -473,7 +473,7 @@ func TestDeleteTenant_Outcomes(t *testing.T) {
 		"unreadable":                     {err: failure, getErr: errors.New("tenant service down"), want: unknown},
 	} {
 		t.Run(name, func(t *testing.T) {
-			ctx, cancel := context.WithCancel(context.Background())
+			ctx, cancel := context.WithCancel(systemCtx())
 			defer cancel()
 			records := &lifecycleRecords{}
 			fake := &fakeTenantServicer{getReturn: alive}
@@ -539,7 +539,7 @@ func TestDeleteTenant_ChangedWhilePrepared(t *testing.T) {
 				orderedTenants: orderedTenants{fakeTenantServicer: &fakeTenantServicer{}, records: records, onDelete: func() error { return nil }},
 				answers:        []*qrdbsdk.ServiceTenantInfo{alive, tc.after},
 			})
-			require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), tc.want)
+			require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), tc.want)
 			assert.Equal(t, tc.calls, records.calls)
 		})
 	}
@@ -598,7 +598,7 @@ func (l lockedTenants) LockTenantLifecycle(ctx context.Context, tenantID string)
 }
 
 func createAcme(svc *XKMSService) error {
-	_, err := svc.CreateTenantWithAdmin(context.Background(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"},
+	_, err := svc.CreateTenantWithAdmin(systemCtx(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"},
 		TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, nil)
 	return err
 }
@@ -628,7 +628,7 @@ func TestTenantLifecycle_OneAtATimeAcrossReplicas(t *testing.T) {
 		}
 		return nil
 	})
-	require.NoError(t, deleter.DeleteTenant(context.Background(), "acme"))
+	require.NoError(t, deleter.DeleteTenant(systemCtx(), "acme"))
 	require.NoError(t, <-created)
 	assert.Equal(t, []string{"begin", "delete", "release", "delete record", "prepare creation", "create", "create record"}, records.calls)
 	assert.False(t, leases.Held("tenants/acme"))
@@ -655,20 +655,20 @@ func TestTenantLifecycle_LockNotHeld(t *testing.T) {
 	}
 	t.Run("refused", func(t *testing.T) {
 		svc, records, _, _ := setup(down)
-		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), down)
+		require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), down)
 		require.ErrorIs(t, createAcme(svc), down)
 		assert.Empty(t, records.calls)
 	})
 	t.Run("lost before the deletion", func(t *testing.T) {
 		svc, records, leases, _ := setup(nil)
 		records.onBegin = func() { leases.FailRenewals(down) }
-		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), down)
+		require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), down)
 		assert.Equal(t, []string{"begin", "abort"}, records.calls)
 	})
 	t.Run("lost before the release", func(t *testing.T) {
 		svc, records, leases, onDelete := setup(nil)
 		*onDelete = func() error { leases.FailRenewals(down); return nil }
-		err := svc.DeleteTenant(context.Background(), "acme")
+		err := svc.DeleteTenant(systemCtx(), "acme")
 		require.ErrorIs(t, err, down)
 		var recordErr *TenantRecordError
 		require.ErrorAs(t, err, &recordErr)
@@ -677,7 +677,7 @@ func TestTenantLifecycle_LockNotHeld(t *testing.T) {
 	t.Run("release failed", func(t *testing.T) {
 		svc, records, _, _ := setup(nil)
 		records.releaseErr = errors.New("tenant cannot be read")
-		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), records.releaseErr)
+		require.ErrorIs(t, svc.DeleteTenant(systemCtx(), "acme"), records.releaseErr)
 		assert.Equal(t, []string{"begin", "delete", "release"}, records.calls)
 	})
 }
@@ -690,7 +690,7 @@ func TestCreateTenant_ConflictAndPendingSettings(t *testing.T) {
 	svc := &XKMSService{}
 	svc.SetTenantService(orderedTenants{fakeTenantServicer: &fakeTenantServicer{}, records: records})
 	svc.AwaitTenantRecords()
-	_, err := svc.CreateTenantWithAdmin(context.Background(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"},
+	_, err := svc.CreateTenantWithAdmin(systemCtx(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"},
 		TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, &transport.TenantSettingsInfo{})
 	require.ErrorIs(t, err, ErrTenantRecordsPending)
 

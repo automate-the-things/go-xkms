@@ -14,7 +14,6 @@ package xkms_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -42,7 +41,7 @@ import (
 // status and body, the gRPC status and the MCP error.
 func transportAnswers(t *testing.T, svc *xkms.XKMSService, req *transport.SignRequest) (*httptest.ResponseRecorder, *status.Status, *mcp.KeyOpError) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := phoneCallerCtx()
 
 	handlers := rest.NewHandlerContext("test")
 	handlers.SetXKMSService(svc)
@@ -51,7 +50,7 @@ func transportAnswers(t *testing.T, svc *xkms.XKMSService, req *transport.SignRe
 	body, err := json.Marshal(rest.SignRequest{Backend: req.Backend, Data: req.Data, Hash: req.Hash, Padding: req.Padding, SaltLength: req.SaltLength, DataIsDigest: req.DataIsDigest})
 	require.NoError(t, err)
 	recorder := httptest.NewRecorder()
-	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/keys/"+req.KeyID+"/sign", bytes.NewReader(body)))
+	router.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, "/keys/"+req.KeyID+"/sign", bytes.NewReader(body)).WithContext(ctx))
 
 	_, err = grpc.NewService(nil, nil, svc).Sign(ctx, &pb.SignRequest{
 		Backend: req.Backend, KeyId: req.KeyID, Data: req.Data, Hash: req.Hash, Padding: req.Padding, SaltLength: int32(req.SaltLength), DataIsDigest: req.DataIsDigest,
@@ -111,7 +110,7 @@ func TestPhoneKey_PhoneRefusesAlgorithm(t *testing.T) {
 // it as a bad argument with the error's detail.
 func requireCallersError(t *testing.T, svc *xkms.XKMSService, req *transport.SignRequest) {
 	t.Helper()
-	_, err := svc.Sign(context.Background(), req)
+	_, err := svc.Sign(phoneCallerCtx(), req)
 	var validation *xkms.ErrValidation
 	require.ErrorAs(t, err, &validation)
 	require.ErrorIs(t, err, backend.ErrInvalidAlgorithm)
@@ -150,7 +149,7 @@ func TestPhoneKey_PhoneFailureStaysInternal(t *testing.T) {
 				device.answer = answer
 				req := &transport.SignRequest{Backend: "phone", KeyID: keyID, Data: []byte("a message")}
 
-				_, err := svc.Sign(context.Background(), req)
+				_, err := svc.Sign(phoneCallerCtx(), req)
 				require.ErrorIs(t, err, xkms.ErrSigningFailed)
 
 				restAnswer, grpcAnswer, mcpAnswer := transportAnswers(t, svc, req)

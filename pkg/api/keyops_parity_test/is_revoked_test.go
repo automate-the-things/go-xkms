@@ -125,7 +125,8 @@ func isRevokedTransports(t *testing.T, svc *xkms.XKMSService) map[string]isRevok
 	// gRPC over TCP.
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	grpcServer := grpc.NewServer()
+	asCaller := callerInterceptor(t)
+	grpcServer := grpc.NewServer(grpc.UnaryInterceptor(asCaller))
 	pb.RegisterKeystoreServiceServer(grpcServer, keystore())
 	go func() { _ = grpcServer.Serve(listener) }()
 	t.Cleanup(grpcServer.Stop)
@@ -159,7 +160,7 @@ func isRevokedTransports(t *testing.T, svc *xkms.XKMSService) map[string]isRevok
 	})
 	derivedmcp.Register(toolServer, func(r grpc.ServiceRegistrar) {
 		pb.RegisterKeystoreServiceServer(r, keystore())
-	})
+	}, asCaller)
 	require.Contains(t, toolServer.ListTools(), "xkms_v1_KeystoreService_IsRevoked")
 	mcpHTTP := httptest.NewServer(mcpserver.NewStreamableHTTPServer(toolServer, mcpserver.WithEndpointPath("/mcp")))
 	t.Cleanup(mcpHTTP.Close)
@@ -191,7 +192,7 @@ func TestIsRevoked_CarriesTheTimeOnEveryTransport(t *testing.T) {
 
 	for name, isRevoked := range isRevokedTransports(t, svc) {
 		t.Run(name, func(t *testing.T) {
-			ctx := context.Background()
+			ctx := grpcCallerCtx(t)
 
 			got, err := isRevoked(ctx, &transport.IsRevokedRequest{SerialNumber: revokedSerial})
 			require.NoError(t, err)

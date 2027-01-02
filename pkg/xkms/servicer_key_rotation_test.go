@@ -646,11 +646,11 @@ func TestRotateDueKeys_TickAheadRefusedWithoutPolicyStore(t *testing.T) {
 
 	for name, rotate := range map[string]func(time.Time) error{
 		"RotateDueKeys": func(tick time.Time) error {
-			_, err := svc.RotateDueKeys(context.Background(), "", tick)
+			_, err := svc.RotateDueKeys(systemCtx(), "", tick)
 			return err
 		},
 		"RotateAllDueKeys": func(tick time.Time) error {
-			_, err := svc.RotateAllDueKeys(context.Background(), tick)
+			_, err := svc.RotateAllDueKeys(systemCtx(), tick)
 			return err
 		},
 	} {
