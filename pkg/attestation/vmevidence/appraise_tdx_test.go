@@ -321,6 +321,16 @@ func TestAppraiseTDX_Refuses(t *testing.T) {
 		{name: "a triple scoped to a class index", store: withEdit(func(rv *comid.ReferenceValue) {
 			rv.Environment.Class.SetIndex(1)
 		}), want: vmevidence.ErrReference},
+		{name: "another vendor's triple", store: tdxStore(t, tdxTriple(t, func(rv *comid.ReferenceValue) {
+			rv.Environment.Class.SetVendor("AMD")
+		}, mrtdReg())), want: vmevidence.ErrReference},
+		{name: "a register with an exact SVN", store: withEdit(func(rv *comid.ReferenceValue) {
+			m, err := refvalue.NewRegisterMeasurement(refvalue.RegisterTDXRTMR0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rv.Measurements.AddMeasurement(m.AddDigest(swid.Sha384, rtmr(0)).SetSVN(9))
+		}), want: vmevidence.ErrReference},
 		{name: "a register with a raw value", store: withEdit(func(rv *comid.ReferenceValue) {
 			m, err := refvalue.NewRegisterMeasurement(refvalue.RegisterTDXRTMR0)
 			if err != nil {
