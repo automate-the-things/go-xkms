@@ -23,15 +23,22 @@ const (
 	// secretNamePlaceholder is the name secret-put makes up for its run.
 	secretNamePlaceholder = capturePlaceholderPrefix + "secret-name"
 
-	// secretReadFile, secretReadVersionFile and secretReadKeptFile are what
-	// the get cells write.
+	// secretFirstValueFile and secretSecondValueFile hold the values secret-put
+	// and secret-rotate store. Their bytes differ, so that a read shows which
+	// version it returned.
+	secretFirstValueFile  = MatrixKeyMaterialFile
+	secretSecondValueFile = MatrixAdminCertFile
+
+	// secretReadFile, secretReadVersionFile, secretReadRotatedFile and
+	// secretReadKeptFile are what the get cells write.
 	secretReadFile        = "secret-read.bin"
 	secretReadVersionFile = "secret-read-version.bin"
+	secretReadRotatedFile = "secret-read-rotated.bin"
 	secretReadKeptFile    = "secret-read-kept.bin"
 )
 
-// errSecretReadDiffers reports a value that is not the one that was stored.
-var errSecretReadDiffers = errors.New("the secret read back differs from the value stored")
+// errSecretReadDiffers reports a value that is not the one that version was stored with.
+var errSecretReadDiffers = errors.New("the secret read back differs from the value stored in that version")
 
 // secretTransports are the transports the secrets service is served on.
 var secretTransports = []ProtocolType{ProtocolUnix, ProtocolREST, ProtocolGRPC, ProtocolMCP}
@@ -60,26 +67,34 @@ func SecretCommands() []CommandDefinition {
 	flag := func(name, value, desc string) ArgDefinition {
 		return ArgDefinition{Flag: name, Value: value, Description: desc}
 	}
-	valueFile := flag("file", MatrixWorkDir+"/"+MatrixKeyMaterialFile, "File holding the value")
+	valueFile := func(name string) ArgDefinition {
+		return flag("file", MatrixWorkDir+"/"+name, "File holding the value")
+	}
 
-	put := def("put", "Store a secret", valueFile)
+	put := def("put", "Store a secret", valueFile(secretFirstValueFile))
 	put.RequiresSetup, put.SetupSteps = false, nil
 	put.Prepare = newSecretName
 
 	get := def("get", "Read a secret", flag("out-file", MatrixWorkDir+"/"+secretReadFile, "File the value goes to"))
-	get.VerifyOutput = verifySecretFile(secretReadFile)
+	get.VerifyOutput = verifySecretFile(secretReadFile, secretFirstValueFile)
 
 	list := def("list", "List the names of the secrets")
 	list.RequiredArgs = nil
 
-	rotate := def("rotate", "Give a secret a new version", valueFile, flag("grace-period", "1h", "Grace period"))
+	rotate := def("rotate", "Give a secret a new version", valueFile(secretSecondValueFile), flag("grace-period", "1h", "Grace period"))
 
 	getVersion := def("get", "Read the previous version of a secret",
 		flag("version", "1", "Version"),
 		flag("out-file", MatrixWorkDir+"/"+secretReadVersionFile, "File the version goes to"))
 	getVersion.Name = "secret-get-version"
 	getVersion.SetupSteps = []string{"secret-rotate"}
-	getVersion.VerifyOutput = verifySecretFile(secretReadVersionFile)
+	getVersion.VerifyOutput = verifySecretFile(secretReadVersionFile, secretFirstValueFile)
+
+	getRotated := def("get", "Read the current version of a rotated secret",
+		flag("out-file", MatrixWorkDir+"/"+secretReadRotatedFile, "File the value goes to"))
+	getRotated.Name = "secret-get-rotated"
+	getRotated.SetupSteps = []string{"secret-rotate"}
+	getRotated.VerifyOutput = verifySecretFile(secretReadRotatedFile, secretSecondValueFile)
 
 	setPolicy := def("rotation-policy-set", "Set the rotation policy of a secret",
 		flag("interval", "720h", "Time between rotations"), flag("retain-versions", "2", "Versions to keep"))
@@ -102,7 +117,7 @@ func SecretCommands() []CommandDefinition {
 		flag("out-file", MatrixWorkDir+"/"+secretReadKeptFile, "File the version goes to"))
 	getKept.Name = "secret-get-kept"
 	getKept.SetupSteps = []string{"secret-rotate", "secret-undelete", "secret-destroy", "secret-purge"}
-	getKept.VerifyOutput = verifySecretFile(secretReadKeptFile)
+	getKept.VerifyOutput = verifySecretFile(secretReadKeptFile, secretFirstValueFile)
 
 	return []CommandDefinition{
 		put,
@@ -113,6 +128,7 @@ func SecretCommands() []CommandDefinition {
 		def("describe", "Show the state of a secret"),
 		rotate,
 		getVersion,
+		getRotated,
 		setPolicy,
 		getPolicy,
 		def("delete", "Delete a secret so that it can be restored"),
@@ -132,9 +148,9 @@ func newSecretName(context.Context, *TestRunner) (map[string]string, error) {
 	return map[string]string{secretNamePlaceholder: "it-secret-" + hex.EncodeToString(suffix)}, nil
 }
 
-// verifySecretFile checks that the file a get cell wrote holds the value
-// secret-put and secret-rotate stored, with mode 0600.
-func verifySecretFile(name string) func(workDir string) error {
+// verifySecretFile checks that the file name a get cell wrote has the bytes of
+// the file valueFile, which the version it read was stored from, and mode 0600.
+func verifySecretFile(name, valueFile string) func(workDir string) error {
 	return func(workDir string) error {
 		path := filepath.Join(workDir, name)
 		info, err := os.Stat(path)
@@ -144,7 +160,7 @@ func verifySecretFile(name string) func(workDir string) error {
 		if mode := info.Mode().Perm(); mode != 0o600 {
 			return fmt.Errorf("%s has mode %o, want 600", name, mode)
 		}
-		want, err := os.ReadFile(filepath.Join(workDir, MatrixKeyMaterialFile))
+		want, err := os.ReadFile(filepath.Join(workDir, valueFile))
 		if err != nil {
 			return err
 		}
