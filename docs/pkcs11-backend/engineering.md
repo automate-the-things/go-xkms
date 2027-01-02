@@ -132,15 +132,15 @@ require `EnableHardwareStorage`.
 | RSA-OAEP decrypt | `CKM_RSA_PKCS_OAEP` | `signer_rsa.go:277` |
 | EC key pair generation | `CKM_EC_KEY_PAIR_GEN` | `signer_ecdsa.go:319` |
 | ECDSA sign | `CKM_ECDSA` (raw R‖S, re-encoded to ASN.1 DER) | `signer_ecdsa.go:105` |
-| Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1722` |
-| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2560` |
-| ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1445` |
-| AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1800` |
+| Ed25519 key pair generation | `CKM_EC_EDWARDS_KEY_PAIR_GEN` (0x1055), `CKA_EC_PARAMS` = OID 1.3.101.112 | `pkcs11.go:1847` |
+| Ed25519 sign | `CKM_EDDSA` (0x1057) over the full message | `pkcs11.go:2684` |
+| ML-DSA key pair generation | `CKM_ML_DSA_KEY_PAIR_GEN` | `pkcs11.go:1563` |
+| AES key generation | `CKM_AES_KEY_GEN` | `pkcs11.go:1925` |
 | AES-GCM encrypt/decrypt | `CKM_AES_GCM` | `pkcs11_symmetric.go:438,568` |
 | ECDH key agreement | `CKM_ECDH1_DERIVE` with `CKD_NULL` | `pkcs11_ecdh.go:365` |
 | Hybrid key import, in one step | `CKM_RSA_AES_KEY_WRAP`, where the token lists it with `CKF_UNWRAP` | `rsa_aes_params.go` |
 | Hybrid key import, second of two steps | `CKM_AES_KEY_WRAP_PAD` | `pkcs11_importexport.go:638` |
-| Random | `C_GenerateRandom` | `pkcs11.go:1002` |
+| Random | `C_GenerateRandom` | `pkcs11.go:1117` |
 
 ## Key generation and algorithm limits
 
@@ -150,11 +150,18 @@ refuses a size below 2048 or above 4096 (`types.ValidateRSAKeySize`). ECDSA defa
 curve OID is `ErrUnsupportedKeyAlgorithm`. Ed25519 requires PKCS#11 v3.0
 Edwards support (SoftHSM ≥ 2.6) and is rejected on YubiKey PIV. ML-DSA is
 refused unless `probeQuantumMechanisms` saw both the key-pair-gen and the
-signing mechanism, and the token's key size range covers the requested
-parameter set. ML-KEM keys are always refused (`pkcs11.go:1426-1428`). `Capabilities().QuantumSigning` follows the
-same probe; `.KeyEncapsulation` is always false. AES accepts 128/192/256 bits
-only. Generated key pairs are `CKA_TOKEN=true`, `CKA_PRIVATE=true`,
-`CKA_SENSITIVE=true`.
+signing mechanism, the token's key size range covers the requested parameter
+set, and the token gives the public key (`CKA_VALUE`) of an ML-DSA key. No
+mechanism query tells the last one, so `givesMLDSAPublicKeys` reads it from an
+ML-DSA key on the token, or else from a session key pair (`CKA_TOKEN=false`) it
+generates for this and destroys at once. A token that refuses the session pair
+and holds no ML-DSA key leaves it open: the sets stay declared, as the token
+lists them, and the first `GenerateKey` whose pair has no public key destroys
+the pair, returns `ErrUnsupportedKeyAlgorithm` with `backend.ErrNotSupported`
+and withdraws the sets. ML-KEM keys are always refused (`generateQuantumKey`).
+`Capabilities().QuantumSigning` follows the same probe; `.KeyEncapsulation` is
+always false. AES accepts 128/192/256 bits only. Generated key pairs are
+`CKA_TOKEN=true`, `CKA_PRIVATE=true`, `CKA_SENSITIVE=true`.
 
 An RSA key has one role: it works on data or on keys, never on both, and a
 token such as OP-TEE's refuses a template that mixes the two. A caller's key
@@ -164,11 +171,17 @@ made by an earlier release keeps the attributes it has and goes on working.
 
 ## Signing, decryption, symmetric, ECDH — see the mechanism map above for the wire mechanism; behavioral notes:
 
-- `Verify(attrs, digest, signature)` (`pkcs11.go:1936`) verifies RSA,
+- `Verify(attrs, digest, signature)` (`pkcs11.go:2060`) verifies RSA,
   ECDSA and Ed25519 **in software** from the public key read back off the
   token, and ML-DSA on the token with `C_Verify` (`verifyPublicKey`,
-  `:1966-1985`). RSA-PSS and OAEP map SHA-1/224/256/384/512 to their
+  `:2090-2109`). RSA-PSS and OAEP map SHA-1/224/256/384/512 to their
   `CKM_`/`CKG_MGF1_` pair (`signer_rsa.go:40-46`).
+- ML-DSA `Sign` finds the private key by `CKA_ID` in the signing session,
+  requires that the public key beside it is the signer's, and checks the
+  signature in software (`mldsaVerifier`) before it returns it. The two halves
+  under one `CKA_ID` can be from different pairs, and the token need not say
+  whose a private key is: `CKA_PUBLIC_KEY_INFO` is optional, and empty on
+  SoftHSM. A mismatch is `backend.ErrKeyNotFound`.
 - AES-GCM: nonce fixed at 12 bytes; tag length defaults to 16 bytes,
   accepts 12–16 (`resolveGCMTagSize`); every encrypt consults
   `types.AEADSafetyTracker` (byte budget, then nonce uniqueness) before the
@@ -182,14 +195,15 @@ made by an earlier release keeps the attributes it has and goes on working.
   `SupportedCurves` is at `:66-125`. Generated EC private keys carry
   `CKA_DERIVE=true` (`signer_ecdsa.go:308`), so they are usable as ECDH base
   keys on a conforming token.
-- `GenerateRandom` (`pkcs11.go:987-1012`) draws from `C_GenerateRandom`.
-  `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:463-490`): key
-  material stays in the token. `RotateKey` (`:972`) is
-  `ErrOperationNotSupported`.
+- `GenerateRandom` (`pkcs11.go:1102-1127`) draws from `C_GenerateRandom`.
+  `Get`/`Save` return `backend.ErrNotSupported` (`pkcs11.go:578-605`): key
+  material stays in the token. The provider's `RotateKey` (replacement in place)
+  is `ErrOperationNotSupported`; the service rotates to a new version under a
+  new name (`XKMSService.RotateKey`) and does not call it.
 - `DeleteKey` destroys the objects and then confirms they are gone
-  (`verifyKeyRemoved`, `pkcs11.go:641-653`). `ListKeys` (`:718`) pages
+  (`verifyKeyRemoved`, `pkcs11.go:756-768`). `ListKeys` (`:833`) pages
   `C_FindObjects` in batches with no upper bound on the count
-  (`findAllObjects`, `:514-538`).
+  (`findAllObjects`, `:629-653`).
 
 ## Import/export ceremony
 
@@ -256,7 +270,7 @@ defaults, because `C_UnwrapKey`'s §5.18.4 default `CKA_EXTRACTABLE` is
 defaults would pass CI and silently import a plaintext-readable key on a
 conforming HSM. `attrs.Exportable=false` at import time is permanent.
 `GenerateSecretKey` sets `CKA_SENSITIVE=true` and `CKA_EXTRACTABLE=false`
-(`pkcs11.go:1796-1797`); `generateRSAKeyPair`/`generateECDSAKeyPair` set both
+(`pkcs11.go:1921-1922`); `generateRSAKeyPair`/`generateECDSAKeyPair` set both
 explicitly too (`generatedKeySensitive`/`generatedKeyExtractable`,
 `signer_rsa.go:439-440`). YubiKey PIV templates omit them because the slot
 sets them (`signer_rsa.go:377-381`).
@@ -310,6 +324,15 @@ config or path changed. Builds whose context cannot reach `scripts/`
 (`build/docker/devcontainer/`, `test/docker/softhsm/`) receive it as the named build
 context `softhsm-pin` from their compose file. The module is stripped and
 built with the file object store only, the one every token here uses.
+
+The images built from the repository root compile it in a stage named
+`softhsm` and copy `/build/softhsm-install/` from it. The stage is the same in
+each of those Dockerfiles, instruction for instruction, so BuildKit compiles
+SoftHSM once per builder and reuses the layer for the next image
+(`internal/buildgates/softhsm_stage_test.go` fails when one differs). The
+toolchain image (`build/docker/devcontainer/Dockerfile`), the sidecars on
+another base image and `release.yml`'s generated Dockerfile build it in a stage
+of their own.
 
 **Why 2.7.0 is the minimum.** On an AES-GCM tag mismatch SoftHSM 2.6.1's
 `C_Decrypt` returns `CKR_GENERAL_ERROR`, the code PKCS#11 reserves for an

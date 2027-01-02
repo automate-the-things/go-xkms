@@ -123,11 +123,23 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
   operation resolves the slot by label for exactly this reason — grabbing
   "the first slot" would authenticate your PIN against somebody else's
   token and burn their retry counter.
-- **Key rotation isn't supported by this backend.**
-  `Capabilities().KeyRotation` is `false`; `RotateKey` returns
-  `backend.ErrOperationNotSupported`. Processes can share a token and PKCS#11
-  has no lock between them, so a rotation in one could destroy the key another
-  has just put into service.
+- **A key can't be replaced in place, but it can be rotated.** The provider's
+  `RotateKey`, which would put a new key under the old name, returns
+  `backend.ErrOperationNotSupported`, and `Capabilities().KeyRotation` is
+  `false`. Processes can share a token and PKCS#11 has no lock between them, so
+  such a rotation in one could destroy the key another has just put into
+  service. CLI and REST users don't need it: `xkmsctl key rotate <key-id>` and
+  `POST /api/v1/keys/{id}/rotate?backend=<name>` go through the service, which
+  generates a new key on the token under a version name of its own (`<key-id>--v2`,
+  then `--v3`) and makes it current. The old version keeps its key and stays
+  enabled, so its signatures still verify and its ciphertext still decrypts
+  until you disable or retire it with `xkmsctl key version`. ML-DSA keys are
+  the exception: the service refuses to rotate them.
+- **An ML-DSA key needs a public key the token gives out.** The backend checks
+  every ML-DSA signature against the public key of the signer before it returns
+  it, and refuses with `backend.ErrKeyNotFound` when the token signed with
+  another key. A token that lists the ML-DSA mechanisms but gives no `CKA_VALUE`
+  for the public key therefore has no ML-DSA in `Capabilities()`.
 - **Attestation needs a device attestation key the token may not have.**
   `key attest` (or the SDK's `AttestKey`) works only if the token publishes
   a certificate + signing key under the fixed
@@ -156,4 +168,5 @@ pkcs11-tool --module /path/to/vendor.so --login --pin <PIN> --list-objects --typ
 | `failed to unwrap key with RSA-OAEP` / `CKR_ARGUMENTS_BAD` | Token does not support OAEP unwrap for secret keys (SoftHSM2) | Use an `RSA_AES_KEY_WRAP_*` import algorithm (hybrid path). |
 | `CKR_KEY_FUNCTION_NOT_PERMITTED` from ECDH derive | Base key lacks `CKA_DERIVE` | See [`engineering.md`](engineering.md) §"Signing, decryption, symmetric, ECDH." |
 | ML-DSA refused | `probeQuantumMechanisms` did not see the mechanism, or the token does not report the parameter set | Token lacks PKCS#11 v3.2 PQC support for that set. |
+| ML-DSA refused with `token gives no public key` | The token omits `CKA_VALUE` on an ML-DSA public key, so no signature could be checked | Use a token or firmware that gives the encoded public key. |
 | ML-KEM refused | This backend creates no ML-KEM keys on any token | Use another backend for ML-KEM. |
