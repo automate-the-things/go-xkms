@@ -250,7 +250,7 @@ func newAttestedEnrolSuite(t *testing.T, cfg attestedEnrolConfig) *attestedEnrol
 	})
 	svc, err := handlers.NewRestService(&handlers.Params{
 		AllowLoopbackIdentifier: true,
-		AttestingVerifiers:      acmesdk.ACMEAttestingVerifiers(challengeClient, cfg.Challenges.Endorse01, cfg.Challenges.Enroll01, nil, nil),
+		AttestingVerifiers:      acmesdk.ACMEAttestingVerifiers(challengeClient, cfg.Challenges.Enroll01, cfg.Challenges.Endorse01, nil, nil),
 		BaseRESTURI:             baseURL,
 		CA:                      issuing,
 		CAAIdentities:           cfg.CAAIdentities,
@@ -657,6 +657,38 @@ func TestAttestedEnrolProgram_EndorseThenEnroll(t *testing.T) {
 	again := requireIssuedFor(t, work, "idevid", "enroll-chain.pem", suite.Root)
 	require.Equal(t, idevid.PublicKey, again.PublicKey, "the second enrolment certifies the same IDevID")
 	require.Equal(t, "attestedenrol-BOARD-0042", again.Subject.CommonName, "a serial the caller gives is used")
+}
+
+// TestAttestedEnrolProgram_EndorseOnlyServer verifies that a server with
+// endorse-01 on and enroll-01 off issues the EK certificate and refuses the
+// order of the IAK and IDevID certificates: each of the two settings turns on
+// the challenge it names.
+func TestAttestedEnrolProgram_EndorseOnlyServer(t *testing.T) {
+	RequireSwtpm(t)
+	bin := buildAttestedEnrol(t)
+	startWithoutDeviceKeys(t)
+	cfg := suiteEnrolConfig(t)
+	cfg.Challenges.Enroll01 = false
+	suite := newAttestedEnrolSuite(t, cfg)
+	work := t.TempDir()
+	encodedKey, bindingArgs := newBindingKey(t)
+	run := suite.program(t, bin, work, bindingArgs...)
+
+	stdout, stderr, err := run("request")
+	require.NoError(t, err, "request: %s%s", stdout, stderr)
+	suite.bind(t, work, encodedKey)
+	suite.approve(t, work)
+
+	stdout, stderr, err = run("endorse")
+	require.NoError(t, err, "endorse: %s%s", stdout, stderr)
+	requireIssuedFor(t, work, "ek", "ek-chain.pem", suite.Root)
+
+	stdout, stderr, err = run("enroll")
+	require.Error(t, err, "enroll-01 is off: %s", stdout)
+	require.Contains(t, stderr, "attestedenrol: enroll: ")
+	require.Contains(t, stderr, "enroll-01 challenge not offered by server")
+	require.NoFileExists(t, filepath.Join(work, "iak.crt"))
+	require.NoFileExists(t, filepath.Join(work, "idevid.crt"))
 }
 
 // TestAttestedEnrolProgram_IssuesWithTheBoardConfig verifies that a server
