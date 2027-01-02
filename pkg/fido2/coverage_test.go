@@ -138,7 +138,6 @@ func TestConfig_AllFieldsValidation(t *testing.T) {
 		config Config
 	}{
 		{name: "negative timeout", config: Config{Timeout: -1}},
-		{name: "negative user presence timeout", config: Config{UserPresenceTimeout: -1}},
 		{name: "negative retry delay", config: Config{RetryDelay: -1}},
 		{name: "empty relying party name", config: Config{RelyingPartyName: ""}},
 	}
@@ -351,7 +350,7 @@ func TestReadResponse_IncompleteFirstPacket_Coverage(t *testing.T) {
 		cid:    0x12345678,
 	}
 
-	_, err := ctapDev.readResponseSync(ctapDev.cid)
+	_, err := ctapDev.readResponseSync(ctapDev.cid, CTAPHID_CBOR)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "incomplete first packet")
 }
@@ -495,7 +494,7 @@ func TestReadResponse_FirstPacketReadError_Coverage(t *testing.T) {
 		cid:    0x12345678,
 	}
 
-	_, err := ctapDev.readResponseSync(ctapDev.cid)
+	_, err := ctapDev.readResponseSync(ctapDev.cid, CTAPHID_CBOR)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to read first packet")
 }
@@ -603,7 +602,7 @@ func TestReadResponse_Timeout_Coverage(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), config.Timeout)
 	defer cancel()
 
-	_, err := ctapDev.readResponse(ctx, ctapDev.cid)
+	_, err := ctapDev.readResponse(ctx, ctapDev.cid, CTAPHID_CBOR)
 	assert.Error(t, err)
 	assert.ErrorIs(t, err, ErrOperationTimeout)
 }
@@ -644,7 +643,7 @@ func TestReadResponse_ChannelIDMismatch_Coverage(t *testing.T) {
 	mockDev.readBuf.Write(wrongCIDResp)
 	mockDev.mu.Unlock()
 
-	_, err := ctapDev.readResponseSync(ctapDev.cid)
+	_, err := ctapDev.readResponseSync(ctapDev.cid, CTAPHID_CBOR)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "channel ID mismatch")
 }
@@ -670,7 +669,7 @@ func TestReadResponse_KeepaliveHandling_Coverage(t *testing.T) {
 		cid:    0x12345678,
 	}
 
-	resp, err := ctapDev.readResponseSync(ctapDev.cid)
+	resp, err := ctapDev.readResponseSync(ctapDev.cid, CTAPHID_CBOR)
 	require.NoError(t, err)
 	assert.NotEmpty(t, resp)
 }
@@ -759,7 +758,7 @@ func TestContinuationPacket_SequenceMismatch_Coverage(t *testing.T) {
 		cid:    0x12345678,
 	}
 
-	_, err := ctapDev.readResponseSync(ctapDev.cid)
+	_, err := ctapDev.readResponseSync(ctapDev.cid, CTAPHID_CBOR)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "sequence mismatch")
 }
@@ -806,7 +805,7 @@ func TestContinuationPacket_CIDMismatch_Coverage(t *testing.T) {
 		cid:    0x12345678,
 	}
 
-	_, err := ctapDev.readResponseSync(ctapDev.cid)
+	_, err := ctapDev.readResponseSync(ctapDev.cid, CTAPHID_CBOR)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "channel ID mismatch")
 }
@@ -853,7 +852,7 @@ func TestContinuationPacket_IncompleteRead_Coverage(t *testing.T) {
 		cid:    0x12345678,
 	}
 
-	_, err := ctapDev.readResponseSync(ctapDev.cid)
+	_, err := ctapDev.readResponseSync(ctapDev.cid, CTAPHID_CBOR)
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "incomplete continuation packet")
 }

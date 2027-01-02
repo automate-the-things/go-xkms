@@ -16,6 +16,7 @@ package xkms
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca/tlog"
 	"github.com/jeremyhahn/go-xkms/pkg/image"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 )
 
 // Container image signing re-exported from pkg/image so SDK consumers sign
@@ -59,10 +60,10 @@ type (
 	ImageVerificationResult = image.VerificationResult
 
 	// ImageStatement is an in-toto statement naming the signed image.
-	ImageStatement = image.Statement
+	ImageStatement = dsse.Statement
 
 	// ImageStatementSubject is one subject of an ImageStatement.
-	ImageStatementSubject = image.Subject
+	ImageStatementSubject = dsse.Subject
 
 	// ImageAttestation is a DSSE attestation as stored in a registry.
 	ImageAttestation = image.Attestation
@@ -86,9 +87,11 @@ type (
 	// envelopes.
 	ImageTimestamper = image.Timestamper
 
-	// ImageTransparencyLog receives every signed attestation before its
-	// push (ImageSignerConfig.TransparencyLog; nil means no append). No
-	// appender ships yet: it waits for SPEC row transparency-log (#1601).
+	// ImageTransparencyLog receives every signed attestation in full before
+	// its push, for a caller that keeps a log of its own
+	// (ImageSignerConfig.TransparencyLog; nil means no such append). It does
+	// not replace the required ImageSignerConfig.Log, an ImageLogAppender,
+	// which receives the image-signed entry either way.
 	ImageTransparencyLog = image.TransparencyLog
 
 	// ImageLogAppender receives the image-signed entry of every signature
@@ -117,8 +120,19 @@ type (
 type ImageRootStore[P ~string] = image.RootStore[P]
 
 // ImageVerifierConfig configures an ImageVerifier: the registry, the root
-// store and purpose, an optional predicate type and timestamp policy.
+// store and purpose, the revocation source (Revocations, required:
+// NewImageVerifier refuses a nil one with ErrImageRevocationsRequired), an
+// optional predicate type and timestamp policy.
 type ImageVerifierConfig[P ~string] = image.VerifierConfig[P]
+
+// ImageRevocationSource reports when a signing certificate was revoked, for an
+// ImageVerifier. CA implements it for the certificates it issued.
+type ImageRevocationSource = image.RevocationSource
+
+// ImageSignerRevokedError is the refusal of an image whose signing
+// certificate was revoked, with the revocation time (RevokedAt). It matches
+// ErrImageSignerRevoked.
+type ImageSignerRevokedError = image.SignerRevokedError
 
 // ImageSigningKeyResolver resolves the key that signs a repository's images
 // for an ImageVerifier, such as an AttestationAppraiser's TenantSigningKeys.
@@ -221,6 +235,8 @@ var (
 	ErrImageSignatureInvalid          = image.ErrSignatureInvalid
 	ErrImageUntrustedSigner           = image.ErrUntrustedSigner
 	ErrImageSigningKeyMismatch        = image.ErrSigningKeyMismatch
+	ErrImageRevocationsRequired       = image.ErrRevocationsRequired
+	ErrImageSignerRevoked             = image.ErrSignerRevoked
 	ErrImageTimestampURLInvalid       = image.ErrTimestampURLInvalid
 	ErrImageTimestampDataRequired     = image.ErrTimestampDataRequired
 	ErrImageTimestampFailed           = image.ErrTimestampFailed

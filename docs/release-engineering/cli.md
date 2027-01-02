@@ -1,6 +1,6 @@
 # Release engineering — CLI
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 Cutting a release is two commands, run at different times by possibly
@@ -145,16 +145,17 @@ make test-scripts
 ## `make check-public-literals`
 
 The public-release readiness gate (go-xkms#1030): fails with `file:line`
-output if any tracked file carries a lab-network address, a fleet host
-name, or an owner workstation path — none of which may reach a published
-tree. It scans tracked files only (`git grep`), so an untracked, gitignored
+output if any tracked file carries a literal that a private pattern list
+names. None of these may reach a published tree. The list is an input: set
+`RELEASABILITY_PATTERNS` to its text or `RELEASABILITY_PATTERNS_FILE` to a
+file that holds it. With neither, the target refuses. It scans tracked files only (`git grep`), so an untracked, gitignored
 file such as the staged `gomodauth.env` credentials is never read, and it
 refuses with exit 2 outside a git work tree. A finding is reported as
 `path:line` with the line's text left out, because CI logs are public.
-Runs in CI as part of the `lint` job, and can be run locally:
+Runs in CI in the `Lint Gates` job, and can be run locally:
 
 ```sh
-make check-public-literals
+RELEASABILITY_PATTERNS_FILE=<path> make check-public-literals
 ```
 
 ```
@@ -162,9 +163,10 @@ check-public-literals.sh: internal literal(s) found (go-xkms#1030):
 docs/example.md:12
 ```
 
-A clean tree prints nothing and exits 0. See
-[engineering.md](engineering.md#surface) for the pattern list and the
-`CLAUDE.md`/`AGENTS.md`/`.claude/` allowlist.
+A clean tree prints
+`check-public-literals.sh: clean -- no internal literals found` and exits 0. See
+[engineering.md](engineering.md#surface) for the form of the pattern list and
+the files it leaves out.
 
 ## Refusals you should expect
 

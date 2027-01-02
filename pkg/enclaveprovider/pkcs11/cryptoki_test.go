@@ -67,6 +67,7 @@ var headerNames = map[string]struct {
 	"ckkAES":                         {"CKK_AES", ckkAES},
 	"ckaClass":                       {"CKA_CLASS", ckaClass},
 	"ckaToken":                       {"CKA_TOKEN", ckaToken},
+	"ckaPrivate":                     {"CKA_PRIVATE", ckaPrivate},
 	"ckaKeyType":                     {"CKA_KEY_TYPE", ckaKeyType},
 	"ckaID":                          {"CKA_ID", ckaID},
 	"ckaSensitive":                   {"CKA_SENSITIVE", ckaSensitive},

@@ -1,14 +1,9 @@
 # Sealing and Barrier — API
 
-> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-10-13 (#1227, #1228, #1244, #1415)
+> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-12-27 (#1227, #1228, #1244, #1415)
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
-
-Barrier routes are `RouteAuthPermission` under `/api/v1/barrier`, gated on the
-`pkg/auth` `seal` and `barrier` resources — the most tightly permissioned group
-in the repo, because these operations control whether any key in the system is
-usable.
 
 ## The barrier verbs are go-qrdb's
 
@@ -20,7 +15,8 @@ the node's registry resolves (see [`engineering.md`](engineering.md)).
 
 The node seal's pre-barrier secrets — the PKCS#11 token PIN
 (`platform/pkcs11-pin`) and the Vault token (`platform/vault-token`) — have no
-transport surface either. They are sealed by `xkmsd seal-pkcs11-pin` and
+transport surface either, nor has a cloud seal's credential
+(`platform/<strategy>-credential`), which only a program stores. The first two are sealed by `xkmsd seal-pkcs11-pin` and
 `xkmsd seal-vault-token` on the host, released only inside the booting
 process, and never sent over the wire. The SDK surface is embedded only: `sdk/go` `OpenPreseal`, `PresealStore`, `PresealPKCS11PIN`,
 `PresealNotFoundError`, `PresealRefusedError`,
@@ -39,41 +35,51 @@ process, and never sent over the wire. The SDK surface is embedded only: `sdk/go
 
 Seal and Unseal are thin adapters over `XKMSService.Seal` and
 `XKMSService.Unseal` on every transport: REST `SealHandler` / `UnsealHandler`
-(`pkg/api/rest/handlers.go:1554-1645`), gRPC `Seal` / `Unseal`
-(`pkg/api/grpc/service.go:1686-1768`) and MCP `handleSeal` / `handleUnseal`
-(`pkg/api/mcp/handlers.go:1653-1725`). Each fills the request's `TenantID`
+(`pkg/api/rest/handlers.go:1422-1521`), gRPC `Seal` / `Unseal`
+(`pkg/api/grpc/service.go:1527-1583`) and MCP `handleSeal` / `handleUnseal`
+(`pkg/api/mcp/handlers.go:1555-1637`). Each fills the request's `TenantID`
 from the authenticated identity, and the service resolves the backend through
-that tenant (`pkg/xkms/servicer_seal.go:157`, `:237`).
+that tenant (`pkg/xkms/servicer_seal.go:203`, `:294`).
 
 - **Named key.** `key_id` is parsed as a key reference and its key name is
   resolved among the caller's tenant's keys (`sealingKey`,
-  `pkg/xkms/servicer_seal.go:131`). Another tenant's key, or the platform's,
+  `pkg/xkms/servicer_seal.go:103`). Another tenant's key, or the platform's,
   is `ErrKeyNotFound` — the same response a key nobody holds gets
   (`404` / `NotFound` / Not found). A `key_id` containing `/` is malformed.
 - **Default sealing key.** Without `key_id`, a key-based backend (software,
   PKCS#11, the cloud KMSs) seals under the deterministic key
   `xkms-sealing-key-<backend-type>` (`defaultSealingKeyAttributes`,
-  `pkg/xkms/servicer_seal.go:89`), generated on first use
-  (`ensureSealingKey`, `:105`). The tenant view stamps the caller's tenant on
+  `pkg/xkms/servicer_seal.go:51`), generated on first use
+  (`ensureSealingKey`, `:67`). The tenant view stamps the caller's tenant on
   the key's attributes (`TenantScopedBackend.Seal` / `Unseal`,
-  `pkg/xkms/backend_tenant.go:243`, `:258`), so each tenant has its own
+  `pkg/xkms/backend_tenant.go:303`, `:323`), so each tenant has its own
   default key, stored under its own identifier, and a blob sealed under one
   tenant's default key does not unseal for another tenant or for the
   platform. A platform-scoped caller uses the untenanted default key.
-- **TPM 2.0.** TPM sealing needs no key: the blob is a keyed-hash object
-  under the platform storage root and unseals for anyone who presents it. A
-  tenant-scoped caller is therefore refused on a TPM 2.0 backend, with or
-  without a `key_id` (`sealBound`, `pkg/xkms/backend_tenant.go:227`;
-  `ErrBackendUnsupported` carrying `ErrSealingNotSupported` and
-  `ErrSealNotTenantBound`, `pkg/xkms/errors.go:318`): `501` on REST,
-  `Unimplemented` on gRPC, Method not found on MCP. Platform-scoped TPM
-  sealing is unchanged.
+- **TPM 2.0.** TPM sealing uses no sealing key: each seal creates a
+  keyed-hash object. `key_id` names that object. Without one the seal creates
+  a uniquely named object (`xkms-sealing-key-tpm2-<uuid>`). The response's
+  `key_id` names the object either way, and the unseal must present it
+  (`ErrTPMSealedObjectKeyIDRequired`, `pkg/xkms/errors.go:375`).
+- **Tenants on TPM 2.0.** `xkmsd` runs the TPM policy service over its TPM2
+  backend, so a tenant's object is created under that tenant's own storage
+  parent, and a tenant-scoped caller can seal. A TPM2 backend that an
+  embedding program builds without the policy service has one storage parent
+  for all, and refuses a tenant-scoped caller (`sealBound`,
+  `pkg/xkms/backend_tenant.go:284`; `ErrBackendUnsupported` carrying
+  `ErrSealingNotSupported` and `ErrSealNotTenantBound`,
+  `pkg/xkms/errors.go:365`): `501` on REST, `Unimplemented` on gRPC, Method
+  not found on MCP.
+- **Key versions.** On a key-based backend the sealing key's current version
+  seals, and the response's `key_version` records it. An unseal that sends
+  `key_version` uses that version, which must be enabled. An unseal without
+  one tries each enabled version, newest first.
+- **TPM policy.** `tpm_policy` is valid only on a TPM2 backend; any other
+  backend refuses it (`ErrTPMPolicyNotSupported`).
 
-Wire changes: REST, gRPC and MCP now seal and unseal without a `key_id` on a
-key-based backend (they used to fail, because no transport generated the
-default key); an unknown backend is `404` / `NotFound`; a `key_id` of another
-tenant's key is `keystore: key not found` on every transport (MCP used to say
-`key not found: <id>`); an unparseable `key_id` is `invalid key ID: ...`.
+REST, gRPC and MCP seal and unseal without a `key_id` on a
+key-based backend; an unknown backend is `404` / `NotFound`; a `key_id` of another
+tenant's key is `keystore: key not found` on every transport; an unparseable `key_id` is `invalid key ID: ...`.
 Verified by `pkg/api/rest/handlers_certseal_crosstenant_test.go`,
 `pkg/api/grpc/service_certseal_crosstenant_test.go`,
 `pkg/api/mcp/handlers_certseal_crosstenant_test.go`,
@@ -135,29 +141,21 @@ policy in `SealRequest.TPMPolicy` on every transport.
 
 ## Request and response schemas
 
-Go types in `pkg/api/transport/types.go`; the barrier types are aliases of
-go-qrdb's (`BarrierStatus`, `ShamirConfig`, `ShamirInitResult`,
+The seal and unseal types are in `pkg/api/transport/types.go`. The barrier
+types have no wire form here; `pkg/seal/strategy.go` aliases go-qrdb's (`BarrierStatus`, `ShamirConfig`, `ShamirInitResult`,
 `QuorumProgress`, `RecoveryKeyResult`, `RootToken`, `SealedRootKey`) — go-xkms
 does not define its own barrier vocabulary.
-
-**Shares and recovery keys appear in exactly one response each** — the
-initialization or generation response — and are never retrievable afterwards.
-There is no "list shares" operation and there will not be one.
 
 ## Status and error mapping
 
 | Condition | REST | gRPC / Unix | MCP |
 |---|---|---|---|
 | success | 200 | `OK` | `result` |
-| barrier sealed (reported by `status`) | 200 | `OK` | `result` |
-| operation requires an unsealed barrier | 409 | `FailedPrecondition` | error object |
-| already initialized | 409 | `AlreadyExists` | error object |
+| no ciphertext and no TPM object areas (`xkms.ErrInvalidSealedData`) | 400 | `InvalidArgument` | Invalid params |
+| unknown backend (`xkms.ErrBackendNotFound`) | 404 | `NotFound` | Not found |
 | backend cannot seal (`xkms.ErrSealingNotSupported`) | 501 | `Unimplemented` | Method not found |
-| wrong credential / insufficient shares | 401 | `Unauthenticated` | error object |
-| strategy hardware or provider unreachable | 503 | `Unavailable` | error object |
-| sealed-blob format version unknown | 500 | `Internal` | error object |
+| TPM unseal refused because the PCRs changed | 409 | `FailedPrecondition` | error object |
 | RBAC denial | 403 | `PermissionDenied` | error object |
-| no barrier composed on the service | 503 | `Unavailable` | `ErrCodeServiceUnavailable` |
 
 ## Pagination
 

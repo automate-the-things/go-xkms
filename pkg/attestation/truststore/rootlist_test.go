@@ -31,6 +31,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // testListAuthority is a root-list authority: its certificate and key.
@@ -76,13 +80,13 @@ func rootListPayload(t *testing.T, purpose CertPurpose, sequence uint64, roots .
 // sign returns the envelope of payload signed by the authority.
 func (a testListAuthority) sign(t *testing.T, payload []byte) []byte {
 	t.Helper()
-	digest := sha256.Sum256(RootListPAE(payload))
+	digest := sha256.Sum256(dsse.PAE(RootListPayloadType, payload))
 	sig, err := a.key.Sign(rand.Reader, digest[:], crypto.SHA256)
 	require.NoError(t, err)
-	env := RootListEnvelope{
+	env := dsse.Envelope{
 		PayloadType: RootListPayloadType,
 		Payload:     payload,
-		Signatures:  []RootListSignatureItem{{KeyID: Fingerprint(a.cert), Sig: sig}},
+		Signatures:  []dsse.Signature{{KeyID: Fingerprint(a.cert), Sig: sig}},
 	}
 	out, err := json.Marshal(env)
 	require.NoError(t, err)
@@ -323,7 +327,7 @@ func TestApplyRootList_UnsignedListRefused(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()
 	auth := newTestListAuthority(t, "authority")
-	env, err := json.Marshal(RootListEnvelope{
+	env, err := json.Marshal(dsse.Envelope{
 		PayloadType: RootListPayloadType,
 		Payload:     rootListPayload(t, PurposeTPMManufacturer, 1, generateTestCert(t, "Root")),
 	})
@@ -346,7 +350,7 @@ func TestApplyRootList_OtherAuthorityRefused(t *testing.T) {
 		require.ErrorIs(t, err, ErrRootListAuthority)
 	})
 	t.Run("another key claiming the configured key id", func(t *testing.T) {
-		var env RootListEnvelope
+		var env dsse.Envelope
 		require.NoError(t, json.Unmarshal(other.signedList(t, PurposeTPMManufacturer, 1, root), &env))
 		env.Signatures[0].KeyID = Fingerprint(configured.cert)
 		forged, err := json.Marshal(env)
@@ -355,7 +359,7 @@ func TestApplyRootList_OtherAuthorityRefused(t *testing.T) {
 		require.ErrorIs(t, err, ErrRootListAuthority)
 	})
 	t.Run("payload altered after signing", func(t *testing.T) {
-		var env RootListEnvelope
+		var env dsse.Envelope
 		require.NoError(t, json.Unmarshal(configured.signedList(t, PurposeTPMManufacturer, 1, root), &env))
 		env.Payload = rootListPayload(t, PurposeTPMManufacturer, 1, generateTestCert(t, "Swapped"))
 		tampered, err := json.Marshal(env)
@@ -402,7 +406,7 @@ func TestApplyRootList_InvalidListRefused(t *testing.T) {
 	}
 
 	t.Run("wrong payload type", func(t *testing.T) {
-		var env RootListEnvelope
+		var env dsse.Envelope
 		require.NoError(t, json.Unmarshal(auth.signedList(t, PurposeTPMManufacturer, 1), &env))
 		env.PayloadType = "application/json"
 		out, err := json.Marshal(env)
@@ -415,6 +419,106 @@ func TestApplyRootList_InvalidListRefused(t *testing.T) {
 		require.ErrorIs(t, err, ErrNotAnchorPurpose)
 	})
 	assertNoList(t, store, PurposeTPMManufacturer)
+}
+
+// TestVerifyRootList_ThroughDSSE pins that a list is verified with the
+// algorithm it names, and only a list that names none with the key's own.
+func TestVerifyRootList_ThroughDSSE(t *testing.T) {
+	auth := newTestListAuthority(t, "authority")
+	a := auth.authority(PurposeTPMManufacturer)
+	root := generateTestCert(t, "Root")
+	es256 := cryptoagility.Name(types.SigECDSAWithSHA256)
+	es384 := cryptoagility.Name(types.SigECDSAWithSHA384)
+	naming := func(name cryptoagility.Name) []byte {
+		payload, err := json.Marshal(RootList{Purpose: PurposeTPMManufacturer, Sequence: 1, Roots: [][]byte{root.Raw}, SignatureAlgorithm: name})
+		require.NoError(t, err)
+		return payload
+	}
+	signedBy := func(name cryptoagility.Name, keyID string) []byte {
+		signer, err := dsse.NewSigner(auth.key, dsse.SignOptions{Algorithm: name, KeyID: keyID, Use: cryptoagility.UseSignedDocument})
+		require.NoError(t, err)
+		env, err := signer.Sign(RootListPayloadType, naming(name))
+		require.NoError(t, err)
+		out, err := json.Marshal(env)
+		require.NoError(t, err)
+		return out
+	}
+	id := Fingerprint(auth.cert)
+
+	for name, signed := range map[string][]byte{
+		"the key's own algorithm":            signedBy(es256, id),
+		"another algorithm the key fits":     signedBy(es384, id),
+		"no algorithm, the key's own signed": auth.sign(t, naming("")),
+	} {
+		t.Run(name, func(t *testing.T) {
+			list, err := verifyRootList(a, signed)
+			require.NoError(t, err)
+			assert.Equal(t, []string{Fingerprint(root)}, fingerprints(list.roots))
+			assert.Equal(t, id, list.position.Authority)
+		})
+	}
+	for name, signed := range map[string][]byte{
+		"signed with another algorithm than it names": auth.sign(t, naming(es384)),
+		"names an algorithm of another key type":      auth.sign(t, naming(cryptoagility.Name(types.SigEd25519))),
+		"names an unknown algorithm":                  auth.sign(t, naming("ML-DSA-60")),
+		"keyid of another certificate":                signedBy(es256, Fingerprint(root)),
+		"no keyid":                                    signedBy(es256, ""),
+	} {
+		t.Run(name, func(t *testing.T) {
+			list, err := verifyRootList(a, signed)
+			require.ErrorIs(t, err, ErrRootListAuthority)
+			assert.Nil(t, list)
+		})
+	}
+}
+
+// TestApplyRootList_PolicyRefusesSignature checks that a list whose signature
+// the operator's or the tenant's policy refuses changes nothing: neither the
+// roots nor the position.
+func TestApplyRootList_PolicyRefusesSignature(t *testing.T) {
+	store := newTestDAOTrustStore(t)
+	ctx := context.Background()
+	auth := newTestListAuthority(t, "authority")
+	allows := func(name cryptoagility.Name) *cryptoagility.Policy {
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{
+			Use: cryptoagility.UseSignedDocument, Allowed: []cryptoagility.Name{name},
+		}}}
+	}
+	permits := allows(cryptoagility.Name(types.SigECDSAWithSHA256))
+	refuses := allows(cryptoagility.Name(types.SigECDSAWithSHA384))
+	under := func(operator, tenant *cryptoagility.Policy) RootListAuthority {
+		a := auth.authority(PurposeTPMManufacturer)
+		a.Operator, a.Tenant = operator, tenant
+		return a
+	}
+
+	held := generateTestCert(t, "Held")
+	pos, err := store.ApplyRootList(ctx, under(permits, permits), auth.signedList(t, PurposeTPMManufacturer, 1, held))
+	require.NoError(t, err)
+
+	newer := auth.signedList(t, PurposeTPMManufacturer, 2, generateTestCert(t, "Newer"))
+	for name, a := range map[string]RootListAuthority{
+		"operator": under(refuses, permits),
+		"tenant":   under(permits, refuses),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := store.ApplyRootList(ctx, a, newer)
+			require.ErrorIs(t, err, ErrRootListAuthority)
+			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
+
+			roots, err := store.CertificatesByPurpose(PurposeTPMManufacturer)
+			require.NoError(t, err)
+			assert.Equal(t, []string{Fingerprint(held)}, fingerprints(roots))
+			got, ok, err := store.RootListPosition(ctx, PurposeTPMManufacturer)
+			require.NoError(t, err)
+			require.True(t, ok)
+			assert.Equal(t, pos, got)
+		})
+	}
+
+	pos, err = store.ApplyRootList(ctx, under(permits, nil), newer)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2), pos.Sequence, "the refusals left the sequence free")
 }
 
 func TestApplyRootList_ClosedStore(t *testing.T) {

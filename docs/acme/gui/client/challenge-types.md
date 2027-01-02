@@ -1,9 +1,9 @@
 # Challenge Types
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
-> Legacy, unabsorbed notes on the challenge types known to the ACME client (`pkg/acme/client/types.go:160-177`).
+> **Status: REFERENCE** · Last verified: 2026-12-27
+> Legacy, unabsorbed notes on the challenge types known to the ACME client (`pkg/acme/client/types.go:163-184`).
 
-The GUI's Challenges view (`ChallengeConfig.svelte`) shows a read-only card
+The GUI's Challenges view (`ChallengeConfig.svelte`) has one read-only tab
 for each type below. Nothing is configured from the GUI.
 
 ## Standard ACME challenges
@@ -22,7 +22,7 @@ wildcards and for hosts without public HTTP.
 
 Proves control with a self-signed certificate carrying the ACME ALPN extension
 on port 443. The constant exists, but the default `SupportedChallenges` list
-(`pkg/acme/client/trustedca_config.go:195`) does not include it.
+(`pkg/acme/client/trustedca_config.go:200`) does not include it.
 
 ## Trusted computing challenges
 
@@ -46,4 +46,4 @@ Each certificate spec in the client YAML config names its challenge
 (`certificates.<name>.challenge`, `CertificateSpec` at
 `pkg/acme/client/service/config.go:84`). Solver settings for http-01 and
 dns-01 live under the top-level `challenge` key (`ChallengeConfig`,
-`config.go:257`). See [configuration.md](configuration.md).
+`config.go:277`). See [configuration.md](configuration.md).
