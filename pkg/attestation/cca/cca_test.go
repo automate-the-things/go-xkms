@@ -11,6 +11,7 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
+	"strings"
 	"testing"
 	"time"
 
@@ -139,6 +140,14 @@ type tokenParts struct {
 	// lifecycle, when set, replaces the secured (0x3000) platform
 	// security lifecycle claim.
 	lifecycle *uint64
+	// editPlatform and editRealm, when set, change the claims map of the
+	// platform or the realm token before it is encoded and signed.
+	editPlatform func(claims map[int]any)
+	editRealm    func(claims map[int]any)
+	// recodePlatform and recodeRealm, when set, change the encoded claims
+	// map before it is signed, for an encoding no Go map yields.
+	recodePlatform func(encoded []byte) []byte
+	recodeRealm    func(encoded []byte) []byte
 }
 
 func newParts(v *vendor, t *testing.T) *tokenParts {
@@ -268,10 +277,22 @@ func (p *tokenParts) build(t *testing.T) []byte {
 	if p.lifecycle != nil {
 		platform[claimPlatformLifecycle] = *p.lifecycle
 	}
+	if p.editPlatform != nil {
+		p.editPlatform(platform)
+	}
+	if p.editRealm != nil {
+		p.editRealm(realm)
+	}
 	var platformPayload, realmPayload any = platform, realm
 	if p.textLabels {
 		platformPayload = withTextLabel(platform, "vendor-note", "platform")
 		realmPayload = withTextLabel(realm, "vendor-note", "realm")
+	}
+	if p.recodePlatform != nil {
+		platformPayload = cbor.RawMessage(p.recodePlatform(mustCBOR(t, platformPayload)))
+	}
+	if p.recodeRealm != nil {
+		realmPayload = cbor.RawMessage(p.recodeRealm(mustCBOR(t, realmPayload)))
 	}
 	token, err := cbor.Marshal(cbor.Tag{
 		Number: tagCCAToken,
@@ -295,6 +316,51 @@ func withTextLabel(claims map[int]any, label string, value any) map[any]any {
 	}
 	out[label] = value
 	return out
+}
+
+func mustCBOR(t *testing.T, v any) []byte {
+	t.Helper()
+	b, err := cbor.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// withEntry appends one entry to an encoded CBOR map, also when the map
+// has the key already. The map must hold fewer than 23 entries, so that
+// its length stays in the first byte.
+func withEntry(t *testing.T, encoded []byte, key int, value any) []byte {
+	t.Helper()
+	if len(encoded) == 0 || encoded[0] < 0xa0 || encoded[0] >= 0xb7 {
+		t.Fatalf("not an encoded map of fewer than 23 entries: %x", encoded)
+	}
+	out := bytes.Clone(encoded)
+	out[0]++
+	out = append(out, mustCBOR(t, key)...)
+	return append(out, mustCBOR(t, value)...)
+}
+
+// indefinite encodes a CBOR map of definite length again as one of
+// indefinite length. The map must hold fewer than 24 entries.
+func indefinite(t *testing.T, encoded []byte) []byte {
+	t.Helper()
+	if len(encoded) == 0 || encoded[0] < 0xa0 || encoded[0] > 0xb7 {
+		t.Fatalf("not an encoded map of fewer than 24 entries: %x", encoded)
+	}
+	out := append([]byte{0xbf}, encoded[1:]...)
+	return append(out, 0xff)
+}
+
+// recodeCollection changes the encoded collection under a token's tag.
+func recodeCollection(t *testing.T, token []byte, recode func(encoded []byte) []byte) []byte {
+	t.Helper()
+	var tag cbor.RawTag
+	if err := cbor.Unmarshal(token, &tag); err != nil {
+		t.Fatal(err)
+	}
+	tag.Content = recode(tag.Content)
+	return mustCBOR(t, tag)
 }
 
 // TestVerifyYieldsRealmMeasurementAsMeasured is the row's acceptance: a CCA
@@ -595,4 +661,223 @@ func TestVerifyAppraisesLifecycle(t *testing.T) {
 			}
 		})
 	}
+}
+
+// badClaim is one wrong claim: edit makes it, and detail is what the
+// malformed error then says. No detail means the token is accepted.
+type badClaim struct {
+	name   string
+	edit   func(claims map[int]any)
+	detail string
+}
+
+// runBadClaims builds a token per case, with the case's edit put in place
+// by hook, and checks Verify refuses it for the claim the case names.
+func runBadClaims(t *testing.T, cases []badClaim, hook func(p *tokenParts, edit func(claims map[int]any))) {
+	t.Helper()
+	v := newVendor(t)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newParts(v, t)
+			hook(p, tc.edit)
+			ev, err := Verify(p.build(t), v.options(testChallenge))
+			if tc.detail == "" {
+				if err != nil {
+					t.Fatalf("Verify: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrMalformed) || !strings.Contains(err.Error(), tc.detail) {
+				t.Fatalf("Verify error = %v, want ErrMalformed with %q", err, tc.detail)
+			}
+			if ev != nil {
+				t.Fatalf("refused token yielded evidence %+v", ev)
+			}
+		})
+	}
+}
+
+// setClaim is an edit that replaces one claim, dropClaim one that leaves
+// it out.
+func setClaim(key int, value any) func(map[int]any) {
+	return func(claims map[int]any) { claims[key] = value }
+}
+
+func dropClaim(key int) func(map[int]any) {
+	return func(claims map[int]any) { delete(claims, key) }
+}
+
+// TestVerifyRefusesBadPlatformClaims signs platform tokens with one wrong
+// claim each; every one is refused for that claim.
+func TestVerifyRefusesBadPlatformClaims(t *testing.T) {
+	component := func(drop int) map[int]any {
+		c := map[int]any{
+			swComponentType:        "RMM",
+			swComponentMeasurement: bytes.Repeat([]byte{0x52}, 32),
+			swComponentSignerID:    bytes.Repeat([]byte{0x51}, 32),
+		}
+		delete(c, drop)
+		return c
+	}
+	const (
+		noComponent  = "platform token carries no software components"
+		badInstance  = "platform instance ID is not a 33-byte RAND UEID"
+		badComponent = "platform software component 1 lacks its measurement or signer ID"
+	)
+	runBadClaims(t, []badClaim{
+		{"unchanged", func(map[int]any) {}, ""},
+		{"two whole components", setClaim(claimPlatformSwComponents, []map[int]any{component(0), component(0)}), ""},
+		{"challenge missing", dropClaim(claimChallenge), "platform challenge is 0 bytes"},
+		{"challenge of 31 bytes", setClaim(claimChallenge, make([]byte, 31)), "platform challenge is 31 bytes"},
+		{"challenge of 33 bytes", setClaim(claimChallenge, make([]byte, 33)), "platform challenge is 33 bytes"},
+		{"challenge of 65 bytes", setClaim(claimChallenge, make([]byte, 65)), "platform challenge is 65 bytes"},
+		{"implementation ID of 31 bytes", setClaim(claimPlatformImplementationID, make([]byte, 31)), "platform implementation ID is 31 bytes"},
+		{"implementation ID of 33 bytes", setClaim(claimPlatformImplementationID, make([]byte, 33)), "platform implementation ID is 33 bytes"},
+		{"instance ID missing", dropClaim(claimPlatformInstanceID), badInstance},
+		{"instance ID of 32 bytes", setClaim(claimPlatformInstanceID, append([]byte{0x01}, make([]byte, 31)...)), badInstance},
+		{"instance ID of 34 bytes", setClaim(claimPlatformInstanceID, append([]byte{0x01}, make([]byte, 33)...)), badInstance},
+		{"instance ID of another UEID type", setClaim(claimPlatformInstanceID, append([]byte{0x02}, make([]byte, 32)...)), badInstance},
+		{"lifecycle missing", dropClaim(claimPlatformLifecycle), "platform token carries no security lifecycle"},
+		{"configuration missing", dropClaim(claimPlatformConfig), "platform token carries no configuration"},
+		{"hash algorithm missing", dropClaim(claimPlatformHashAlgorithm), `platform hash algorithm ""`},
+		{"unknown hash algorithm", setClaim(claimPlatformHashAlgorithm, "sha-1"), `platform hash algorithm "sha-1"`},
+		{"software components missing", dropClaim(claimPlatformSwComponents), noComponent},
+		{"empty software component list", setClaim(claimPlatformSwComponents, []map[int]any{}), noComponent},
+		{"component without its measurement", setClaim(claimPlatformSwComponents, []map[int]any{component(0), component(swComponentMeasurement)}), badComponent},
+		{"component without its signer ID", setClaim(claimPlatformSwComponents, []map[int]any{component(0), component(swComponentSignerID)}), badComponent},
+	}, func(p *tokenParts, edit func(map[int]any)) { p.editPlatform = edit })
+}
+
+// TestVerifyRefusesBadRealmClaims signs realm tokens with one wrong claim
+// each; every one is refused for that claim.
+func TestVerifyRefusesBadRealmClaims(t *testing.T) {
+	// rems are n extensible measurements of 64 bytes, the last of size bytes.
+	rems := func(n, size int) [][]byte {
+		out := make([][]byte, n)
+		for i := range out {
+			out[i] = make([]byte, 64)
+		}
+		out[n-1] = make([]byte, size)
+		return out
+	}
+	runBadClaims(t, []badClaim{
+		{"unchanged", func(map[int]any) {}, ""},
+		{"challenge missing", dropClaim(claimChallenge), "realm challenge is 0 bytes"},
+		{"challenge of 63 bytes", setClaim(claimChallenge, make([]byte, 63)), "realm challenge is 63 bytes"},
+		{"challenge of 65 bytes", setClaim(claimChallenge, make([]byte, 65)), "realm challenge is 65 bytes"},
+		{"personalization value of 63 bytes", setClaim(claimRealmPersonalization, make([]byte, 63)), "realm personalization value is 63 bytes"},
+		{"personalization value of 65 bytes", setClaim(claimRealmPersonalization, make([]byte, 65)), "realm personalization value is 65 bytes"},
+		{"hash algorithm missing", dropClaim(claimRealmHashAlgorithm), `realm hash algorithm ""`},
+		{"unknown hash algorithm", setClaim(claimRealmHashAlgorithm, "sha-1"), `realm hash algorithm "sha-1"`},
+		{"initial measurement of another hash's length", setClaim(claimRealmInitialMeasurement, make([]byte, 32)), "realm initial measurement is 32 bytes, want 64"},
+		{"three extensible measurements", setClaim(claimRealmExtensibleMeasurements, rems(3, 64)), "3 realm extensible measurements, want 4"},
+		{"five extensible measurements", setClaim(claimRealmExtensibleMeasurements, rems(5, 64)), "5 realm extensible measurements, want 4"},
+		{"extensible measurement of another hash's length", setClaim(claimRealmExtensibleMeasurements, rems(4, 32)), "realm extensible measurement 3 is 32 bytes, want 64"},
+		{"realm key missing", dropClaim(claimRealmPublicKey), "realm token carries no RAK"},
+		{"realm key hash algorithm missing", dropClaim(claimRealmPublicKeyHashAlg), `RAK hash algorithm ""`},
+		{"unknown realm key hash algorithm", setClaim(claimRealmPublicKeyHashAlg, "sha-1"), `RAK hash algorithm "sha-1"`},
+	}, func(p *tokenParts, edit func(map[int]any)) { p.editRealm = edit })
+}
+
+// TestVerifyRefusesAmbiguousCBOR refuses encodings two readers could read
+// differently: a map with one key twice, a map of indefinite length and a
+// collection with an entry beside the two tokens.
+func TestVerifyRefusesAmbiguousCBOR(t *testing.T) {
+	v := newVendor(t)
+	isDuplicate := func(err error) bool {
+		var dup *cbor.DupMapKeyError
+		return errors.As(err, &dup)
+	}
+	isIndefinite := func(err error) bool {
+		var indef *cbor.IndefiniteLengthError
+		return errors.As(err, &indef)
+	}
+	entry := func(key int, value any) func(*testing.T, []byte) []byte {
+		return func(t *testing.T, encoded []byte) []byte { return withEntry(t, encoded, key, value) }
+	}
+	unchanged := func(_ *testing.T, encoded []byte) []byte { return encoded }
+
+	const unreadClaim = 70000
+	cases := []struct {
+		name string
+		// platform, realm and coll change the encoded platform claims,
+		// realm claims and collection; nil leaves them as they are.
+		platform, realm, coll func(t *testing.T, encoded []byte) []byte
+		// detail and cause are what the malformed error says and wraps;
+		// no detail means the token is accepted.
+		detail string
+		cause  func(error) bool
+	}{
+		{name: "unchanged", platform: unchanged, realm: unchanged, coll: unchanged},
+		{name: "claims the package does not read", platform: entry(unreadClaim, 1), realm: entry(unreadClaim, 1)},
+		{name: "duplicate platform claim", platform: entry(claimPlatformLifecycle, 0x3001), detail: "platform claims", cause: isDuplicate},
+		{name: "duplicate realm claim", realm: entry(claimRealmInitialMeasurement, make([]byte, 64)), detail: "realm claims", cause: isDuplicate},
+		{name: "duplicate collection entry", coll: entry(collectionRealm, []byte{0x01}), detail: "collection", cause: isDuplicate},
+		{name: "platform claims of indefinite length", platform: indefinite, detail: "platform claims", cause: isIndefinite},
+		{name: "realm claims of indefinite length", realm: indefinite, detail: "realm claims", cause: isIndefinite},
+		{name: "collection of indefinite length", coll: indefinite, cause: isIndefinite, detail: "indefinite-length"},
+		{name: "extra collection entry", coll: entry(1, []byte{0x01}), detail: "unknown collection entry 1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newParts(v, t)
+			if tc.platform != nil {
+				p.recodePlatform = func(b []byte) []byte { return tc.platform(t, b) }
+			}
+			if tc.realm != nil {
+				p.recodeRealm = func(b []byte) []byte { return tc.realm(t, b) }
+			}
+			token := p.build(t)
+			if tc.coll != nil {
+				token = recodeCollection(t, token, func(b []byte) []byte { return tc.coll(t, b) })
+			}
+			ev, err := Verify(token, v.options(testChallenge))
+			if tc.detail == "" {
+				if err != nil {
+					t.Fatalf("Verify: %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrMalformed) || !strings.Contains(err.Error(), tc.detail) {
+				t.Fatalf("Verify error = %v, want ErrMalformed with %q", err, tc.detail)
+			}
+			if tc.cause != nil && !tc.cause(err) {
+				t.Fatalf("Verify error = %v, not refused for its encoding", err)
+			}
+			if ev != nil {
+				t.Fatalf("refused token yielded evidence %+v", ev)
+			}
+		})
+	}
+}
+
+// TestVerifyPlatformChainWithIntermediate verifies a CPAK certificate an
+// intermediate CA issued: accepted when PlatformChain carries the
+// intermediate, refused when it does not.
+func TestVerifyPlatformChainWithIntermediate(t *testing.T) {
+	rootKey := mustKey(t, elliptic.P256())
+	root := issue(t, "CCA vendor root", rootKey, nil, nil, true)
+	caKey := mustKey(t, elliptic.P256())
+	ca := issue(t, "CCA vendor intermediate", caKey, root, rootKey, true)
+	cpak := mustKey(t, elliptic.P256())
+	v := &vendor{root: root, cpak: cpak, cpakCert: issue(t, "CCA platform attestation key", cpak, ca, caKey, false)}
+	token := newParts(v, t).build(t)
+
+	t.Run("intermediate given", func(t *testing.T) {
+		o := v.options(testChallenge)
+		o.PlatformChain = []*x509.Certificate{v.cpakCert, ca}
+		if _, err := Verify(token, o); err != nil {
+			t.Fatalf("Verify: %v", err)
+		}
+	})
+	t.Run("intermediate missing", func(t *testing.T) {
+		ev, err := Verify(token, v.options(testChallenge))
+		var unknown x509.UnknownAuthorityError
+		if !errors.Is(err, ErrPlatformChain) || !errors.As(err, &unknown) {
+			t.Fatalf("Verify error = %v, want ErrPlatformChain for an unknown authority", err)
+		}
+		if ev != nil {
+			t.Fatalf("refused token yielded evidence %+v", ev)
+		}
+	})
 }
