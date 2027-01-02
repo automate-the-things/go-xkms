@@ -208,9 +208,11 @@ and one defensive:
   hostedtoolcache binfmt image — the specific ENOENT copy race the issue
   recorded at v0.24.0-alpha.
 
-A release carries 27 assets: 24 from the build matrix (`xkmsctl`, `xkmsd` and
+A release carries 33 assets: 24 from the build matrix (`xkmsctl`, `xkmsd` and
 `xkms-kubernetes-kms`, for two architectures and two variants, each with its
-`.sha256`), the TypeScript SDK tarball and its `.sha256`, and `checksums.txt`.
+`.sha256`), the TypeScript SDK tarball and its `.sha256`, the three files that
+install one node ([single-node](../deployment/single-node.md)) with a `.sha256`
+each, and `checksums.txt`.
 
 ### Recovery
 
@@ -227,7 +229,7 @@ exposes. Every job runs again, and that is fine:
 
 A tag cannot be re-cut (versioning §3), so this is the only recovery path;
 before #447 it did not exist, and one flaked leg cost the release its
-checksums for good. If `Verify the release carries every matrix and SDK asset` still
+checksums for good. If `Verify the release carries every matrix, SDK and install asset` still
 fails after the re-run, something is genuinely missing: the step names it.
 
 ### The final check: `Verify Release Assets`
@@ -237,8 +239,9 @@ release object exists at all — `if: always()`, independent of whether every
 other job in the run went green — and calls `scripts/release-assets.sh
 verify-complete <version>`. Unlike the checksums job's own verification (which
 necessarily runs *before* `checksums.txt` exists, to decide whether creating
-it is safe), this is the run's true terminal state: it requires the full 27
-asset set — the build matrix, the SDK pair and `checksums.txt` — names anything `missing:`
+it is safe), this is the run's true terminal state: it requires the full 33
+asset set — the build matrix, the SDK pair, the install files with their
+`.sha256` and `checksums.txt` — names anything `missing:`
 or `unexpected:`, and fails loudly on either. A green run here is the only
 statement in the workflow that the published release is actually complete,
 regardless of which individual jobs happened to succeed in that run. The

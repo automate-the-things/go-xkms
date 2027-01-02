@@ -1,10 +1,11 @@
 [Unit]
 Description=xKMS Daemon - Unified Key Management Service
-Documentation=https://github.com/jeremyhahn/go-xkms
+Documentation=https://github.com/jeremyhahn/go-xkms/blob/main/docs/deployment/single-node.md
 After=network-online.target
 Wants=network-online.target
-# Optional hardware security module daemons
-After=tpm2-abrmd.service pcscd.service
+# The TPM device, which a node with the tpm2 barrier unseals itself with, and
+# the optional hardware security module daemons
+After=tpm2.target dev-tpmrm0.device tpm2-abrmd.service pcscd.service
 
 [Service]
 Type=simple
@@ -14,8 +15,8 @@ Group=xkms
 # Optional XKMS_* settings (deploy/README.md)
 EnvironmentFile=-/etc/xkms/environment
 
-# Main service; relative config paths (xkms-data/...) resolve under the
-# state directory
+# Main service, installed with its configuration by configs/install.sh.
+# Relative config paths (xkms-data/...) resolve under the state directory.
 WorkingDirectory=/var/lib/xkms
 ExecStart=/usr/bin/xkmsd --config /etc/xkms/xkmsd.yaml
 
@@ -45,7 +46,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=true
-ReadWritePaths=/var/lib/xkms /var/run/xkms
+ReadWritePaths=/var/lib/xkms /run/xkms
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true

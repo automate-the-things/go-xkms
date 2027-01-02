@@ -1,0 +1,101 @@
+# xkmsd configuration for one node on one Linux host, installed from the
+# release assets by install.sh as /etc/xkms/xkmsd.yaml.
+# Runbook: docs/deployment/single-node.md
+#
+# Every path is absolute, so `xkmsd init` and the xkmsd service open the same
+# data whatever directory they are started from.
+
+server:
+  # Loopback only. A sealed node answers its barrier routes without a login,
+  # so xkmsd refuses to start sealed on any other address by default.
+  host: "127.0.0.1"
+  rest_port: 8443
+  grpc_port: 9443
+  quic_port: 8444
+  mcp_port: 9444
+
+protocols:
+  # xkmsctl uses the Unix socket; the REST listener serves the unseal after a
+  # restart of a node with the passphrase barrier.
+  unix: true
+  rest: true
+  grpc: false
+  quic: false
+  mcp: false
+
+unix:
+  socket_path: "/run/xkms/xkms.sock"
+
+logging:
+  level: "info"
+  format: "json"
+
+tls:
+  enabled: true
+  # Asks for the administrator certificate `xkmsd init` writes.
+  client_auth: verify
+  server_cn: localhost
+
+auth:
+  enabled: true
+  type: "composite"
+
+# passphrase: an operator unseals the node after every restart.
+# tpm2: the node unseals itself with the TPM in backends.tpm2. Choose before
+# `xkmsd init`: the strategy cannot be changed afterwards.
+barrier:
+  enabled: true
+  strategy: "passphrase"
+
+ratelimit:
+  enabled: false
+
+metrics:
+  enabled: false
+  path: "/metrics"
+  port: 9090
+
+health:
+  enabled: true
+  path: "/health"
+
+# The directory `xkmsd init --data-dir` gets: the service reads the CA of the
+# administrator certificate, ca-bundle.pem, from here.
+datastore:
+  engine: "pebble"
+  path: "/var/lib/xkms"
+
+rng:
+  mode: "software"
+  fallback_mode: "software"
+
+default_backend: "software"
+
+backends:
+  software:
+    enabled: true
+    path: "/var/lib/xkms/keys/software"
+
+  # The TPM of the tpm2 barrier, not opened with the passphrase barrier.
+  # enabled: true would also offer it as a key backend.
+  tpm2:
+    enabled: false
+    device_path: "/dev/tpmrm0"
+
+# Created on the first start; issues the server's TLS certificate.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+      keystore-type: "software"
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365

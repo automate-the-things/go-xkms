@@ -207,8 +207,9 @@ build/bin/xkmsd --config /tmp/my-config.yaml --pid-file /tmp/xkmsd.pid
 
 ### Production Installation
 
-Follow [Production Installation](README.md#production-installation). It also
-covers `xkmsd init` and the unseal after each start.
+Follow [docs/deployment/single-node.md](../docs/deployment/single-node.md): it
+installs one node from the files of a release, initializes it and starts the
+service.
 
 ### Configuration Reload
 

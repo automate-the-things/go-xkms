@@ -28,7 +28,8 @@ workflow's view of a GitHub or Gitea release's assets: `list`, `expected VERSION
 asset names the build matrix produces, for `xkmsctl`, `xkmsd` and
 `xkms-kubernetes-kms` — the one statement of the matrix
 outside the workflow), `sdk VERSION` (the names of the TypeScript SDK tarball
-and its checksum file), `hashed VERSION` (the names `verify-hashes` checks),
+and its checksum file), `install` (the names of the single-node install files in
+`configs/`), `hashed VERSION` (the names `verify-hashes` checks),
 `verify VERSION` (exit 1 naming what the release
 lacks), `verify-complete VERSION` (go-xkms#1026: `verify` plus a required
 `checksums.txt` and a check for any asset the matrix does NOT expect —

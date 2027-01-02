@@ -12,7 +12,8 @@ This directory contains configuration files and examples for the xkms daemon (`x
 - `quicbaasd-integration.yaml` - quicbaasd fixture for `make integration-test-logins-quicbaas`
 - `xkms-client.yaml` - Example configuration for the `xkmsctl` client
 - `xkmsd.service` - Systemd service unit file
-- `install.sh` - Installation script
+- `xkmsd-single-node.yaml` - Configuration a release installs for one node ([runbook](../docs/deployment/single-node.md))
+- `install.sh` - Installs the release's binaries, unit and configuration
 - `CHANGES.md` - Notes on the configuration and signal handling of the daemon
 - `README.md` - This file
 
@@ -59,62 +60,9 @@ This directory contains configuration files and examples for the xkms daemon (`x
 
 ### Production Installation
 
-1. Create the xkms user and group:
-   ```bash
-   sudo useradd --system --no-create-home --shell /bin/false xkms
-   ```
-
-2. Create required directories:
-   ```bash
-   sudo mkdir -p /etc/xkms /var/lib/xkms /var/run/xkms
-   sudo chown xkms:xkms /var/lib/xkms /var/run/xkms
-   sudo chmod 750 /var/lib/xkms /var/run/xkms
-   ```
-
-3. Copy and customize the configuration:
-   ```bash
-   sudo cp configs/xkmsd.yaml /etc/xkms/xkmsd.yaml
-   sudo chown xkms:xkms /etc/xkms/xkmsd.yaml
-   sudo chmod 640 /etc/xkms/xkmsd.yaml
-   sudo vi /etc/xkms/xkmsd.yaml  # Customize as needed
-   ```
-   Set `protocols.rest: true`, because the server is unsealed over the REST port.
-
-4. Install the binary:
-   ```bash
-   sudo cp build/bin/xkmsd /usr/bin/xkmsd
-   sudo chown root:root /usr/bin/xkmsd
-   sudo chmod 755 /usr/bin/xkmsd
-   ```
-
-5. Initialize the deployment as the `xkms` user, in the directory the service
-   runs in:
-   ```bash
-   sudo -u xkms sh -c 'cd /var/lib/xkms && exec xkmsd init \
-     --config /etc/xkms/xkmsd.yaml --so-pin "$1" --hostname localhost' sh "$SO_PIN"
-   ```
-
-6. Install and enable the systemd service:
-   ```bash
-   sudo cp configs/xkmsd.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable xkmsd
-   sudo systemctl start xkmsd
-   ```
-
-7. Unseal the server. Do this after every start:
-   ```bash
-   sudo curl --cacert /var/lib/xkms/xkms-data/storage/unified-tls/cert.pem \
-     -X POST https://localhost:8443/v1/barrier/unseal \
-     -H "Content-Type: application/json" \
-     -d "{\"secret\": \"$(printf '%s' "$SO_PIN" | base64 -w0)\"}"
-   ```
-
-8. Check the service status:
-   ```bash
-   sudo systemctl status xkmsd
-   sudo journalctl -u xkmsd -f
-   ```
+Follow [One xkmsd on one Linux host](../docs/deployment/single-node.md): `install.sh` installs the binaries, the
+service unit, the `xkms` user and the configuration, and `xkmsd init` initializes the node before its first start.
+Releases carry `install.sh`, `xkmsd.service` and `xkmsd-single-node.yaml` from the next release on.
 
 ## Command Line Options
 
@@ -256,18 +204,18 @@ sudo journalctl -u xkmsd -e
 
 ### Permission issues
 
-If you encounter permission errors (the paths are those of `configs/xkmsd.yaml`
-under the systemd service):
+If you encounter permission errors (the paths are those of the production
+installation):
 
 ```bash
 # Check directory permissions
-sudo ls -la /var/lib/xkms /var/lib/xkms/xkms-data
+sudo ls -la /var/lib/xkms /var/run/xkms
 
 # Check socket permissions
-sudo ls -la /var/lib/xkms/xkms-data/xkms.sock
+sudo ls -la /var/run/xkms/xkms.sock
 
 # Verify user can access socket
-sudo -u xkms stat /var/lib/xkms/xkms-data/xkms.sock
+sudo -u xkms stat /var/run/xkms/xkms.sock
 ```
 
 ## Security Considerations
