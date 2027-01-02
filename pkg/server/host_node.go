@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -14,6 +15,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
+	credentialspkg "github.com/jeremyhahn/go-xkms/pkg/server/credentials"
 	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -107,10 +109,152 @@ type HostNode struct {
 	Module *apimodule.Module
 }
 
-// hostSecrets joins the two halves of the node's secrets client.
+// hostSecrets is the node's secrets client without the server's own records:
+// the backend credentials and the server's journals rest in the same system
+// store (credentialspkg.Internal). A call that names one is refused with
+// credentialspkg.ErrReservedCredentialName, and the lists leave them out.
+//
+// The two clients are fields and not embedded, so a method go-qrdb adds to
+// either one does not compile here until it is written with its check.
 type hostSecrets struct {
-	xkmssdk.SecretsClient
-	xkmssdk.SecretsLifecycleClient
+	secrets   xkmssdk.SecretsClient
+	lifecycle xkmssdk.SecretsLifecycleClient
+}
+
+func (h hostSecrets) CredentialStore(ctx context.Context, name string, value []byte) error {
+	if credentialspkg.Internal(name) {
+		return credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialStore(ctx, name, value)
+}
+
+func (h hostSecrets) CredentialRetrieveBuffer(ctx context.Context, name string) (*xkmssdk.SecretsBuffer, error) {
+	if credentialspkg.Internal(name) {
+		return nil, credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialRetrieveBuffer(ctx, name)
+}
+
+func (h hostSecrets) CredentialDelete(ctx context.Context, name string) error {
+	if credentialspkg.Internal(name) {
+		return credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialDelete(ctx, name)
+}
+
+func (h hostSecrets) CredentialRotationPolicy(ctx context.Context, name string) (*xkmssdk.SecretsRotationPolicyResponse, error) {
+	if credentialspkg.Internal(name) {
+		return nil, credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialRotationPolicy(ctx, name)
+}
+
+func (h hostSecrets) CredentialStrategy(ctx context.Context) (*xkmssdk.SecretsStrategyResponse, error) {
+	return h.secrets.CredentialStrategy(ctx)
+}
+
+func (h hostSecrets) CredentialList(ctx context.Context, req *xkmssdk.SecretsListRequest) (*xkmssdk.SecretsListResponse, error) {
+	resp, err := h.secrets.CredentialList(ctx, req)
+	if err != nil || resp == nil {
+		return nil, err
+	}
+	resp.Names = slices.DeleteFunc(resp.Names, credentialspkg.Internal)
+	return resp, nil
+}
+
+func (h hostSecrets) CredentialMigrationConflicts(ctx context.Context) (*xkmssdk.SecretsMigrationConflictsResponse, error) {
+	resp, err := h.secrets.CredentialMigrationConflicts(ctx)
+	if err != nil || resp == nil {
+		return nil, err
+	}
+	resp.Conflicts = slices.DeleteFunc(resp.Conflicts, func(c xkmssdk.SecretsMigrationConflict) bool {
+		return credentialspkg.Internal(c.Name)
+	})
+	return resp, nil
+}
+
+func (h hostSecrets) CredentialSubmit(ctx context.Context, req *xkmssdk.SecretsSubmitRequest) error {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialSubmit(ctx, req)
+}
+
+func (h hostSecrets) CredentialRotate(ctx context.Context, req *xkmssdk.SecretsRotateRequest) (*xkmssdk.SecretsRotateResponse, error) {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return nil, credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialRotate(ctx, req)
+}
+
+func (h hostSecrets) CredentialSetRotationPolicy(ctx context.Context, req *xkmssdk.SecretsSetRotationPolicyRequest) error {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialSetRotationPolicy(ctx, req)
+}
+
+func (h hostSecrets) CredentialResolveMigrationConflict(ctx context.Context, req *xkmssdk.SecretsResolveMigrationConflictRequest) error {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialResolveMigrationConflict(ctx, req)
+}
+
+func (h hostSecrets) CredentialRetrieveVersionBuffer(ctx context.Context, req *xkmssdk.SecretsRetrieveVersionRequest) (*xkmssdk.SecretsBuffer, error) {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return nil, credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialRetrieveVersionBuffer(ctx, req)
+}
+
+func (h hostSecrets) CredentialListVersions(ctx context.Context, req *xkmssdk.SecretsListVersionsRequest) (*xkmssdk.SecretsListVersionsResponse, error) {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return nil, credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialListVersions(ctx, req)
+}
+
+func (h hostSecrets) CredentialGCExpired(ctx context.Context, req *xkmssdk.SecretsGCRequest) (*xkmssdk.SecretsGCResponse, error) {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return nil, credentialspkg.ErrReservedCredentialName
+	}
+	return h.secrets.CredentialGCExpired(ctx, req)
+}
+
+func (h hostSecrets) CredentialSoftDelete(ctx context.Context, req *xkmssdk.SecretsSoftDeleteRequest) error {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return credentialspkg.ErrReservedCredentialName
+	}
+	return h.lifecycle.CredentialSoftDelete(ctx, req)
+}
+
+func (h hostSecrets) CredentialUndelete(ctx context.Context, req *xkmssdk.SecretsUndeleteRequest) error {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return credentialspkg.ErrReservedCredentialName
+	}
+	return h.lifecycle.CredentialUndelete(ctx, req)
+}
+
+func (h hostSecrets) CredentialDestroyVersions(ctx context.Context, req *xkmssdk.SecretsDestroyVersionsRequest) error {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return credentialspkg.ErrReservedCredentialName
+	}
+	return h.lifecycle.CredentialDestroyVersions(ctx, req)
+}
+
+func (h hostSecrets) CredentialSetMetadata(ctx context.Context, req *xkmssdk.SecretsSetMetadataRequest) error {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return credentialspkg.ErrReservedCredentialName
+	}
+	return h.lifecycle.CredentialSetMetadata(ctx, req)
+}
+
+func (h hostSecrets) CredentialDescribe(ctx context.Context, req *xkmssdk.SecretsDescribeRequest) (*xkmssdk.SecretsDescribeResponse, error) {
+	if req != nil && credentialspkg.Internal(req.Name) {
+		return nil, credentialspkg.ErrReservedCredentialName
+	}
+	return h.lifecycle.CredentialDescribe(ctx, req)
 }
 
 // Secrets returns the secrets service of the node (row platform-secrets):
@@ -122,6 +266,11 @@ type hostSecrets struct {
 // an identity, one whose identity is of another tenant, and one that lacks
 // the credentials:* permission of the verb. A tenant that has no barrier of
 // its own has no store.
+//
+// The server's own records in that store, its backend credentials among them,
+// are not secrets of this service: a call that names one is refused with
+// ErrReservedCredentialName of pkg/server/credentials, and lists leave them
+// out.
 //
 // It is nil when the datastore is remote, as Node and Module are.
 func (h *HostNode) Secrets() interface {
@@ -137,7 +286,7 @@ func (h *HostNode) Secrets() interface {
 	if err != nil {
 		return nil
 	}
-	return hostSecrets{SecretsClient: h.Client.Credentials(), SecretsLifecycleClient: lifecycle}
+	return hostSecrets{secrets: h.Client.Credentials(), lifecycle: lifecycle}
 }
 
 // StartHostNode is the one start path of a go-qrdb node with go-xkms at

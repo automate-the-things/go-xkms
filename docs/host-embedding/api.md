@@ -56,22 +56,29 @@ node's credential store through `Secrets()`:
 node, err := hostnode.Start(cfg)
 // ...
 ctx = qrdbsdk.WithIdentity(qrdbsdk.ContextWithTenant(ctx, caller.TenantID), caller)
-secrets := node.Secrets() // nil when the datastore is remote
-err = secrets.CredentialStore(ctx, "db-password", value)
+secrets := node.Secrets()
+if secrets == nil {
+    return errors.New("the datastore is remote: this process has no secrets service")
+}
+if err := secrets.CredentialStore(ctx, "db-password", value); err != nil {
+    return err
+}
 
 buf, err := secrets.CredentialRetrieveBuffer(ctx, "db-password") // *xkmssdk.SecretsBuffer
 if err != nil {
     return err
 }
 defer buf.Destroy()
-err = buf.WithBytes(func(value []byte) error { return connect(value) })
+return buf.WithBytes(func(value []byte) error { return connect(value) })
 ```
 
 The context names the caller: its tenant picks the store, and go-qrdb checks
 its identity. A call without an identity, with an identity of another tenant,
 or without the `credentials:*` permission of the verb is refused. A tenant
-that has no barrier of its own has no store, and go-qrdb's error says so. The
-names are in
+that has no barrier of its own has no store, and go-qrdb's error says so. A
+name that starts with `xkms-backend.` or `xkms-internal.` is a record of the
+server and not a secret: every call that names one is refused, and lists leave
+them out. The Go names are in
 [`../platform-secrets/api.md`](../platform-secrets/api.md#the-secrets-service-in-go).
 
 ### SDK packages for a host
