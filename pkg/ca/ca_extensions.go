@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // =============================================================================
@@ -169,6 +170,10 @@ func (ca *CA) Exists(ctx context.Context, cn string, algo x509.PublicKeyAlgorith
 // Certificate retrieves a certificate using KeyAttributes. It first checks
 // the cached CA certificates, then the keystore, and finally the certStore.
 //
+// ErrCertificateNotFound means that every store answered and none holds the
+// certificate. A store that could not be read does not hide a certificate the
+// other one holds; without one its error is returned, wrapped.
+//
 // Thread-safe: Yes
 func (ca *CA) Certificate(ctx context.Context, attrs *types.KeyAttributes) (*x509.Certificate, error) {
 	if attrs == nil {
@@ -187,17 +192,38 @@ func (ca *CA) Certificate(ctx context.Context, attrs *types.KeyAttributes) (*x50
 		return intermediateCert, nil
 	}
 
+	var failed error
 	if ca.keyStore != nil {
-		if cert, err := ca.keyStore.GetCert(ctx, attrs.CN); err == nil && cert != nil {
+		cert, err := ca.keyStore.GetCert(ctx, attrs.CN)
+		if err == nil && cert != nil {
 			return cert, nil
+		}
+		if err != nil && !certificateAbsent(err) {
+			failed = &errs.Wrapped{Msg: "ca: read certificate from the keystore", Err: err}
 		}
 	}
 	if ca.certStore != nil {
-		if cert, err := ca.certStore.GetCertificate(attrs.CN); err == nil && cert != nil {
+		cert, err := ca.certStore.GetCertificate(attrs.CN)
+		if err == nil && cert != nil {
 			return cert, nil
 		}
+		if err != nil && !certificateAbsent(err) {
+			failed = errors.Join(failed, &errs.Wrapped{Msg: "ca: read certificate from the certificate store", Err: err})
+		}
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	return nil, &errs.Detail{Err: ErrCertificateNotFound, Detail: attrs.CN}
+}
+
+// certificateAbsent reports whether err is how the keystore or the certStore
+// says that it holds no certificate under a name, rather than that it could
+// not look.
+func certificateAbsent(err error) bool {
+	return errors.Is(err, storage.ErrNotFound) ||
+		errors.Is(err, xkms.ErrCertNotFound) ||
+		errors.Is(err, certstore.ErrCertNotFound)
 }
 
 // CertificatePEM returns the certificate identified by cn in PEM form.
