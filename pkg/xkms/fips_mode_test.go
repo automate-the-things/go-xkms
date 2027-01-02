@@ -56,5 +56,6 @@ func runUnderFIPS140(t *testing.T, mode string) bool {
 	if !strings.Contains(string(out), "--- PASS: "+t.Name()) {
 		t.Errorf("fips140=%s subprocess did not pass:\n%s", mode, out)
 	}
+	t.Logf("fips140=%s subprocess:\n%s", mode, out)
 	return false
 }
