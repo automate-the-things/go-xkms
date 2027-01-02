@@ -67,7 +67,7 @@ func connectWithSafetyKey(t *testing.T) (*Transport, *xkms.XKMSService, *toolCal
 	svc.SetKeyUseAuditLogger(&audittest.Recorder{})
 
 	tr := connectInProcessToModule(t, backend, registry)
-	_, err = tr.GenerateKey(context.Background(), &transport.GenerateKeyRequest{KeyID: "aead", Backend: "software", KeyType: "encryption", Algorithm: "aes-256-gcm"})
+	_, err = tr.GenerateKey(systemCallerCtx(), &transport.GenerateKeyRequest{KeyID: "aead", Backend: "software", KeyType: "encryption", Algorithm: "aes-256-gcm"})
 	require.NoError(t, err)
 
 	session, ok := tr.core.Conn().(*mcpclient.Client)
@@ -95,7 +95,7 @@ func TestE2E_RotateAtPercentIsStored(t *testing.T) {
 	for name, percent := range map[string]int32{"lowest": 1, "between": 85, "highest": 100, "absent": 0} {
 		t.Run(name, func(t *testing.T) {
 			recorder.tools = nil
-			_, err := tr.SetKeySafety(context.Background(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 100, MaxBytes: 4096, WarningPercent: 70, RotateAtPercent: percent})
+			_, err := tr.SetKeySafety(systemCallerCtx(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 100, MaxBytes: 4096, WarningPercent: 70, RotateAtPercent: percent})
 			require.NoError(t, err)
 			assert.Equal(t, []string{setKeySafetyTool}, recorder.tools)
 			assert.Equal(t, &keypolicy.Safety{MaxOperations: 100, MaxBytes: 4096, WarningPercent: 70, RotateAtPercent: percent}, storedSafety(t, svc))
@@ -109,7 +109,7 @@ func TestE2E_RotateAtPercentIsStored(t *testing.T) {
 // as they were.
 func TestE2E_RotateAtPercentOutOfRangeIsInvalidArgument(t *testing.T) {
 	tr, svc, recorder := connectWithSafetyKey(t)
-	ctx := context.Background()
+	ctx := systemCallerCtx()
 	_, err := tr.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 100, RotateAtPercent: 90})
 	require.NoError(t, err)
 

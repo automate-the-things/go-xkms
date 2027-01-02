@@ -74,7 +74,7 @@ func TestPhoneKey_OmittedHashIsTheKeys(t *testing.T) {
 				if governed {
 					allowSignatures(t, svc, name)
 				}
-				ctx := context.Background()
+				ctx := phoneCallerCtx()
 				padding := ""
 				if isPSS(algorithm) {
 					padding = "pss"
@@ -110,7 +110,7 @@ func TestPhoneKey_PolicyForbidsItsScheme(t *testing.T) {
 			if isPSS(algorithm) {
 				req.Padding = "pss"
 			}
-			_, err := svc.Sign(context.Background(), req)
+			_, err := svc.Sign(phoneCallerCtx(), req)
 			require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 			assert.Empty(t, device.signed, "a forbidden key signed")
 		})
@@ -123,8 +123,8 @@ func TestPhoneKey_PolicyForbidsItsScheme(t *testing.T) {
 func TestPhoneKey_CreationIsJudgedByItsScheme(t *testing.T) {
 	svc, _ := setupPhoneService(t)
 	allowSignatures(t, svc, types.SigSHA256WithRSA, types.SigSHA512WithRSAPSS)
-	_, err := svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "phone", KeyID: "new", KeyType: "signing", Algorithm: "rsa", KeySize: 2048, Hash: "SHA-512"})
+	_, err := svc.GenerateKey(phoneCallerCtx(), &transport.GenerateKeyRequest{Backend: "phone", KeyID: "new", KeyType: "signing", Algorithm: "rsa", KeySize: 2048, Hash: "SHA-512"})
 	require.ErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
-	_, err = svc.GenerateKey(context.Background(), &transport.GenerateKeyRequest{Backend: "phone", KeyID: "new", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
+	_, err = svc.GenerateKey(phoneCallerCtx(), &transport.GenerateKeyRequest{Backend: "phone", KeyID: "new", KeyType: "signing", Algorithm: "rsa", KeySize: 2048})
 	require.NotErrorIs(t, err, cryptoagility.ErrNoAllowedAlgorithm)
 }
