@@ -179,7 +179,22 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 		}
 	}
 
-	sig, err := crypto.SignMessage(signer, rand.Reader, []byte(signingString), opts)
+	if !strings.HasPrefix(sm.algorithm, "ES") {
+		return crypto.SignMessage(signer, rand.Reader, []byte(signingString), opts)
+	}
+
+	// The digest also checks the signature below, so a signer that takes a
+	// digest is given this one.
+	digest, err := sm.Digest(signingString)
+	if err != nil {
+		return nil, err
+	}
+	var sig []byte
+	if ms, ok := signer.(crypto.MessageSigner); ok {
+		sig, err = ms.SignMessage(rand.Reader, []byte(signingString), opts)
+	} else {
+		sig, err = signer.Sign(rand.Reader, digest, opts)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -189,14 +204,7 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 	// (software ecdsa, TPM, PKCS#11) or occasionally raw already (some cloud
 	// KMS backends); normalize to raw so every standards-compliant verifier
 	// — including golang-jwt's ES methods — accepts the token.
-	if strings.HasPrefix(sm.algorithm, "ES") {
-		digest, err := sm.Digest(signingString)
-		if err != nil {
-			return nil, err
-		}
-		return ECDSASignatureForDigest(sig, public, digest)
-	}
-	return sig, nil
+	return ECDSASignatureForDigest(sig, public, digest)
 }
 
 // hasPoint reports whether key holds a point of its curve. PublicKey.Bytes
