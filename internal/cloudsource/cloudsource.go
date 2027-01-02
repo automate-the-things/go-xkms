@@ -21,10 +21,17 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 )
 
-// HoldsNil reports whether source is a nil pointer or a nil function of a type
-// that is a source. Such a value is not equal to nil, so it passes for a source
-// and panics at the first request. It is false for no source at all.
+// HoldsNil reports whether source is a nil value of a type that is a source: a
+// nil pointer, function, map, slice or channel, the kinds that can be nil and
+// have methods. Such a value is not equal to nil, so it passes for a source and
+// can panic or block at the first request. It is false for no source at all,
+// and for an empty map or slice that is not nil.
 func HoldsNil(source cloudidentity.Source) bool {
 	v := reflect.ValueOf(source)
-	return (v.Kind() == reflect.Pointer || v.Kind() == reflect.Func) && v.IsNil()
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Func, reflect.Map, reflect.Slice, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
 }

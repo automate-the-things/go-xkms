@@ -18,17 +18,65 @@
 //
 // # Quick Start
 //
-// Basic usage with all components:
+// Basic usage with all components. params describes the CA, daos is the
+// database of the ACME storage and config holds the advertised URL
+// https://acme.example.com:
 //
 //	import (
-//	    "github.com/jeremyhahn/go-xkms/pkg/acme/client"
+//	    "context"
+//	    "crypto/elliptic"
+//	    "crypto/x509"
+//	    "log"
+//
+//	    trustedca "github.com/jeremyhahn/go-xkms/pkg/acme/client"
+//	    "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
 //	    "github.com/jeremyhahn/go-xkms/pkg/ca"
-//	    "github.com/jeremyhahn/go-xkms/pkg/acme/storage"
+//	    "github.com/jeremyhahn/go-xkms/pkg/types"
 //	)
 //
+//	ctx, cancel := context.WithCancel(context.Background())
+//	defer cancel()
+//
 //	// Create CA and storage
-//	myCA, _ := ca.New(caConfig)
-//	storageFactory, _ := storage.NewFactory(storageConfig)
+//	authority, err := ca.NewHierarchicalCA(params)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	myCA, ok := authority.(ca.TCGCA)
+//	if !ok {
+//	    log.Fatalf("%T cannot back a TrustedCA", authority)
+//	}
+//	if err := myCA.Init(ctx); err != nil {
+//	    log.Fatal(err)
+//	}
+//	storageFactory, err := objstore.NewFactory(daos)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//
+//	// Provision the listener certificate, once: its common name and a
+//	// subject alternative name are the host of the advertised URL. The CA
+//	// generates the key in its keystore, and Serve finds both there.
+//	const host = "acme.example.com"
+//	issued, err := myCA.IssueCertificate(ctx, &ca.CertificateRequest{
+//	    TenantID: "acme", // the tenant the certificate is recorded for
+//	    KeyAttributes: &types.KeyAttributes{
+//	        CN:            host,
+//	        KeyType:       types.KeyTypeTLS,
+//	        StoreType:     types.StoreSoftware,
+//	        KeyAlgorithm:  x509.ECDSA,
+//	        ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()},
+//	    },
+//	    Subject: ca.Subject{CommonName: host},
+//	    SANS:    &ca.SubjectAlternativeNames{DNS: []string{host}},
+//	    Valid:   90,
+//	})
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
+//	if err := myCA.ImportCertificate(ctx, issued.Certificate); err != nil {
+//	    log.Fatal(err)
+//	}
 //
 //	// Create TrustedCA instance
 //	tca, err := client.New(
@@ -36,11 +84,15 @@
 //	    client.WithStorageFactory(storageFactory),
 //	    client.WithConfig(config),
 //	)
+//	if err != nil {
+//	    log.Fatal(err)
+//	}
 //
-//	// Start serving
-//	ctx, cancel := context.WithCancel(context.Background())
-//	defer cancel()
-//	tca.Serve(ctx)
+//	// Serve until ctx ends. It returns an error when the CA holds no
+//	// certificate for the advertised host or cannot open its key.
+//	if err := tca.Serve(ctx); err != nil {
+//	    log.Fatal(err)
+//	}
 //
 // # Multi-Tenant Mode with go-qrdb
 //
