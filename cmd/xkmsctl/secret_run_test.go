@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -460,36 +461,37 @@ func testSecretAsksFirst(t *testing.T, verb, call string) {
 	tests := []struct {
 		name   string
 		answer string
-		args   []string
 		want   []string
 	}{
 		{name: "yes", answer: "y\n", want: []string{call}},
 		{name: "upper case yes", answer: "Y\n", want: []string{call}},
+		{name: "yes without a newline", answer: "y", want: []string{call}},
 		{name: "no", answer: "n\n"},
 		{name: "enter", answer: "\n"},
+		{name: "yes on a later line", answer: "\ny\n"},
 		{name: "end of input"},
-		{name: "force does not ask", args: []string{"--force"}, want: []string{call}},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			f := &fakeSecrets{}
-			res := secretRun{stdin: tt.answer, terminal: true}.run(t, f, append([]string{verb, "db"}, tt.args...)...)
-			assert.Equal(t, -1, res.exit, res.stderr)
-			assert.Equal(t, tt.want, f.calls)
-			assert.Equal(t, len(tt.args) == 0, strings.Contains(res.stderr, "secret 'db'"), "the question")
-			assert.Equal(t, tt.want == nil, strings.Contains(res.stderr, "Aborted"))
-		})
+		for _, terminal := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s, terminal %t", tt.name, terminal), func(t *testing.T) {
+				f := &fakeSecrets{}
+				res := secretRun{stdin: tt.answer, terminal: terminal}.run(t, f, verb, "db")
+				assert.Equal(t, -1, res.exit, res.stderr)
+				assert.Equal(t, tt.want, f.calls)
+				assert.Equal(t, len(tt.want), f.dials, "connections")
+				assert.Contains(t, res.stderr, "secret 'db'", "the question")
+				assert.Equal(t, tt.want == nil, strings.Contains(res.stderr, "Aborted"))
+			})
+		}
 	}
 }
 
-func TestSecretDestroyAndPurge_RefuseWithoutTerminal(t *testing.T) {
-	for _, verb := range []string{"destroy", "purge"} {
-		t.Run(verb, func(t *testing.T) {
-			f := &fakeSecrets{}
-			res := secretRun{stdin: "y\n"}.run(t, f, verb, "db")
-			assert.Equal(t, 1, res.exit)
-			assert.Contains(t, res.stderr, "--force")
-			assert.Empty(t, f.calls)
+func TestSecretDestroyAndPurge_NoFlagSkipsTheQuestion(t *testing.T) {
+	for _, cmd := range []*cobra.Command{secretDestroyCmd, secretPurgeCmd} {
+		t.Run(cmd.Name(), func(t *testing.T) {
+			assert.Nil(t, cmd.Flags().Lookup("force"))
+			assert.Nil(t, cmd.Flags().ShorthandLookup("f"))
+			assert.NotContains(t, cmd.Long, "--force")
 		})
 	}
 }
@@ -502,12 +504,12 @@ func TestSecretDestroy_Versions(t *testing.T) {
 	assert.Contains(t, res.stderr, "version 1, 2 of secret 'db'")
 
 	f = &fakeSecrets{}
-	res = secretRun{}.run(t, f, "destroy", "db", "--force")
+	res = secretRun{stdin: "y\n"}.run(t, f, "destroy", "db")
 	assert.Equal(t, -1, res.exit, res.stderr)
 	assert.Empty(t, f.destroy.Versions, "none named is every version")
 
 	f = &fakeSecrets{}
-	res = secretRun{}.run(t, f, "destroy", "db", "--force", "--versions", "0")
+	res = secretRun{stdin: "y\n"}.run(t, f, "destroy", "db", "--versions", "0")
 	assert.Equal(t, 1, res.exit)
 	assert.Empty(t, f.calls)
 }
@@ -662,8 +664,8 @@ func TestSecretRotationPolicySet_InvalidInterval(t *testing.T) {
 
 func TestSecret_UnknownOutputFormatChangesNothing(t *testing.T) {
 	f := &fakeSecrets{value: secretTestValue}
-	for _, args := range [][]string{{"get", "db"}, {"purge", "db", "--force"}} {
-		res := secretRun{format: "yaml"}.run(t, f, args...)
+	for _, args := range [][]string{{"get", "db"}, {"purge", "db"}} {
+		res := secretRun{format: "yaml", stdin: "y\n"}.run(t, f, args...)
 		assert.Equal(t, 1, res.exit)
 		assert.NotContains(t, res.stdout, "correct horse")
 	}

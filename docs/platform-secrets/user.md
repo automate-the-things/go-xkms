@@ -163,8 +163,8 @@ Remove it, from the mildest to the hardest way:
 | `xkmsctl secret destroy db-password --versions 1` | the name and the version numbers | none |
 | `xkmsctl secret purge db-password` | nothing | none |
 
-`destroy` and `purge` ask first. In a script, pass `--force`; without it they
-refuse when there is no terminal.
+`destroy` and `purge` always ask first. In a script, give the answer on standard
+input: `echo y | xkmsctl secret purge db-password`.
 
 In a cluster, `delete`, `undelete`, `destroy` and `metadata` are refused until
 every member runs a version that reads the new record format. Upgrade all

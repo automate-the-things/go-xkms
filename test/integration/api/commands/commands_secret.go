@@ -23,9 +23,11 @@ const (
 	// secretNamePlaceholder is the name secret-put makes up for its run.
 	secretNamePlaceholder = capturePlaceholderPrefix + "secret-name"
 
-	// secretReadFile and secretReadVersionFile are what the get cells write.
+	// secretReadFile, secretReadVersionFile and secretReadKeptFile are what
+	// the get cells write.
 	secretReadFile        = "secret-read.bin"
 	secretReadVersionFile = "secret-read-version.bin"
+	secretReadKeptFile    = "secret-read-kept.bin"
 )
 
 // errSecretReadDiffers reports a value that is not the one that was stored.
@@ -35,7 +37,9 @@ var errSecretReadDiffers = errors.New("the secret read back differs from the val
 var secretTransports = []ProtocolType{ProtocolUnix, ProtocolREST, ProtocolGRPC, ProtocolMCP}
 
 // SecretCommands returns the secret commands in the order they run: put
-// creates the secret, the others read and change it, and purge removes it.
+// creates the secret and the others read and change it. destroy and purge ask
+// first, and a cell has an empty standard input, so they must change nothing;
+// the last cell reads the version they name.
 func SecretCommands() []CommandDefinition {
 	def := func(verb, desc string, args ...ArgDefinition) CommandDefinition {
 		return CommandDefinition{
@@ -56,7 +60,6 @@ func SecretCommands() []CommandDefinition {
 	flag := func(name, value, desc string) ArgDefinition {
 		return ArgDefinition{Flag: name, Value: value, Description: desc}
 	}
-	force := ArgDefinition{Flag: "force", Description: "Do not ask", IsBoolean: true}
 	valueFile := flag("file", MatrixWorkDir+"/"+MatrixKeyMaterialFile, "File holding the value")
 
 	put := def("put", "Store a secret", valueFile)
@@ -89,6 +92,18 @@ func SecretCommands() []CommandDefinition {
 	undelete := def("undelete", "Restore a deleted secret")
 	undelete.SetupSteps = []string{"secret-delete"}
 
+	destroy := def("destroy", "Ask before a version of a secret is wiped", flag("versions", "1", "Versions"))
+	destroy.ExpectedOutputContains = []string{"[y/N]", "Aborted"}
+	purge := def("purge", "Ask before a secret is removed")
+	purge.ExpectedOutputContains = []string{"[y/N]", "Aborted"}
+
+	getKept := def("get", "Read the version destroy and purge left in place",
+		flag("version", "1", "Version"),
+		flag("out-file", MatrixWorkDir+"/"+secretReadKeptFile, "File the version goes to"))
+	getKept.Name = "secret-get-kept"
+	getKept.SetupSteps = []string{"secret-rotate", "secret-undelete", "secret-destroy", "secret-purge"}
+	getKept.VerifyOutput = verifySecretFile(secretReadKeptFile)
+
 	return []CommandDefinition{
 		put,
 		get,
@@ -102,8 +117,9 @@ func SecretCommands() []CommandDefinition {
 		getPolicy,
 		def("delete", "Delete a secret so that it can be restored"),
 		undelete,
-		def("destroy", "Wipe a version of a secret", flag("versions", "1", "Versions"), force),
-		def("purge", "Remove a secret", force),
+		destroy,
+		purge,
+		getKept,
 	}
 }
 
