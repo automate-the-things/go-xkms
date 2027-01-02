@@ -725,15 +725,20 @@ func newRecoveryCode(ctx context.Context) (display string, secret *secure.Secret
 		return "", nil, err
 	}
 	encoded := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(raw)
-	groups := make([]string, 0, len(encoded)/recoveryGroupWidth+1)
-	for i := 0; i < len(encoded); i += recoveryGroupWidth {
-		groups = append(groups, encoded[i:min(i+recoveryGroupWidth, len(encoded))])
-	}
 	sealed, err := secure.NewSecret(ctx, []byte(encoded))
 	if err != nil {
 		return "", nil, &VaultCryptoError{Op: "seal", Err: err}
 	}
-	return strings.Join(groups, "-"), sealed, nil
+	return groupRecoveryCode(encoded), sealed, nil
+}
+
+// groupRecoveryCode returns the display form of a recovery code's secret.
+func groupRecoveryCode(encoded string) string {
+	groups := make([]string, 0, len(encoded)/recoveryGroupWidth+1)
+	for i := 0; i < len(encoded); i += recoveryGroupWidth {
+		groups = append(groups, encoded[i:min(i+recoveryGroupWidth, len(encoded))])
+	}
+	return strings.Join(groups, "-")
 }
 
 // normalizeRecoveryCode returns the secret of a recovery code as the user
@@ -747,6 +752,22 @@ func normalizeRecoveryCode(code []byte) []byte {
 		b.WriteRune(r)
 	}
 	return []byte(b.String())
+}
+
+// ParseRecoveryCode returns the secret of a recovery code, normalized as
+// RecoverVault does, and whether code has the exact form a vault issues:
+// 160 bits of upper-case base32 in groups of four joined by "-". A code the
+// user typed may lack that form and still be right.
+func ParseRecoveryCode(code string) (secret []byte, asIssued bool) {
+	secret = normalizeRecoveryCode([]byte(code))
+	// The decoder skips line breaks, so the length is checked as well.
+	encoding := base32.StdEncoding.WithPadding(base32.NoPadding)
+	raw, err := encoding.DecodeString(string(secret))
+	defer clear(raw)
+	asIssued = err == nil && len(raw) == recoveryCodeBytes &&
+		len(secret) == encoding.EncodedLen(recoveryCodeBytes) &&
+		groupRecoveryCode(string(secret)) == code
+	return secret, asIssued
 }
 
 // randomBytes returns n cryptographically random bytes.

@@ -34,8 +34,9 @@ var (
 	ErrEmptyHookVersion = errors.New("admission: hook has no version")
 
 	// ErrInvalidRequest is returned when Decide is asked without an order, an
-	// account or one of the three points. No hook is asked.
-	ErrInvalidRequest = errors.New("admission: request needs a point, an order and an account")
+	// account or one of the three points, or about an account whose external
+	// account binding cannot be copied for a hook. No hook is asked.
+	ErrInvalidRequest = errors.New("admission: invalid request")
 
 	// ErrInvalidAnswer is the cause of a *HookFailedError when the hook
 	// returned an answer that is none of the four.
@@ -44,6 +45,15 @@ var (
 	// ErrHookPanicked is the cause of a *HookFailedError when the hook
 	// panicked.
 	ErrHookPanicked = errors.New("admission: hook panicked")
+)
+
+// The reasons the audit trail gives for a hook that failed. The hook's own
+// error is not one: its text is a backend's, and can hold what the trail must
+// not.
+const (
+	reasonHookError     = "hook-error"
+	reasonHookPanic     = "hook-panic"
+	reasonInvalidAnswer = "invalid-answer"
 )
 
 // defaultDenyDetail is what the client is told when a deny gives no detail.
@@ -127,9 +137,13 @@ type HookFailedError struct {
 
 	// Err is the hook's error, or wraps ErrHookPanicked or ErrInvalidAnswer.
 	Err error
+
+	// reason is the category of Err the audit trail records.
+	reason string
 }
 
-// Error implements the error interface.
+// Error implements the error interface. The cause is formatted with %v, which
+// survives an Err whose own Error method panics, as a typed nil's can.
 func (e *HookFailedError) Error() string {
 	return fmt.Sprintf("admission: order %d refused at %s: hook %q version %q failed: %v",
 		e.OrderID, e.Point, e.Hook, e.Version, e.Err)

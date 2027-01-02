@@ -185,8 +185,8 @@ type Backend struct {
 	// pinned to the version whose public key they reported.
 	versionCache sync.Map
 
-	// mldsaVersions holds the resource names of the key versions known to be
-	// ML-DSA keys. Cloud KMS returns such a version's public key only in a
+	// mldsaVersions maps the resource names of the key versions known to be
+	// ML-DSA keys to their types.QuantumAlgorithm. Cloud KMS returns such a version's public key only in a
 	// format the request names, and signs its message rather than a digest,
 	// so both calls need to know the kind of key beforehand. A version's
 	// algorithm never changes.
@@ -1033,8 +1033,12 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte, opts crypto.Si
 // going through Sign, which always re-resolves the current primary version.
 //
 // An ML-DSA version signs a message, not a digest: digest is then the message.
+// It signs only under a parameter set Capabilities declares.
 func (b *Backend) signWithVersion(ctx context.Context, keyName string, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if b.isMLDSAVersion(keyName) {
+	if set, ok := b.mldsaVersions.Load(keyName); ok {
+		if !slices.Contains(b.mldsaOffered, set.(types.QuantumAlgorithm)) {
+			return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("%s signing: no key in mldsa_probe_keys has this parameter set", set)}
+		}
 		return b.signMLDSA(ctx, keyName, digest, opts)
 	}
 
@@ -1439,10 +1443,6 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			}
 		}
 
-		if set, ok := mldsaSetOf(key.GetVersionTemplate().GetAlgorithm()); ok {
-			attrs.QuantumAttributes = &types.QuantumAttributes{Algorithm: set.name}
-		}
-
 		// The signature algorithm tells callers the padding scheme (PKCS#1
 		// v1.5 or PSS) and hash. It is the algorithm of the exact version
 		// Signer pins, read from that version's public key: the template
@@ -1466,6 +1466,13 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 				alg = types.UnsupportedSignatureAlgorithm
 			}
 			attrs.SignatureAlgorithm = alg
+			// The parameter set is that of the same version, for the same
+			// reason; a key whose version was not read is listed without one.
+			for _, set := range mldsaSets {
+				if signatureAlgorithm(set.algorithm) == alg {
+					attrs.QuantumAttributes = &types.QuantumAttributes{Algorithm: set.name}
+				}
+			}
 		} else if key.Primary != nil {
 			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
 		}
@@ -1846,10 +1853,11 @@ func mldsaSetOf(algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm) (mld
 	return mldsaSet{}, false
 }
 
-// noteVersionAlgorithm remembers version if it is an ML-DSA key.
+// noteVersionAlgorithm remembers the parameter set of version if it is an
+// ML-DSA key.
 func (b *Backend) noteVersionAlgorithm(version *kmspb.CryptoKeyVersion) {
-	if _, ok := mldsaSetOf(version.GetAlgorithm()); ok {
-		b.mldsaVersions.Store(version.GetName(), struct{}{})
+	if set, ok := mldsaSetOf(version.GetAlgorithm()); ok {
+		b.mldsaVersions.Store(version.GetName(), set.name)
 	}
 }
 
@@ -1914,7 +1922,8 @@ func publicKeyPEM(pub *kmspb.PublicKey) ([]byte, error) {
 // signMLDSA signs message with the named ML-DSA key version, under the empty
 // FIPS 204 context. It refuses what Cloud KMS cannot sign as asked: a digest,
 // a context, and a message longer than mldsaMaxMessage, which is never hashed
-// instead.
+// instead. Whether the parameter set is offered is for signWithVersion to
+// check: the startup probe signs here before the offer is known.
 func (b *Backend) signMLDSA(ctx context.Context, versionName string, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if opts != nil && opts.HashFunc() != 0 {
 		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("ML-DSA signs the message, not a %s digest", opts.HashFunc())}
@@ -1981,7 +1990,7 @@ func (b *Backend) probeMLDSAKey(ctx context.Context, name string) (types.Quantum
 	if !ok {
 		return "", &errs.Detail{Err: ErrUnsupportedKeyType, Detail: fmt.Sprintf("%s is not an ML-DSA signing algorithm this backend uses", version.GetAlgorithm())}
 	}
-	b.mldsaVersions.Store(name, struct{}{})
+	b.mldsaVersions.Store(name, set.name)
 
 	pub, err := b.fetchPublicKey(ctx, name)
 	if err != nil {
