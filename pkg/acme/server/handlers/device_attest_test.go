@@ -16,6 +16,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -36,7 +37,9 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/stretchr/testify/require"
 )
 
@@ -259,6 +262,14 @@ func TestBindDeviceAttestationKey_RegistryChangedRefused(t *testing.T) {
 
 		requireProblem(t, setup.bind(t, setup.rec, setup.key), common.ErrTypeUnauthorized)
 	})
+
+	t.Run("the verifier is a nil pointer", func(t *testing.T) {
+		setup := newDeviceBindSetup(t)
+		setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = (*deviceAttestVerifier)(nil)
+
+		requireProblem(t, setup.bind(t, setup.rec, setup.key), common.ErrTypeUnauthorized)
+		require.Nil(t, setup.service.deviceAttestationVerifier())
+	})
 }
 
 // TestBindDeviceAttestationKey_DICERequiresThePossessionRequest is
@@ -418,7 +429,7 @@ func TestNewDeviceAttestVerifier_ReturnsAttestedIdentityAndEvidence(t *testing.T
 // A device the registry does not provision is refused at the challenge, as
 // unauthorized, however well formed its evidence (go-xkms#1441).
 func TestNewDeviceAttestVerifier_UnregisteredDeviceRefused(t *testing.T) {
-	verifier := NewDeviceAttestVerifier(newRegisteredDevices(t))
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), newRegisteredDevices(t))
 	key := newDICEAliasDeviceKey(t)
 
 	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
@@ -431,10 +442,120 @@ func TestNewDeviceAttestVerifier_UnregisteredDeviceRefused(t *testing.T) {
 	require.Nil(t, attested)
 }
 
+// TestDeviceAttest_FormatLeftOutOfTheRegistryRefused proves the server's own
+// format registry decides what device-attest-01 accepts, at the challenge and
+// again at finalization: a server composed without "dice" verifies no DICE
+// attestation, and binds no key by a DICE record an earlier composition left
+// (go-xkms#3491).
+func TestDeviceAttest_FormatLeftOutOfTheRegistryRefused(t *testing.T) {
+	setup := newDeviceBindSetup(t)
+	challenge := common.AttestationChallenge{
+		IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: hex.EncodeToString(setup.ueid),
+		Token: "token", KeyAuthorization: deviceAttestTestKeyAuth,
+		Payload: deviceAttestPayload(t, newDICEAliasCert(t, setup.key, deviceAttestTestKeyAuth, setup.ueid)),
+	}
+
+	// The same device passes both steps while "dice" is registered.
+	attested, err := setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01].VerifyAttested(nil, nil, challenge)
+	require.NoError(t, err)
+	require.Nil(t, setup.bind(t, attested.Attestation, setup.key))
+
+	for name, formats := range map[string]*format.Registry{
+		"tpm only":    deviceTestFormats(t, deviceattest01.FormatTPM),
+		"no registry": nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			verifier := NewDeviceAttestVerifier(formats, setup.registry)
+			refused, err := verifier.VerifyAttested(nil, nil, challenge)
+			require.ErrorIs(t, err, format.ErrUnknownFormat)
+			require.Nil(t, refused)
+
+			setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = verifier
+			problem := setup.bind(t, attested.Attestation, setup.key)
+			requireProblem(t, problem, common.ErrTypeBadCSR)
+			require.Contains(t, problem.Detail, "the server no longer verifies the attestation's format")
+			require.NotContains(t, problem.Detail, "does not match the attested key")
+		})
+	}
+}
+
+// TestDeviceAttest_DICEVerifierUnderAnotherNameRefused: a server that also
+// registers the shipped "dice" verifier under another name issues nothing by
+// that name. The challenge refuses the evidence, and a record of that name
+// binds no key, so a device withdrawn between the challenge and the
+// finalization is not authorized by it.
+func TestDeviceAttest_DICEVerifierUnderAnotherNameRefused(t *testing.T) {
+	const alias = "dice-alias"
+	setup := newDeviceBindSetup(t)
+	formats := deviceTestFormats(t)
+	entry, err := formats.Lookup(format.Name(deviceattest01.FormatDICE))
+	require.NoError(t, err)
+	entry.Name = alias
+	require.NoError(t, formats.Register(entry))
+	verifier := NewDeviceAttestVerifier(formats, setup.registry)
+	setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = verifier
+
+	payload, err := deviceattest01.EncodeAttestationRequest(&deviceattest01.AttestationObject{
+		Format:       alias,
+		AttStatement: deviceattest01.AttestationStatement{X5c: []interface{}{setup.rec.LeafDER}},
+	})
+	require.NoError(t, err)
+	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
+		IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: hex.EncodeToString(setup.ueid),
+		Token: "token", KeyAuthorization: deviceAttestTestKeyAuth, Payload: payload,
+	})
+	require.ErrorIs(t, err, deviceattest01.ErrInvalidAttestationFormat)
+	require.Nil(t, attested)
+
+	rec := *setup.rec
+	rec.Format = alias
+	setup.registry.withdraw(setup.ueid)
+	requireProblem(t, setup.bind(t, &rec, setup.key), common.ErrTypeBadCSR)
+	requireProblem(t, setup.bind(t, setup.rec, setup.key), common.ErrTypeUnauthorized)
+}
+
+// foreignAttestingVerifier is an attesting verifier of an embedder's own.
+type foreignAttestingVerifier struct{}
+
+func (foreignAttestingVerifier) VerifyAttested(*net.Resolver, common.CertificateAuthority, common.AttestationChallenge) (*common.AttestedIdentity, error) {
+	return &common.AttestedIdentity{Identifier: "device"}, nil
+}
+
+// TestNewRestService_DeviceAttestVerifierMustBeTheServersOwn: finalization
+// reads the formats and the trust policy NewDeviceAttestVerifier keeps, so a
+// server is not built with another verifier for device-attest-01.
+func TestNewRestService_DeviceAttestVerifierMustBeTheServersOwn(t *testing.T) {
+	build := func(challengeType string, verifier common.AttestingVerifier) error {
+		_, err := NewRestService(&Params{
+			BaseRESTURI: "https://acme.test.example.com", CA: &MockCA{},
+			Logger: setupTestLogger(), StorageFactory: setupTestStorage(t),
+			AttestingVerifiers: map[string]common.AttestingVerifier{challengeType: verifier},
+		})
+		return err
+	}
+
+	err := build(common.ChallengeTypeDeviceAttest01, foreignAttestingVerifier{})
+	require.ErrorContains(t, err, "handlers.NewDeviceAttestVerifier")
+	err = build(common.ChallengeTypeDeviceAttest01, (*deviceAttestVerifier)(nil))
+	require.ErrorContains(t, err, "handlers.NewDeviceAttestVerifier", "a nil pointer carries no format registry")
+
+	for name, policy := range map[string]deviceattest01.AttestationVerifier{
+		"no trust policy":            nil,
+		"a nil *TrustAnchorVerifier": (*deviceattest01.TrustAnchorVerifier)(nil),
+	} {
+		err = build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), policy))
+		require.ErrorContains(t, err, "a trust policy that is not nil", name)
+	}
+
+	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, NewDeviceAttestVerifier(deviceTestFormats(t), newRegisteredDevices(t))))
+	require.NoError(t, build(common.ChallengeTypeDeviceAttest01, nil))
+	require.NoError(t, build(common.ChallengeTypeEndorse01, foreignAttestingVerifier{}))
+}
+
 // TestNewDeviceAttestVerifier_UndecodablePayloadRefused proves a client that
 // answers with anything but {"attObj": base64url(CBOR)} gets no identity.
 func TestNewDeviceAttestVerifier_UndecodablePayloadRefused(t *testing.T) {
-	verifier := NewDeviceAttestVerifier(newRegisteredDevices(t))
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), newRegisteredDevices(t))
 
 	for name, payload := range map[string][]byte{
 		"an empty object (what a bare accept sends)": []byte(`{}`),
@@ -454,7 +575,26 @@ func TestNewDeviceAttestVerifier_UndecodablePayloadRefused(t *testing.T) {
 // no trust policy refuses every attestation rather than accepting a chain it
 // cannot anchor.
 func TestNewDeviceAttestVerifier_NoVerifierRefused(t *testing.T) {
-	verifier := NewDeviceAttestVerifier(nil)
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), nil)
+
+	leafDER := newDICEAliasCert(t, newDICEAliasDeviceKey(t), deviceAttestTestKeyAuth, []byte{0x01})
+	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
+		IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: "device",
+		Token: "token", KeyAuthorization: deviceAttestTestKeyAuth, Payload: deviceAttestPayload(t, leafDER),
+	})
+	require.ErrorIs(t, err, deviceattest01.ErrNoAttestationVerifier)
+	require.Nil(t, attested)
+}
+
+// TestNewDeviceAttestVerifier_TypedNilVerifierRefused proves a nil
+// *TrustAnchorVerifier inside the interface is no trust policy: the challenge
+// is refused as with a nil one, and finalization finds none to confirm by.
+func TestNewDeviceAttestVerifier_TypedNilVerifierRefused(t *testing.T) {
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), (*deviceattest01.TrustAnchorVerifier)(nil))
+
+	built, ok := asDeviceAttestVerifier(verifier)
+	require.False(t, ok, "the typed nil was kept as a trust policy")
+	require.Nil(t, built)
 
 	leafDER := newDICEAliasCert(t, newDICEAliasDeviceKey(t), deviceAttestTestKeyAuth, []byte{0x01})
 	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
@@ -471,7 +611,7 @@ func TestNewDeviceAttestVerifier_NoVerifierRefused(t *testing.T) {
 // identity binding is defined for permanent-identifier, and this server offers
 // no other identifier type for device-attest-01.
 func TestNewDeviceAttestVerifier_WrongIdentifierTypeRefused(t *testing.T) {
-	verifier := NewDeviceAttestVerifier(newRegisteredDevices(t))
+	verifier := NewDeviceAttestVerifier(deviceTestFormats(t), newRegisteredDevices(t))
 
 	attested, err := verifier.VerifyAttested(nil, nil, common.AttestationChallenge{
 		IdentifierType: common.AuthzTypeDNS, IdentifierValue: "example.com",
@@ -562,6 +702,116 @@ func TestChallengeHandler_DeviceAttest01_IdentityMismatchRefused(t *testing.T) {
 	require.NotNil(t, stored.Error)
 	require.Equal(t, "urn:ietf:params:acme:error:unauthorized", stored.Error.Type)
 	require.Nil(t, stored.DeviceAttestation, "no record may be persisted when the identity does not authorize the order")
+}
+
+// customDeviceFormat is an attestation format this repository does not ship:
+// an alias certificate whose device is named "unit-" and its UEID. identity is
+// the rule it registers, nil for a format that names no device.
+func customDeviceFormat(identity func(*deviceattest01.VerifiedAttestation) (string, error)) format.Entry {
+	return format.Entry{
+		Name: customFormatName, Class: "test",
+		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+		Verifier: deviceattest01.CSRBindingFormatVerifier(
+			func(_ context.Context, object *deviceattest01.AttestationObject, _ deviceattest01.AttestationVerifier, _ string) (*deviceattest01.VerifiedAttestation, map[string]claims.Class, error) {
+				der, ok := object.AttStatement.X5c[0].([]byte)
+				if !ok {
+					return nil, nil, deviceattest01.ErrInvalidAttestationObject
+				}
+				leaf, err := x509.ParseCertificate(der)
+				if err != nil {
+					return nil, nil, err
+				}
+				return &deviceattest01.VerifiedAttestation{Leaf: leaf, AttestedSPKI: leaf.RawSubjectPublicKeyInfo},
+					map[string]claims.Class{"key_origin": claims.ClassVerified}, nil
+			},
+			identity,
+			func(v *deviceattest01.VerifiedAttestation, csr *x509.CertificateRequest) error {
+				if !bytes.Equal(v.AttestedSPKI, csr.RawSubjectPublicKeyInfo) {
+					return attestation.ErrKeyNotBound
+				}
+				return nil
+			}),
+	}
+}
+
+const customFormatName = "test/custom"
+
+// customUnitIdentity is customDeviceFormat's identity rule.
+func customUnitIdentity(v *deviceattest01.VerifiedAttestation) (string, error) {
+	ueid, err := dice.DeviceUeid(v.Leaf)
+	if err != nil {
+		return "", err
+	}
+	return "unit-" + hex.EncodeToString(ueid), nil
+}
+
+// runCustomFormat answers setup's challenge with a customFormatName object, on
+// a server that registers entries beside the shipped formats.
+func runCustomFormat(t *testing.T, setup *deviceAttestChallengeSetup, entries ...format.Entry) entities.ACMEChallenge {
+	t.Helper()
+	formats := deviceTestFormats(t)
+	for _, entry := range entries {
+		require.NoError(t, formats.Register(entry))
+	}
+	setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = NewDeviceAttestVerifier(formats, setup.registry)
+
+	keyAuth, err := KeyAuthorization(setup.authz.Challenges[0].Token, setup.accountKey.PublicKey)
+	require.NoError(t, err)
+	payload, err := deviceattest01.EncodeAttestationRequest(&deviceattest01.AttestationObject{
+		Format:       customFormatName,
+		AttStatement: deviceattest01.AttestationStatement{X5c: []interface{}{newDICEAliasCert(t, setup.deviceKey, keyAuth, setup.deviceIdentity)}},
+	})
+	require.NoError(t, err)
+	return setup.run(t, json.RawMessage(payload))
+}
+
+// TestChallengeHandler_DeviceAttest01_CustomFormatNamesItsDevice is
+// go-xkms#3491: a format an operator registers supplies the rule its device
+// identity is read by, so its evidence passes the challenge for the order that
+// names the device and binds its key at finalization.
+func TestChallengeHandler_DeviceAttest01_CustomFormatNamesItsDevice(t *testing.T) {
+	setup := newDeviceAttestChallengeSetup(t, "unit-deadbeef", []byte{0xDE, 0xAD, 0xBE, 0xEF})
+
+	stored := runCustomFormat(t, setup, customDeviceFormat(customUnitIdentity))
+	require.Equal(t, common.StatusValid, stored.Status, "%+v", stored.Error)
+	rec := stored.DeviceAttestation
+	require.NotNil(t, rec)
+	require.Equal(t, customFormatName, rec.Format)
+	require.Equal(t, "unit-deadbeef", rec.DeviceIdentityValue)
+
+	bind := func(key *ecdsa.PrivateKey) *entities.Error {
+		der, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+		require.NoError(t, err)
+		csr, err := x509.ParseCertificateRequest(der)
+		require.NoError(t, err)
+		return setup.service.bindDeviceAttestationKey(context.Background(), rec, deviceAttestOrder(rec), csr)
+	}
+	require.Nil(t, bind(setup.deviceKey))
+	requireProblem(t, bind(newDICEAliasDeviceKey(t)), common.ErrTypeBadCSR)
+}
+
+// TestChallengeHandler_DeviceAttest01_CustomFormatRefused: a custom format
+// passes the challenge by its registered identity rule alone, never by a
+// shipped format's.
+func TestChallengeHandler_DeviceAttest01_CustomFormatRefused(t *testing.T) {
+	for name, tc := range map[string]struct {
+		identifier string
+		entries    []format.Entry
+	}{
+		"another device's order":    {"unit-00", []format.Entry{customDeviceFormat(customUnitIdentity)}},
+		"the dice rule's identity":  {"deadbeef", []format.Entry{customDeviceFormat(customUnitIdentity)}},
+		"no identity rule":          {"deadbeef", []format.Entry{customDeviceFormat(nil)}},
+		"the format not registered": {"unit-deadbeef", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			setup := newDeviceAttestChallengeSetup(t, tc.identifier, []byte{0xDE, 0xAD, 0xBE, 0xEF})
+
+			stored := runCustomFormat(t, setup, tc.entries...)
+			require.Equal(t, common.StatusInvalid, stored.Status)
+			require.NotNil(t, stored.Error)
+			require.Nil(t, stored.DeviceAttestation)
+		})
+	}
 }
 
 // TestChallengeHandler_DeviceAttest01_MatchingIdentityPersistsRecord is the

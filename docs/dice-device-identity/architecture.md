@@ -89,7 +89,7 @@ Steps 1-4 and step 5 are one exchange for a CSR carrying its evidence, and TWO
 for ACME: device-attest-01 delivers the chain at the challenge and the CSR at
 finalization. There the leaf is carried across as a VerifiedAttestation, the
 CSR is the device's possession request (below), and step 5 is
-BindCSRKey and then VerifyPossessionCSR, both before issuance. The challenge
+BindCSRKeyIn and then VerifyPossessionCSR, both before issuance. The challenge
 verifier refuses to answer for the dice format on its own, so step 5 cannot be
 the step that gets skipped.
 ```
@@ -253,7 +253,7 @@ fixed-template alias certificate has room for one DICE extension, so it uses
 the claim (`pkg/attestation/dice/uccs.go:60-66`). Every reader in
 this repo goes through `dice.DeviceUeid` (`extension.go:690`) — `dice.Verify`
 and the device-attest-01 identity gate
-(`pkg/acme/challenges/device-attest-01/identity.go:163`) — so no reader can
+(`pkg/acme/challenges/device-attest-01/identity.go:231`) — so no reader can
 miss a claim-only device. A certificate stating both must state the same value;
 a disagreement is `ErrUeidConflict`, because choosing one would make the
 device's identity depend on which placement a reader happened to consult.
@@ -279,12 +279,12 @@ ACME, where the order's `permanentIdentifier` is the hex UEID read by
 
 A template-minting device has no ASN.1 encoder, and its alias key is its static
 DeviceID key, so the leaf it presents at the challenge says nothing about which
-finalize it belongs to (`pkg/acme/challenges/device-attest-01/possession.go:40-47`).
+finalize it belongs to (`pkg/acme/challenges/device-attest-01/possession.go:42-50`).
 It proves possession at finalize instead, by signing a PKCS#10
 CertificationRequestInfo filled in from a fixed template. The template's inputs
 are the attested key, the claims set the alias certificate carries, and one
 host-supplied value, `b = SHA-256(keyAuthorization)`, the same `b` the
-challenge carried (`DICENonce`, `deviceattest01.go:452`). The host rebuilds the
+challenge carried (`DICENonce`, `deviceattest01.go:531`). The host rebuilds the
 CertificationRequestInfo and wraps the device's signature
 (`AssemblePossessionCSR`, `possession.go:375`); a device that can sign a
 digest through a Go `crypto.Signer` uses `SignPossessionCSR` (`:404`). The ACME
@@ -328,10 +328,10 @@ order:
 | the request's identifiers are exactly the order's | `ErrPossessionIdentifierMismatch` | `possession.go:516` |
 | the application evidence is the device's registered reference, compared in constant time; a nil reference is refused | `ErrPossessionApplicationEvidenceMismatch` | `possession.go:525` |
 
-The ACME finalize handler first runs `BindCSRKey`, the gate every format
+The ACME finalize handler first runs `BindCSRKeyIn`, the gate every format
 shares, then reads the device's registry record once and runs this check
 against its application reference for every `dice` record
-(`pkg/acme/server/handlers/device_attest.go:229-258`, called from
+(`pkg/acme/server/handlers/device_attest.go:282-317`, called from
 `order_finalize.go:976`). A refusal is `badCSR`; a registry that gives no
 record is `unauthorized`.
 

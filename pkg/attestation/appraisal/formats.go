@@ -40,3 +40,8 @@ func LaunchLogEntry() format.Entry {
 		Log: format.Log{StartsAtBoot: true, RecordsExceptions: true},
 	}
 }
+
+// Formats returns the format registry the Appraiser was composed with, for a
+// component that must judge evidence by the same formats. It is nil when
+// WithFormats set none, and the endorsement kinds are then the shipped ones.
+func (a *Appraiser) Formats() *format.Registry { return a.formats }

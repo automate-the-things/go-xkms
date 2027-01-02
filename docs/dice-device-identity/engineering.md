@@ -243,7 +243,7 @@ The possession request's sentinels live beside it in
 `ErrPossessionMeasurementsShape`, `ErrPossessionClaimsMismatch`,
 `ErrPossessionApplicationEvidenceMismatch`. The finalize
 handler reports each as `badCSR` with the sentinel's text
-(`pkg/acme/server/handlers/device_attest.go:247-258`).
+(`pkg/acme/server/handlers/device_attest.go:299-310`).
 
 `pkg/ca` adds `ErrDICEEvidenceMissing` and `ErrDICEEvidenceInvalid`. The
 `dice-idevid` profile refuses a `DiceTcbInfo` with **no `fwids`** — reported as
@@ -299,7 +299,7 @@ builder's refusals, `TestParsePossessionCSRRefusesAnythingButTheTemplate`
 the parser's refusals, and `TestVerifyPossessionCSRSignature`, `...Key`,
 `...Nonce` and `...Identifiers` accept and refuse each finalize check. At the
 handler, `TestBindDeviceAttestationKey_DICERequiresThePossessionRequest`
-(`pkg/acme/server/handlers/device_attest_test.go:269`) refuses an ordinary
+(`pkg/acme/server/handlers/device_attest_test.go:280`) refuses an ordinary
 request for the attested key.
 
 ```
@@ -326,7 +326,7 @@ The version-2 set's eat_profile is `https://github.com/jeremyhahn/trusted-firmwa
 
 The alias chain declares the root in DiceTcbInfo (§6.1.1): vendorInfo is the DER OID 1.3.6.1.4.1.29377.101.24.1 (hardware) or .24.2 (software), go-xkms's own values under id-tp-diceRootOfTrust (`pkg/attestation/dice/roottype.go:70-82`), and a set `notSecure` flag (§6.1.1) is a software root whatever vendorInfo says. A software root on any layer makes the identity software-rooted; the chain is hardware only when some layer names hardware and none is a software root, and a chain that declares nothing, or whose vendorInfo is another vendor's, reports unreported (`roottype.go:126-197`). The root type is read only from the certificates on the paths that verified to a configured trusted root; with none, or a chain that did not verify to one, it is unreported whatever the certificates declare, and certificates off those paths are never read (`RootTypeFromPaths`, `roottype.go:157`).
 
-`pkg/attestation/dice` verification reports it (`Evidence.RootType`, `verify.go:195`, set by `Verify` at `:323`), the attestation result handed to the relying party carries it (`pkg/attestation/types.go:248`, `verifier.go:146`, anchoring a DICE chain through `dice.VerifyChain` at `:515`), device-attest-01 hands it to the caller and persists it with the attestation (`pkg/acme/challenges/device-attest-01/binding.go:115`, `pkg/acme/entities/device_attestation.go:88`), and `sdk/go` re-exports it (`DICERootType`). A software root is `notSecure`, so a verifier accepts one only when its policy permits that flag, whichever certificate of the verified path declared it (`verifyRootTypePermitted`, `verify.go:717`).
+`pkg/attestation/dice` verification reports it (`Evidence.RootType`, `verify.go:195`, set by `Verify` at `:323`), the attestation result handed to the relying party carries it (`pkg/attestation/types.go:248`, `verifier.go:146`, anchoring a DICE chain through `dice.VerifyChain` at `:515`), device-attest-01 hands it to the caller and persists it with the attestation (`pkg/acme/challenges/device-attest-01/binding.go:116`, `pkg/acme/entities/device_attestation.go:88`), and `sdk/go` re-exports it (`DICERootType`). A software root is `notSecure`, so a verifier accepts one only when its policy permits that flag, whichever certificate of the verified path declared it (`verifyRootTypePermitted`, `verify.go:717`).
 
 ### AVR alias certificates today
 

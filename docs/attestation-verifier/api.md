@@ -137,7 +137,7 @@ application).
 
 A quote request may carry the TPM's EK certificate. It is not a check of its
 own: with the AK certificate it decides the result's `root_class`
-(`pkg/attestation/appraisal/verifier.go:1534`). An EK certificate the AK
+(`rootClass`, `pkg/attestation/appraisal/verifier.go:1610`). An EK certificate the AK
 certificate does not name is not used.
 
 ### Appraise request
@@ -247,6 +247,7 @@ server is built with an `XKMSService`; a service without an Appraiser answers
 | `xkms.ErrNotConfigured`, `ErrStoreUnavailable` | Unavailable | 503 |
 | `ErrNilRequest`, `ErrInvalidName`, `ErrInvalidTenant`, `ErrInvalidRepository`, `ErrEndorsementInvalid`, `ErrReferenceValuesRejected`, `ErrInvalidAKIntermediate` | InvalidArgument | 400 |
 | `ErrEvidenceRefused` | InvalidArgument | 400, with `reason` `EVIDENCE_REFUSED` |
+| `format.ErrUnknownFormat` (`pkg/attestation/format`; the server has no format of the platform class `tpm`, so it appraises no quote) | InvalidArgument | 400, the message names the class |
 | `ErrRecordNotFound` | NotFound | 404 |
 | `xkms.ErrKeyNotFound` (a repository-signed CoRIM and no release signing key) | FailedPrecondition | 409, under a fixed message without the key ID |
 | `auth.ErrUnauthenticated` (the service's own authorization check) | Unauthenticated | 401, under a fixed message |

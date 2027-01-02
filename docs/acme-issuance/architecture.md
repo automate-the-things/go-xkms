@@ -76,15 +76,15 @@ CSR must be the
 possession request whose `tcg-dice-UCCS-evidence` nonce is this order's
 challenge: the alias certificate proves the key answered a challenge, and the
 request's own nonce proves its holder asked for this order's certificate, so a
-request signed for one order cannot finalize another. Both key-binding
-phases go through the one binding gate, `attestation.VerifyInvariants`, that
+request signed for one order cannot finalize another. For the shipped
+formats both key-binding phases go through the one binding gate, `attestation.VerifyInvariants`, that
 the TCG-CSR and SignCSR carriers use. See
 [engineering.md](engineering.md#device-attest-01-key-binding). For the `dice`
 format the CSR is the device's possession request — a fixed template the
-device signs over `SHA-256(keyAuthorization)`. Finalize runs `BindCSRKey`
-first, then reads the device registry once and checks the request with
+device signs over `SHA-256(keyAuthorization)`. Finalize runs `BindCSRKeyIn`
+first, with the server's own format registry, then reads the device registry once and checks the request with
 `VerifyPossessionCSR` (`bindDeviceAttestationKey`,
-`pkg/acme/server/handlers/device_attest.go:217`).
+`pkg/acme/server/handlers/device_attest.go:256`).
 
 The evidence being verifiable says nothing about which device produced it,
 since attestation evidence is not secret: without the identity check, a
@@ -217,7 +217,7 @@ through ACME against an existing node's directory.
   (RFC 8659, plus RFC 8657's `accounturi`/`validationmethods` parameters)
   before issuing, wired through `Params.CAAValidator` and
   constructed from the required issuer identities in both xkmsd
-  (`acme.caa_identities`; `cmd/xkmsd/acme.go:349`,
+  (`acme.caa_identities`; `cmd/xkmsd/acme.go:373`,
   `order_finalize.go:996,1031`) and the standalone `TrustedCA`
   (`TCAACMEConfig.CAIdentifiers`; `pkg/acme/client/trustedca.go`);
   go-xkms#788. An ACME server
@@ -247,7 +247,7 @@ through ACME against an existing node's directory.
   handler ever reads the connection while holding shared state
   (go-xkms#1171). The per-tenant overall quota (`tenant_rate_limiter.go`)
   exists in both compositions; the RFC 8555 Section 6.6 per-category limits
-  are mounted by xkmsd (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:958`).
+  are mounted by xkmsd (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:1028`).
   The tenant quota is keyed exclusively on
   a tenant `handlers.RestService.TenantAuthMiddleware` resolves from a fully
   verified JWS `kid` — never from a client-asserted header, host, or path —

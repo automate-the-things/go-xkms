@@ -16,6 +16,7 @@ package deviceattest01
 import (
 	"bytes"
 	"crypto/x509"
+	"strconv"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
@@ -41,7 +42,8 @@ import (
 // its profile table -- and is the one implementation of them in this
 // repository, shared with the TCG and SignCSR carriers. This file is how the
 // ACME carrier reaches it: the verified evidence is carried from challenge to
-// finalization, and BindCSRKey applies the gate.
+// finalization, and the binding rules of the shipped formats apply the gate
+// (bindByInvariants). A format registered beside them brings its own rule.
 //
 // Attestation chains are not secret. They travel with every enrollment, so
 // without this comparison anyone who has seen one genuine device's answer can
@@ -135,7 +137,7 @@ type VerifiedAttestation struct {
 //     also carry, and the challenge the leaf's eat_nonce; for
 //     FormatTPM the key is PubArea's, re-verified as certified by the AIK
 //     under the TPM2_Certify checks, and the challenge the certification's
-//     extraData. Both are applied by pkg/attestation's gate rather than
+//     extraData. Both formats' rules apply pkg/attestation's gate rather than
 //     open-coded here, so the ACME carrier and the SignCSR carrier cannot
 //     drift into two different ideas of what binding means.
 //
@@ -153,9 +155,29 @@ func (v *VerifiedAttestation) BindCSRKey(csr *x509.CertificateRequest) error {
 	return v.BindCSRKeyIn(formats, csr)
 }
 
+// bindByInvariants is the binding rule of a shipped format: the evidence built
+// for the certificate request must pass pkg/attestation's binding gate, which
+// refuses a format outside its own table.
+func bindByInvariants(
+	evidence func(*VerifiedAttestation, *x509.CertificateRequest) (*attestation.Evidence, error),
+) func(*VerifiedAttestation, *x509.CertificateRequest) error {
+	return func(v *VerifiedAttestation, csr *x509.CertificateRequest) error {
+		ev, err := evidence(v, csr)
+		if err != nil {
+			return err
+		}
+		return attestation.VerifyInvariants(ev)
+	}
+}
+
 // diceCSREvidence is the binding evidence for FormatDICE: the alias leaf must
-// certify the CSR's key and still carry this exchange's nonce.
+// certify the CSR's key and still carry this exchange's nonce. A record of
+// another format name is refused: finalization checks the possession request
+// and the provisioning record for FormatDICE alone.
 func diceCSREvidence(v *VerifiedAttestation, csr *x509.CertificateRequest) (*attestation.Evidence, error) {
+	if v.Format != FormatDICE {
+		return nil, &errs.Detail{Err: ErrKeyBindingUnavailable, Detail: "the dice binding rule was given a record of format " + strconv.Quote(string(v.Format))}
+	}
 	leaf, err := v.verifiedLeaf()
 	if err != nil {
 		return nil, err

@@ -21,11 +21,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
 )
 
-// android-root and ek-root anchor certificate chains, so each is stored as
-// a CA certificate and never as a pinned public key.
-func TestValidateEndorsement_DeviceRoots(t *testing.T) {
+// android-root and ek-root anchor certificate chains, so an Appraiser stores
+// each as a CA certificate and never as a pinned public key.
+func TestPutEndorsement_DeviceRoots(t *testing.T) {
+	store, err := NewStore(StoreConfig{DAOs: dao.NewStoreFactory(newFaultKV())})
+	require.NoError(t, err)
+	app, err := NewAppraiser(store)
+	require.NoError(t, err)
 	ca, err := appraisaltest.NewAuthority("device root")
 	require.NoError(t, err)
 	pub, err := ca.PublicKeyPEM()
@@ -33,8 +38,9 @@ func TestValidateEndorsement_DeviceRoots(t *testing.T) {
 
 	for _, kind := range []EndorsementKind{EndorsementAndroidRoot, EndorsementEKRoot} {
 		t.Run(string(kind), func(t *testing.T) {
-			require.NoError(t, validateEndorsement(&PutEndorsementRequest{Name: "root", Kind: kind, CertificatePEM: ca.CertificatePEM()}))
-			err := validateEndorsement(&PutEndorsementRequest{Name: "root", Kind: kind, PublicKeyPEM: pub})
+			_, err := app.PutEndorsement(t.Context(), "acme", &PutEndorsementRequest{Name: "root", Kind: kind, CertificatePEM: ca.CertificatePEM()})
+			require.NoError(t, err)
+			_, err = app.PutEndorsement(t.Context(), "acme", &PutEndorsementRequest{Name: "root", Kind: kind, PublicKeyPEM: pub})
 			require.ErrorIs(t, err, ErrEndorsementInvalid)
 			assert.Contains(t, err.Error(), string(kind))
 		})

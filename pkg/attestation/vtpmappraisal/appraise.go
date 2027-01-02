@@ -53,6 +53,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -531,13 +532,18 @@ func passed(checks []appraisal.AppraisalCheck, name string) bool {
 }
 
 // anchors is a pool of the tenant's endorsements of kind, less the
-// certificates withdrawn holds.
+// certificates withdrawn holds. It is empty for a kind that no format of TPM
+// evidence registered with the quote appraiser uses, by the rule the quote
+// itself is anchored by: a stored endorsement of it anchors nothing.
 func (a *Appraiser) anchors(ctx context.Context, tenant string, kind appraisal.EndorsementKind, withdrawn map[string]struct{}) (*x509.CertPool, error) {
+	pool := x509.NewCertPool()
+	if formats := a.Quotes.Formats(); formats != nil && !slices.Contains(formats.RootPurposes(appraisal.PlatformClassTPM), string(kind)) {
+		return pool, nil
+	}
 	list, err := a.Quotes.ListEndorsements(ctx, tenant, &appraisal.ListEndorsementsRequest{Kind: kind})
 	if err != nil {
 		return nil, fmt.Errorf("%w: read the %s endorsements: %v", ErrAppraiserConfig, kind, err)
 	}
-	pool := x509.NewCertPool()
 	for _, e := range list.Endorsements {
 		leaf, rest, err := evidence.ParseCertificatesPEM([]byte(e.CertificatePEM))
 		if err != nil {
@@ -744,7 +750,7 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 		ReferenceValues:  ev.ReferenceValues,
 	})
 	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrVMQuoteRefused, err)
+		return "", fmt.Errorf("%w: %w", ErrVMQuoteRefused, err)
 	}
 	if !passed(result.Checks, appraisal.AppraisalCheckAKCertificate) || !passed(result.Checks, appraisal.AppraisalCheckQuote) {
 		return "", ErrVMQuoteRefused

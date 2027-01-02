@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
@@ -238,6 +239,7 @@ type world struct {
 	hostEKKey, vtpmEKKey *ecdsa.PrivateKey
 	hostAK, otherHostAK  *appraisaltest.AttestationKey
 	vtpmAK               *appraisaltest.AttestationKey
+	store                *appraisal.Store
 	quotes               *appraisal.Appraiser
 
 	// The stored host result: recorded under recordTenant for the host
@@ -283,11 +285,11 @@ func newWorldIn(t *testing.T, tenant string) *world {
 	w.otherIssuer = newAuthority(t, "other EK issuer", nil)
 	rvCA := newAuthority(t, "reference value CA", nil)
 
-	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
-	if err != nil {
+	var err error
+	if w.store, err = appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()}); err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	if w.quotes, err = appraisal.NewAppraiser(store); err != nil {
+	if w.quotes, err = appraisal.NewAppraiser(w.store); err != nil {
 		t.Fatalf("appraiser: %v", err)
 	}
 	for _, e := range []appraisal.PutEndorsementRequest{
@@ -438,6 +440,106 @@ func (w *world) refused(want error) {
 	if r != nil {
 		w.t.Fatalf("refused appraisal returned a result: %+v", r)
 	}
+}
+
+// appraisesNothing makes a fixture's entry one that carries evidence.
+var appraisesNothing = format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+	return nil, errors.New("the fixture appraises nothing")
+})
+
+// A stored endorsement anchors the host's certificates only while a format
+// registered with the quote appraiser uses its kind.
+func TestAppraise_StoredRootNeedsARegisteredFormat(t *testing.T) {
+	ek, ak := string(appraisal.EndorsementEKRoot), string(appraisal.EndorsementAKRoot)
+	for _, tt := range []struct {
+		name     string
+		purposes []string
+		want     error
+	}{
+		{name: "both kinds", purposes: []string{ak, ek}},
+		{name: "no ek-root", purposes: []string{ak}, want: ErrHostEKRefused},
+		{name: "no ak-root", purposes: []string{ek}, want: ErrHostAKRefused},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld(t)
+			reg := format.NewRegistry()
+			if err := reg.Register(format.Entry{
+				Name: "test-tpm", Class: appraisal.PlatformClassTPM, RootPurposes: tt.purposes,
+				Claims:   map[string]claims.Class{"key_origin": claims.ClassVerified},
+				Verifier: appraisesNothing,
+			}); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			quotes, err := appraisal.NewAppraiser(w.store, appraisal.WithFormats(reg))
+			if err != nil {
+				t.Fatalf("appraiser: %v", err)
+			}
+			w.app.Quotes = quotes
+			if tt.want != nil {
+				w.refused(tt.want)
+				return
+			}
+			if _, err := w.appraise(); err != nil {
+				t.Fatalf("appraise: %v", err)
+			}
+		})
+	}
+}
+
+// The host's certificates are TPM evidence: an ek-root that only a format of
+// another class, or a TPM log, declares anchors no host EK certificate, though
+// the tenant stored the root.
+func TestAppraise_AnotherClassAnchorsNoHostEK(t *testing.T) {
+	ek, ak := string(appraisal.EndorsementEKRoot), string(appraisal.EndorsementAKRoot)
+	produced := map[string]claims.Class{"key_origin": claims.ClassVerified}
+	for _, tt := range []struct {
+		name  string
+		other format.Entry
+	}{
+		{"another class", format.Entry{Name: "test-tee", Class: "test-tee", RootPurposes: []string{ek}, Claims: produced, Verifier: appraisesNothing}},
+		{"the launch log", appraisal.LaunchLogEntry()},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld(t)
+			reg := format.NewRegistry()
+			for _, e := range []format.Entry{
+				{Name: "test-tpm", Class: appraisal.PlatformClassTPM, RootPurposes: []string{ak}, Claims: produced, Verifier: appraisesNothing},
+				tt.other,
+			} {
+				if err := reg.Register(e); err != nil {
+					t.Fatalf("register: %v", err)
+				}
+			}
+			quotes, err := appraisal.NewAppraiser(w.store, appraisal.WithFormats(reg))
+			if err != nil {
+				t.Fatalf("appraiser: %v", err)
+			}
+			w.app.Quotes = quotes
+			w.refused(ErrHostEKRefused)
+		})
+	}
+}
+
+// A registry without a TPM format anchors no host certificate, so the host
+// steps refuse. The registered format is of another class and declares both
+// roots.
+func TestAppraise_NoTPMFormatAnchorsNoHost(t *testing.T) {
+	w := newWorld(t)
+	reg := format.NewRegistry()
+	if err := reg.Register(format.Entry{
+		Name: "tpm-like-tee", Class: "test-tee",
+		RootPurposes: []string{string(appraisal.EndorsementAKRoot), string(appraisal.EndorsementEKRoot)},
+		Claims:       map[string]claims.Class{"key_origin": claims.ClassVerified},
+		Verifier:     appraisesNothing,
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	quotes, err := appraisal.NewAppraiser(w.store, appraisal.WithFormats(reg))
+	if err != nil {
+		t.Fatalf("appraiser: %v", err)
+	}
+	w.app.Quotes = quotes
+	w.refused(ErrHostEKRefused)
 }
 
 func TestAppraise_AffirmsInApprovedNames(t *testing.T) {

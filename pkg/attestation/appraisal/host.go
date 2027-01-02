@@ -225,7 +225,8 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		req.EKCertificatePEM = ekChainPEM(ev.EKCertificate, ev.EKIntermediates)
 	}
 	req.PCRBank, req.LaunchLog = ev.PCRBank, ev.LaunchLog
-	result, divergences, launchDivergences, latest, err := a.appraiseQuote(ctx, tenant, req, ev)
+	host, refusedLog := a.registeredLaunchLog(ev)
+	result, divergences, launchDivergences, latest, err := a.appraiseQuote(ctx, tenant, req, host, refusedLog)
 	if err != nil {
 		return nil, err
 	}

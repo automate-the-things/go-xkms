@@ -137,7 +137,7 @@ func (refusingReference) RegisteredApplicationReference(context.Context, *device
 func TestBindDeviceAttestationKey_VerifierDecidesTheReference(t *testing.T) {
 	setup := newDeviceBindSetup(t)
 	setReference(setup, possessionApplicationEvidence)
-	setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = NewDeviceAttestVerifier(refusingReference{setup.registry})
+	setup.service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = NewDeviceAttestVerifier(deviceTestFormats(t), refusingReference{setup.registry})
 	csr := deviceAttestCSR(t, setup.key, setup.rec)
 
 	problem := setup.service.bindDeviceAttestationKey(context.Background(), setup.rec, deviceAttestOrder(setup.rec), csr)

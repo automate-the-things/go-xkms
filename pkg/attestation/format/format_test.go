@@ -16,6 +16,7 @@ package format_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 
@@ -86,6 +87,18 @@ func TestRegistry_RefusesSecondClassForAFormat(t *testing.T) {
 	class, ok := reg.Class("test/report")
 	require.True(t, ok)
 	assert.Equal(t, "sev-snp", class, "the first registration stands")
+	first, err := reg.Lookup("test/report")
+	require.NoError(t, err)
+	assert.False(t, first.ReleaseTarget, "a format is a release target only when its entry says so")
+
+	// A repeat that differs in what the registry cannot compare, or in the
+	// release-target declaration, changes nothing.
+	repeat := entry("test/report", "sev-snp", nil)
+	repeat.ReleaseTarget = true
+	requireNamed(t, reg.Register(repeat), format.ErrDuplicateFormat, "test/report")
+	first, err = reg.Lookup("test/report")
+	require.NoError(t, err)
+	assert.False(t, first.ReleaseTarget, "the first registration stands")
 }
 
 func TestRegistry_RefusesEntryWithoutClaimDeclarations(t *testing.T) {
@@ -106,6 +119,8 @@ func TestRegistry_RefusesInvalidEntry(t *testing.T) {
 		"unknown claim":     func(e *format.Entry) { e.Claims["no_such_claim"] = claims.ClassMeasured },
 		"class not allowed": func(e *format.Entry) { e.Claims["pcrs"] = claims.ClassEndorsed },
 		"blank purpose":     func(e *format.Entry) { e.RootPurposes = []string{""} },
+		"reference signer":  func(e *format.Entry) { e.RootPurposes = []string{"ak-root", "reference-signer"} },
+		"target unverified": func(e *format.Entry) { e.ReleaseTarget, e.Verifier = true, nil },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -115,6 +130,40 @@ func TestRegistry_RefusesInvalidEntry(t *testing.T) {
 			require.ErrorIs(t, reg.Register(e), format.ErrInvalidEntry)
 			assert.Empty(t, reg.Names())
 		})
+	}
+}
+
+// pointerVerifier is a verifier with a pointer receiver.
+type pointerVerifier struct{ detail string }
+
+func (p *pointerVerifier) Verify(context.Context, format.Evidence) (*format.Result, error) {
+	return &format.Result{Detail: p.detail}, nil
+}
+
+// A nil function or a nil pointer is a non-nil Verifier that would panic on
+// the first evidence, so no entry may carry one, release target or not.
+func TestRegistry_RefusesNilVerifierValue(t *testing.T) {
+	cases := map[string]struct{ unusable, usable format.Verifier }{
+		"function": {format.VerifierFunc(nil), entry("test/x", "tpm", nil).Verifier},
+		"pointer":  {(*pointerVerifier)(nil), &pointerVerifier{detail: "ok"}},
+	}
+	for name, tc := range cases {
+		for _, target := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/target=%t", name, target), func(t *testing.T) {
+				reg := format.NewRegistry()
+				e := entry("test/x", "tpm", nil)
+				e.ReleaseTarget = target
+				e.Verifier = tc.unusable
+				requireNamed(t, reg.Register(e), format.ErrInvalidEntry, "test/x")
+				assert.Empty(t, reg.Names())
+
+				e.Verifier = tc.usable
+				require.NoError(t, reg.Register(e))
+				res, err := reg.Verify(context.Background(), format.Evidence{Format: "test/x"})
+				require.NoError(t, err)
+				assert.Equal(t, "ok", res.Detail)
+			})
+		}
 	}
 }
 
@@ -209,6 +258,32 @@ func TestRegistry_NamesAndRootPurposes(t *testing.T) {
 	again, err := reg.Lookup("test/b")
 	require.NoError(t, err)
 	assert.NotContains(t, again.Claims, "boot_state")
+}
+
+// Given platform classes, RootPurposes answers for the entries that carry
+// evidence of one of them: neither a log format nor a format of another class
+// adds a purpose.
+func TestRegistry_RootPurposesOfEvidence(t *testing.T) {
+	verifier := format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) { return nil, nil })
+	reg := format.NewRegistry()
+	for _, e := range []struct {
+		name     format.Name
+		class    string
+		purpose  string
+		verifier format.Verifier
+	}{
+		{"test/quote", "tpm", "ak-root", verifier},
+		{"test/log", "tpm", "ek-root", nil},
+		{"test/tee", "tee", "tee-root", verifier},
+	} {
+		in := entry(e.name, e.class, nil)
+		in.RootPurposes, in.Verifier = []string{e.purpose}, e.verifier
+		require.NoError(t, reg.Register(in))
+	}
+	assert.Equal(t, []string{"ak-root", "ek-root", "tee-root"}, reg.RootPurposes())
+	assert.Equal(t, []string{"ak-root"}, reg.RootPurposes("tpm"))
+	assert.Equal(t, []string{"ak-root", "tee-root"}, reg.RootPurposes("tpm", "tee"))
+	assert.Empty(t, reg.RootPurposes("test/quote"))
 }
 
 func TestRegistry_ConcurrentUse(t *testing.T) {

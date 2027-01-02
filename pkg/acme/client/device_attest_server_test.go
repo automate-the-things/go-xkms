@@ -119,9 +119,11 @@ type deviceAttestServer struct {
 // POSTs, so the device needs no listener and no address.
 func startDeviceAttestServer(t *testing.T, issuerCert *x509.Certificate, issuerKey crypto.Signer, verifier deviceattest01.AttestationVerifier) *deviceAttestServer {
 	t.Helper()
+	formats, err := deviceattest01.NewFormats()
+	require.NoError(t, err)
 	return startAttestingServer(t, issuerCert, issuerKey, func(p *handlers.Params) {
 		p.AttestingVerifiers = map[string]common.AttestingVerifier{
-			common.ChallengeTypeDeviceAttest01: handlers.NewDeviceAttestVerifier(verifier),
+			common.ChallengeTypeDeviceAttest01: handlers.NewDeviceAttestVerifier(formats, verifier),
 		}
 	})
 }
