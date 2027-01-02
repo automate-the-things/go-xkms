@@ -306,10 +306,10 @@ func (b *Backend) persistentObject(attrs *types.KeyAttributes, handle tpm2.TPMHa
 
 // persistentCustody answers KeyCustody for a key kept at a persistent handle
 // from the object at that handle, the same object deletePersistentKey checks
-// and evicts; its blobs may be gone. The storage class is judged from the TPM
-// that holds the object, as KeyCustody judges it: a sealed object on a TPM
+// and evicts; its blobs may be gone. The storage class is judged from open,
+// the transport the object is read over, as KeyCustody judges it: a sealed object on a TPM
 // of unknown provenance is refused with errCustodyProvenance.
-func (b *Backend) persistentCustody(attrs *types.KeyAttributes, handle tpm2.TPMHandle) (types.KeyCustodyReport, error) {
+func (b *Backend) persistentCustody(attrs *types.KeyAttributes, handle tpm2.TPMHandle, open openTransport) (types.KeyCustodyReport, error) {
 	if err := refusePersistentTenant(attrs); err != nil {
 		return types.KeyCustodyReport{}, err
 	}
@@ -320,7 +320,7 @@ func (b *Backend) persistentCustody(attrs *types.KeyAttributes, handle tpm2.TPMH
 	if err := b.checkPersistentRecord(attrs, handle, name); err != nil {
 		return types.KeyCustodyReport{}, err
 	}
-	return objectCustody(pub, b.tpm)
+	return objectCustody(pub, open)
 }
 
 // checkPersistentRecord refuses the object named name at handle when the

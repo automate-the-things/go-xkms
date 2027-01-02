@@ -1916,7 +1916,7 @@ func (tpm *TPM2) DeleteKey(
 		keyAttrs.TPMAttributes.HandleType != 0 &&
 		keyAttrs.TPMAttributes.HandleType == tpm2.TPMHTPersistent {
 
-		if tpm.transport == nil {
+		if !tpm.connected() {
 			return ErrInstallTransportNotInitialized
 		}
 

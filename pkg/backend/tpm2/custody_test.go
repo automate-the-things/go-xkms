@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
+	"github.com/google/go-tpm/tpm2/transport"
 
 	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -30,13 +31,13 @@ import (
 // needs the TPM's provenance.
 func TestObjectCustody(t *testing.T) {
 	sealed := tpm2.TPMAObject{FixedTPM: true, SensitiveDataOrigin: true}
-	device := configTPM{config: &pkgtpm2.Config{Device: "/dev/tpmrm0"}}
-	sim := configTPM{config: &pkgtpm2.Config{UseSimulator: true}}
-	tcp := configTPM{config: &pkgtpm2.Config{CommandAddress: "127.0.0.1:2321"}}
+	device := openTransport{generation: 1, sameHost: true}
+	sim := openTransport{generation: 2, sameHost: true, software: true}
+	tcp := openTransport{generation: 3, software: true}
 	for _, tc := range []struct {
 		name  string
 		attrs tpm2.TPMAObject
-		tpm   pkgtpm2.TrustedPlatformModule
+		open  openTransport
 		want  types.KeyCustodyReport
 		err   error
 	}{
@@ -45,11 +46,11 @@ func TestObjectCustody(t *testing.T) {
 		{"imported on a device", tpm2.TPMAObject{FixedTPM: true}, device, unlocatedReport(types.KeyExportable), nil},
 		{"duplicable on a device", tpm2.TPMAObject{SensitiveDataOrigin: true}, device, unlocatedReport(types.KeyExportable), nil},
 		{"duplicable on a simulator", tpm2.TPMAObject{SensitiveDataOrigin: true}, sim, unlocatedReport(types.KeyExportable), nil},
-		{"duplicable without a config", tpm2.TPMAObject{SensitiveDataOrigin: true}, configTPM{}, unlocatedReport(types.KeyExportable), nil},
+		{"duplicable on a transport that states nothing", tpm2.TPMAObject{SensitiveDataOrigin: true}, openTransport{}, unlocatedReport(types.KeyExportable), nil},
 		{"generated and fixed on a TCP simulator", sealed, tcp, unlocatedReport(types.KeyNonExportable), nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := objectCustody(tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, ObjectAttributes: tc.attrs}, tc.tpm)
+			got, err := objectCustody(tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, ObjectAttributes: tc.attrs}, tc.open)
 			if !errors.Is(err, tc.err) || got != tc.want {
 				t.Fatalf("objectCustody = %v, %v; want %v, %v", got, err, tc.want, tc.err)
 			}
@@ -112,36 +113,48 @@ func unlocatedReport(exportability types.KeyExportability) types.KeyCustodyRepor
 	return r
 }
 
-// TestTPMLocality: only a transport the backend opened itself is the one the
-// TPM's Config names, and of those only the simulator and a device file are
-// known to be on this host.
+// TestTPMLocality: a TPM the backend opened is where its open transport is,
+// whatever its Config names, and any other TPM is at an unknown place.
 func TestTPMLocality(t *testing.T) {
-	device := configTPM{config: &pkgtpm2.Config{Device: "/dev/tpmrm0"}}
-	tenant := configTPM{config: &pkgtpm2.Config{Device: "/dev/tpmrm0"}}
+	here := openedTransport{generation: 1, sameHost: true}
+	elsewhere := openedTransport{generation: 2}
 	const remote = "tpm.example.com:2321"
 	for _, tc := range []struct {
 		name string
 		cfg  *pkgtpm2.Config
-		want types.KeyLocality
 	}{
-		{"device path", &pkgtpm2.Config{Device: "/dev/tpmrm0"}, types.KeyLocalitySameHost},
-		{"simulator", &pkgtpm2.Config{UseSimulator: true}, types.KeyLocalitySameHost},
-		{"simulator beside a socket path", &pkgtpm2.Config{UseSimulator: true, Device: "/run/swtpm/tpm.sock"}, types.KeyLocalitySameHost},
-		{"Unix socket", &pkgtpm2.Config{Device: "/run/swtpm/tpm.sock"}, types.KeyLocalityUnknown},
-		{"command address on this host", &pkgtpm2.Config{CommandAddress: "127.0.0.1:2321"}, types.KeyLocalityUnknown},
-		{"command address on another host", &pkgtpm2.Config{CommandAddress: remote}, types.KeyLocalityUnknown},
-		{"command address beside a device path", &pkgtpm2.Config{CommandAddress: remote, Device: "/dev/tpmrm0"}, types.KeyLocalityUnknown},
-		{"nothing named", &pkgtpm2.Config{}, types.KeyLocalityUnknown},
-		{"no config", nil, types.KeyLocalityUnknown},
+		{"device path", &pkgtpm2.Config{Device: "/dev/tpmrm0"}},
+		{"simulator", &pkgtpm2.Config{UseSimulator: true}},
+		{"simulator beside a socket path", &pkgtpm2.Config{UseSimulator: true, Device: "/run/swtpm/tpm.sock"}},
+		{"Unix socket", &pkgtpm2.Config{Device: "/run/swtpm/tpm.sock"}},
+		{"command address on this host", &pkgtpm2.Config{CommandAddress: "127.0.0.1:2321"}},
+		{"command address on another host", &pkgtpm2.Config{CommandAddress: remote}},
+		{"command address beside a device path", &pkgtpm2.Config{CommandAddress: remote, Device: "/dev/tpmrm0"}},
+		{"nothing named", &pkgtpm2.Config{}},
+		{"no config", nil},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tpm := configTPM{config: tc.cfg}
-			b := &Backend{config: &Config{}, tpm: tpm}
-			if got := b.tpmLocality(tpm); got != tc.want {
-				t.Fatalf("tpmLocality = %q, want %q", got, tc.want)
-			}
-		})
+		for _, open := range []struct {
+			name      string
+			transport transport.TPM
+			want      types.KeyLocality
+		}{
+			{"open on this host", here, types.KeyLocalitySameHost},
+			{"open elsewhere", elsewhere, types.KeyLocalityUnknown},
+			{"open on a transport that states nothing", struct{ transport.TPM }{}, types.KeyLocalityUnknown},
+			{"closed", nil, types.KeyLocalityUnknown},
+		} {
+			t.Run(tc.name+", "+open.name, func(t *testing.T) {
+				tpm := configTPM{config: tc.cfg, transport: open.transport}
+				b := &Backend{config: &Config{}, tpm: tpm}
+				if got := locality(t, b, tpm); got != open.want {
+					t.Fatalf("locality = %q, want %q", got, open.want)
+				}
+			})
+		}
 	}
+
+	device := configTPM{config: &pkgtpm2.Config{Device: "/dev/tpmrm0"}, transport: here}
+	tenant := configTPM{config: &pkgtpm2.Config{Device: "/dev/tpmrm0"}, transport: here}
 	for _, tc := range []struct {
 		name string
 		b    *Backend
@@ -153,27 +166,133 @@ func TestTPMLocality(t *testing.T) {
 		{"tenant scope's TPM", &Backend{config: &Config{}, tpm: device}, tenant},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tc.b.tpmLocality(tc.tpm); got != types.KeyLocalityUnknown {
-				t.Fatalf("tpmLocality = %q, want %q", got, types.KeyLocalityUnknown)
+			if got := locality(t, tc.b, tc.tpm); got != types.KeyLocalityUnknown {
+				t.Fatalf("locality = %q, want %q", got, types.KeyLocalityUnknown)
 			}
 		})
 	}
 }
 
-// configTPM is a TPM that states only its Config.
+// locality returns the locality b puts in a report read from tpm.
+func locality(t *testing.T, b *Backend, tpm pkgtpm2.TrustedPlatformModule) types.KeyLocality {
+	t.Helper()
+	report, err := b.locatedCustody(tpm, func(openTransport) (types.KeyCustodyReport, error) {
+		return types.KeyCustodyReport{}, nil
+	})
+	if err != nil {
+		t.Fatalf("locatedCustody: %v", err)
+	}
+	return report.Locality
+}
+
+// openedTransport is a transport that states what it was opened on.
+type openedTransport struct {
+	transport.TPM
+	generation uint64
+	sameHost   bool
+	software   bool
+}
+
+func (o openedTransport) Opened() (uint64, bool, bool) {
+	return o.generation, o.sameHost, o.software
+}
+
+// reopenedTPM is an objectTPM whose transport is replaced by next when the
+// key's public area is read.
+type reopenedTPM struct {
+	objectTPM
+	open, next transport.TPM
+}
+
+func (r *reopenedTPM) Transport() transport.TPM { return r.open }
+
+func (r *reopenedTPM) ReadHandle(h tpm2.TPMHandle) (tpm2.TPM2BName, tpm2.TPMTPublic, error) {
+	r.open = r.next
+	return r.objectTPM.ReadHandle(h)
+}
+
+// TestKeyCustodyRefusesAReplacedTransport: a report joins the key and the
+// place of one TPM. When the transport is replaced or closed between them
+// there is no report, also when both transports are on this host.
+func TestKeyCustodyRefusesAReplacedTransport(t *testing.T) {
+	first := openedTransport{generation: 1, sameHost: true}
+	for _, tc := range []struct {
+		name string
+		next transport.TPM
+		want types.KeyCustodyReport
+		err  error
+	}{
+		{"kept", first, softwareReport(types.KeyExportable), nil},
+		{"replaced on this host", openedTransport{generation: 2, sameHost: true}, types.KeyCustodyReport{}, errCustodyTransportReplaced},
+		{"replaced by a socket", openedTransport{generation: 2}, types.KeyCustodyReport{}, errCustodyTransportReplaced},
+		{"closed", nil, types.KeyCustodyReport{}, errCustodyTransportReplaced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := &Backend{config: &Config{}, tpm: &reopenedTPM{
+				objectTPM: objectTPM{
+					mockTPM: &mockTPM{},
+					pub:     tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, ObjectAttributes: tpm2.TPMAObject{SensitiveDataOrigin: true, Decrypt: true}},
+				},
+				open: first,
+				next: tc.next,
+			}}
+			got, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k", KeyAlgorithm: x509.ECDSA})
+			if !errors.Is(err, tc.err) || got != tc.want {
+				t.Fatalf("KeyCustody = %v, %v; want %v, %v", got, err, tc.want, tc.err)
+			}
+		})
+	}
+}
+
+// foreignTransport is a transport of another package whose Opened names it by
+// a value that cannot be compared.
+type foreignTransport struct {
+	transport.TPM
+	parts []string
+}
+
+func (f foreignTransport) Opened() (any, bool) { return f.parts, true }
+
+// TestKeyCustodyOverAForeignTransport: a transport that does not state its
+// generation as this module's transports do states nothing: the key is
+// reported at an unknown place, and what the transport returns is not
+// compared.
+func TestKeyCustodyOverAForeignTransport(t *testing.T) {
+	foreign := foreignTransport{parts: []string{"a", "b"}}
+	b := &Backend{config: &Config{}, tpm: &reopenedTPM{
+		objectTPM: objectTPM{
+			mockTPM: &mockTPM{},
+			pub:     tpm2.TPMTPublic{Type: tpm2.TPMAlgECC, ObjectAttributes: tpm2.TPMAObject{SensitiveDataOrigin: true, Decrypt: true}},
+		},
+		open: foreign,
+		next: foreign,
+	}}
+	got, err := b.KeyCustody(context.Background(), &types.KeyAttributes{CN: "k", KeyAlgorithm: x509.ECDSA})
+	if want := unlocatedReport(types.KeyExportable); err != nil || got != want {
+		t.Fatalf("KeyCustody = %v, %v; want %v", got, err, want)
+	}
+}
+
+// configTPM is a TPM that states only its Config and its transport.
 type configTPM struct {
 	pkgtpm2.TrustedPlatformModule
-	config *pkgtpm2.Config
+	config    *pkgtpm2.Config
+	transport transport.TPM
 }
 
 func (c configTPM) Config() *pkgtpm2.Config { return c.config }
 
-// TestLoadedInSoftware: custody follows the TPM that loaded the key, never
-// the outer backend's config; a simulator is software, and any other TPM,
+func (c configTPM) Transport() transport.TPM { return c.transport }
+
+// TestLoadedInSoftware: custody follows the transport the key was loaded over,
+// never a Config, which may have been changed since; a simulator is software, and any other TPM,
 // one opened on a device included, has no trusted provenance and is
 // refused (#3131, #3216).
 func TestLoadedInSoftware(t *testing.T) {
 	device := &pkgtpm2.Config{Device: "/dev/tpmrm0"}
+	simulator := &pkgtpm2.Config{UseSimulator: true}
+	hardware := openedTransport{generation: 1, sameHost: true}
+	software := openedTransport{generation: 2, sameHost: true, software: true}
 	for _, tc := range []struct {
 		name     string
 		tpm      pkgtpm2.TrustedPlatformModule
@@ -182,14 +301,17 @@ func TestLoadedInSoftware(t *testing.T) {
 	}{
 		// A TPM device file is no evidence of hardware: a VM on a software
 		// TPM exposes an ordinary /dev/tpmrm0 (#3216).
-		{"device config", configTPM{config: device}, false, errCustodyProvenance},
-		{"Unix socket config", configTPM{config: &pkgtpm2.Config{Device: "/run/swtpm/tpm.sock"}}, false, errCustodyProvenance},
-		{"simulator", configTPM{config: &pkgtpm2.Config{UseSimulator: true}}, true, nil},
-		{"TCP simulator", configTPM{config: &pkgtpm2.Config{CommandAddress: "127.0.0.1:2321"}}, true, nil},
+		{"device", configTPM{config: device, transport: hardware}, false, errCustodyProvenance},
+		{"device after the config changed to the simulator", configTPM{config: simulator, transport: hardware}, false, errCustodyProvenance},
+		{"Unix socket", configTPM{config: &pkgtpm2.Config{Device: "/run/swtpm/tpm.sock"}, transport: openedTransport{generation: 3}}, false, errCustodyProvenance},
+		{"simulator", configTPM{config: simulator, transport: software}, true, nil},
+		{"simulator after the config changed to a device", configTPM{config: device, transport: software}, true, nil},
+		{"TCP simulator", configTPM{config: &pkgtpm2.Config{CommandAddress: "127.0.0.1:2321"}, transport: openedTransport{generation: 4, software: true}}, true, nil},
+		{"closed simulator", configTPM{config: simulator}, false, errCustodyProvenance},
 		{"no config", configTPM{}, false, errCustodyProvenance},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			software, err := loadedInSoftware(tc.tpm)
+			software, err := loadedInSoftware(openTransportOf(tc.tpm))
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("loadedInSoftware err = %v, want %v", err, tc.err)
 			}

@@ -18,7 +18,7 @@ import (
 // This command cancels the effect of a TPM lockout due to a number of
 // successive authorization failures.
 func (tpm *TPM2) DictionaryAttackLockoutReset(lockoutAuth []byte) error {
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return ErrTransportNotInitialized
 	}
 

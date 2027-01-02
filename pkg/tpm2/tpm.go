@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -501,6 +502,15 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 		}
 	}
 
+	live := liveTransportFor(tpmTransport)
+	if l, ok := live.(*liveTransport); ok {
+		if params.Transport == nil {
+			l.opened = newOpenedTransport(sim, conn, device)
+		} else {
+			l.opened.software = params.Config.UseSimulator || params.Config.CommandAddress != ""
+		}
+	}
+
 	tpm := &TPM2{
 		algID:         algID,
 		storageCloser: params.StorageCloser,
@@ -515,7 +525,7 @@ func NewTPM2(params *Params) (TrustedPlatformModule, error) {
 		// hash:         hash,
 		simulator: sim,
 		tracker:   tracker,
-		transport: liveTransportFor(tpmTransport),
+		transport: live,
 		// A transport the caller supplied is the caller's: Open never
 		// replaces it with one its Config names (a tenant vTPM's Config
 		// copies the system TPM's).
@@ -584,6 +594,12 @@ var errCallerSuppliedTransport = errors.New("tpm2: the TPM transport was supplie
 // Config copies the system TPM's), so Open refuses with
 // errCallerSuppliedTransport rather than install that endpoint, and the
 // caller builds the TPM again on its replacement transport.
+//
+// Open on a TPM that has a platform key store binds the store to the SRK of
+// the TPM it reached. When that fails, the error wraps
+// ErrPlatformKeyStoreNotInitialized and the cause, and the open itself is
+// complete: every later command uses the new transport, the one it replaced
+// is closed, and the key store, which is not bound, binds on its next use.
 func (tpm *TPM2) Open() error {
 	if tpm.callerTransport {
 		return errCallerSuppliedTransport
@@ -591,7 +607,7 @@ func (tpm *TPM2) Open() error {
 
 	// The simulator is process-wide: a second one cannot open while this
 	// TPM's is live, so a live one is kept rather than reopened.
-	if tpm.config.CommandAddress == "" && tpm.config.UseSimulator && simulatorLive(tpm.simulator) {
+	if tpm.config.CommandAddress == "" && tpm.config.UseSimulator && tpm.hasLiveSimulator() {
 		return nil
 	}
 
@@ -616,16 +632,11 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	// Commands reach the TPM through one liveTransport whose inner
 	// transport is swapped under its write lock: the swap waits for every
 	// command in flight and every operation that pinned the old transport
-	// (pinTransport), and the old connection is closed only after they
-	// finished, so none of them loses its connection mid-command or mixes
-	// answers from two TPMs.
-	live, ok := tpm.transport.(*liveTransport)
-	if !ok {
-		// No transport yet (Close released it), or a test installed its
-		// own: the new one is wrapped and installed in its place.
-		live = &liveTransport{}
-		tpm.transport = live
-	}
+	// (pinTransport) or holds it (Hold), and the old connection is closed
+	// only after they finished, so none of them loses its connection
+	// mid-command or mixes answers from two TPMs.
+	live := tpm.wrapTransport()
+	live.hold.Lock()
 	live.mu.Lock()
 	if t == live {
 		// Reinstalling the TPM's own transport reconnects its inner one.
@@ -633,6 +644,7 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	}
 	old := replacedResources{simulator: tpm.simulator, conn: tpm.conn, device: tpm.device}
 	live.inner = t
+	live.opened = newOpenedTransport(sim, conn, device)
 	tpm.simulator, tpm.conn, tpm.device = sim, conn, device
 	// The generation moves with the transport, under the same lock: an
 	// operation that pinned a transport reads the generation of that one.
@@ -640,6 +652,7 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	tpm.deviceCaps.Store(nil)
 	tpm.rsaKeyBits.Store(nil)
 	live.mu.Unlock()
+	live.hold.Unlock()
 
 	tpm.releaseReplaced(old, sim, conn, device)
 	ekAuth := tpm.reopenEKAuth
@@ -649,10 +662,17 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	tpm.dropHierarchyCache()
 	tpm.reopenEKAuth = ekAuth
 	// An attached platform key store describes the old TPM's SRK and holds
-	// credentials confirmed against it: rebind it to the new TPM.
+	// credentials confirmed against it: rebind it to the new TPM. The new
+	// SRK cannot be read before the swap: a TPM that serves one connection
+	// at a time answers only once the old one is closed. So a failure here
+	// leaves the new transport in use (see Open).
 	if pks, ok := tpm.platformKeyStore.(*PlatformKeyStore); ok {
 		if err := pks.rebind(); err != nil {
-			return err
+			return &errs.Joined{
+				Lead:   ErrPlatformKeyStoreNotInitialized,
+				Detail: "the TPM transport was replaced, but the key store is not bound to it",
+				Cause:  err,
+			}
 		}
 	}
 	return nil
@@ -663,8 +683,175 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 // command holds the read lock while it runs, so the swap and the close of
 // the replaced connection wait for the commands in flight.
 type liveTransport struct {
+	// hold keeps inner in place for a query of several commands (Hold).
+	// Open and Close take its write lock before mu's. A command does not
+	// take it, so a query that holds it can send on this transport while
+	// one of them waits.
+	hold sync.RWMutex
+
 	mu    sync.RWMutex
 	inner transport.TPM
+
+	// opened records inner. It is swapped with inner under mu, and is the
+	// zero record once Close closed it.
+	opened openedTransport
+}
+
+// openedTransport records one transport of a TPM2, at the moment it was
+// opened or handed in: the TPM's Config is the caller's to change and may
+// name another endpoint by the time it is read.
+type openedTransport struct {
+	// generation tells one transport from every other one of this process,
+	// of this TPM or another, one a caller supplied included. It is zero
+	// only for a closed transport.
+	generation uint64
+	// sameHost says the transport is the in-process simulator or a TPM
+	// character device of this host's kernel (see isTPMDevice). A network
+	// connection or a Unix socket is not known to end on this host, nor is
+	// a transport a caller supplied.
+	sameHost bool
+	// software says the TPM at the other end holds its keys in software: the
+	// transport is the in-process simulator or a TCP connection to one. It
+	// is false for any other transport, which is no evidence of hardware.
+	// For a transport a caller supplied it is what the Config said when the
+	// transport was handed in, since nothing else describes it.
+	software bool
+}
+
+// transportGenerations is the last openedTransport.generation given out.
+var transportGenerations atomic.Uint64
+
+// newOpenedTransport records the transport held by sim, conn or device. All
+// three are nil for a transport a caller supplied.
+func newOpenedTransport(sim SimulatorInterface, conn io.Closer, device *os.File) openedTransport {
+	_, tcp := conn.(*tcptpm.TPM)
+	return openedTransport{
+		generation: transportGenerations.Add(1),
+		sameHost:   sim != nil || isTPMDevice(device),
+		software:   sim != nil || tcp,
+	}
+}
+
+// charDevices is the directory in which the kernel names every character
+// device it serves by its device number.
+var charDevices = "/sys/dev/char"
+
+// isTPMDevice reports whether f is open on a TPM character device of this
+// host: f itself is asked for its device number, not the path it was opened
+// by, which can name anything by now, and the kernel for the driver class
+// of that number.
+//
+// It proves that the commands written to f go to the TPM driver of the
+// kernel this process runs on. It does not prove a hardware TPM: a virtual
+// machine's TPM device can be a software TPM its host runs, and the
+// kernel's vTPM proxy serves such a device from a process. Where the kernel
+// does not answer (no sysfs, another operating system) the answer is false.
+func isTPMDevice(f *os.File) bool {
+	if f == nil {
+		return false
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	number, ok := charDeviceNumber(info)
+	if !ok {
+		return false
+	}
+	class, err := os.Readlink(filepath.Join(charDevices, number, "subsystem"))
+	if err != nil {
+		return false
+	}
+	name := filepath.Base(class)
+	return name == "tpm" || name == "tpmrm"
+}
+
+// charDeviceNumber returns the device number of the character device info
+// describes, as the "major:minor" the kernel names it by.
+func charDeviceNumber(info os.FileInfo) (string, bool) {
+	if info.Mode()&os.ModeCharDevice == 0 {
+		return "", false
+	}
+	// The type of Sys differs between operating systems, and not every one
+	// has a device number.
+	stat := reflect.Indirect(reflect.ValueOf(info.Sys()))
+	if stat.Kind() != reflect.Struct {
+		return "", false
+	}
+	rdev := stat.FieldByName("Rdev")
+	if !rdev.IsValid() || !rdev.CanUint() {
+		return "", false
+	}
+	return linuxDeviceNumber(rdev.Uint()), true
+}
+
+// linuxDeviceNumber splits dev as the gnu_dev_major and gnu_dev_minor
+// functions of the C library do.
+func linuxDeviceNumber(dev uint64) string {
+	major := dev>>8&0xfff | dev>>32&^0xfff
+	minor := dev&0xff | dev>>12&^0xff
+	return fmt.Sprintf("%d:%d", major, minor&0xffffffff)
+}
+
+// Opened returns the generation of the transport commands reach the TPM over
+// now, whether that transport is known to end on this host, and whether the
+// TPM it reaches is known to hold its keys in software. The generation
+// differs for every transport opened or handed in, so a caller that reads it
+// before and after its commands knows whether one transport carried them all.
+// It is zero, and nothing else is known, for a closed one. The TPM 2.0
+// backend reads it through TPM2.Transport.
+func (l *liveTransport) Opened() (generation uint64, sameHost, software bool) {
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.opened.generation, l.opened.sameHost, l.opened.software
+}
+
+// wrapTransport returns the liveTransport this TPM's commands go through for
+// as long as the TPM lives. A TPM that never had a transport, or whose test
+// installed its own, gets one around what it has.
+func (tpm *TPM2) wrapTransport() *liveTransport {
+	live, ok := tpm.transport.(*liveTransport)
+	if !ok {
+		live = &liveTransport{inner: tpm.transport}
+		tpm.transport = live
+	}
+	return live
+}
+
+// connected reports whether this TPM has an open transport. The transport
+// field does not tell: it keeps the wrapper of a transport that was closed.
+func (tpm *TPM2) connected() bool {
+	live, ok := tpm.transport.(*liveTransport)
+	if !ok {
+		return tpm.transport != nil
+	}
+	live.mu.RLock()
+	defer live.mu.RUnlock()
+	return live.inner != nil
+}
+
+// Hold keeps the transport in place until release is called: an Open or a
+// Close waits, and the commands sent meanwhile, on this transport and through
+// its TPM2, all reach one TPM. An object loaded in that time is flushed from
+// the TPM that loaded it. A transport of another TPM2 this one runs over is
+// held with it. The holder must not call Open, Close or Hold on the TPM until
+// it has released it. The TPM 2.0 backend holds the transport through
+// TPM2.Transport.
+func (l *liveTransport) Hold() (release func()) {
+	l.hold.RLock()
+	l.mu.RLock()
+	inner := l.inner
+	l.mu.RUnlock()
+	if s, ok := inner.(*serialTransport); ok {
+		if under, ok := s.next.(*liveTransport); ok {
+			releaseUnder := under.Hold()
+			return func() {
+				releaseUnder()
+				l.hold.RUnlock()
+			}
+		}
+	}
+	return l.hold.RUnlock
 }
 
 // Send sends cmd on the current inner transport.
@@ -677,12 +864,13 @@ func (l *liveTransport) Send(cmd []byte) ([]byte, error) {
 	return l.inner.Send(cmd)
 }
 
-// liveTransportFor wraps t, or returns nil when there is no transport.
+// liveTransportFor wraps t, recorded as a transport of unknown place, or
+// returns nil when there is no transport.
 func liveTransportFor(t transport.TPM) transport.TPM {
 	if t == nil {
 		return nil
 	}
-	return &liveTransport{inner: serialise(t)}
+	return &liveTransport{inner: serialise(t), opened: newOpenedTransport(nil, nil, nil)}
 }
 
 // pinTransport returns the transport an operation of several commands
@@ -699,6 +887,15 @@ func (tpm *TPM2) pinTransport() (transport.TPM, func()) {
 	}
 	live.mu.RLock()
 	return live.inner, live.mu.RUnlock
+}
+
+// hasLiveSimulator reports whether this TPM's transport is a simulator that
+// is open.
+func (tpm *TPM2) hasLiveSimulator() bool {
+	live := tpm.wrapTransport()
+	live.mu.RLock()
+	defer live.mu.RUnlock()
+	return simulatorLive(tpm.simulator)
 }
 
 // replacedResources are the simulator, connection and device of a
@@ -852,8 +1049,7 @@ func (tpm *TPM2) noResponse(err error) error {
 	tpm.logger.Error("TPM did not answer", slog.String("error", err.Error()))
 	// Close flushes transient handles over the transport; a dead transport
 	// has none to flush and could block, so only the device is released.
-	tpm.transport = nil
-	return errors.Join(ErrDeviceNoResponse, err, tpm.Close())
+	return errors.Join(ErrDeviceNoResponse, err, tpm.closeTransport(false))
 }
 
 // OpenTCPTransport opens a connection to a TPM over TCP (e.g. swtpm).
@@ -1285,7 +1481,7 @@ func (tpm *TPM2) Transport() transport.TPM {
 
 // getActiveTransientHandles queries the TPM for currently loaded transient handles
 func (tpm *TPM2) getActiveTransientHandles() []tpm2.TPMHandle {
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return nil
 	}
 
@@ -1321,22 +1517,50 @@ func (tpm *TPM2) flushSilent(handle tpm2.TPMHandle) {
 			slog.String("error", err.Error()))
 	}
 }
+
+// Close flushes the transient objects the TPM holds and closes its
+// transport. It waits for the commands in flight and for the queries that hold
+// the transport; a command sent afterwards,
+// by a holder of Transport too, fails with ErrTransportNotInitialized until
+// Open opens a new transport. A transport the caller supplied is not closed,
+// but is let go of in the same way.
 func (tpm *TPM2) Close() error {
+	return tpm.closeTransport(true)
+}
+
+// closeTransport is Close, with the flush of the transient objects left out
+// when flush is false.
+func (tpm *TPM2) closeTransport(flush bool) error {
 	tpm.logger.Info(infoClosingConnection)
 
-	if tpm.transport != nil {
-		activeHandles := tpm.getActiveTransientHandles()
-		for _, handle := range activeHandles {
+	closer := tpm.closeInner(tpm.wrapTransport(), flush)
+	if closer != nil {
+		return closer.Close()
+	}
+	return nil
+}
+
+// closeInner closes live's inner transport under the write lock and returns
+// the storage closer, if there is one left to call.
+func (tpm *TPM2) closeInner(live *liveTransport, flush bool) io.Closer {
+	// An object a query has loaded is the query's to flush.
+	live.hold.Lock()
+	defer live.hold.Unlock()
+	if flush {
+		for _, handle := range tpm.getActiveTransientHandles() {
 			tpm.flushSilent(handle)
 		}
 	}
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	live.inner = nil
+	live.opened = openedTransport{}
 
 	if tpm.device != nil {
 		if err := tpm.device.Close(); err != nil {
 			tpm.logger.Error("failed to close device", slog.String("error", err.Error()))
 		}
 		tpm.device = nil
-		tpm.transport = nil
 	}
 	// A TCP TPM (swtpm) serves one connection at a time: a connection left
 	// open blocks every other client of it until this process exits.
@@ -1345,7 +1569,6 @@ func (tpm *TPM2) Close() error {
 			tpm.logger.Error("failed to close TPM connection", slog.String("error", err.Error()))
 		}
 		tpm.conn = nil
-		tpm.transport = nil
 	}
 	if tpm.simulator != nil {
 		if err := tpm.simulator.Close(); err != nil {
@@ -1359,12 +1582,9 @@ func (tpm *TPM2) Close() error {
 	tpm.transportGen.Add(1)
 	tpm.deviceCaps.Store(nil)
 	tpm.rsaKeyBits.Store(nil)
-	if tpm.storageCloser != nil {
-		closer := tpm.storageCloser
-		tpm.storageCloser = nil
-		return closer.Close()
-	}
-	return nil
+	closer := tpm.storageCloser
+	tpm.storageCloser = nil
+	return closer
 }
 
 // Returns the TPM configuration per the platform configuration file
@@ -1399,7 +1619,7 @@ func (tpm *TPM2) SetPlatformKeyStore(pks PlatformKeyStorer) {
 // the specified hierarchy will be set. If not provided, all hierarchies will
 // be set to the same authorization store.
 func (tpm *TPM2) SetHierarchyAuth(oldPasswd, newPasswd types.Password, hierarchy *tpm2.TPMHandle) error {
-	if tpm.transport == nil {
+	if !tpm.connected() {
 		return ErrInstallTransportNotInitialized
 	}
 	if hierarchy != nil {
