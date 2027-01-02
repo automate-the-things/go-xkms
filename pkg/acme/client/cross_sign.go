@@ -408,6 +408,68 @@ challengeFound:
 	return nil
 }
 
+// crossSignAuthorization brings the authorization at authzURL to valid, with
+// challengeSetup answering the first supported challenge the server offers.
+// Once challengeSetup was called, challengeCleanup is called exactly once,
+// however the authorization ends and also when challengeSetup itself failed. An
+// authorization that is already valid is left alone.
+func (c *Client) crossSignAuthorization(
+	ctx context.Context,
+	authzURL string,
+	challengeSetup ChallengeSetupFunc,
+	challengeCleanup ChallengeCleanupFunc,
+) error {
+	authz, err := c.client.GetAuthorization(ctx, authzURL)
+	if err != nil {
+		return caerrors.InternalServerError("failed to get authorization: %v", err)
+	}
+	if authz.Status == acme.StatusValid {
+		return nil
+	}
+
+	var challenge *acme.Challenge
+	for _, offered := range authz.Challenges {
+		switch ChallengeType(offered.Type) {
+		case ChallengeTypeHTTP01, ChallengeTypeDNS01, ChallengeTypeTLSALPN01:
+			challenge = offered
+		}
+		if challenge != nil {
+			break
+		}
+	}
+	if challenge == nil {
+		return caerrors.MalformedError("no suitable challenge found")
+	}
+
+	keyAuth, err := c.client.HTTP01ChallengeResponse(challenge.Token)
+	if err != nil {
+		return caerrors.InternalServerError("failed to generate key authorization: %v", err)
+	}
+	// Deferred before the setup runs: a setup that fails may have created
+	// something first.
+	if challengeCleanup != nil {
+		defer challengeCleanup(challenge.Type)
+	}
+	if err := challengeSetup(challenge.Type, challenge.Token, keyAuth); err != nil {
+		return caerrors.InternalServerError("challenge setup failed: %v", err)
+	}
+
+	// Accept the challenge
+	if _, err := c.client.Accept(ctx, challenge); err != nil {
+		return caerrors.InternalServerError("failed to accept challenge: %v", err)
+	}
+
+	// Wait for authorization
+	authz, err = c.client.WaitAuthorization(ctx, authz.URI)
+	if err != nil {
+		return caerrors.InternalServerError("failed to wait for authorization: %v", err)
+	}
+	if authz.Status != acme.StatusValid {
+		return caerrors.InternalServerError("authorization failed with status: %s", authz.Status)
+	}
+	return nil
+}
+
 // CrossSignWithChallenge performs cross-signing with custom challenge setup and cleanup.
 // This provides more control over the challenge process compared to the basic CrossSign method.
 //
@@ -416,7 +478,10 @@ challengeFound:
 //   - csr: The original Certificate Signing Request in DER format
 //   - certDER: The certificate to be cross-signed in DER format
 //   - challengeSetup: Function to set up the challenge response
-//   - challengeCleanup: Function to clean up after challenge validation
+//   - challengeCleanup: Function to clean up after challengeSetup. It is called
+//     exactly once for each call of challengeSetup, however the authorization
+//     ends and also when challengeSetup returned an error, so it must cope with
+//     a challenge that was set up in part or not at all. It may be nil
 //
 // Returns:
 //   - The cross-signed x509 certificate
@@ -482,62 +547,8 @@ func (c *Client) CrossSignWithChallenge(
 
 	// Process each authorization with custom challenge handlers
 	for _, authzURL := range order.AuthzURLs {
-		authz, err := c.client.GetAuthorization(ctx, authzURL)
-		if err != nil {
-			return nil, caerrors.InternalServerError("failed to get authorization: %v", err)
-		}
-
-		// Skip if already valid
-		if authz.Status == acme.StatusValid {
-			continue
-		}
-
-		// Find and process a challenge
-		var selectedChallenge *acme.Challenge
-		for i := range authz.Challenges {
-			challenge := authz.Challenges[i]
-			switch challenge.Type {
-			case "http-01", "dns-01", "tls-alpn-01":
-				// Generate key authorization
-				keyAuth, err := c.client.HTTP01ChallengeResponse(challenge.Token)
-				if err != nil {
-					return nil, caerrors.InternalServerError("failed to generate key authorization: %v", err)
-				}
-
-				// Setup challenge using custom handler
-				if err := challengeSetup(challenge.Type, challenge.Token, keyAuth); err != nil {
-					return nil, caerrors.InternalServerError("challenge setup failed: %v", err)
-				}
-
-				selectedChallenge = challenge
-				goto challengeSetup
-			}
-		}
-
-	challengeSetup:
-		if selectedChallenge == nil {
-			return nil, caerrors.MalformedError("no suitable challenge found")
-		}
-
-		// Accept the challenge
-		_, err = c.client.Accept(ctx, selectedChallenge)
-		if err != nil {
-			return nil, caerrors.InternalServerError("failed to accept challenge: %v", err)
-		}
-
-		// Wait for authorization
-		authz, err = c.client.WaitAuthorization(ctx, authz.URI)
-		if err != nil {
-			return nil, caerrors.InternalServerError("failed to wait for authorization: %v", err)
-		}
-
-		if authz.Status != acme.StatusValid {
-			return nil, caerrors.InternalServerError("authorization failed with status: %s", authz.Status)
-		}
-
-		// Cleanup challenge if handler provided
-		if challengeCleanup != nil {
-			challengeCleanup(selectedChallenge.Type)
+		if err := c.crossSignAuthorization(ctx, authzURL, challengeSetup, challengeCleanup); err != nil {
+			return nil, err
 		}
 	}
 

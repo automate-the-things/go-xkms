@@ -21,7 +21,9 @@ import (
 	"sort"
 
 	"github.com/go-chi/chi/v5"
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -352,8 +354,18 @@ func (h *TenantHandlers) UpdateTenantQuotasHandler(w http.ResponseWriter, r *htt
 // handleTenantError maps seal package errors to HTTP status codes and writes
 // the appropriate error response.
 func handleTenantError(w http.ResponseWriter, err error) {
+	if redirectNotLeader(w, err) {
+		return
+	}
 	var firstAdminErr *xkms.FirstAdminRequiredError
+	var denied *qrdbsdk.PermissionDeniedError
 	switch {
+	// A create may carry a tenant setting that has a permission of its own
+	// (waive_endorse_evidence); its refusal is answered as the RBAC gate's.
+	case errors.As(err, &denied):
+		writeErrorWithMessage(w, ErrForbidden, "Access denied: insufficient permissions", http.StatusForbidden)
+	case errors.Is(err, auth.ErrUnauthenticated):
+		writeErrorWithMessage(w, ErrUnauthorized, "Authentication required", http.StatusUnauthorized)
 	case errors.As(err, &firstAdminErr),
 		errors.Is(err, xkms.ErrFirstAdminCertInvalid),
 		errors.Is(err, xkms.ErrFirstAdminCertNotValidNow):

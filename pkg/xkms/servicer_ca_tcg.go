@@ -36,37 +36,6 @@ func (s *XKMSService) getTCGCA() (provider.TCGCA, error) {
 	return tcg, nil
 }
 
-// IssueEKCertificate issues a TCG Endorsement Key certificate.
-func (s *XKMSService) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	if req == nil {
-		return nil, ErrNilRequest
-	}
-	if req.CommonName == "" {
-		return nil, &ErrValidation{Sentinel: ErrInvalidKeyAttributes, Detail: "common name required"}
-	}
-	if len(req.EKPublicKey) == 0 {
-		return nil, &ErrValidation{Sentinel: ErrNilData, Detail: "EK public key required"}
-	}
-
-	tcg, err := s.getTCGCA()
-	if err != nil {
-		return nil, err
-	}
-
-	certDER, err := tcg.IssueEKCertificateRaw(ctx, req.CommonName, req.Organization, req.EKPublicKey, callerTenant(ctx))
-	if err != nil {
-		return nil, &ErrCAOperation{Operation: "issue ek certificate", Err: err}
-	}
-
-	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: certDER})
-
-	return &transport.IssueEKCertificateResponse{
-		CertificateDER: certDER,
-		CertificatePEM: certPEM,
-		SerialNumber:   serialFromDER(certDER),
-	}, nil
-}
-
 // Disabled by owner ruling 2026: the standalone AK certificate command issues without TPM-residency proof (#3013).
 //
 // // IssueAKCertificate issues a TCG Attestation Key certificate.

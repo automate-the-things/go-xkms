@@ -15,14 +15,22 @@ package webauthn
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/x509"
+	"io"
 	"testing"
 	"time"
 
 	"github.com/go-webauthn/webauthn/webauthn"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	xkmsjwt "github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -113,6 +121,71 @@ func (u *mockWebAuthnUser) AuthMethods() []string {
 	return nil
 }
 
+// testJWTKeyAttrs are key attributes that name sigAlg.
+func testJWTKeyAttrs(sigAlg x509.SignatureAlgorithm) *types.KeyAttributes {
+	return &types.KeyAttributes{SignatureAlgorithm: sigAlg}
+}
+
+// countingSigner is a handle that shows only the crypto.Signer methods of its
+// key and counts the signatures.
+type countingSigner struct {
+	key   crypto.Signer
+	calls int
+}
+
+func (c *countingSigner) Public() crypto.PublicKey { return c.key.Public() }
+
+func (c *countingSigner) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	c.calls++
+	return c.key.Sign(random, digest, opts)
+}
+
+// TestDefaultJWTGenerator_SignsThroughHandle generates tokens with handles of
+// software backend keys, with and without a key ID.
+func TestDefaultJWTGenerator_SignsThroughHandle(t *testing.T) {
+	be, err := software.NewBackend(&software.Config{
+		KeyStorage: storage.New(),
+		Tracker:    backend.NewMemoryAEADTracker(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, be.Close()) })
+
+	for name, attrs := range map[string]*types.KeyAttributes{
+		"RS256": {KeyAlgorithm: x509.RSA, SignatureAlgorithm: x509.SHA256WithRSA, Hash: crypto.SHA256, RSAAttributes: &types.RSAAttributes{KeySize: 2048}},
+		"PS256": {KeyAlgorithm: x509.RSA, SignatureAlgorithm: x509.SHA256WithRSAPSS, Hash: crypto.SHA256, RSAAttributes: &types.RSAAttributes{KeySize: 2048}},
+		"ES256": {KeyAlgorithm: x509.ECDSA, SignatureAlgorithm: x509.ECDSAWithSHA256, Hash: crypto.SHA256, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}},
+		"EdDSA": {KeyAlgorithm: x509.Ed25519, SignatureAlgorithm: x509.PureEd25519},
+	} {
+		t.Run(name, func(t *testing.T) {
+			attrs.CN = "webauthn-" + name
+			attrs.KeyType = types.KeyTypeSigning
+			attrs.StoreType = types.StoreSoftware
+			_, err := be.GenerateKey(t.Context(), attrs)
+			require.NoError(t, err)
+			key, err := be.Signer(t.Context(), attrs)
+			require.NoError(t, err)
+			handle := &countingSigner{key: key}
+
+			for i, keyID := range []string{"", attrs.CN} {
+				gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{Signer: handle, KeyAttributes: attrs, KeyID: keyID})
+				require.NoError(t, err)
+				assert.Equal(t, key.Public(), gen.PublicKey())
+
+				token, err := gen.GenerateToken(t.Context(), &mockWebAuthnUser{id: []byte("handle"), name: "handleuser"})
+				require.NoError(t, err)
+				assert.Equal(t, i+1, handle.calls, "one signature per token, made by the handle")
+
+				claims, err := gen.VerifyToken(token)
+				require.NoError(t, err)
+				assert.Equal(t, "handleuser", claims["username"])
+				kid, err := xkmsjwt.ExtractKID(token)
+				require.NoError(t, err)
+				assert.Equal(t, keyID, kid)
+			}
+		})
+	}
+}
+
 func TestNewDefaultJWTGenerator(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -130,36 +203,60 @@ func TestNewDefaultJWTGenerator(t *testing.T) {
 			errMsg:  "config is required",
 		},
 		{
-			name:    "nil private key",
+			name:    "nil signer",
 			config:  &JWTGeneratorConfig{},
 			wantErr: true,
-			errMsg:  "private key is required",
+			errMsg:  "signer is required",
+		},
+		{
+			name:    "nil key attributes",
+			config:  &JWTGeneratorConfig{Signer: privateKey},
+			wantErr: true,
+			errMsg:  "key attributes are nil",
+		},
+		{
+			name:    "key attributes without a signature algorithm",
+			config:  &JWTGeneratorConfig{Signer: privateKey, KeyAttributes: &types.KeyAttributes{}},
+			wantErr: true,
+			errMsg:  "invalid signature algorithm",
+		},
+		{
+			name:    "algorithm of another curve",
+			config:  &JWTGeneratorConfig{Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA384)},
+			wantErr: true,
+			errMsg:  "cannot sign ES384",
+		},
+		{
+			name:    "algorithm of another key type",
+			config:  &JWTGeneratorConfig{Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.SHA256WithRSA)},
+			wantErr: true,
+			errMsg:  "cannot sign RS256",
 		},
 		{
 			name: "valid minimal config",
 			config: &JWTGeneratorConfig{
-				PrivateKey: privateKey,
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
 			},
 			wantErr: false,
 		},
 		{
 			name: "valid full config",
 			config: &JWTGeneratorConfig{
-				PrivateKey: privateKey,
-				PublicKey:  &privateKey.PublicKey,
-				Issuer:     "test-issuer",
-				Audience:   []string{"test-audience"},
-				ExpiresIn:  30 * time.Minute,
-				KeyID:      "test-key-id",
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+				PublicKey: &privateKey.PublicKey,
+				Issuer:    "test-issuer",
+				Audience:  []string{"test-audience"},
+				ExpiresIn: 30 * time.Minute,
+				KeyID:     "test-key-id",
 			},
 			wantErr: false,
 		},
 		{
 			name: "config without public key - derives from private",
 			config: &JWTGeneratorConfig{
-				PrivateKey: privateKey,
-				Issuer:     "custom-issuer",
-				Audience:   []string{"custom-audience"},
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+				Issuer:   "custom-issuer",
+				Audience: []string{"custom-audience"},
 			},
 			wantErr: false,
 		},
@@ -193,7 +290,7 @@ func TestDefaultJWTGenerator_GenerateToken(t *testing.T) {
 		{
 			name: "basic token generation",
 			config: &JWTGeneratorConfig{
-				PrivateKey: privateKey,
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
 			},
 			user: &mockWebAuthnUser{
 				id:          []byte("user-123"),
@@ -205,10 +302,10 @@ func TestDefaultJWTGenerator_GenerateToken(t *testing.T) {
 		{
 			name: "token with custom issuer and audience",
 			config: &JWTGeneratorConfig{
-				PrivateKey: privateKey,
-				Issuer:     "custom-issuer",
-				Audience:   []string{"custom-audience"},
-				ExpiresIn:  2 * time.Hour,
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+				Issuer:    "custom-issuer",
+				Audience:  []string{"custom-audience"},
+				ExpiresIn: 2 * time.Hour,
 			},
 			user: &mockWebAuthnUser{
 				id:          []byte("user-456"),
@@ -220,8 +317,8 @@ func TestDefaultJWTGenerator_GenerateToken(t *testing.T) {
 		{
 			name: "token with key ID",
 			config: &JWTGeneratorConfig{
-				PrivateKey: privateKey,
-				KeyID:      "my-key-id",
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+				KeyID: "my-key-id",
 			},
 			user: &mockWebAuthnUser{
 				id:          []byte("user-789"),
@@ -233,7 +330,7 @@ func TestDefaultJWTGenerator_GenerateToken(t *testing.T) {
 		{
 			name: "token with role",
 			config: &JWTGeneratorConfig{
-				PrivateKey: privateKey,
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
 			},
 			user: &mockWebAuthnUser{
 				id:          []byte("admin-user"),
@@ -286,10 +383,10 @@ func TestDefaultJWTGenerator_VerifyToken(t *testing.T) {
 	require.NoError(t, err)
 
 	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-		PrivateKey: privateKey,
-		Issuer:     "test-issuer",
-		Audience:   []string{"test-audience"},
-		ExpiresIn:  time.Hour,
+		Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+		Issuer:    "test-issuer",
+		Audience:  []string{"test-audience"},
+		ExpiresIn: time.Hour,
 	})
 	require.NoError(t, err)
 
@@ -317,7 +414,7 @@ func TestDefaultJWTGenerator_VerifyToken_InvalidToken(t *testing.T) {
 	require.NoError(t, err)
 
 	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-		PrivateKey: privateKey,
+		Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
 	})
 	require.NoError(t, err)
 
@@ -334,12 +431,12 @@ func TestDefaultJWTGenerator_VerifyToken_WrongKey(t *testing.T) {
 	require.NoError(t, err)
 
 	gen1, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-		PrivateKey: privateKey1,
+		Signer: privateKey1, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
 	})
 	require.NoError(t, err)
 
 	gen2, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-		PrivateKey: privateKey2,
+		Signer: privateKey2, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
 	})
 	require.NoError(t, err)
 
@@ -363,7 +460,7 @@ func TestDefaultJWTGenerator_PublicKey(t *testing.T) {
 	require.NoError(t, err)
 
 	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-		PrivateKey: privateKey,
+		Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
 	})
 	require.NoError(t, err)
 
@@ -396,8 +493,8 @@ func TestDefaultJWTGenerator_Issuer(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-				PrivateKey: privateKey,
-				Issuer:     tt.configIssuer,
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+				Issuer: tt.configIssuer,
 			})
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedIssuer, gen.Issuer())
@@ -439,8 +536,8 @@ func TestDefaultJWTGenerator_Audience(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-				PrivateKey: privateKey,
-				Audience:   tt.configAudience,
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+				Audience: tt.configAudience,
 			})
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedAudience, gen.Audience())
@@ -477,8 +574,8 @@ func TestDefaultJWTGenerator_ExpiresIn(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-				PrivateKey: privateKey,
-				ExpiresIn:  tt.configExpiresIn,
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+				ExpiresIn: tt.configExpiresIn,
 			})
 			require.NoError(t, err)
 			assert.Equal(t, tt.expectedExpiry, gen.ExpiresIn())
@@ -491,11 +588,11 @@ func TestDefaultJWTGenerator_RoundTrip(t *testing.T) {
 	require.NoError(t, err)
 
 	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-		PrivateKey: privateKey,
-		Issuer:     "round-trip-issuer",
-		Audience:   []string{"round-trip-audience"},
-		ExpiresIn:  time.Hour,
-		KeyID:      "round-trip-key",
+		Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+		Issuer:    "round-trip-issuer",
+		Audience:  []string{"round-trip-audience"},
+		ExpiresIn: time.Hour,
+		KeyID:     "round-trip-key",
 	})
 	require.NoError(t, err)
 
@@ -529,8 +626,8 @@ func TestDefaultJWTGenerator_WithoutPublicKey(t *testing.T) {
 	require.NoError(t, err)
 
 	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-		PrivateKey: privateKey,
-		// No explicit PublicKey - should derive from PrivateKey
+		Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+		// No explicit PublicKey - should derive from Signer
 	})
 	require.NoError(t, err)
 
@@ -555,12 +652,13 @@ func TestDefaultJWTGenerator_WithoutPublicKey(t *testing.T) {
 
 func TestDefaultJWTGenerator_DifferentCurves(t *testing.T) {
 	curves := []struct {
-		name  string
-		curve elliptic.Curve
+		name   string
+		curve  elliptic.Curve
+		sigAlg x509.SignatureAlgorithm
 	}{
-		{"P-256", elliptic.P256()},
-		{"P-384", elliptic.P384()},
-		{"P-521", elliptic.P521()},
+		{"P-256", elliptic.P256(), x509.ECDSAWithSHA256},
+		{"P-384", elliptic.P384(), x509.ECDSAWithSHA384},
+		{"P-521", elliptic.P521(), x509.ECDSAWithSHA512},
 	}
 
 	for _, tc := range curves {
@@ -569,7 +667,7 @@ func TestDefaultJWTGenerator_DifferentCurves(t *testing.T) {
 			require.NoError(t, err)
 
 			gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
-				PrivateKey: privateKey,
+				Signer: privateKey, KeyAttributes: testJWTKeyAttrs(tc.sigAlg),
 			})
 			require.NoError(t, err)
 
@@ -597,7 +695,7 @@ func TestDefaultJWTGenerator_EmailClaim(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
-	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{PrivateKey: privateKey})
+	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256)})
 	require.NoError(t, err)
 
 	token, err := gen.GenerateToken(context.Background(), &mockWebAuthnUser{
@@ -619,7 +717,7 @@ func TestDefaultJWTGenerator_NoEmailClaimWhenEmpty(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 
-	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{PrivateKey: privateKey})
+	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{Signer: privateKey, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256)})
 	require.NoError(t, err)
 
 	token, err := gen.GenerateToken(context.Background(), &mockWebAuthnUser{

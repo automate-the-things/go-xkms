@@ -184,10 +184,15 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 		return &acmeInitError{Stage: "construct tenant-aware admin service", Err: err}
 	}
 	adminSvc.SetTenantService(srv.TenantService())
+	adminSvc.SetTenantDAO(acme.Tenants())
 	adminSvc.SetClusterTrustDomain(srv.TrustDomain())
 	// Tenant CA keys are made in, and loaded from, the server's one tenant
 	// CA key service: the instance ACME and XKMSService sign with.
 	adminSvc.SetTenantCAKeys(srv.TenantCAKeys())
+	// A tenant's endorse-01 evidence waiver has a permission of its own and
+	// is recorded in the ACME server's audit trail (go-xkms#2819).
+	gate := admin.NewPermissionGate(auth.NewAuthorizer(qrdbClient.RBAC()), logger)
+	adminSvc.SetEvidenceWaiverControl(gate, acme.AuditLogger())
 
 	// The core /api/v1/tenants routes own the tenant lifecycle; the admin
 	// service keeps each tenant's CA record beside it (go-xkms#794).
@@ -222,7 +227,6 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 	// the routes are registered without a second, per-route gate. The tenant
 	// lifecycle routes, gated by the tenant they reach, are mounted there
 	// identity-gated and authorized here by gate.
-	gate := admin.NewPermissionGate(auth.NewAuthorizer(qrdbClient.RBAC()), logger)
 	router := mux.NewRouter()
 	handlers.RegisterAuthorizedRoutes(router, authHandler, gate)
 	tenantHandlers.RegisterAuthorizedRoutes(router, authHandler, gate)
