@@ -369,31 +369,6 @@ func (k keySpec) fits(pub crypto.PublicKey) bool {
 	return false
 }
 
-// String names the spec's algorithm with its curve or size.
-func (k keySpec) String() string {
-	switch k.alg {
-	case x509.ECDSA:
-		return fmt.Sprintf("ECDSA P-%d", k.size())
-	case x509.RSA:
-		return fmt.Sprintf("RSA-%d", k.size())
-	}
-	return k.alg.String()
-}
-
-// declaredIn reports whether a backend that declares the given key algorithms
-// makes keys of the spec.
-func (k keySpec) declaredIn(declared types.KeyAlgorithms) bool {
-	switch k.alg {
-	case x509.ECDSA:
-		return slices.Contains(declared.ECDSACurves, fmt.Sprintf("P-%d", k.size()))
-	case x509.RSA:
-		return slices.Contains(declared.RSAKeySizes, k.size())
-	case x509.Ed25519:
-		return declared.Ed25519
-	}
-	return false
-}
-
 // placeholder returns a public key that has the spec's algorithm and size and
 // nothing else: it belongs to no private key.
 func (k keySpec) placeholder() crypto.PublicKey {

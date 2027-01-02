@@ -775,8 +775,8 @@ func TestInspectionCA_CreatorFindsReservationGone(t *testing.T) {
 // a method added to that interface breaks this file.
 type mainKeys struct{ svc *backendkms.Service }
 
-func (k mainKeys) CreateCAKey(ctx context.Context, tenantID, caID string, algorithm x509.PublicKeyAlgorithm) (crypto.Signer, error) {
-	return k.svc.CreateCAKey(ctx, tenantID, caID, algorithm)
+func (k mainKeys) CreateCAKey(ctx context.Context, tenantID, caID, algorithm string, permit func(crypto.PublicKey) error) (crypto.Signer, error) {
+	return k.svc.CreateCAKey(ctx, tenantID, caID, algorithm, permit)
 }
 
 func (k mainKeys) CASigner(ctx context.Context, tenantID, caID string) (crypto.Signer, error) {
