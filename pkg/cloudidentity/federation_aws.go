@@ -32,9 +32,9 @@ import (
 	"time"
 )
 
-// awsSessionSeconds is the session asked for. The profile and the role can
-// shorten it.
-const awsSessionSeconds = 3600
+// rolesAnywhereSessionSeconds is the session asked of IAM Roles Anywhere. The
+// profile and the role can shorten it.
+const rolesAnywhereSessionSeconds = 3600
 
 // awsSessionRequest is the body of CreateSession.
 type awsSessionRequest struct {
@@ -61,7 +61,7 @@ func awsExchange(cfg FederationConfig, endpoint *url.URL) exchangeFunc {
 	target := endpoint.JoinPath("sessions").String()
 	return func(ctx context.Context, client *http.Client, cert *tls.Certificate, _ string) (*Credential, error) {
 		body, err := json.Marshal(awsSessionRequest{
-			DurationSeconds: awsSessionSeconds,
+			DurationSeconds: rolesAnywhereSessionSeconds,
 			ProfileARN:      cfg.ProfileARN,
 			RoleARN:         cfg.RoleARN,
 			TrustAnchorARN:  cfg.TrustAnchorARN,

@@ -899,7 +899,8 @@ go-xkms/
 │   ├── xkmsctl/           # CLI
 │   ├── pkcs11-module/     # Cryptoki provider presenting xkms as a token
 │   ├── acme-client/       # ACME client
-│   └── xkms-kubernetes-kms/ # Kubernetes KMS plugin
+│   ├── xkms-kubernetes-kms/ # Kubernetes KMS plugin
+│   └── xkms-kubernetes-signer/ # Kubernetes service-account token signer
 │
 ├── pkg/
 │   ├── storage/           # Storage interfaces, in-memory storage
@@ -1179,6 +1180,10 @@ licensing@automatethethings.com
 https://automatethethings.com
 
 See [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) for more details.
+
+### The open specification of the attestation manifest
+
+One folder has a licence of its own: [`pkg/attestation/manifestspec/`](pkg/attestation/manifestspec/README.md), the open specification of the attestation manifest, is under the [Apache License 2.0](pkg/attestation/manifestspec/LICENSE). Everything else in this repository is under the licences above.
 
 ### Choosing the Right License
 
