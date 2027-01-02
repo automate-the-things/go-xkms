@@ -1,6 +1,6 @@
 # Web Console — CLI
 
-> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 **No `xkmsctl` verbs.** `xkmsctl` has no `web` or `console` command group —
 the console is reached through a browser or the `xkms-console` desktop

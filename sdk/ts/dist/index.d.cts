@@ -31,6 +31,7 @@ export { UsersClient } from './clients/users.cjs';
 export { SshClient } from './clients/ssh.cjs';
 export type * from './types/common.cjs';
 export type * from './types/health.cjs';
+export type * from './types/capabilities.cjs';
 export type * from './types/backends.cjs';
 export type * from './types/keys.cjs';
 export type * from './types/keyVersions.cjs';

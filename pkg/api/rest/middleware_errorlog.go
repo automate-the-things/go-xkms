@@ -17,6 +17,9 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"slices"
+
+	"github.com/go-chi/chi/v5"
 
 	"github.com/jeremyhahn/go-xkms/pkg/correlation"
 )
@@ -35,6 +38,9 @@ type errorLogWriter struct {
 	http.ResponseWriter
 	logger  *slog.Logger
 	request *http.Request
+	// leader resolves the leader's API endpoint for a not-leader response
+	// (redirectNotLeader); nil when the server has no service.
+	leader leaderEndpointResolver
 }
 
 // Unwrap returns the underlying ResponseWriter, following the
@@ -42,12 +48,17 @@ type errorLogWriter struct {
 func (w *errorLogWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // errorLogMiddleware wraps the ResponseWriter in an errorLogWriter bound to
-// the request and s.logger. It is installed on both REST mounts: setupRouter
+// the request, s.logger and the service that resolves the cluster leader. It is
+// installed on both REST mounts: setupRouter
 // (the legacy loopback router) and BindRoute (the unified API server).
 func (s *Server) errorLogMiddleware() func(http.Handler) http.Handler {
+	var leader leaderEndpointResolver
+	if s.xkmsService != nil {
+		leader = s.xkmsService
+	}
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			next.ServeHTTP(&errorLogWriter{ResponseWriter: w, logger: s.logger, request: r}, r)
+			next.ServeHTTP(&errorLogWriter{ResponseWriter: w, logger: s.logger, request: r, leader: leader}, r)
 		})
 	}
 }
@@ -69,7 +80,7 @@ func findErrorLogWriter(w http.ResponseWriter) *errorLogWriter {
 }
 
 // logWithheldError logs err, the detail of an internal error response,
-// with the request's method, path and correlation ID. A writer that was not
+// with the request's method, path (loggedPath) and correlation ID. A writer that was not
 // served through errorLogMiddleware (a handler invoked directly) carries no
 // request context, and a Server built without NewServer carries no logger;
 // either way err is still logged, through slog.Default -- the logger
@@ -90,11 +101,26 @@ func logWithheldError(w http.ResponseWriter, err error, statusCode int) {
 		ctx = r.Context()
 		attrs = append(attrs,
 			slog.String("method", r.Method),
-			slog.String("path", r.URL.Path))
+			slog.String("path", loggedPath(r)))
 		if id := correlation.GetCorrelationID(ctx); id != "" {
 			attrs = append(attrs, slog.String("request_id", id))
 		}
 	}
 
 	logger.ErrorContext(ctx, withheldErrorLogMessage, attrs...)
+}
+
+// tokenPathParam is the path parameter whose value is a credential: the
+// invitation token.
+const tokenPathParam = "token"
+
+// loggedPath returns the path of r as a log line may carry it. The path of an
+// invitation route contains the invitation token, which redeems the invitation
+// until it is used up, so such a route is logged as its template.
+func loggedPath(r *http.Request) string {
+	rctx := chi.RouteContext(r.Context())
+	if rctx != nil && slices.Contains(rctx.URLParams.Keys, tokenPathParam) {
+		return rctx.RoutePattern()
+	}
+	return r.URL.Path
 }

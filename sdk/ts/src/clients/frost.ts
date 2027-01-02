@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type { PageQuery } from '../types/common.js';
 import type {
   FrostAggregateRequest,
@@ -53,22 +53,22 @@ export class FrostClient {
 
   /** GET /api/v1/frost/keys/{id} */
   getKey(id: string): Promise<FrostKeyInfo> {
-    return this.http.request('GET', `${BASE}/keys/${encodeURIComponent(id)}`);
+    return this.http.request('GET', `${BASE}/keys/${encodePathSegment(id)}`);
   }
 
   /** DELETE /api/v1/frost/keys/{id} */
   deleteKey(id: string): Promise<FrostDeleteKeyResponse> {
-    return this.http.request('DELETE', `${BASE}/keys/${encodeURIComponent(id)}`);
+    return this.http.request('DELETE', `${BASE}/keys/${encodePathSegment(id)}`);
   }
 
   /** POST /api/v1/frost/keys/{id}/nonces */
   generateNonces(id: string): Promise<FrostGenerateNoncesResponse> {
-    return this.http.request('POST', `${BASE}/keys/${encodeURIComponent(id)}/nonces`);
+    return this.http.request('POST', `${BASE}/keys/${encodePathSegment(id)}/nonces`);
   }
 
   /** POST /api/v1/frost/keys/{id}/sign */
   signRound(id: string, req: FrostSignRoundRequest): Promise<FrostSignRoundResponse> {
-    return this.http.request('POST', `${BASE}/keys/${encodeURIComponent(id)}/sign`, {
+    return this.http.request('POST', `${BASE}/keys/${encodePathSegment(id)}/sign`, {
       body: req,
     });
   }

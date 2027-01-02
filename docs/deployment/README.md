@@ -1,6 +1,6 @@
 # Deployment Documentation
 
-> **Status: REFERENCE** · Last verified: 2026-10-13
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Scope: index of the container deployment guides in this folder; service units live in `deploy/`.
 
 This directory contains deployment guides for go-xkms.

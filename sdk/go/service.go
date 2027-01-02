@@ -42,6 +42,16 @@ type ServiceConfig = pkgxkms.ServiceConfig
 // XKMS operations across multiple backends.
 type XKMSService = pkgxkms.XKMSService
 
+// SafetyKey names the key, by tenant, backend and key ID, that a
+// SafetyLevelFunc is called for.
+type SafetyKey = pkgxkms.SafetyKey
+
+// SafetyLevelFunc is the callback XKMSService.SetOnSafetyLevel takes. It is
+// called when counted uses raise a key with usage limits to a safety level:
+// "warning", "critical" or "exceeded". It runs on the goroutine of the
+// operation and must not block.
+type SafetyLevelFunc = pkgxkms.SafetyLevelFunc
+
 // SignOptions contains options for signing operations, including the hash
 // algorithm and optional RSA-PSS parameters.
 type SignOptions = pkgxkms.SignOptions

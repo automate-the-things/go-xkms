@@ -33,10 +33,10 @@ import (
 	"testing"
 	"time"
 
+	testutil "github.com/jeremyhahn/go-xkms/internal/acmetestutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/jeremyhahn/go-xkms/internal/acmetestutil"
+	"golang.org/x/crypto/acme"
 )
 
 // preAuthMockServer creates a mock ACME server for pre-authorization testing
@@ -811,4 +811,144 @@ func TestPreAuthorize_IPv6(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotNil(t, authz)
 	assert.Equal(t, "pending", authz.Status)
+}
+
+// =============================================================================
+// PreAuthorize Tests
+// =============================================================================
+
+func TestPreAuthorize_DiscoverError91(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer server.Close()
+
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+
+	// Use a short timeout HTTP client to prevent ACME library retries from hanging the test
+	httpClient := server.Client()
+	httpClient.Timeout = 500 * time.Millisecond
+
+	acmeClient := &acme.Client{
+		DirectoryURL: server.URL + "/directory",
+		Key:          key,
+		HTTPClient:   httpClient,
+	}
+
+	client := &Client{
+		client:        acmeClient,
+		config:        &Config{DirectoryURL: server.URL + "/directory", Timeout: 500 * time.Millisecond},
+		httpClient:    httpClient,
+		logger:        slog.Default(),
+		accountSigner: key,
+	}
+
+	// Use context with short timeout to prevent retry loops
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	authz, err := client.PreAuthorize(ctx, Identifier{Type: "dns", Value: "example.com"})
+
+	assert.Error(t, err)
+	assert.Nil(t, authz)
+}
+
+func TestPreAuthorize_NoAuthzURL91(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Replay-Nonce", "test-nonce")
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/directory":
+			// No authz URL in directory
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"newNonce":   server.URL + "/new-nonce",
+				"newAccount": server.URL + "/new-account",
+				"newOrder":   server.URL + "/new-order",
+			})
+		case "/new-nonce":
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+
+	acmeClient := &acme.Client{
+		DirectoryURL: server.URL + "/directory",
+		Key:          key,
+		HTTPClient:   server.Client(),
+	}
+
+	client := &Client{
+		client:        acmeClient,
+		config:        &Config{DirectoryURL: server.URL + "/directory", Timeout: 30 * time.Second},
+		httpClient:    server.Client(),
+		logger:        slog.Default(),
+		accountSigner: key,
+	}
+
+	ctx := context.Background()
+	authz, err := client.PreAuthorize(ctx, Identifier{Type: "dns", Value: "example.com"})
+
+	assert.Error(t, err)
+	assert.Nil(t, authz)
+	assert.ErrorIs(t, err, ErrPreAuthNotSupported)
+}
+
+func TestPreAuthorize_AuthorizeFails91(t *testing.T) {
+	var server *httptest.Server
+	server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Replay-Nonce", "test-nonce")
+		w.Header().Set("Content-Type", "application/json")
+
+		switch r.URL.Path {
+		case "/directory":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"newNonce":   server.URL + "/new-nonce",
+				"newAccount": server.URL + "/new-account",
+				"newOrder":   server.URL + "/new-order",
+				"newAuthz":   server.URL + "/new-authz",
+			})
+		case "/new-nonce":
+			w.WriteHeader(http.StatusNoContent)
+		case "/new-authz":
+			// Return error
+			w.WriteHeader(http.StatusForbidden)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"type":   "urn:ietf:params:acme:error:unauthorized",
+				"detail": "Unauthorized",
+				"status": 403,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+
+	acmeClient := &acme.Client{
+		DirectoryURL: server.URL + "/directory",
+		Key:          key,
+		HTTPClient:   server.Client(),
+	}
+
+	client := &Client{
+		client:        acmeClient,
+		config:        &Config{DirectoryURL: server.URL + "/directory", Timeout: 30 * time.Second},
+		httpClient:    server.Client(),
+		logger:        slog.Default(),
+		accountSigner: key,
+	}
+
+	ctx := context.Background()
+	authz, err := client.PreAuthorize(ctx, Identifier{Type: "dns", Value: "example.com"})
+
+	assert.Error(t, err)
+	assert.Nil(t, authz)
+	assert.ErrorIs(t, err, ErrPreAuthFailed)
 }

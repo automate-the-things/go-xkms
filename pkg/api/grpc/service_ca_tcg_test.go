@@ -28,16 +28,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// mockCAIssueEK implements grpcCAMethodIssueEK.
-type mockCAIssueEK struct {
-	resp *transport.IssueEKCertificateResponse
-	err  error
-}
-
-func (m *mockCAIssueEK) IssueEKCertificate(_ context.Context, _ *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	return m.resp, m.err
-}
-
 // mockCAIssueAK implements grpcCAMethodIssueAK.
 type mockCAIssueAK struct {
 	resp *transport.IssueAKCertificateResponse
@@ -76,92 +66,6 @@ type mockCAIssueLAK struct {
 
 func (m *mockCAIssueLAK) IssueLAKCertificate(_ context.Context, _ *transport.IssueLAKCertificateRequest) (*transport.IssueLAKCertificateResponse, error) {
 	return m.resp, m.err
-}
-
-func TestIssueEKCertificate(t *testing.T) {
-	svc := NewService(nil, nil, nil)
-
-	t.Run("returns error when CA not configured", func(t *testing.T) {
-		svc.SetCA(nil)
-
-		_, err := svc.IssueEKCertificate(context.Background(), &pb.IssueEKCertificateRequest{
-			CommonName:  "test",
-			EkPublicKey: []byte("key"),
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unavailable, st.Code())
-	})
-
-	t.Run("returns error when common name is empty", func(t *testing.T) {
-		svc.SetCA(&mockCAIssueEK{})
-
-		_, err := svc.IssueEKCertificate(context.Background(), &pb.IssueEKCertificateRequest{
-			CommonName:  "",
-			EkPublicKey: []byte("key"),
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
-	})
-
-	t.Run("returns error when EK public key is empty", func(t *testing.T) {
-		svc.SetCA(&mockCAIssueEK{})
-
-		_, err := svc.IssueEKCertificate(context.Background(), &pb.IssueEKCertificateRequest{
-			CommonName: "test",
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.InvalidArgument, st.Code())
-	})
-
-	t.Run("returns error when CA does not support TCG", func(t *testing.T) {
-		svc.SetCA("not-tcg-ca")
-
-		_, err := svc.IssueEKCertificate(context.Background(), &pb.IssueEKCertificateRequest{
-			CommonName:  "test",
-			EkPublicKey: []byte("key"),
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Unavailable, st.Code())
-	})
-
-	t.Run("returns error when issuance fails", func(t *testing.T) {
-		svc.SetCA(&mockCAIssueEK{err: errors.New("ek issue failed")})
-
-		_, err := svc.IssueEKCertificate(context.Background(), &pb.IssueEKCertificateRequest{
-			CommonName:  "test",
-			EkPublicKey: []byte("key"),
-		})
-		require.Error(t, err)
-		st, ok := status.FromError(err)
-		require.True(t, ok)
-		assert.Equal(t, codes.Internal, st.Code())
-	})
-
-	t.Run("returns certificate on success", func(t *testing.T) {
-		svc.SetCA(&mockCAIssueEK{resp: &transport.IssueEKCertificateResponse{
-			CertificateDER: []byte("der"),
-			CertificatePEM: []byte("pem"),
-			SerialNumber:   "abc123",
-		}})
-
-		resp, err := svc.IssueEKCertificate(context.Background(), &pb.IssueEKCertificateRequest{
-			CommonName:   "test",
-			Organization: "org",
-			EkPublicKey:  []byte("key"),
-		})
-		require.NoError(t, err)
-		assert.Equal(t, []byte("der"), resp.CertificateDer)
-		assert.Equal(t, []byte("pem"), resp.CertificatePem)
-		assert.Equal(t, "abc123", resp.SerialNumber)
-	})
 }
 
 // TestIssueAKCertificate pins owner ruling 2026 (#3013): Service no longer

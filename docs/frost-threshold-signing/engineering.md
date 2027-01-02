@@ -1,6 +1,6 @@
 # FROST Threshold Signing — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-10-12 (#1433)
+> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 All symbols below require `-tags frost` unless noted. See
 [`architecture.md`](architecture.md) for why the CLI and network-API surfaces
@@ -17,16 +17,16 @@ by `attrs.CN` (and `attrs.TenantID`):
 | `NewBackend(config *Config) (*FrostBackend, error)` | `backend.go:43`. Validates and defaults the config (see below), then builds the `KeyStore` and `NonceTracker` over `Config.DAOs`. |
 | `Type() types.BackendType` | `backend.go:71`. Returns `types.BackendTypeFrost` (`"frost"`). |
 | `Capabilities() types.Capabilities` | `backend.go:76`. |
-| `GenerateKey(ctx, attrs) (crypto.PrivateKey, error)` | `backend.go:100`. Fills missing `FrostAttributes` from the config defaults, runs `Config.DKG` (trusted dealer if nil), and stores package `ParticipantID` (`0` selects participant 1; an ID above the package count is refused). Returns a `*FrostKeyHandle`; an existing key is `ErrKeyAlreadyExists`. |
-| `GetKey(ctx, attrs) (crypto.PrivateKey, error)` | `backend.go:218`. Returns a `*FrostKeyHandle`. |
-| `DeleteKey(ctx, attrs) error` | `backend.go:259`. |
-| `ListKeys(ctx) ([]*types.KeyAttributes, error)` | `backend.go:283`. |
-| `Signer(ctx, attrs) (crypto.Signer, error)` | `backend.go:322`. Works only when the key's `MinSigners` is 1; otherwise `*ThresholdSigningNotSupportedError` (`backend.go:358-359`). |
-| `Decrypter(ctx, attrs) (crypto.Decrypter, error)` | `backend.go:371`. Always fails: `ErrDecryptionNotSupported` — FROST is signing-only per RFC 9591. |
-| `RotateKey(ctx, attrs) error` | `backend.go:377`. Reads the key's public metadata, deletes the key, and generates a new one with the same threshold, total, algorithm, participants and participant ID. Every participant must import a new package: the old shares no longer match. |
-| `PublicKeyPackage(ctx, attrs)` | `backend.go:442`. The group public key and verification shares, read without unsealing the secret share. |
-| `ImportKeyPackage(ctx, attrs, pkg)` | `backend.go:464`. Stores a dealer package. |
-| `Close() error` | `backend.go:500`. |
+| `GenerateKey(ctx, attrs) (crypto.PrivateKey, error)` | `backend.go:103`. Fills missing `FrostAttributes` from the config defaults, runs `Config.DKG` (trusted dealer if nil), and stores package `ParticipantID` (`0` selects participant 1; an ID above the package count is refused). Returns a `*FrostKeyHandle`; an existing key is `ErrKeyAlreadyExists`. |
+| `GetKey(ctx, attrs) (crypto.PrivateKey, error)` | `backend.go:221`. Returns a `*FrostKeyHandle`. |
+| `DeleteKey(ctx, attrs) error` | `backend.go:262`. |
+| `ListKeys(ctx) ([]*types.KeyAttributes, error)` | `backend.go:286`. |
+| `Signer(ctx, attrs) (crypto.Signer, error)` | `backend.go:325`. Works only when the key's `MinSigners` is 1; otherwise `*ThresholdSigningNotSupportedError` (`backend.go:361-362`). |
+| `Decrypter(ctx, attrs) (crypto.Decrypter, error)` | `backend.go:374`. Always fails: `ErrDecryptionNotSupported` — FROST is signing-only per RFC 9591. |
+| `RotateKey(ctx, attrs) error` | `backend.go:380`. Reads the key's public metadata, deletes the key, and generates a new one with the same threshold, total, algorithm, participants and participant ID. Every participant must import a new package: the old shares no longer match. |
+| `PublicKeyPackage(ctx, attrs)` | `backend.go:445`. The group public key and verification shares, read without unsealing the secret share. |
+| `ImportKeyPackage(ctx, attrs, pkg)` | `backend.go:467`. Stores a dealer package. |
+| `Close() error` | `backend.go:503`. |
 | `GenerateNonces(keyID string) (*NoncePackage, error)` | `rounds.go:49`. Round 1: this participant's secret nonces and public commitments. Records nothing; the nonce is claimed in Round 2. |
 | `SignRound(keyID string, message []byte, nonces *NoncePackage, commitments []*Commitment) (*SignatureShare, error)` | `rounds.go:158`. Round 2: with `EnableNonceTracking`, first claims the nonce (`NonceTracker.Claim`, `rounds.go:198`, see "Nonce claims" below), then produces this participant's signature share. A nonce already claimed fails with `*NonceReuseError` before any share is computed. |
 | `Aggregate(keyID string, message []byte, commitments []*Commitment, shares []*SignatureShare) ([]byte, error)` | `rounds.go:329`. Combines ≥ threshold shares into the final Schnorr signature; an aggregation failure is a `*CulpritError` carrying `KeyID` and the underlying `Reason` (`rounds.go:409-412`). Its `Culprits` field is not filled in, so the error does not identify which participant sent a bad share. |
@@ -90,7 +90,7 @@ unknown, so `SignRound` produces no share. `DeleteKeyNonces`
 (`nonce.go:83`) removes a key's claims when the key is deleted, and joins
 every failed delete into its error.
 
-Per key, `types.FrostAttributes` (`pkg/types/types.go:769`) carries
+Per key, `types.FrostAttributes` (`pkg/types/types.go:781`) carries
 `Threshold`, `Total`, `Algorithm`, `Participants`, `ParticipantID` and,
 after generation, `GroupPublicKey`. `GenerateKey` fills any zero field from
 the `Config` defaults.
@@ -142,7 +142,7 @@ backends:
 
 | Key | Rule (`FrostConfig.Validate`, `pkg/config/frost.go:92`) |
 |---|---|
-| `secret_backend` | Required. One of `software`, `pkcs8`, `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` (`frost.go:29`), and that `backends.*` section must be configured and enabled (`pkg/config/config.go:1774`, `enabledBackendNamed`, `frost.go:140`). |
+| `secret_backend` | Required. One of `software`, `pkcs8`, `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` (`frost.go:29`), and that `backends.*` section must be configured and enabled (`pkg/config/config.go:1884`, `enabledBackendNamed`, `frost.go:140`). |
 | `algorithm` | Defaults to `FROST-Ed25519-SHA512`; must be one of the five ciphersuites. |
 | `default_threshold` | Defaults to `2`; must be 2–255. |
 | `default_total` | Defaults to `3`; must be ≤ 255 and ≥ `default_threshold`. |
@@ -199,7 +199,7 @@ dispatches on `backends.frost.secret_backend`'s name and provisions
 | `secret_backend` | Provisioning |
 |---|---|
 | `tpm2` | None — `frost.TPM2SecretSealKeyAttributes(backend.SRKAttributes())`. |
-| `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` | `seal.EnsureSealKey(ctx, <matching StrategyID>, provider, attrs)` — the same idempotent check-and-skip (`GetSymmetricKey`/`GenerateSymmetricKey`) the barrier's hardware seal strategies use (go-xkms#757). |
+| `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` | `seal.EnsureSealKey(ctx, <matching StrategyID>, provider, attrs)` — the same idempotent check-and-skip (`GetSymmetricKey`/`GenerateSymmetricKey`) the barrier's hardware seal strategies use (go-xkms#757). The CMK an operator names in `backends.awskms.key_id` is the barrier's only: `EnsureSealKey` applies it to `seal.SealKeyCN`, and creates a separate key for FROST. |
 | `software`, `pkcs8` | `seal.EnsurePrivateSealKey(ctx, provider, attrs)` (`pkg/seal/cloud_provision.go`) — the asymmetric counterpart to `EnsureSealKey`: `GetKey`-then-`GenerateKey` check-and-skip for a backend whose `Seal` derives its wrapping key from an existing private key rather than a symmetric primitive. |
 
 `pkg/xkms/register_frost.go`'s `newFROSTKeyProvider` factory (see below)
@@ -236,11 +236,11 @@ X25519/age-style box would not.
 
 | Step | Code | Behaviour |
 |---|---|---|
-| Recipient key | `frostRecipientKeyAttributes`, `ensureFrostRecipientKey`, `loadFrostRecipientKey` (`frost_export.go:66`, `:79`, `:94`) | ECDSA P-256, CN `frost-share-recipient`, `KeyTypeEncryption`, `StoreSoftware`, `Password` = the FROST passphrase, in the same PKCS#8 backend as the wrapping key. `ensure` provisions via `EnsurePrivateSealKey`; `load` never creates (`ErrFrostRecipientKeyMissing`). A decode failure is `ErrFrostPassphraseRejected`. |
-| Recipient ID | `frostRecipientID` (`frost_export.go:123`) | RFC 7638 SHA-256 JWK thumbprint (`client.JWKThumbprintSHA256`). It is the JWE `kid` and what `frost recipient` prints for out-of-band confirmation. |
-| Dealer input | `parseFrostRecipients` (`frost_export.go:149`) | `--recipient <id>=<pem>` for every ID `1..total`. Refuses a bad spec, an out-of-range, duplicate or missing ID, a non-P-256 key, and one key given for two participants. Runs before generation. |
-| Encrypt | `encryptKeyPackageExport` (`frost_export.go:193`) | JSON-encodes the `KeyPackageExport` (unchanged inner format), encrypts it with `kid` in the protected header, wipes the plaintext buffer. |
-| Decrypt | `decryptKeyPackageExport` (`frost_export.go:226`) | Empty `package` is `ErrFrostPackageNotEncrypted`; a `kid` other than this store's recipient ID is `ErrFrostPackageRecipientMismatch`; a failed GCM open is `ErrFrostPackageDecryptFailed`. |
+| Recipient key | `frostRecipientKeyAttributes`, `ensureFrostRecipientKey`, `loadFrostRecipientKey` (`frost_export.go:70`, `:83`, `:98`) | ECDSA P-256, CN `frost-share-recipient`, `KeyTypeEncryption`, `StoreSoftware`, `Password` = the FROST passphrase, in the same PKCS#8 backend as the wrapping key. `ensure` provisions via `EnsurePrivateSealKey`; `load` never creates (`ErrFrostRecipientKeyMissing`). A decode failure is `ErrFrostPassphraseRejected`. |
+| Recipient ID | `frostRecipientID` (`frost_export.go:127`) | RFC 7638 SHA-256 JWK thumbprint (`client.JWKThumbprintSHA256`). It is the JWE `kid` and what `frost recipient` prints for out-of-band confirmation. |
+| Dealer input | `parseFrostRecipients` (`frost_export.go:153`) | `--recipient <id>=<pem>` for every ID `1..total`. Refuses a bad spec, an out-of-range, duplicate or missing ID, a non-P-256 key, and one key given for two participants. Runs before generation. |
+| Encrypt | `encryptKeyPackageExport` (`frost_export.go:197`) | JSON-encodes the `KeyPackageExport` (unchanged inner format), encrypts it with `kid` in the protected header, wipes the plaintext buffer. |
+| Decrypt | `decryptKeyPackageExport` (`frost_export.go:230`) | Empty `package` is `ErrFrostPackageNotEncrypted`; a `kid` other than this store's recipient ID is `ErrFrostPackageRecipientMismatch`; a failed GCM open is `ErrFrostPackageDecryptFailed`. |
 | Import | `readFrostPackage` (`frost.go:542`) | Reads the file, loads the recipient key, decrypts. `import` stores nothing until this succeeds. |
 
 The exported file is `EncryptedKeyPackageExport`: `key_id`, `participant_id`
@@ -257,7 +257,7 @@ substituted key.
 ## Ciphersuites (`pkg/keyprovider/frost/ciphersuite.go`)
 
 `ListSupportedAlgorithms()` (`ciphersuite.go:184`) returns exactly these five
-`types.FrostAlgorithm` values (`pkg/types/types.go:656-672`), all RFC 9591:
+`types.FrostAlgorithm` values (`pkg/types/types.go:739-755`), all RFC 9591:
 
 | Constant | Wire value | Curve / hash |
 |---|---|---|
@@ -268,7 +268,7 @@ substituted key.
 | `types.FrostAlgorithmSecp256k1` | `FROST-secp256k1-SHA256` | secp256k1 / SHA-256 |
 
 `GetCiphersuite`, `GetSignatureSize`, `GetPublicKeySize`, `GetScalarSize`, and
-`GetAlgorithmInfo` (`ciphersuite.go:29-184`) map each constant to the
+`GetAlgorithmInfo` (`ciphersuite.go:31-131`) map each constant to the
 underlying `go-frost` ciphersuite and its wire sizes.
 
 ## Errors (`pkg/keyprovider/frost/errors.go`)
@@ -285,32 +285,39 @@ reuse recovers the key), `ErrNonceNotFound`, `ErrInvalidSignature`,
 `AlgorithmError`, `ThresholdSigningNotSupportedError`) carry the offending
 value and unwrap to a sentinel — for example `NonceReuseError` to
 `ErrNonceAlreadyUsed` and `CulpritError` to `ErrInvalidShare`
-(`errors.go:146`, `:164`).
+(`errors.go:172`, `:190`).
 
 ## Daemon backend registration (`pkg/xkms/register_frost.go`)
 
 `init()` calls `RegisterBackend(BackendFROST)` and
 `RegisterBackendFactory(BackendFROST, newFROSTKeyProvider)`. The factory
-(`register_frost.go:53`) builds a software-backed `frost.Config` (a `pkcs8`
-`SecretBackend`, and a `DAOs` factory over an in-memory go-qrdb KV store) from a
-`map[string]interface{}` with four optional keys: `"threshold"` (int),
-`"total"` (int), `"participant_id"` (int), and `"allow_plaintext_keys"`
-(bool, default `false`). It provisions the `pkcs8` backend's Ed25519
+reads the keys of the `xkmsd` section `backends.frost` (`"secret_backend"`,
+`"algorithm"`, `"default_threshold"`, `"default_total"`) and two of its own:
+`"participant_id"` (int) and `"allow_plaintext_keys"` (bool, default `false`).
+A host can pass the backend that `"secret_backend"` names as
+`"secret_backend_provider"`, and its database as `"daos"`; the factory then
+creates the seal key as `pkg/server` does. The wrapping key in that backend
+must outlive the shares in `"daos"`: a share cannot be opened without the key
+that sealed it. The factory therefore refuses `"daos"` without a provider, and
+a provider whose type is not the one `"secret_backend"` names, both with
+`ErrInvalidBackendConfigValue` and before it makes a key. Without the two it
+builds a software-backed `frost.Config`: a `pkcs8` `SecretBackend`, and a `DAOs` factory
+over an in-memory go-qrdb KV store. It then provisions the `pkcs8` backend's Ed25519
 wrapping key with `seal.EnsurePrivateSealKey` before constructing
 `frost.Config`, mirroring `pkg/server`'s composition. This factory is
 reachable only through `xkms.AutoInitialize`/direct library embedding —
 **`xkmsd` never calls it**; `pkg/server/backend_frost.go`'s
-`Server.initFrostBackend` (called from `server.go:1084`) is the config-driven
+`Server.initFrostBackend` (called from `server.go:1581`) is the config-driven
 wiring `xkmsd` actually uses, and it is independent of this factory.
 
 **`allow_plaintext_keys` (go-xkms#1237).** Before this flag existed, the
 factory built its internal `pkcs8.Config` with no way to ever set
-`AllowPlaintextKeys` (`register_frost.go:53-65`), so `seal.EnsurePrivateSealKey`
+`AllowPlaintextKeys`, so `seal.EnsurePrivateSealKey`
 always failed with `pkcs8.ErrPlaintextKeyNotAllowed` — the factory could
 never produce a working backend at all. It now threads
 `config["allow_plaintext_keys"]` straight through to `pkcs8.Config`, the same
 knob and the same fail-closed default `newPKCS8KeyProvider`
-(`register_pkcs8.go:40-58`) already exposes for the standalone `pkcs8`
+(`register_pkcs8.go`) already exposes for the standalone `pkcs8`
 backend: `false` unless the caller opts in, because this in-memory,
 per-process secret store has no other encryption-at-rest layer to fall back
 on (unlike `pkg/server`'s `pkcs8` backend, whose plaintext permission is
@@ -324,16 +331,19 @@ memory and the medium the `DAOs` store and the `SecretBackend`'s
 
 ## SDK re-exports (`sdk/go/frost.go`, `-tags frost`)
 
-Type aliases only — `FrostBackend`, `FrostBackendConfig` (= `frost.Config`),
+Re-exports only — the types `FrostBackend`, `FrostBackendConfig` (= `frost.Config`),
 `FrostConfig`, `FrostKeyHandle`, `FrostKeyMetadata`, `FrostKeyPackage`,
 `FrostSecretKeyShare`, `FrostCommitment`, `FrostNoncePackage`,
 `FrostSignatureShare`, `FrostSigningCommitments`, `FrostSigningNonces`, plus
 constructors `NewFrostBackend`, `NewFrostKeyStore`, `NewFrostTrustedDealer`,
+the wrapping-key helpers `FrostSymmetricSecretSealKeyAttributes`,
+`FrostAsymmetricSecretSealKeyAttributes`, `FrostTPM2SecretSealKeyAttributes`
+and `FrostSecretSealKeyCN`, the error `ErrFrostThresholdSigningNotSupported`,
 and the ciphersuite constants. **There is no remote/HTTP client method for
 FROST anywhere under `sdk/go/`** — grep for `/frost` under `sdk/go/*.go`
 turns up only this file, and it never dials a transport. A Go program that
-wants FROST over the network must call the REST/gRPC/MCP endpoints itself
-(and first solve the daemon-wiring gap in architecture.md).
+wants FROST over the network must call the REST/gRPC/MCP endpoints itself,
+against an `xkmsd` with `backends.frost.enabled` set.
 
 ## Service layer and tenancy (network API only, go-xkms#1231)
 
@@ -342,26 +352,26 @@ The REST, gRPC and MCP FROST handlers are thin adapters over
 
 | Symbol | Where | Contract |
 |---|---|---|
-| `XKMSService.FrostGenerateKey` | `pkg/xkms/servicer_frost.go:253` | Participant mode stores the key for the caller's tenant; dealer mode returns every package and stores nothing. Both require a registered FROST backend. |
-| `XKMSService.FrostImportKey` | `servicer_frost.go:364` | Imports one package into the caller's tenant, replacing only that tenant's key of the same ID. |
-| `XKMSService.FrostListKeys` | `servicer_frost.go:406` | The caller's tenant's keys, ordered by key ID; every tenant's for a platform-scoped caller. Describes each key from its public package (`FrostBackend.PublicKeyPackage`, `pkg/keyprovider/frost/backend.go:442`) without unsealing the secret share. |
-| `XKMSService.FrostGetKey` / `FrostDeleteKey` | `servicer_frost.go:450`, `:484` | Resolve the key ID inside the caller's tenant. |
-| `XKMSService.FrostGenerateNonces` / `FrostSignRound` / `FrostAggregate` / `FrostVerify` | `servicer_frost.go:518`, `:535`, `:583`, `:620` | Resolve the key ID inside the caller's tenant, then drive the round API by storage key ID. `FrostVerify` reports a signature that does not verify as `Valid: false` with a `Reason`, not as an error. |
+| `XKMSService.FrostGenerateKey` | `pkg/xkms/servicer_frost.go:262` | Participant mode stores the key for the caller's tenant; dealer mode returns every package and stores nothing. Both require a registered FROST backend. |
+| `XKMSService.FrostImportKey` | `servicer_frost.go:373` | Imports one package into the caller's tenant, replacing only that tenant's key of the same ID. |
+| `XKMSService.FrostListKeys` | `servicer_frost.go:415` | The caller's tenant's keys, ordered by key ID; every tenant's for a platform-scoped caller. Describes each key from its public package (`FrostBackend.PublicKeyPackage`, `pkg/keyprovider/frost/backend.go:445`) without unsealing the secret share. |
+| `XKMSService.FrostGetKey` / `FrostDeleteKey` | `servicer_frost.go:459`, `:493` | Resolve the key ID inside the caller's tenant. `FrostDeleteKey` refuses a key under deletion protection. |
+| `XKMSService.FrostGenerateNonces` / `FrostSignRound` / `FrostAggregate` / `FrostVerify` | `servicer_frost.go:534`, `:551`, `:644`, `:681` | Resolve the key ID inside the caller's tenant, then drive the round API by storage key ID. `FrostSignRound` runs under the key's usage policy (`admitFrostSign`, `servicer_frost.go:610`), and each round counts as one use of the key. `FrostVerify` reports a signature that does not verify as `Valid: false` with a `Reason`, not as an error. |
 | `frost.StorageKeyID(tenantID, keyID)` | `pkg/keyprovider/frost/tenant.go:46` | `keyID` for a platform key, `tenantID:keyID` for a tenant's key; validates both halves. The round API (`GenerateNonces`, `SignRound`, `Aggregate`, `Verify`) takes this ID and re-validates it (`validateStorageKeyID`, `tenant.go:73`). |
-| `FrostBackend.ImportKeyPackage` | `pkg/keyprovider/frost/backend.go:464` | Stores a dealer package under the key `attrs` names, stamping `attrs.TenantID`. |
+| `FrostBackend.ImportKeyPackage` | `pkg/keyprovider/frost/backend.go:467` | Stores a dealer package under the key `attrs` names, stamping `attrs.TenantID`. |
 | `KeyMetadata.TenantID` | `pkg/keyprovider/frost/storage.go:38` | The owning tenant, empty for a platform key; `ListKeys` reports it as `KeyAttributes.TenantID`. |
 
 Invariants:
 
 - The tenant comes from the authenticated identity (`frostTenant`,
-  `servicer_frost.go:193`), never from a request field. A platform-scoped
+  `servicer_frost.go:202`), never from a request field. A platform-scoped
   caller (no identity, or the system tenant) is the platform namespace.
 - Every attribute-addressed `FrostBackend` method (`GenerateKey`, `GetKey`,
   `DeleteKey`, `Signer`, `RotateKey`, `ImportKeyPackage`,
   `PublicKeyPackage`) derives the storage path from `attrs.TenantID` and
   `attrs.CN`; `FrostKeyHandle.KeyID` is the key ID, not the storage key ID.
 - A key the caller's tenant does not hold is the bare `xkms.ErrKeyNotFound`
-  (`frostKeyError`, `servicer_frost.go:231`), whether it is missing
+  (`frostKeyError`, `servicer_frost.go:240`), whether it is missing
   everywhere or held by another tenant.
 
 Errors:
@@ -369,9 +379,10 @@ Errors:
 | Condition | Service error | REST | gRPC | MCP |
 |---|---|---|---|---|
 | Key not in the caller's tenant | `ErrKeyNotFound` | 404 | `NotFound` | `JSONRPCCodeNotFound` |
-| Bad threshold/total/participant, missing field | `*ErrValidation{ErrFrostInvalidRequest}` (`servicer_frost.go:51`) | 400 | `InvalidArgument` | Invalid params |
+| Bad threshold/total/participant, missing field | `*ErrValidation{ErrFrostInvalidRequest}` (`servicer_frost.go:53`) | 400 | `InvalidArgument` | Invalid params |
 | Key ID or tenant with `:`, `/`, `..` | `*ErrValidation{ErrInvalidKeyID}` | 400 | `InvalidArgument` | Invalid params |
-| No FROST backend registered | `ErrFrostNotConfigured` (`servicer_frost.go:47`) | 500 | `Internal` | Internal error |
+| Generate with a key ID the caller's tenant already uses | `*ErrOperationWrap{ErrKeyAlreadyExists}` (`servicer_frost.go:244`) | 500 | `Internal` | Internal error |
+| No FROST backend registered | `ErrFrostNotConfigured` (`servicer_frost.go:49`) | 500 | `Internal` | Internal error |
 | No xkms service | `ErrNotInitialized` | 503 | `Unavailable` | — (the MCP server requires one) |
 | Backend failure | `*ErrOperationWrap{ErrOperationFailed}` | 500 | `Internal` | Internal error |
 
@@ -381,8 +392,7 @@ ID: they are platform keys, invisible to every tenant. There is no migration.
 ## Testing
 
 - Unit: `pkg/keyprovider/frost/*_test.go` (backend, ciphersuite, config,
-  errors, keygen, nonce, rounds, signer, storage, wrapkey — 687+ lines in
-  `backend_test.go` alone). Run with `go test -tags frost ./pkg/keyprovider/frost/...`.
+  errors, keygen, nonce, rounds, signer, storage, wrapkey). Run with `go test -tags frost ./pkg/keyprovider/frost/...`.
   A seal/unseal round trip against every whitelisted `secret_backend` is
   covered per backend, each gated behind its own build tag alongside
   `frost`: `backend_software_test.go` (software and PKCS#8, no extra tag —
@@ -398,9 +408,7 @@ ID: they are platform keys, invisible to every tenant. There is no migration.
   `GenerateSymmetricKey`/`GetSymmetricKey` construct a real `azsecrets`
   client unconditionally (no injectable seam — see
   `pkg/backend/azurekv/azurekv_symmetric_test.go`'s own `newLocalSymmetricKey`
-  comment), so the full FROST+`azurekv` round trip is exercised by the
-  emulator-backed integration suite (`test/integration/azurekv`), not a unit
-  test, consistent with that package's own existing boundary.
+  comment), so no test covers the full FROST+`azurekv` round trip.
 - `cmd/xkmsctl/frost_store_test.go` (`-tags frost`) covers the CLI's local
   store: a passphrase round trip that reopens the store and unseals the
   share; the stored wrapping key parses as a PBES2 `EncryptedPrivateKeyInfo`
@@ -434,7 +442,7 @@ ID: they are platform keys, invisible to every tenant. There is no migration.
   cleanly with FROST enabled — independent of the factory fix above, since
   `initFrostBackend` never called that factory.
 - Integration: `test/integration/frost/{backend,signing}_integration_test.go`
-  construct a `frost.Backend` directly, in-process — they do not stand up an
+  construct a `frost.FrostBackend` directly, in-process — they do not stand up an
   `xkmsd` with a configured `backends.frost` section. `test/integration/api/frost_parity_test.go`
   (`//go:build integration && frost`) drives `xkmsctl frost keygen` with
   `--transport embedded`, exercising the CLI's local path, not the

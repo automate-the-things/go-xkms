@@ -170,11 +170,3 @@ func createTempStorage() (storage.Backend, error) {
 	tmpDir := filepath.Join(os.TempDir(), "gcp-kms-example")
 	return file.New(tmpDir)
 }
-
-// Helper function to get minimum of two integers
-func min(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
-}

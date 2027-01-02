@@ -1,6 +1,6 @@
 # OIDC Credentials — CLI
 
-> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-09-30
+> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Two CLIs reach server credentials: `xkmsctl oidc` (always the server) and
 `xkey oidc` (the server when an xkmsd is configured, its local backend
@@ -14,9 +14,9 @@ Every command that names one credential takes:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--scope` | `user` | `user` (personal, visible only to you) or `tenant` (shared) |
-| `--owner` | you | owner of a personal credential |
-| `--tenant` | your tenant | tenant holding the credential (a system caller reaches other tenants' shared credentials) |
+| `--scope` | `user` | `user` (personal, visible only to you) or `tenant` (every user of the same tenant) |
+| `--owner` | you | owner of a personal credential; another user's is refused |
+| `--tenant` | your tenant | tenant holding the credential; any tenant but your own is refused, for a system caller too |
 
 ## `xkmsctl oidc`
 
@@ -26,17 +26,19 @@ Every command that names one credential takes:
 | `create <name>` | Creates a credential (pending) |
 | `login <name>` | Runs the provider's device login on the server: prints the code and URL, waits until approved |
 | `import <name>` | Imports tokens or a codex `auth.json` |
-| `list` | Lists the tenant's shared credentials and yours |
+| `list` | Lists the credentials of scope `tenant` and your own |
 | `get <name>` | Shows one (never its tokens) |
 | `token <name>` | Prints a current access token, or writes a codex `auth.json` |
 | `refresh <name>` | Refreshes now |
 | `delete <name>` | Deletes (tokens are not revoked at the provider) |
 
+`list` takes only `--tenant` of these.
+
 ### `create` / `import` provider flags
 
 | Flag | Meaning |
 |---|---|
-| `--template` | `openai`, `anthropic`, `google`, `microsoft`, `okta`, `auth0`, `keycloak` |
+| `--template` | `openai`, `anthropic`, `google`, `microsoft`, `okta`, `auth0`, `keycloak`. `xkmsctl oidc templates` also lists `aws` and `aws-exec`, but the server refuses them: they are local xkey logins |
 | `--issuer`, `--client-id` | Required without a template |
 | `--client-secret` | Confidential client; `-` reads stdin |
 | `--scopes` | Comma-separated |
@@ -64,7 +66,7 @@ Every command that names one credential takes:
 ### Examples
 
 ```bash
-# A shared ChatGPT login for the tenant, from an existing codex login
+# A ChatGPT login for every user of the same tenant, from an existing codex login
 xkmsctl oidc import codex --scope tenant --codex-auth ~/.codex/auth.json --create
 
 # ... or by device login, approved in any browser

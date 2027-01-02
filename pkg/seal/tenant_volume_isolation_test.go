@@ -93,7 +93,7 @@ func TestBarrierTenant_RefusedWithoutVolumePool(t *testing.T) {
 	_, err := svc.CreateTenant(ctx, "bar-1", "Barrier Tenant", qrdbsdk.TenantIsolationBarrier,
 		testutil.NoFirstAdmin())
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "per-tenant pebble registry not configured")
+	assert.Contains(t, err.Error(), "volume pool not configured on barrier registry")
 
 	_, err = registry.Tenant("bar-1")
 	assert.Error(t, err, "a refused create must not leave a tenant barrier registered")

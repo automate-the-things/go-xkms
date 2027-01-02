@@ -18,8 +18,10 @@ import (
 	"crypto"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/fips140"
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
@@ -28,13 +30,19 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"testing"
+
+	"golang.org/x/crypto/chacha20poly1305"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/conformance"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/x25519"
+	"github.com/jeremyhahn/go-xkms/pkg/quantum/mlkem512"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/testing/fipstest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -63,17 +71,14 @@ type lyingBackend struct {
 }
 
 // withoutExchange denies the capabilities whose methods a wrapper embedding
-// types.SymmetricKeyProvider does not promote.
+// types.SymmetricKeyProvider neither promotes nor forwards.
 func withoutExchange(caps types.Capabilities) types.Capabilities {
-	caps.Import, caps.Export, caps.KeyAgreement = false, false, false
+	caps.Import, caps.Export = false, false
 	return caps
 }
 
 func (l *lyingBackend) Capabilities() types.Capabilities {
-	caps := l.SymmetricKeyProvider.Capabilities()
-	if l.mode != "exchange-claimed-not-implemented" {
-		caps = withoutExchange(caps)
-	}
+	caps := withoutExchange(l.SymmetricKeyProvider.Capabilities())
 	switch l.mode {
 	case "signing-denied-but-works":
 		caps.Signing = false
@@ -95,6 +100,21 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.Sealing = false
 	case "mldsa-wrong-set":
 		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44}
+	case "mldsa-undeclared-but-works":
+		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65}
+	case "mlkem-undeclared-but-works":
+		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
+	case "ecdsa-undeclared-but-works":
+		caps.KeyAlgorithms.ECDSACurves = []string{"P-256", "P-384"}
+	case "quantum-signing-claimed-no-set":
+		caps.KeyAlgorithms.MLDSA = nil
+	case "kem-claimed-no-set":
+		caps.KeyAlgorithms.MLKEM = nil
+	case "symmetric-denied-but-declared":
+		caps.SymmetricEncryption = false
+	case "fips-chacha-accepted-by-device", "fips-chacha-decrypt-fails-on-device",
+		"fips-x25519-accepted-by-device", "fips-x25519-derive-fails-on-device":
+		caps.SecurityLevel = types.SecurityLevelHigh
 	}
 	return caps
 }
@@ -112,11 +132,109 @@ func (l *lyingBackend) remap(attrs *types.KeyAttributes) *types.KeyAttributes {
 }
 
 func (l *lyingBackend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if l.mode == "mlkem512-undeclared-but-works" && attrs.QuantumAttributes != nil &&
+		attrs.QuantumAttributes.Algorithm == types.QuantumAlgorithmMLKEM512 {
+		return newMLKEM512Key()
+	}
+	if attrs.X25519Attributes != nil && fips140.Enforced() {
+		switch l.mode {
+		case "fips-x25519-other-error":
+			return nil, errors.New("some other failure")
+		case "fips-x25519-other-refusal":
+			return nil, gcmRefusal()
+		case "fips-x25519-accepted", "fips-x25519-accepted-by-device", "fips-x25519-derive-fails-on-device":
+			return remoteX25519{}, nil
+		}
+	}
 	key, err := l.SymmetricKeyProvider.GenerateKey(ctx, l.remap(attrs))
 	if l.mode == "generate-nil-key" && err == nil {
 		return nil, nil
 	}
 	return key, err
+}
+
+// remoteX25519 stands for an X25519 key another machine made. Its public half
+// is empty: under GODEBUG=fips140=only this process cannot make one.
+type remoteX25519 struct{}
+
+func (remoteX25519) Public() crypto.PublicKey { return &x25519.PublicKeyStorage{} }
+
+// gcmRefusal returns, wrapped, what the module answers under
+// GODEBUG=fips140=only to GCM under a caller's nonce.
+func gcmRefusal() error {
+	block, err := aes.NewCipher(make([]byte, 32))
+	if err != nil {
+		return err
+	}
+	_, err = cipher.NewGCM(block)
+	return fmt.Errorf("wrap the key: %w", err)
+}
+
+// GenerateSymmetricKey refuses, in the symmetric-denied-but-declared mode,
+// with the error a denied capability calls for: only the declaration is wrong.
+// In the at-creation modes under GODEBUG=fips140=only it sets up the cipher of
+// a ChaCha20-Poly1305 key at once, and fails.
+func (l *lyingBackend) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
+	if l.mode == "symmetric-denied-but-declared" {
+		return nil, backend.ErrOperationNotSupported
+	}
+	if fips140.Enforced() && strings.Contains(string(attrs.SymmetricAlgorithm), "chacha20") {
+		switch l.mode {
+		case "fips-chacha-refused-at-creation":
+			_, err := chacha20poly1305.New(make([]byte, chacha20poly1305.KeySize))
+			return nil, fmt.Errorf("set up the cipher: %w", err)
+		case "fips-chacha-other-error-at-creation":
+			return nil, errors.New("some other failure")
+		case "fips-chacha-other-refusal-at-creation":
+			return nil, gcmRefusal()
+		}
+	}
+	return l.SymmetricKeyProvider.GenerateSymmetricKey(ctx, attrs)
+}
+
+// SymmetricEncrypter answers, in the fips-chacha modes under
+// GODEBUG=fips140=only, for a ChaCha20-Poly1305 key with an encrypter that
+// does not meet the module's refusal.
+func (l *lyingBackend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
+	enc, err := l.SymmetricKeyProvider.SymmetricEncrypter(ctx, attrs)
+	if err != nil || !fips140.Enforced() || !strings.Contains(string(attrs.SymmetricAlgorithm), "chacha20") {
+		return enc, err
+	}
+	switch l.mode {
+	case "fips-chacha-other-refusal":
+		return unrefused{SymmetricEncrypter: enc, err: gcmRefusal()}, nil
+	case "fips-chacha-other-error":
+		return unrefused{SymmetricEncrypter: enc, err: errors.New("some other failure")}, nil
+	case "fips-chacha-accepted":
+		_, err := chacha20poly1305.New(make([]byte, chacha20poly1305.KeySize))
+		return unrefused{SymmetricEncrypter: enc, decryptErr: err}, nil
+	case "fips-chacha-accepted-by-device":
+		return unrefused{SymmetricEncrypter: enc}, nil
+	case "fips-chacha-decrypt-fails-on-device":
+		return unrefused{SymmetricEncrypter: enc, decryptErr: errors.New("some other failure")}, nil
+	}
+	return enc, nil
+}
+
+// unrefused returns the message as its own ciphertext and back. Encrypt fails
+// with err and Decrypt with decryptErr when it is set.
+type unrefused struct {
+	types.SymmetricEncrypter
+	err, decryptErr error
+}
+
+func (u unrefused) Encrypt(message []byte, _ *types.EncryptOptions) (*types.EncryptedData, error) {
+	if u.err != nil {
+		return nil, u.err
+	}
+	return &types.EncryptedData{Ciphertext: message}, nil
+}
+
+func (u unrefused) Decrypt(sealed *types.EncryptedData, _ *types.DecryptOptions) ([]byte, error) {
+	if u.decryptErr != nil {
+		return nil, u.decryptErr
+	}
+	return sealed.Ciphertext, nil
 }
 
 func (l *lyingBackend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
@@ -208,6 +326,91 @@ func (l *lyingBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (
 	return l.SymmetricKeyProvider.GetKey(ctx, l.remap(attrs))
 }
 
+// DeriveSharedSecret is the software backend's, or in the x25519-constant
+// mode a fixed secret that agrees with itself in both directions. For the keys
+// of remoteX25519 it is such a secret too, or fails.
+func (l *lyingBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey) ([]byte, error) {
+	if l.mode == "x25519-constant" {
+		return make([]byte, 32), nil
+	}
+	if attrs.X25519Attributes != nil && fips140.Enforced() {
+		switch l.mode {
+		case "fips-x25519-accepted":
+			_, err := ecdh.X25519().GenerateKey(rand.Reader)
+			return nil, err
+		case "fips-x25519-accepted-by-device":
+			return make([]byte, 32), nil
+		case "fips-x25519-derive-fails-on-device":
+			return nil, errors.New("some other failure")
+		}
+	}
+	return l.SymmetricKeyProvider.(types.KeyAgreement).DeriveSharedSecret(ctx, attrs, pub)
+}
+
+// mlkem512Key is a working ML-KEM-512 key, a set the software backend
+// refuses.
+type mlkem512Key struct {
+	*mlkem512.MLKEM512
+	pub mlkem512Public
+}
+
+type mlkem512Public []byte
+
+func (p mlkem512Public) Bytes() []byte { return p }
+
+func (k *mlkem512Key) Public() crypto.PublicKey { return k.pub }
+
+// mlkem512Works reports whether ML-KEM-512 works in this process. Under
+// GODEBUG=fips140=only it does not, so no backend can lie about it there:
+// mlkem512Works requires the refusal, then runs t again outside that mode.
+func mlkem512Works(t *testing.T) bool {
+	t.Helper()
+	if _, err := newMLKEM512Key(); fips140.Enforced() && !errors.Is(err, mlkem512.ErrFIPSMode) {
+		t.Fatalf("ML-KEM-512 under GODEBUG=fips140=only: got %v, want mlkem512.ErrFIPSMode", err)
+	}
+	return fipstest.OutsideFIPS(t)
+}
+
+func newMLKEM512Key() (crypto.PrivateKey, error) {
+	kem, err := mlkem512.New()
+	if err != nil {
+		return nil, err
+	}
+	pub, err := kem.GenerateKeyPair()
+	if err != nil {
+		return nil, err
+	}
+	return &mlkem512Key{MLKEM512: kem, pub: pub}, nil
+}
+
+// noExchange is the software backend with its import, export and
+// key-agreement methods hidden. In the exchange-claimed-not-implemented mode
+// it still claims the three capabilities; in the two x25519 modes it denies
+// them and only the declared X25519 key is wrong: it has no use, and in the
+// x25519-no-agreement-wrong-key mode it is an ECDSA P-256 key.
+type noExchange struct {
+	types.SymmetricKeyProvider
+	types.Sealer
+	mode string
+}
+
+func (n *noExchange) Capabilities() types.Capabilities {
+	caps := n.SymmetricKeyProvider.Capabilities()
+	switch n.mode {
+	case "x25519-declared-no-agreement", "x25519-no-agreement-wrong-key":
+		caps = withoutExchange(caps)
+		caps.KeyAgreement = false
+	}
+	return caps
+}
+
+func (n *noExchange) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
+	if n.mode == "x25519-no-agreement-wrong-key" && attrs.X25519Attributes != nil {
+		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	}
+	return n.SymmetricKeyProvider.GenerateKey(ctx, attrs)
+}
+
 func (l *lyingBackend) sealer() types.Sealer { return l.SymmetricKeyProvider.(types.Sealer) }
 
 func (l *lyingBackend) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
@@ -241,10 +444,22 @@ func TestConformance_LyingHelper(t *testing.T) {
 		}})
 		return
 	}
+	if _, ok := shapeLies[mode]; ok {
+		runShapeLiar(t, mode)
+		return
+	}
 	if mode == "signing-denied-other-error" {
 		// Deny Signing too, so the suite drives the denial path.
 		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
 			return &deniedSigning{lyingBackend{SymmetricKeyProvider: newSoftware(t), mode: mode}}
+		}})
+		return
+	}
+	switch mode {
+	case "x25519-declared-no-agreement", "x25519-no-agreement-wrong-key", "exchange-claimed-not-implemented":
+		conformance.Run(t, conformance.Target{New: func(t *testing.T) types.KeyProvider {
+			sw := newSoftware(t)
+			return &noExchange{SymmetricKeyProvider: sw, Sealer: sw.(types.Sealer), mode: mode}
 		}})
 		return
 	}
@@ -292,6 +507,16 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 		{"decrypter-wrong-key", []string{"reports a public key other than the requested key's"}},
 		{"sealing-denied-but-works", []string{"Sealing is denied but Seal returned <nil> (sealed true)"}},
 		{"mldsa-wrong-set", []string{"ML-DSA-44 public key: the key is ML-DSA-65, not the declared ML-DSA-44"}},
+		{"mldsa-undeclared-but-works", []string{"ML-DSA-87 generates and round-trips but KeyAlgorithms.MLDSA does not declare it"}},
+		{"mlkem-undeclared-but-works", []string{"ML-KEM-1024 generates and round-trips but KeyAlgorithms.MLKEM does not declare it"}},
+		{"mlkem512-undeclared-but-works", []string{"ML-KEM-512 generates and round-trips but KeyAlgorithms.MLKEM does not declare it"}},
+		{"ecdsa-undeclared-but-works", []string{"ECDSA-P-521 generates and round-trips but KeyAlgorithms.ECDSACurves does not declare it"}},
+		{"quantum-signing-claimed-no-set", []string{"QuantumSigning is claimed but KeyAlgorithms.MLDSA declares none of [ML-DSA-44 ML-DSA-65 ML-DSA-87]"}},
+		{"kem-claimed-no-set", []string{"KeyEncapsulation is claimed but KeyAlgorithms.MLKEM declares none of [ML-KEM-512 ML-KEM-768 ML-KEM-1024]"}},
+		{"x25519-declared-no-agreement", []string{"KeyAlgorithms.X25519 declares X25519 but its round trip fails", "does not implement types.KeyAgreement"}},
+		{"x25519-no-agreement-wrong-key", []string{"Keys/X25519", "GenerateKey X25519: generated ECDSA-P-256, want X25519"}},
+		{"symmetric-denied-but-declared", []string{"SymmetricEncryption is denied but KeyAlgorithms declares symmetric [aes128-gcm"}},
+		{"x25519-constant", []string{"DeriveSharedSecret X25519 derives a secret other than the outside peer's"}},
 		{"mldsa-hash-accepted", []string{"the ML-DSA-65 signer signs a SHA-256 digest"}},
 		{"exchange-claimed-not-implemented", []string{
 			"does not implement backend.ImportBackend",
@@ -299,16 +524,26 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 			"does not implement types.KeyAgreement",
 		}},
 	}
-	for mode, want := range exchangeLies {
-		cases = append(cases, struct {
-			mode string
-			want []string
-		}{mode, want})
+	for _, lies := range []map[string][]string{exchangeLies, shapeLies} {
+		for mode, want := range lies {
+			cases = append(cases, struct {
+				mode string
+				want []string
+			}{mode, want})
+		}
 	}
+	// Each case is a process of its own that generates RSA keys, so run a few
+	// at a time.
+	slots := make(chan struct{}, 6)
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.mode, func(t *testing.T) {
 			t.Parallel()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if tc.mode == "mlkem512-undeclared-but-works" && !mlkem512Works(t) {
+				return
+			}
 			run := "^TestConformance_LyingHelper$"
 			if _, ok := exchangeLies[tc.mode]; ok {
 				// Only these sections see the lie; the others generate RSA keys.
@@ -319,14 +554,110 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 	}
 }
 
+// runSuite runs the tests the -test.run filter run matches against the lying
+// backend of mode, in a child process with env added to its environment.
+func runSuite(run, mode string, env ...string) ([]byte, error) {
+	cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
+	cmd.Env = append(append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, mode)), env...)
+	return cmd.CombinedOutput()
+}
+
+// TestConformance_FIPSOnly proves what the suite requires of a non-approved
+// algorithm under GODEBUG=fips140=only: the module's own refusal of that
+// algorithm from a backend that computes in this process, no error but that
+// one from a device at any step the device does by itself, and in both cases
+// that the same case passes outside the mode.
+func TestConformance_FIPSOnly(t *testing.T) {
+	const (
+		helper  = "TestConformance_LyingHelper"
+		refusal = "want the module's refusal of "
+		gcm     = "crypto/cipher: use of GCM with arbitrary IVs is not allowed in FIPS 140-only mode"
+		rerun   = "under GODEBUG=fips140=off failed"
+	)
+	for _, tc := range []struct {
+		mode     string
+		sections string
+		want     []string // empty for a backend that passes
+	}{
+		{"fips-x25519-other-error", "Keys|KeyAgreement", []string{
+			helper + "/Keys/X25519 under", helper + "/KeyAgreement/X25519 under", "some other failure", refusal,
+		}},
+		{"fips-x25519-other-refusal", "Keys|KeyAgreement", []string{
+			helper + "/Keys/X25519 under", helper + "/KeyAgreement/X25519 under", gcm, refusal + "X25519",
+		}},
+		{"fips-x25519-accepted", "KeyAgreement", []string{
+			helper + "/KeyAgreement/X25519 under", "got error <nil>, " + refusal + "X25519",
+		}},
+		{"fips-x25519-accepted-by-device", "KeyAgreement", nil},
+		{"fips-x25519-derive-fails-on-device", "KeyAgreement", []string{
+			helper + "/KeyAgreement/X25519 under", "DeriveSharedSecret X25519: some other failure", refusal + "X25519",
+		}},
+		{"fips-chacha-other-refusal", "SymmetricEncryption", []string{
+			"/chacha20-poly1305 under", "/xchacha20-poly1305 under", gcm, refusal + "chacha20-poly1305", refusal + "xchacha20-poly1305",
+		}},
+		{"fips-chacha-other-error", "SymmetricEncryption", []string{
+			"/chacha20-poly1305 under", "/xchacha20-poly1305 under", "some other failure", refusal,
+		}},
+		{"fips-chacha-accepted", "SymmetricEncryption", []string{
+			"/chacha20-poly1305 under", "/xchacha20-poly1305 under", "got error <nil>, " + refusal,
+		}},
+		{"fips-chacha-accepted-by-device", "SymmetricEncryption", nil},
+		{"fips-chacha-decrypt-fails-on-device", "SymmetricEncryption", []string{
+			"/chacha20-poly1305 under", "/xchacha20-poly1305 under",
+			"decrypt with chacha20-poly1305: some other failure", refusal + "chacha20-poly1305",
+		}},
+		{"fips-chacha-refused-at-creation", "Keys|SymmetricEncryption", nil},
+		{"fips-chacha-other-error-at-creation", "Keys|SymmetricEncryption", []string{
+			helper + "/Keys/chacha20-poly1305 under", helper + "/Keys/xchacha20-poly1305 under",
+			helper + "/SymmetricEncryption/chacha20-poly1305 under", helper + "/SymmetricEncryption/xchacha20-poly1305 under",
+			"some other failure", refusal + "chacha20-poly1305",
+		}},
+		{"fips-chacha-other-refusal-at-creation", "Keys|SymmetricEncryption", []string{
+			helper + "/Keys/chacha20-poly1305 under", helper + "/SymmetricEncryption/chacha20-poly1305 under",
+			gcm, refusal + "chacha20-poly1305",
+		}},
+		{"x25519-constant", "Keys|KeyAgreement", []string{
+			helper + "/KeyAgreement/X25519 " + rerun, "DeriveSharedSecret X25519 differs from the secret its peer derives",
+		}},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			t.Parallel()
+			out, err := runSuite("^"+helper+"$/^("+tc.sections+")$", tc.mode, "GODEBUG=fips140=only")
+			var exitErr *exec.ExitError
+			if len(tc.want) == 0 && err != nil {
+				t.Fatalf("suite against the %s backend: %v\n%s", tc.mode, err, out)
+			}
+			if len(tc.want) > 0 && !errors.As(err, &exitErr) {
+				t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", tc.mode, err, out)
+			}
+			for _, w := range tc.want {
+				if !strings.Contains(string(out), w) {
+					t.Errorf("suite against the %s backend: output lacks %q:\n%s", tc.mode, w, out)
+				}
+			}
+			if tc.mode != "x25519-constant" {
+				return
+			}
+			// Only the rerun is verbose, so these are the tests it ran.
+			var ran []string
+			for line := range strings.Lines(string(out)) {
+				if name, ok := strings.CutPrefix(strings.TrimSpace(line), "=== RUN   "); ok {
+					ran = append(ran, name)
+				}
+			}
+			if want := []string{helper, helper + "/KeyAgreement", helper + "/KeyAgreement/X25519"}; !slices.Equal(ran, want) {
+				t.Errorf("the rerun of KeyAgreement/X25519 ran %q, want %q", ran, want)
+			}
+		})
+	}
+}
+
 // requireSuiteFails runs the suite, limited to the tests the -test.run filter
 // run matches, against the lying backend of mode in a child process and
 // requires that it fails with each of want in its output.
 func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
-	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, mode))
-	out, err := cmd.CombinedOutput()
+	out, err := runSuite(run, mode)
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
 		t.Fatalf("suite against the %s backend: want a failing exit, got err=%v\n%s", mode, err, out)
@@ -447,6 +778,10 @@ func (b *strictBackend) Unseal(ctx context.Context, sealed *types.SealedData, op
 }
 
 func (b *strictBackend) CanSeal() bool { return true }
+
+func (b *strictBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey) ([]byte, error) {
+	return b.SymmetricKeyProvider.(types.KeyAgreement).DeriveSharedSecret(ctx, attrs, pub)
+}
 
 func (b *strictBackend) Capabilities() types.Capabilities {
 	return withoutExchange(b.SymmetricKeyProvider.Capabilities())

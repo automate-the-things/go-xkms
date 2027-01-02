@@ -20,6 +20,7 @@ import (
 	"crypto/sha512"
 	"errors"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -89,7 +90,9 @@ func newTestServer(t *testing.T, uids []uint32) *Server {
 	return srv
 }
 
-// serve starts srv and waits until its socket accepts connections.
+// serve starts srv and waits until its socket accepts connections. The socket
+// file exists from bind, before listen, so only a completed dial proves a
+// client is not refused.
 func serve(t *testing.T, srv *Server) {
 	t.Helper()
 	done := make(chan error, 1)
@@ -103,16 +106,38 @@ func serve(t *testing.T, srv *Server) {
 	defer ticker.Stop()
 	deadline := time.After(5 * time.Second)
 	for {
-		if _, err := os.Stat(srv.SocketPath()); err == nil {
+		if conn, err := net.Dial("unix", srv.SocketPath()); err == nil {
+			settleProbe(t, srv, conn)
 			return
 		}
 		select {
 		case err := <-done:
-			t.Fatalf("server exited before binding: %v", err)
+			done <- err // the cleanup above receives it again
+			t.Fatalf("server exited before listening: %v", err)
 		case <-deadline:
-			t.Fatal("server did not bind its socket")
+			t.Fatal("server did not listen on its socket")
 		case <-ticker.C:
 		}
+	}
+}
+
+// settleProbe closes serve's readiness connection once the server has decided
+// its admission, and drops that decision from a recordingAdmission, so a test
+// sees only the peers it connects itself. The server speaks first to an
+// admitted peer (its HTTP/2 SETTINGS) and hangs up on a refused one, so either
+// outcome of the read follows the decision.
+func settleProbe(t *testing.T, srv *Server, conn net.Conn) {
+	t.Helper()
+	require.NoError(t, conn.SetReadDeadline(time.Now().Add(5*time.Second)))
+	_, err := conn.Read(make([]byte, 1))
+	require.NotErrorIs(t, err, os.ErrDeadlineExceeded, "the server did not answer the readiness probe")
+	require.NoError(t, conn.Close())
+
+	if admission, ok := srv.config.PeerAdmission.(*recordingAdmission); ok {
+		admission.mu.Lock()
+		defer admission.mu.Unlock()
+		require.Len(t, admission.requests, 1, "only the readiness probe has connected")
+		admission.requests = nil
 	}
 }
 

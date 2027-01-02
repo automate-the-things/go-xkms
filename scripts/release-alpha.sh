@@ -31,8 +31,8 @@
 #	   happens to be checked out locally — a stale local main cannot pass a
 #	   check it never reads.
 #	2. Validates the requested version, the pin set, the changelog heading,
-#	   and refuses a release that grows the exported Go API under an
-#	   effective PATCH bump.
+#	   and refuses a release that adds, removes or changes exported Go API
+#	   under an effective PATCH bump.
 #	3. On a real (non-dry-run) cut: checks out a new branch
 #	   release/X.Y.Z-alpha from the fetched tip, assembles the changelog,
 #	   moves the pins, bumps VERSION, commits, and pushes THE BRANCH ONLY.
@@ -592,10 +592,13 @@ printf 'release-alpha: %s -> %s (%d reciprocal pins, %d tags)\n' \
 	"$CURRENT" "$NEXT" "${#PIN_EDGES[@]}" "${#TAG_NAMESPACES[@]}"
 
 # ---------------------------------------------------------------------------
-# Exported-API growth gate (go-xkms#419/#421). Refuses an effective PATCH
-# bump that adds exported Go API in any published module since the CURRENT
-# tag -- the exact defect that shipped nine new exported symbols in a PATCH
-# release with no check to catch it.
+# Exported-API growth gate (go-xkms#419/#421, #3076). Refuses an effective
+# PATCH bump that adds, removes or changes exported Go API in any published
+# module since the CURRENT tag. An addition is the exact defect that shipped
+# nine new exported symbols in a PATCH release with no check to catch it; a
+# removal or a changed declaration breaks a consumer who takes a patch. A
+# minor or major bump is not compared: until the version 1 release-candidate
+# freeze any surface may change in one.
 #
 # Gated on the DERIVED level (bump_level CURRENT NEXT), not on whether --bump
 # was passed: --bump is optional, and `--version 0.9.5-alpha` with no --bump
@@ -619,12 +622,18 @@ if [ "$LEVEL" = patch ] && $GIT rev-parse -q --verify "refs/tags/$CURRENT" >/dev
 
 	MODULE_ARGS=()
 	for m in "${API_MODULES[@]}"; do MODULE_ARGS+=(--module "$m"); done
-	GROWTH=$("$TOOLDIR/exportsurface" --old "$OLDROOT" --new "$READROOT" "${MODULE_ARGS[@]}") ||
+	SURFACE=$("$TOOLDIR/exportsurface" --old "$OLDROOT" --new "$READROOT" "${MODULE_ARGS[@]}") ||
 		die "the exported-API comparison failed"
-	ADDED=$(printf '%s\n' "$GROWTH" | grep '^+ ' || true)
-	if [ -n "$ADDED" ]; then
-		die "$NEXT is a PATCH on $CURRENT but adds exported Go API:$(printf '\n  %s' "$ADDED")
-Pass --bump minor (and a minor --version) if this is meant to ship, or remove the additions"
+	ADDED=$(printf '%s\n' "$SURFACE" | grep '^+ ' || true)
+	REMOVED=$(printf '%s\n' "$SURFACE" | grep '^- ' || true)
+	CHANGED=$(printf '%s\n' "$SURFACE" | grep '^~ ' || true)
+	if [ -n "$ADDED$REMOVED$CHANGED" ]; then
+		REFUSAL="$NEXT is a PATCH on $CURRENT but does not keep its exported Go API."
+		[ -z "$ADDED" ] || REFUSAL+=$'\n'"It adds:"$'\n'"$(sed 's/^/  /' <<<"$ADDED")"
+		[ -z "$REMOVED" ] || REFUSAL+=$'\n'"It removes:"$'\n'"$(sed 's/^/  /' <<<"$REMOVED")"
+		[ -z "$CHANGED" ] || REFUSAL+=$'\n'"It changes:"$'\n'"$(sed 's/^/  /' <<<"$CHANGED")"
+		die "$REFUSAL
+Pass --bump minor (and a minor --version) if this is meant to ship, or undo it"
 	fi
 fi
 
