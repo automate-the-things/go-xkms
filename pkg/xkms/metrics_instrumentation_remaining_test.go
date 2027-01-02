@@ -82,11 +82,11 @@ func TestServiceBoundary_CopyKey_RecordsOperationAndIncrementsKeysTotal(t *testi
 	assert.Equal(t, beforeKeys+1, afterKeys, "xkms_keys_total{backend=dst-be}")
 }
 
-// TestServiceBoundary_CopyKey_NoListKeysCallOnDestination asserts the
-// destination gauge update costs zero ListKeys calls on the destination
-// backend: CopyKey increments it directly rather than recounting by listing
-// (go-xkms#720 follow-up).
-func TestServiceBoundary_CopyKey_NoListKeysCallOnDestination(t *testing.T) {
+// TestServiceBoundary_CopyKey_OnlyNameLookupListKeysCallOnDestination asserts
+// the destination gauge update adds no ListKeys call on the destination
+// backend beyond the one that looks the copy's name up: CopyKey increments the
+// gauge directly rather than recounting by listing (go-xkms#720 follow-up).
+func TestServiceBoundary_CopyKey_OnlyNameLookupListKeysCallOnDestination(t *testing.T) {
 	stores := setupKeyOpsService(t, map[string]types.KeyProvider{
 		"src-be": newBoostIEKeyProvider(),
 		"dst-be": newBoostIEKeyProvider(),
@@ -105,7 +105,7 @@ func TestServiceBoundary_CopyKey_NoListKeysCallOnDestination(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, 0, counting.listKeysCalls)
+	assert.Equal(t, 1, counting.listKeysCalls, "exactly the lookup of the key's name, no metrics-only recount")
 }
 
 // TestServiceBoundary_CopyKey_RecordsError asserts a destination backend that
@@ -348,10 +348,10 @@ func TestServiceBoundary_UnwrapKeyByID_RecordsOperationAndIncrementsKeysTotal(t 
 	assert.Equal(t, beforeKeys+1, afterKeys, "xkms_keys_total{backend=target-be}")
 }
 
-// TestServiceBoundary_UnwrapKeyByID_NoListKeysCallOnTarget asserts the
-// target-backend gauge update costs zero ListKeys calls on the target
-// backend (go-xkms#720 follow-up).
-func TestServiceBoundary_UnwrapKeyByID_NoListKeysCallOnTarget(t *testing.T) {
+// TestServiceBoundary_UnwrapKeyByID_OnlyNameLookupListKeysCallOnTarget asserts
+// the target-backend gauge update adds no ListKeys call on the target backend
+// beyond the one that looks the new key's name up (go-xkms#720 follow-up).
+func TestServiceBoundary_UnwrapKeyByID_OnlyNameLookupListKeysCallOnTarget(t *testing.T) {
 	targetProvider := newMaterialProvider([]byte("target-material"))
 	stores := setupKeyOpsService(t, map[string]types.KeyProvider{"kek-be": nil, "target-be": targetProvider})
 	kekKey := addKeyOpsRSAKey(t, stores["kek-be"], &types.KeyAttributes{CN: "kek"})
@@ -369,7 +369,7 @@ func TestServiceBoundary_UnwrapKeyByID_NoListKeysCallOnTarget(t *testing.T) {
 	_, err = svc.UnwrapKeyByID(context.Background(), &req)
 	require.NoError(t, err)
 
-	assert.Equal(t, 0, counting.listKeysCalls)
+	assert.Equal(t, 1, counting.listKeysCalls, "exactly the lookup of the key's name, no metrics-only recount")
 }
 
 func TestServiceBoundary_UnwrapKeyByID_RecordsError(t *testing.T) {

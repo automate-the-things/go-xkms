@@ -134,6 +134,7 @@ type XKMSService struct {
 	platformStore subsystem[seal.PlatformStore]
 	tpmPolicies   subsystem[*tpmpolicy.Service]
 	keyVersions   subsystem[*keyversion.Store]
+	keyNames      keyNameLocks
 	keyPolicies   subsystem[*keypolicy.Store]
 	keyUseAudit   subsystem[qrdbsdk.NodeAuditLogger]
 	// localService marks a service only in-process callers reach: a key use

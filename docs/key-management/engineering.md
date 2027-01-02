@@ -126,6 +126,21 @@ and `GetDecrypterByID`, each taking `(ctx, keyID)` (`pkg/xkms/keystore.go:139,
 - **Generation is not idempotent.** `GenerateKey` on an existing ID returns
   `ErrKeyAlreadyExists` rather than replacing material. Replacement is
   `RotateKey`.
+- **A key's name is unique in its tenant and backend, whatever its algorithm.**
+  A backend compares the whole identity of a key, its algorithm included, so
+  the service holds the rule: `GenerateKey`, `ImportKey`, `CopyKey` and
+  `UnwrapKeyByID` go through `holdKeyName` (`pkg/xkms/key_versions.go`). It
+  takes the name's version lock and version claim, lists the backend for any
+  version of the name, and keeps the hold until the key is created. Of two
+  calls at once for one name exactly one succeeds, in one process or in two
+  that share the version store; the other gets `*xkms.KeyExistsError`, which
+  unwraps to `ErrKeyAlreadyExists`. The refusal comes before the key quota is
+  charged and before a source or unwrapping key is used. A listing that fails
+  fails the call. The claim of a process that died expires after
+  `keyversion.ClaimTTL`, and the record it left does not keep the name. A
+  service without a version store holds the name in its own process only.
+  Code that creates a key in a `Backend` directly does not pass this check
+  (#1927).
 - **`sensitive` is terminal.** The plaintext of a key created `--sensitive` is
   never released: `ExportKeyMaterial` is refused for its whole lifetime. The
   key may still be exported wrapped when it is `exportable`. `exportable` is

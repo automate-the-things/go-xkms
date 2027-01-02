@@ -25,6 +25,7 @@ import (
 	"log/slog"
 	"maps"
 	"slices"
+	"sync"
 	"time"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -73,19 +74,21 @@ func (e *KeyVersionMissingError) Error() string {
 // Unwrap returns ErrKeyNotFound.
 func (e *KeyVersionMissingError) Unwrap() error { return ErrKeyNotFound }
 
-// KeyExistsError reports a key ID that is already taken by a rotated key,
-// whose version 1 may have been retired while later versions remain.
+// KeyExistsError reports a key ID that is already in use in its tenant and
+// backend: by a key of any algorithm, by a rotated key whose version 1 may
+// have been retired while later versions remain, or by a key another call is
+// creating now.
 type KeyExistsError struct {
 	KeyID string
 }
 
 // Error implements the error interface.
 func (e *KeyExistsError) Error() string {
-	return fmt.Sprintf("keystore: key %q already exists with rotated versions", e.KeyID)
+	return fmt.Sprintf("keystore: key %q already exists", e.KeyID)
 }
 
 // Unwrap reports backend.ErrKeyAlreadyExists, so a get-or-generate caller
-// recognizes a lost generate race on a rotated key (go-xkms#1599).
+// recognizes a lost generate race (go-xkms#1599).
 func (e *KeyExistsError) Unwrap() error {
 	return backend.ErrKeyAlreadyExists
 }
@@ -619,8 +622,9 @@ func (s *XKMSService) requireVersionStore() (*keyversion.Store, error) {
 // refuseRotatedKeyID refuses to create keyID in the backend registered as
 // backendName for tenant when the key was rotated: its version record exists,
 // and a new key would take over the rotated key's name -- its version 1 may
-// have been retired, leaving the name free in the backend. A key that was
-// never rotated needs no check here; the backend refuses a name it holds.
+// have been retired, leaving the name free in the backend. A record of an
+// unrotated key does not refuse the name here: it may be the claim of a
+// creation that died, which holdKeyName takes over once it has expired.
 // A reserved name is refused too, so no caller can create it ahead of the
 // node and have the node adopt that key.
 func (s *XKMSService) refuseRotatedKeyID(ctx context.Context, tenant, backendName, keyID string) error {
@@ -631,14 +635,112 @@ func (s *XKMSService) refuseRotatedKeyID(ctx context.Context, tenant, backendNam
 	if store == nil {
 		return nil
 	}
-	_, found, err := store.Load(ctx, recordTenant(tenant), backendName, keyID)
+	rec, found, err := store.Load(ctx, recordTenant(tenant), backendName, keyID)
 	if err != nil {
 		return err
 	}
-	if found {
+	if found && (rec.Current > 1 || len(rec.Versions) > 1) {
 		return &KeyExistsError{KeyID: keyID}
 	}
 	return nil
+}
+
+// holdKeyName holds the name keyID in b, the view of the backend registered
+// as backendName, for a key the caller is about to create, and refuses a name
+// in use with a *KeyExistsError. A key's name is unique in its tenant and
+// backend whatever the key's algorithm, while a backend compares the whole
+// identity of a key, so the name is looked up here (go-xkms#1927). A listing
+// that fails without showing the name fails the call: the name may be in use.
+//
+// Until release is called, no other creation of the name, and no rotation or
+// deletion under it, runs in this process or, with a version store, in
+// another. A name another process holds is refused as in use. The hold is a
+// version claim, so the one of a process that died expires after
+// keyversion.ClaimTTL, and the record it left does not keep the name. The
+// caller releases the hold when the key is created or has failed; no version
+// record stays behind. The hold is taken before the policy lock.
+func (s *XKMSService) holdKeyName(ctx context.Context, b Backend, backendName, keyID string) (release func(), err error) {
+	tenant := viewTenant(b)
+	// Refused here without waiting for the version lock, which a deletion
+	// holds until the key's material is gone.
+	if err := s.refuseRotatedKeyID(ctx, tenant, backendName, keyID); err != nil {
+		return nil, err
+	}
+	claim := &versionClaim{}
+	if s.keyVersions.load() == nil {
+		claim.unlock = s.keyNames.lock(keyNameID{tenant: tenant, backend: backendName, keyID: keyID})
+	} else if claim, err = s.claimVersions(ctx, tenant, backendName, keyID); err != nil {
+		if errors.Is(err, keyversion.ErrVersionConflict) {
+			return nil, &KeyExistsError{KeyID: keyID}
+		}
+		return nil, err
+	}
+	release = func() {
+		// The creation has ended whatever follows; a claim left behind expires.
+		if err := claim.Release(ctx, false); err != nil {
+			slog.Warn("key creation: name not released",
+				"backend", backendName, "key_id", keyID, "error", err)
+		}
+	}
+	// Listed under the hold, so a key created before it was taken is seen.
+	keys, listErr := b.ListKeys(ctx)
+	switch {
+	case claim.current > 1 || len(versionsIn(keys, keyID, tenant)) > 0:
+		err = &KeyExistsError{KeyID: keyID}
+	case listErr != nil:
+		err = listErr
+	}
+	if err != nil {
+		release()
+		return nil, err
+	}
+	// No key has the name, so a record found under it was left behind: it
+	// goes with the claim, as one the claim stored does.
+	claim.implicit = true
+	return release, nil
+}
+
+// keyNameID names a key in its tenant ("" is the system tenant) and backend.
+type keyNameID struct {
+	tenant, backend, keyID string
+}
+
+// keyNameLocks holds names in this process for a service without a version
+// store, whose locks do it otherwise (keyversion.Store.Lock). A name's lock
+// is kept only while a caller holds or waits for it.
+type keyNameLocks struct {
+	mu    sync.Mutex
+	names map[keyNameID]*keyNameLock
+}
+
+// keyNameLock is one name's lock; refs counts its holder and its waiters.
+type keyNameLock struct {
+	mu   sync.Mutex
+	refs int
+}
+
+// lock acquires the lock of name and returns the function that releases it.
+func (l *keyNameLocks) lock(name keyNameID) (unlock func()) {
+	l.mu.Lock()
+	if l.names == nil {
+		l.names = make(map[keyNameID]*keyNameLock)
+	}
+	held := l.names[name]
+	if held == nil {
+		held = &keyNameLock{}
+		l.names[name] = held
+	}
+	held.refs++
+	l.mu.Unlock()
+	held.mu.Lock()
+	return func() {
+		held.mu.Unlock()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if held.refs--; held.refs == 0 {
+			delete(l.names, name)
+		}
+	}
 }
 
 // rotation is the outcome of creating a key's next version.
@@ -659,7 +761,8 @@ const claimReleaseTimeout = 30 * time.Second
 // versionClaim is the version lock and the version claim of one key, held by
 // an operation that is not a rotation while no rotation of the key, in any
 // process, may record a version (claimVersions). The zero claim, of a service
-// without a version store, holds nothing.
+// without a version store, holds nothing; one with only unlock set holds a
+// name in this process (holdKeyName).
 type versionClaim struct {
 	store                      *keyversion.Store
 	tenant, backendName, keyID string
@@ -724,10 +827,12 @@ func (s *XKMSService) currentVersionIn(ctx context.Context, k *versionedKey) (ui
 // keyversion.ClaimTTL can be taken over: a record that then names another
 // current version is the one of a committed rotation, and it is kept.
 func (c *versionClaim) Release(ctx context.Context, gone bool) error {
+	if c.unlock != nil {
+		defer c.unlock()
+	}
 	if c.store == nil {
 		return nil
 	}
-	defer c.unlock()
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
 	defer cancel()
 	if gone || c.implicit {

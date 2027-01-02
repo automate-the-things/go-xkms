@@ -363,6 +363,21 @@ ignores them.
 `transport.RotateKeyResponse` gained `key_type`, so the service carries what
 gRPC's `KeyInfo` and both transports' rotate responses already reported.
 
+### A name in use is refused, on every transport
+
+A key's name is unique in its tenant and backend, whatever the key's
+algorithm. `GenerateKey`, `ImportKey`, `CopyKey` (the destination name) and
+`UnwrapKeyByID` (the target name) refuse a name in use, also when the existing
+key has another algorithm, and leave the existing key unchanged. Of two such
+calls at once, exactly one succeeds. The same name stays free in another
+backend and for another tenant. `RotateKey` keeps the name and adds a version.
+
+| Transport | Answer |
+|---|---|
+| REST, QUIC | `409 Conflict` |
+| gRPC, Unix socket | `AlreadyExists` |
+| MCP | the already-exists code |
+
 ### Import names the key's algorithm, on every transport
 
 `ImportKey` takes the algorithm of the key being imported in a `key_type` field

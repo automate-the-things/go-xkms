@@ -62,6 +62,9 @@ xkmsctl --transport rest --server https://kms.example.com:8443 backends list -o 
 xkmsctl key generate web-tls --key-algorithm ecdsa --curve P-384 --backend tpm2
 ```
 
+A name in use in the backend is refused, whatever the existing key's
+algorithm. `key rotate` replaces a key's material and keeps its name.
+
 ### `key list` / `key get <key-id>` / `key delete <key-id>`
 
 `get` and `delete` take `--key-type` (default `tls`). `delete` schedules the
@@ -148,6 +151,9 @@ xkmsctl key wrap plain.key params.json wrapped.bin
 xkmsctl key import imported-signer wrapped.bin --key-type rsa --key-size 3072
 ```
 
+A name in use in the backend is refused, whatever the existing key's
+algorithm.
+
 ### `key export <key-id> <output-file>`
 
 `--algorithm` (default `RSAES_OAEP_SHA_256`). Fails on a non-exportable key.
@@ -164,6 +170,9 @@ xkmsctl key import imported-signer wrapped.bin --key-type rsa --key-size 3072
 ```
 xkmsctl key copy web-tls web-tls-backup --dest-backend software
 ```
+
+A `<dest-key-id>` in use in the destination backend is refused, whatever the
+existing key's algorithm.
 
 The copy takes its algorithm, size, curve, hash and partition from the source
 key, on every transport. There is no `--key-type`, `--key-algorithm`,
@@ -215,6 +224,9 @@ xkmsctl key wrap-by-id tenant-dek --wrapping-key master-kek --output dek.wrapped
 xkmsctl key unwrap-by-id tenant-dek-restored --wrapped-file dek.wrapped \
     --unwrapping-key master-kek --key-type symmetric --key-size 256
 ```
+
+A `<new-key-id>` in use in the target backend is refused, whatever the existing
+key's algorithm.
 
 ### `key attest <key-id>`
 

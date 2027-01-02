@@ -348,10 +348,11 @@ func (c *countingBackend) ListCerts(ctx context.Context) ([]string, error) {
 	return c.Backend.ListCerts(ctx)
 }
 
-// TestServiceBoundary_GenerateKey_NoListKeysCall asserts GenerateKey's
-// keys-total update costs zero ListKeys calls: nothing about generating a
-// new key requires listing the backend's existing keys.
-func TestServiceBoundary_GenerateKey_NoListKeysCall(t *testing.T) {
+// TestServiceBoundary_GenerateKey_OnlyNameLookupListKeysCall asserts
+// GenerateKey's keys-total update adds no ListKeys call beyond the one that
+// looks the new key's name up: a name is unique in its tenant and backend
+// whatever the algorithm, and only a listing finds a key by its name alone.
+func TestServiceBoundary_GenerateKey_OnlyNameLookupListKeysCall(t *testing.T) {
 	software, _ := setupService(t)
 	svc, err := Get()
 	require.NoError(t, err)
@@ -367,7 +368,7 @@ func TestServiceBoundary_GenerateKey_NoListKeysCall(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	assert.Equal(t, 0, counting.listKeysCalls)
+	assert.Equal(t, 1, counting.listKeysCalls, "exactly the lookup of the key's name, no metrics-only recount")
 }
 
 // TestServiceBoundary_DeleteKey_OnlyExistingListKeysCall asserts DeleteKey's
