@@ -33,6 +33,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/internal/boundkey"
 	"github.com/jeremyhahn/go-xkms/internal/devicepolicykey"
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
@@ -842,7 +843,7 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			if err != nil {
 				return &errs.Wrapped{Msg: "list keys", Err: err}
 			}
-			listed, err := b.readListedKeys(session, handles, class)
+			listed, err := b.readListedKeys(ctx, session, handles, class)
 			if err != nil && firstErr == nil {
 				firstErr = &errs.Wrapped{Msg: "list keys", Err: err}
 			}
@@ -858,11 +859,11 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 // is no longer on the token, so it is left out. Any other object that cannot
 // be read does not keep the rest from being read: the first error is returned
 // beside the keys that could be.
-func (b *Backend) readListedKeys(session pkcs11.SessionHandle, handles []pkcs11.ObjectHandle, class uint) ([]*types.KeyAttributes, error) {
+func (b *Backend) readListedKeys(ctx context.Context, session pkcs11.SessionHandle, handles []pkcs11.ObjectHandle, class uint) ([]*types.KeyAttributes, error) {
 	var listed []*types.KeyAttributes
 	var firstErr error
 	for _, h := range handles {
-		ka, err := b.readListedKey(session, h, class)
+		ka, err := b.readListedKey(ctx, session, h, class)
 		switch {
 		case err == nil:
 			listed = append(listed, ka)
@@ -874,8 +875,9 @@ func (b *Backend) readListedKeys(session pkcs11.SessionHandle, handles []pkcs11.
 }
 
 // readListedKey reads the attributes ListKeys reports for the key object h of
-// the given CKA_CLASS.
-func (b *Backend) readListedKey(session pkcs11.SessionHandle, h pkcs11.ObjectHandle, class uint) (*types.KeyAttributes, error) {
+// the given CKA_CLASS. When ctx asks for exact entries (boundkey.WithExact),
+// they carry the object's CKA_ID, whatever its label says.
+func (b *Backend) readListedKey(ctx context.Context, session pkcs11.SessionHandle, h pkcs11.ObjectHandle, class uint) (*types.KeyAttributes, error) {
 	readAttrs, err := b.p11ctx.GetAttributeValue(session, h, []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_ID, nil),
 		pkcs11.NewAttribute(pkcs11.CKA_LABEL, nil),
@@ -890,6 +892,9 @@ func (b *Backend) readListedKey(session pkcs11.SessionHandle, h pkcs11.ObjectHan
 
 	ka := &types.KeyAttributes{
 		StoreType: types.StorePKCS11,
+	}
+	if boundkey.Exact(ctx) {
+		boundkey.Mark(ka, readAttrs[0].Value)
 	}
 	keyType, label := ckULong(readAttrs[2].Value), string(readAttrs[1].Value)
 
@@ -2013,7 +2018,7 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, ErrNotInitialized
 	}
 
-	id, err := b.resolveKeyID(attrs)
+	id, err := b.signerKeyID(ctx, attrs)
 	if err != nil {
 		return nil, err
 	}

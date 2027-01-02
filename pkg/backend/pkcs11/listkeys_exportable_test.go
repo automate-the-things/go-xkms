@@ -339,7 +339,7 @@ func TestReadListedKey_UnreadableKeyIsAnError(t *testing.T) {
 					return err
 				}
 			}
-			ka, err := b.readListedKey(session, handle, class)
+			ka, err := b.readListedKey(context.Background(), session, handle, class)
 			assert.Nil(t, ka)
 			return err
 		})
@@ -366,7 +366,7 @@ func TestReadListedKeys_SkipsOnlyADeletedKey(t *testing.T) {
 		if err := b.p11ctx.DestroyObject(session, gone); err != nil {
 			return err
 		}
-		listed, err := b.readListedKeys(session, handles, pkcs11.CKO_SECRET_KEY)
+		listed, err := b.readListedKeys(context.Background(), session, handles, pkcs11.CKO_SECRET_KEY)
 		require.NoError(t, err)
 		require.Len(t, listed, 1)
 		assert.Equal(t, "kept", listed[0].CN)
@@ -384,7 +384,7 @@ func TestReadListedKeys_SkipsOnlyADeletedKey(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		listed, err := b.readListedKeys(session, []pkcs11.ObjectHandle{notAKey, kept}, pkcs11.CKO_SECRET_KEY)
+		listed, err := b.readListedKeys(context.Background(), session, []pkcs11.ObjectHandle{notAKey, kept}, pkcs11.CKO_SECRET_KEY)
 		require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_ATTRIBUTE_TYPE_INVALID))
 		require.Len(t, listed, 1)
 		assert.Equal(t, "kept", listed[0].CN)
@@ -392,7 +392,7 @@ func TestReadListedKeys_SkipsOnlyADeletedKey(t *testing.T) {
 	}))
 
 	const noSession = pkcs11.SessionHandle(1 << 30)
-	listed, err := b.readListedKeys(noSession, handles, pkcs11.CKO_SECRET_KEY)
+	listed, err := b.readListedKeys(context.Background(), noSession, handles, pkcs11.CKO_SECRET_KEY)
 	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_SESSION_HANDLE_INVALID))
 	assert.Nil(t, listed)
 }

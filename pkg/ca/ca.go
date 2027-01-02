@@ -94,6 +94,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
+	"github.com/jeremyhahn/go-xkms/internal/boundkey"
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
 	backendpkg "github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -1173,6 +1174,12 @@ func (ca *CA) Init(ctx context.Context) error {
 		}
 	}
 
+	// Every key exists now, so its backend can state what it signs with. The
+	// stored CA stays: with the algorithm corrected, Load starts it.
+	if err := ca.checkConfiguredSignatureAlgorithms(ctx); err != nil {
+		return err
+	}
+
 	ca.initialized.Store(true)
 	return nil
 }
@@ -1557,6 +1564,10 @@ func (ca *CA) Load(ctx context.Context) error {
 	// corrupt record fails Load with ErrRevocationRecordCorrupt: skipping it
 	// would silently un-revoke the certificate it describes.
 	if err := ca.loadPersistedRevocations(ctx); err != nil {
+		return err
+	}
+
+	if err := ca.checkConfiguredSignatureAlgorithms(ctx); err != nil {
 		return err
 	}
 
@@ -3070,7 +3081,7 @@ func (ca *CA) SignPublisherCSR(ctx context.Context, csrPEM []byte, opts *SignOpt
 	if err := ca.checkKMSResidency(ctx, csr, boundKey); err != nil {
 		return nil, err
 	}
-	return ca.signCSR(ctx, csrPEM, &publisherOpts, nil)
+	return ca.signCSR(withListedKeyCheck(ctx), csrPEM, &publisherOpts, nil)
 }
 
 // kmsKeySigner is the signer of a KMS backend, which states the store that
@@ -3092,7 +3103,7 @@ func (ca *CA) checkKMSResidency(ctx context.Context, csr *x509.CertificateReques
 	if ca.keyStore == nil {
 		return ErrKeyStoreRequired
 	}
-	signer, err := ca.keyStore.Signer(ctx, &attrs)
+	signer, err := ca.keyStore.Signer(boundkey.WithCurrent(ctx), &attrs)
 	if errors.Is(err, backendpkg.ErrKeyNotFound) {
 		return &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
 	}
@@ -3129,7 +3140,7 @@ func (ca *CA) checkKMSResidency(ctx context.Context, csr *x509.CertificateReques
 func (ca *CA) keysOfOwner(ctx context.Context, attrs *types.KeyAttributes, store types.StoreType, algorithm x509.PublicKeyAlgorithm) ([]*types.KeyAttributes, error) {
 	// A listing may return the keys it could read beside an error: an entry
 	// that names the owner stands, but a missing one proves nothing then.
-	keys, err := ca.keyStore.ListKeys(ctx)
+	keys, err := ca.keyStore.ListKeys(boundkey.WithExact(ctx))
 	var listed []*types.KeyAttributes
 	for _, key := range keys {
 		if key == nil || key.CN != attrs.CN || key.StoreType != store {
@@ -3153,13 +3164,14 @@ func (ca *CA) keysOfOwner(ctx context.Context, attrs *types.KeyAttributes, store
 
 // checkListedKey refuses csr unless one of listed, the entries that record the
 // bound key named cn for its owner, opens the key csr requests. Each entry is
-// opened by its own attributes. Several may share the name, as keys in two PIV
-// slots do. Without a match the answer is ErrPublisherKeyResidency, or the
-// error of an entry that could not be opened.
+// opened by its own attributes and, where the backend keeps one, the identity
+// of the object it was read from (boundkey.WithExact). Several may share the
+// name, as keys in two PIV slots do. Without a match the answer is
+// ErrPublisherKeyResidency, or the error of an entry that could not be opened.
 func (ca *CA) checkListedKey(ctx context.Context, csr *x509.CertificateRequest, listed []*types.KeyAttributes, cn string) error {
 	var openErr error
 	for _, entry := range listed {
-		signer, err := ca.keyStore.Signer(ctx, entry)
+		signer, err := ca.keyStore.Signer(boundkey.WithCurrent(boundkey.WithExact(ctx)), entry)
 		switch {
 		case errors.Is(err, backendpkg.ErrKeyNotFound):
 			continue
@@ -3519,7 +3531,7 @@ func (ca *CA) checkBoundKey(ctx context.Context, csr *x509.CertificateRequest, a
 	if ca.keyStore == nil {
 		return ErrKeyStoreRequired
 	}
-	signer, err := ca.keyStore.Signer(ctx, attrs)
+	signer, err := ca.keyStore.Signer(boundkey.WithCurrent(ctx), attrs)
 	if errors.Is(err, backendpkg.ErrKeyNotFound) {
 		return &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
 	}
@@ -3730,11 +3742,12 @@ func (ca *CA) issueSignedSpec(
 	}
 
 	// The bound key was compared with the request's before the signature. A
-	// key deleted or replaced since, by a caller that does not hold its
-	// issuance lock, leaves a certificate for a key that is gone: it is
-	// dropped here, before any log, record or store names it.
+	// key deleted or replaced since, or listed for another owner, by a caller
+	// that does not hold its issuance lock, leaves a certificate for a key
+	// that is gone: it is dropped here, before any log, record or store names
+	// it.
 	if opts != nil && opts.BoundKey != nil {
-		if err := ca.checkBoundKey(ctx, csr, opts.BoundKey); err != nil {
+		if err := ca.recheckBoundKey(ctx, csr, opts.BoundKey); err != nil {
 			return nil, err
 		}
 	}

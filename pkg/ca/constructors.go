@@ -404,6 +404,9 @@ func initializeAsIntermediate(ctx context.Context, caInstance *CA, identity Iden
 	if err != nil {
 		return &errs.Wrapped{Msg: "ca: create intermediate certificate", Err: err}
 	}
+	if err := caInstance.checkStatedSignatureAlgorithm(ctx, &identity); err != nil {
+		return err
+	}
 
 	// CA_INITIALIZED (see createRootCertificate): the audit record is
 	// written before the intermediate certificate is persisted.
