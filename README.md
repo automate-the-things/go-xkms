@@ -1183,7 +1183,7 @@ See [LICENSE-COMMERCIAL.md](LICENSE-COMMERCIAL.md) for more details.
 
 ### The open specification of the attestation manifest
 
-One folder has a licence of its own: [`pkg/attestation/manifestspec/`](pkg/attestation/manifestspec/README.md), the open specification of the attestation manifest, is under the [Apache License 2.0](pkg/attestation/manifestspec/LICENSE). Everything else in this repository is under the licences above.
+One folder has a licence of its own: [`pkg/attestation/manifestspec/`](pkg/attestation/manifestspec/README.md), the open specification of the attestation manifest, is under the [Apache License 2.0](pkg/attestation/manifestspec/LICENSE). The rest of the project's own files are under the licences above. A third-party file keeps the licence stated with it or in [NOTICE](NOTICE).
 
 ### Choosing the Right License
 
