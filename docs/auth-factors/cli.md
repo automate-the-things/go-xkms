@@ -1,6 +1,6 @@
 # Auth Factors — CLI
 
-> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `auth-factors` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The factor *implementations* have no verbs of their own: go-xkms registers them
 into go-qrdb's `AuthFactorRegistry` in-process. What `xkmsctl` does have is a
@@ -10,13 +10,13 @@ user's set of enrolled factors.
 ## `xkmsctl auth factor` and `xkmsctl auth login`
 
 Factor records belong to go-qrdb. The CLI builds a qrdb SDK client and calls
-`UserAuthFactors()` on it (`cmd/xkmsctl/auth_factor_handlers.go:217`). xkmsd's
+`UserAuthFactors()` on it (`cmd/xkmsctl/auth_factor_handlers.go:237`). xkmsd's
 embedded node serves that service on its TLS unix socket. The transport follows
-the CLI's `--server` / `--transport` flags (`cmd/xkmsctl/cluster.go:204`): the
+the CLI's `--server` / `--transport` flags (`cmd/xkmsctl/cluster.go:233`): the
 default unix socket when there is no `--server`, then `unix:///path`,
-`grpc://host:port`, or `grpcs://host:port`. Every one of them speaks TLS with
-the CLI's `--tls-cert/--tls-key/--tls-ca`; the unix socket included, since it
-refuses anonymous callers.
+`grpc://host:port`, or `grpcs://host:port`. The unix socket and `grpcs://`
+speak TLS with the CLI's `--tls-cert/--tls-key/--tls-ca`; the unix socket
+refuses anonymous callers. `grpc://` is plaintext.
 
 | Verb | Arguments and flags | Source |
 |---|---|---|
@@ -75,7 +75,7 @@ WebAuthn against a server whose FIDO2 factor is one of these — see
 ## Parity coverage
 
 The `auth factor` verbs have unit tests in
-`cmd/xkmsctl/auth_factor_handlers_test.go`, but no entry in
+`cmd/xkmsctl/auth_factor_handlers_test.go` and entries in
 `test/integration/api/commands/commands.go`. The factors themselves are covered
 by `pkg/factor/registry_wiring_test.go`, the per-factor suites, and
 `test/integration/logins` end to end.

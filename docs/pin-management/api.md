@@ -1,6 +1,6 @@
 # PIN Management — API
 
-> **Status: NORMATIVE** · Feature: `pin-management` · Repo: `go-xkms` · Last verified: 2026-09-28 (#1227)
+> **Status: NORMATIVE** · Feature: `pin-management` · Repo: `go-xkms` · Last verified: 2026-12-27 (#1227)
 
 Transport shapes: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped".
@@ -12,7 +12,7 @@ is enabled. Setting, changing, or resetting the lockout of a PIN needs
 These are the pairs gRPC enforces for the same RPCs, so REST, QUIC (which
 serves the REST router), and gRPC/Unix demand the same grant. A caller without
 the grant receives `403` before the PIN is ever compared, so an authenticated
-session alone can no longer drive the token's retry counter. Admin and Owner
+session alone cannot drive the token's retry counter. Admin and Owner
 hold both permissions by default. MCP gates the same eight methods (`xkms.setSOPIN` and
 siblings) with the same `pin:read` / `pin:write` pairs when RBAC is enabled.
 
@@ -49,7 +49,7 @@ random source fails.
 / `ChangeSOPIN` / `ChangeUserPIN` / `VerifySOPIN` / `VerifyUserPIN` /
 `GetLockoutStatus` / `ResetLockout`** and none holds the PIN backend, so
 behaviour, including the backend-dependent table below, is identical across
-all four transports. Before go-xkms#1227 REST called its own `PINManager` and
+all transports. Before go-xkms#1227 REST called its own `PINManager` and
 gRPC a package-level backend that production never set.
 
 Handlers: `pkg/api/rest/handlers_pin.go`,
@@ -60,10 +60,10 @@ Handlers: `pkg/api/rest/handlers_pin.go`,
 The PINs guard the platform's own token, so every method is refused to a
 tenant-scoped caller -- a tenant-local Admin whose self-scoped `pin:*` grants
 pass the RBAC gate included -- before the PIN backend is touched
-(`pkg/xkms/servicer_pin.go:43,54,65,76,87,98,109,136`, go-xkms#1227). A
+(`pkg/xkms/servicer_pin.go:46,58,70,82,94,106,118,146`, go-xkms#1227). A
 refused attempt does not reach the backend, so it does not count toward the
 lockout. The answer is the one a missing tenant gets: REST `404`
-(`pkg/api/rest/handlers_pin.go:353`), gRPC `NotFound` and MCP
+(`pkg/api/rest/handlers_pin.go:352`), gRPC `NotFound` and MCP
 `JSONRPCCodeNotFound` (`pkg/api/apierrors/tables.go:189`).
 
 ## Backend-dependent behaviour
@@ -72,14 +72,18 @@ The same route does different things depending on which backend `pinselect`
 chose at startup. This is the most important thing on this page for a client
 author:
 
-| Route | software | pkcs11 | **tpm2** |
-|---|---|---|---|
-| `pin/so/set` | sets | sets on the token | **`ErrPINNotSet`** |
-| `pin/so/change` | changes | changes on the token | **`ErrPINNotSet`** |
-| `pin/so/verify` | verifies | verifies against the token | **`ErrPINNotSet`** |
-| `pin/user/*` | works | works | works |
-| `pin/lockout` | reports | token retry counter | TPM dictionary-attack state |
-| `pin/lockout/reset` | resets | SO-authorized reset | **lockout authorization**, not the user PIN |
+| Route | software | **tpm2** |
+|---|---|---|
+| `pin/so/set` | sets; `ErrPINAlreadySet` when one is set and no current PIN is given | **`ErrPINNotSet`** |
+| `pin/so/change` | changes | **`ErrPINNotSet`** |
+| `pin/so/verify` | verifies | **`ErrPINNotSet`** |
+| `pin/user/set` | sets once, authorized by the SO PIN; then `ErrPINAlreadySet` | checks the new PIN against the Platform SRK's auth value; does not use `so_pin` |
+| `pin/user/change`, `pin/user/verify` | works | works |
+| `pin/lockout` | zero values, no counter | TPM dictionary-attack state |
+| `pin/lockout/reset` | no effect | needs the TPM's **lockout authorization**, not the user PIN |
+
+xkmsd has these two backends. A PKCS#11 backend is possible only in a process
+that supplies its own to `pinselect`.
 
 A client cannot assume the SO routes work. The correct handling of
 `ErrPINNotSet` on `/pin/so/*` is "this backend has no SO PIN", not "the PIN has
@@ -93,8 +97,12 @@ Go types in `pkg/api/transport/types.go`: `SetSOPINRequest`,
 `LockoutStatusResponse`. Protobuf counterparts in `xkms.proto`.
 
 `LockoutStatusResponse` wraps `qrdbsdk.PINLockoutStatus` — whether the device is
-locked out, and where its retry counter stands. On a PKCS#11 token that counter
-is the thing standing between the deployment and a dead token.
+locked out, and where its retry counter stands: `failed_attempts`,
+`max_attempts`, `is_locked`, `lockout_until` (omitted when empty) and
+`recovery_seconds`.
+
+`so_pin` is required on `pin/user/set` and `pin/lockout/reset` on every backend.
+The two verify routes take `{"pin": "…"}`.
 
 **PIN values are request fields and never appear in a URL, a query string, or a
 response.** Nothing in this feature echoes a PIN back.
@@ -105,16 +113,21 @@ response.** Nothing in this feature echoes a PIN back.
 |---|---|---|
 | success | 200 | `OK` |
 | caller lacks the route's `pin:*` permission | 403 | `PermissionDenied` |
-| wrong PIN | 401 | `Unauthenticated` |
-| `qrdbsdk.ErrPINNotSet` (no such PIN on this backend) | 501 | `Unimplemented` |
-| device locked out | 423 | `FailedPrecondition` |
-| platform not provisioned (`IsInitialized()` false) | 409 | `FailedPrecondition` |
-| device absent or unreadable | 503 | `Unavailable` |
+| a required field is missing | 400 | `InvalidArgument` |
+| `ErrPINInvalid`, `ErrInvalidCurrentPIN`, `ErrSOPINRequired` | 401 | `Unauthenticated` |
+| `ErrPINNotSet` (no such PIN, or none on this backend) | 400 | `FailedPrecondition` |
+| `ErrPINTooShort` (under 6 characters) | 400 | `InvalidArgument` |
+| `ErrPINAlreadySet` | 409 | `AlreadyExists` |
+| `ErrPINLocked` | 429 | `ResourceExhausted` |
+| `ErrPINStateCorrupted` | 500 | `DataLoss` |
 | tenant-scoped caller (platform scope) | 404 | `NotFound` |
 | no PIN backend composed on the service | 503 | `Unavailable` |
+| anything else, a TPM fault included | 500 | `Internal` |
 
-Locked-out and wrong-PIN are deliberately distinct: retrying a wrong PIN is
-reasonable, retrying against a locked-out device is how a token gets bricked.
+The error names are go-qrdb's (`qrdbsdk`). On the TPM2 backend, a wrong PIN on
+verify or change is `*PINInvalidWithStatusError` and a locked TPM is
+`*PINTPMLockedError`. These types do not match the errors above, so the answer is
+500 / `Internal`. Read `pin/lockout` to see whether the TPM is locked.
 
 ## Pagination
 

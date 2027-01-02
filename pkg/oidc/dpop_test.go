@@ -34,13 +34,13 @@ func TestGenerateDPoPKey(t *testing.T) {
 		t.Fatal("GenerateDPoPKey() returned nil key")
 	}
 
-	if key.PrivateKey == nil {
-		t.Fatal("GenerateDPoPKey() returned key with nil PrivateKey")
+	if key.signer == nil || key.public == nil {
+		t.Fatal("GenerateDPoPKey() returned key without a signer or public half")
 	}
 
 	// Verify it's P-256
-	if key.PrivateKey.Curve != elliptic.P256() {
-		t.Errorf("Expected P-256 curve, got %v", key.PrivateKey.Curve.Params().Name)
+	if key.public.Curve != elliptic.P256() {
+		t.Errorf("Expected P-256 curve, got %v", key.public.Curve.Params().Name)
 	}
 }
 
@@ -56,7 +56,7 @@ func TestGenerateDPoPKey_Uniqueness(t *testing.T) {
 	}
 
 	// Keys should be different
-	if key1.PrivateKey.Equal(key2.PrivateKey) {
+	if dpopPrivateKey(t, key1).Equal(dpopPrivateKey(t, key2)) {
 		t.Error("Generated keys should be unique")
 	}
 }
@@ -253,7 +253,7 @@ func TestDPoPKey_GenerateProof_InvalidOptions(t *testing.T) {
 }
 
 func TestDPoPKey_GenerateProof_NilKey(t *testing.T) {
-	key := &DPoPKey{PrivateKey: nil}
+	key := &DPoPKey{}
 
 	opts := &DPoPProofOptions{
 		HTTPMethod: "POST",
@@ -284,7 +284,7 @@ func TestDPoPKey_GenerateProof_SignatureValid(t *testing.T) {
 
 	// Parse and verify the token with the public key
 	token, err := jwt.Parse(proof, func(token *jwt.Token) (interface{}, error) {
-		return &key.PrivateKey.PublicKey, nil
+		return key.public, nil
 	})
 	if err != nil {
 		t.Fatalf("Token verification failed: %v", err)
@@ -321,7 +321,7 @@ func TestDPoPKey_PublicJWK(t *testing.T) {
 }
 
 func TestDPoPKey_PublicJWK_NilKey(t *testing.T) {
-	key := &DPoPKey{PrivateKey: nil}
+	key := &DPoPKey{}
 	jwk := key.PublicJWK()
 	if jwk != nil {
 		t.Error("Expected nil JWK for nil private key")
@@ -360,16 +360,16 @@ func TestDPoPKey_SerializeDeserialize(t *testing.T) {
 	}
 
 	// Verify key is equivalent
-	if !key.PrivateKey.Equal(restored.PrivateKey) {
+	if !dpopPrivateKey(t, key).Equal(dpopPrivateKey(t, restored)) {
 		t.Error("Restored key does not match original")
 	}
-	if !key.PrivateKey.PublicKey.Equal(&restored.PrivateKey.PublicKey) {
+	if !key.public.Equal(restored.public) {
 		t.Error("Restored public key does not match original")
 	}
 }
 
 func TestDPoPKey_SerializePrivateKey_NilKey(t *testing.T) {
-	key := &DPoPKey{PrivateKey: nil}
+	key := &DPoPKey{}
 	_, err := key.SerializePrivateKey()
 	if err == nil {
 		t.Error("Expected error for nil private key")
@@ -437,7 +437,7 @@ func TestDPoPKey_RoundTrip_ProofStillValid(t *testing.T) {
 
 	// Verify proof with original public key
 	token, err := jwt.Parse(proof, func(token *jwt.Token) (interface{}, error) {
-		return &key.PrivateKey.PublicKey, nil
+		return key.public, nil
 	})
 	if err != nil {
 		t.Fatalf("Token verification failed: %v", err)
@@ -456,8 +456,8 @@ func TestDPoPKeyFromCoordinates(t *testing.T) {
 	}
 
 	// Extract coordinates
-	x, y := dpopCoordinates(&original.PrivateKey.PublicKey)
-	d, err := original.PrivateKey.Bytes()
+	x, y := dpopCoordinates(original.public)
+	d, err := dpopPrivateKey(t, original).Bytes()
 	if err != nil {
 		t.Fatalf("PrivateKey.Bytes() error = %v", err)
 	}
@@ -469,7 +469,7 @@ func TestDPoPKeyFromCoordinates(t *testing.T) {
 	}
 
 	// Verify keys match
-	if !original.PrivateKey.Equal(reconstructed.PrivateKey) {
+	if !dpopPrivateKey(t, original).Equal(dpopPrivateKey(t, reconstructed)) {
 		t.Error("Reconstructed key does not match original")
 	}
 }
@@ -582,7 +582,7 @@ func TestDPoPKey_ES256Compatibility(t *testing.T) {
 		if _, ok := token.Method.(*jwt.SigningMethodECDSA); !ok {
 			t.Errorf("Unexpected signing method: %v", token.Header["alg"])
 		}
-		return &key.PrivateKey.PublicKey, nil
+		return key.public, nil
 	})
 
 	if err != nil {
@@ -627,7 +627,7 @@ func TestDPoPKey_PublicKeyInterop(t *testing.T) {
 	}
 
 	// Get public key
-	pub := &key.PrivateKey.PublicKey
+	pub := key.public
 
 	// Verify it encodes to a valid on-curve P-256 point by round-tripping
 	// through the uncompressed SEC1 encoding.
@@ -674,7 +674,7 @@ func TestDPoPKeyFromCoordinates_ShortScalarIsAccepted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a valid short scalar must be accepted, got %v", err)
 	}
-	if !got.PrivateKey.Equal(ref) {
+	if !dpopPrivateKey(t, got).Equal(ref) {
 		t.Error("short and padded forms of the same scalar must yield the same key")
 	}
 }
@@ -693,11 +693,11 @@ func TestDPoPKeyFromCoordinates_RejectsMismatchedCoordinates(t *testing.T) {
 		t.Fatalf("GenerateDPoPKey: %v", err)
 	}
 
-	d, err := a.PrivateKey.Bytes()
+	d, err := dpopPrivateKey(t, a).Bytes()
 	if err != nil {
 		t.Fatalf("Bytes: %v", err)
 	}
-	xb, yb := dpopCoordinates(&b.PrivateKey.PublicKey)
+	xb, yb := dpopCoordinates(b.public)
 
 	if _, err := DPoPKeyFromCoordinates(xb, yb, d); err == nil {
 		t.Fatal("coordinates from a different key must be refused")

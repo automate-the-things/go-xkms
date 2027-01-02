@@ -39,7 +39,7 @@ import (
 // provisioning (that is covered in pkg/backend/tpm2).
 func TestNewTPM2KeyProvider_ExtractsAllConfigKeys(t *testing.T) {
 	kp, err := newTPM2KeyProvider(map[string]interface{}{
-		"device":         "unused-when-simulated",
+		"device_path":    "unused-when-simulated",
 		"key_storage":    storage.NewMemory(),
 		"use_simulator":  true,
 		"simulator_host": "",
@@ -55,26 +55,27 @@ func TestNewTPM2KeyProvider_ExtractsAllConfigKeys(t *testing.T) {
 	t.Cleanup(func() { _ = kp.Close() })
 }
 
-// TestNewTPM2KeyProvider_WrongConfigValueTypes verifies that config values of
-// the wrong Go type (other than use_simulator/key_storage, which are pinned
-// to safe values) are silently ignored by the type assertions rather than
-// panicking or falling back to a real TPM device.
+// TestNewTPM2KeyProvider_WrongConfigValueTypes verifies that each config value
+// of the wrong Go type is refused by name, with no fall back to a default or to
+// a real TPM device.
 func TestNewTPM2KeyProvider_WrongConfigValueTypes(t *testing.T) {
-	kp, err := newTPM2KeyProvider(map[string]interface{}{
-		"device":         123,                 // wrong type: not a string, ignored
-		"key_storage":    storage.NewMemory(), // pinned: valid storage.Backend
-		"use_simulator":  true,                // pinned: valid bool, never touches hardware
-		"simulator_host": 42,                  // wrong type: not a string, ignored
-		"simulator_port": "2321",              // wrong type: not an int, ignored
-	})
-
-	if err != nil {
-		t.Logf("newTPM2KeyProvider returned expected simulator error: %v", err)
-		return
+	for key, value := range map[string]interface{}{
+		"device_path":    123,
+		"use_simulator":  "true",
+		"simulator_host": 42,
+		"simulator_port": "2321",
+		"key_storage":    "/var/lib/xkms",
+	} {
+		config := map[string]interface{}{
+			"key_storage":   storage.NewMemory(),
+			"use_simulator": true, // never touches hardware
+		}
+		config[key] = value
+		kp, err := newTPM2KeyProvider(config)
+		require.ErrorIs(t, err, ErrInvalidBackendConfigValue, key)
+		require.ErrorContains(t, err, "tpm2: "+key+" must be a", key)
+		require.True(t, kp == nil, "the factory must return a nil KeyProvider, got %#v", kp)
 	}
-
-	require.NotNil(t, kp)
-	t.Cleanup(func() { _ = kp.Close() })
 }
 
 // TestNewTPM2KeyProvider_MissingKeyStorageFailsClosed proves the factory

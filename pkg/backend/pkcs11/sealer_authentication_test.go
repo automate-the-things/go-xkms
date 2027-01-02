@@ -18,13 +18,19 @@ package pkcs11
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/asn1"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/ckr"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/miekg/pkcs11"
@@ -184,7 +190,7 @@ func TestRejectsCiphertext(t *testing.T) {
 	}{
 		{"encrypted data invalid", pkcs11.Error(pkcs11.CKR_ENCRYPTED_DATA_INVALID), true},
 		{"encrypted data length range", pkcs11.Error(pkcs11.CKR_ENCRYPTED_DATA_LEN_RANGE), true},
-		{"AEAD decrypt failed", pkcs11.Error(ckrAEADDecryptFailed), true},
+		{"AEAD decrypt failed", pkcs11.Error(ckr.AEADDecryptFailed), true},
 		{"wrapped encrypted data invalid", &errs.Wrapped{Msg: "decrypt", Err: pkcs11.Error(pkcs11.CKR_ENCRYPTED_DATA_INVALID)}, true},
 		{"general error", pkcs11.Error(pkcs11.CKR_GENERAL_ERROR), false},
 		{"function failed", pkcs11.Error(pkcs11.CKR_FUNCTION_FAILED), false},
@@ -201,6 +207,89 @@ func TestRejectsCiphertext(t *testing.T) {
 			require.Equal(t, tc.want, rejectsCiphertext(tc.err))
 		})
 	}
+}
+
+// TestRejectsCiphertext_SignatureInvalid proves that CKR_SIGNATURE_INVALID,
+// which OP-TEE's token answers from C_Decrypt for an altered AES-GCM
+// ciphertext, is a rejected ciphertext there and sealed data that Unseal
+// reports as not authentic, while a device error from the same call is neither.
+func TestRejectsCiphertext_SignatureInvalid(t *testing.T) {
+	f := newGCMDecryptFixture(t, "gcm-sig-invalid")
+	tampered := bytes.Clone(f.ciphertext)
+	tampered[0] ^= 0x01
+
+	_, err := decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: pkcs11.CKR_SIGNATURE_INVALID}, f.session, f.mechanism, f.key, tampered)
+	require.ErrorIs(t, err, ErrCiphertextRejected)
+	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_SIGNATURE_INVALID), "the token's own answer must stay reachable")
+	require.NotErrorIs(t, err, backend.ErrSignatureInvalid, "no signature was checked")
+	require.True(t, rejectsSealedData(err))
+
+	_, err = decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: pkcs11.CKR_DEVICE_ERROR}, f.session, f.mechanism, f.key, tampered)
+	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_DEVICE_ERROR))
+	require.NotErrorIs(t, err, ErrCiphertextRejected)
+	require.False(t, rejectsSealedData(err))
+}
+
+// TestVerify_SignatureInvalidKeepsItsMeaning proves that the same value from
+// C_Verify stays a signature that does not verify, and is no rejected
+// ciphertext. The check of a post-quantum signature is the one that asks the
+// token, and SoftHSM holds no such key, so the check runs with CKM_ECDSA.
+func TestVerify_SignatureInvalidKeepsItsMeaning(t *testing.T) {
+	b := newProvisionedBackend(t, "verify-sig-invalid")
+	attrs := ecdsaKeyAttrs("verify-sig-invalid", elliptic.P256())
+	_, err := b.GenerateKey(context.Background(), attrs)
+	require.NoError(t, err)
+
+	digest := sha256.Sum256([]byte("signed message"))
+	other := sha256.Sum256([]byte("another message"))
+	der, err := b.Sign(attrs, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+	var parsed struct{ R, S *big.Int }
+	_, err = asn1.Unmarshal(der, &parsed)
+	require.NoError(t, err)
+	signature := make([]byte, 64) // CKM_ECDSA takes r and s, 32 bytes each.
+	parsed.R.FillBytes(signature[:32])
+	parsed.S.FillBytes(signature[32:])
+
+	id, err := b.resolveKeyID(attrs)
+	require.NoError(t, err)
+	valueIsPoint(t)
+	value, handle := pointOf(t, b, id)
+
+	mechanism := pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil)
+	pub := &pkcs11QuantumPublicKey{
+		pool:      b.pool,
+		handle:    handle,
+		label:     string(id),
+		algorithm: "ECDSA",
+		family:    &quantumFamily{operation: pkcs11.CKM_ECDSA, signs: true},
+		value:     value,
+	}
+	require.NoError(t, verifyQuantum(pub, digest[:], signature))
+
+	native := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		if err := b.p11ctx.VerifyInit(session, []*pkcs11.Mechanism{mechanism}, pub.handle); err != nil {
+			return err
+		}
+		return b.p11ctx.Verify(session, other[:], signature)
+	})
+	require.ErrorIs(t, native, pkcs11.Error(pkcs11.CKR_SIGNATURE_INVALID), "the token must answer with the value under test")
+
+	err = verifyQuantum(pub, other[:], signature)
+	require.ErrorIs(t, err, backend.ErrSignatureInvalid)
+	require.NotErrorIs(t, err, ErrCiphertextRejected)
+	require.NotErrorIs(t, err, types.ErrSealedDataAuthentication)
+
+	// The check finds the key by its name, so the token is given handle 0 here.
+	prev := ctxVerifyInit
+	ctxVerifyInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, _ pkcs11.ObjectHandle) error {
+		return prev(ctx, session, mech, 0)
+	}
+	t.Cleanup(func() { ctxVerifyInit = prev })
+	err = verifyQuantum(pub, digest[:], signature)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, backend.ErrSignatureInvalid, "a refused key handle says nothing about the signature")
+	require.NotErrorIs(t, err, ErrCiphertextRejected)
 }
 
 // TestRejectsSealedData pins which Decrypt errors Unseal reports as
@@ -229,7 +318,7 @@ func TestRejectsSealedData(t *testing.T) {
 // TestUnseal_TokenRefusalClassifiedByItsOwnCode proves, end to end on the
 // real token, that a ciphertext the token refuses is reported by the token's
 // own return value: it matches types.ErrSealedDataAuthentication exactly
-// when that value is one that names the ciphertext (ciphertextRejections),
+// when that value is one that names the ciphertext (ckr.NamesCiphertext),
 // and never when it is the ambiguous CKR_GENERAL_ERROR. SoftHSM before 2.7.0
 // answers every case below with CKR_GENERAL_ERROR, so there the failures are
 // pinned as not promoted; SoftHSM 2.7.0 answers CKR_ENCRYPTED_DATA_INVALID,
@@ -285,7 +374,7 @@ func TestUnseal_TokenRefusalClassifiedByItsOwnCode(t *testing.T) {
 
 			var native pkcs11.Error
 			require.True(t, errors.As(err, &native), "the token's own answer must stay reachable: %v", err)
-			_, namesCiphertext := ciphertextRejections[native]
+			namesCiphertext := ckr.NamesCiphertext(uint64(native))
 			require.Equal(t, namesCiphertext, errors.Is(err, types.ErrSealedDataAuthentication),
 				"the sentinel must follow the token's own code (%v)", native)
 			if native == pkcs11.Error(pkcs11.CKR_GENERAL_ERROR) {
@@ -368,7 +457,7 @@ func TestDecryptGCM_Classification(t *testing.T) {
 	tampered := bytes.Clone(f.ciphertext)
 	tampered[len(tampered)-1] ^= 0x01
 
-	for _, code := range []pkcs11.Error{pkcs11.CKR_ENCRYPTED_DATA_INVALID, pkcs11.CKR_ENCRYPTED_DATA_LEN_RANGE, ckrAEADDecryptFailed} {
+	for _, code := range []pkcs11.Error{pkcs11.CKR_ENCRYPTED_DATA_INVALID, pkcs11.CKR_ENCRYPTED_DATA_LEN_RANGE, pkcs11.Error(ckr.AEADDecryptFailed)} {
 		t.Run(code.Error(), func(t *testing.T) {
 			_, err := decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: code}, f.session, f.mechanism, f.key, tampered)
 			require.ErrorIs(t, err, ErrCiphertextRejected)
@@ -391,7 +480,7 @@ func TestDecryptGCM_Classification(t *testing.T) {
 	})
 
 	t.Run("untouched ciphertext decrypts", func(t *testing.T) {
-		got, err := decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: ckrAEADDecryptFailed}, f.session, f.mechanism, f.key, f.ciphertext)
+		got, err := decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: pkcs11.Error(ckr.AEADDecryptFailed)}, f.session, f.mechanism, f.key, f.ciphertext)
 		require.NoError(t, err)
 		require.Equal(t, f.plaintext, got)
 	})
