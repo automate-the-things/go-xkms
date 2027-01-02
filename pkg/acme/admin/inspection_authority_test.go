@@ -298,6 +298,20 @@ type faultyKeys struct {
 	deletes, deletesCA atomic.Int32
 	// deferred makes the backend one whose deletions are not final.
 	deferred bool
+	// beforeStore runs right before a certificate is stored, or storeErr is
+	// returned in place of storing it.
+	beforeStore func()
+	storeErr    error
+}
+
+func (k *faultyKeys) StoreCACertificate(ctx context.Context, tenantID, caID string, cert *x509.Certificate) error {
+	if k.beforeStore != nil {
+		k.beforeStore()
+	}
+	if k.storeErr != nil {
+		return k.storeErr
+	}
+	return k.Service.StoreCACertificate(ctx, tenantID, caID, cert)
 }
 
 func (k *faultyKeys) NonExportableBackend(ctx context.Context, tenantID, algorithm string) (string, string, error) {
