@@ -929,6 +929,11 @@ release() {
   done
 }
 
+# image_held succeeds when the daemon holds image $1.
+image_held() {
+  docker image inspect -f '{{.Id}}' "$1" >/dev/null 2>&1
+}
+
 # tag_content tags image $1 as the content tag $2. Shards on one host tag the
 # same content tag at once, and the daemon can refuse the loser ("failed to
 # create an image"); that is success when $2 now names $1's image.
@@ -1013,7 +1018,11 @@ content_main_tag() {
 # of building it; any other run (a pull request, a merge_group run) only
 # reads what main published, as with the toolchain's <hash>-main. An image
 # the run pulled by its content (INTEGRATION_CONTENT_REFS, find's results) is
-# handed over by that same reference, never pushed again. publish and use tag
+# handed over by that same reference, never pushed again, and also when the
+# daemon no longer holds it or publish's arguments do not name it (#4828). Any
+# other image the daemon does not hold, and any name of INTEGRATION_IMAGE_NAMES
+# that publish would not hand over, fails publish before its first push, by
+# name. publish and use tag
 # each image locally as its content tag as well, so the runner host keeps
 # its layers across runs and the next pull of the same digest downloads
 # nothing; scripts/reap-stale-ci-stacks.sh removes a content tag no job has
@@ -1228,7 +1237,7 @@ handoff() {
   local jobs=${CI_REGISTRY_PUSH_JOBS:-4} results record i=0 k rc
   local pull_jobs=${CI_REGISTRY_PULL_JOBS:-8} names=${INTEGRATION_IMAGE_NAMES:-} wanted=${INTEGRATION_PULL_IMAGES:-}
   local server_aliases=${INTEGRATION_SERVER_ALIASES:-} server="" server_id alias alias_ref alias_id server_index=""
-  local -a pids=() handed=() aliases=()
+  local -a pids=() handed=() aliases=() listed=() missing=()
   shift
   [[ $backoff =~ ^[0-9]+$ ]] || die "CI_REGISTRY_BACKOFF is not a number of seconds"
   for ct in ${INTEGRATION_CONTENT_TAGS:-}; do
@@ -1268,10 +1277,38 @@ handoff() {
     publish)
       run=${GITHUB_RUN_ID:-} attempt=${GITHUB_RUN_ATTEMPT:-}
       [[ $run =~ ^[0-9]+$ && $attempt =~ ^[0-9]+$ ]] || die "handoff publish needs GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT"
-      [ $# -ge 1 ] || die "handoff publish: no image to hand over"
       [[ $jobs =~ ^[1-9][0-9]*$ ]] || die "CI_REGISTRY_PUSH_JOBS is not a positive number"
+      [ -z "${INTEGRATION_IMAGE_NAMES+set}" ] || [ -n "${names//[[:space:]]/}" ] ||
+        die "handoff publish: INTEGRATION_IMAGE_NAMES is set and names no image"
       host=$(push_host)
       repo=$(main_repo handoff "$host")
+      # #4828: the set is complete before the first push. The arguments are
+      # what the daemon listed, so an image it lost is not among them. One the
+      # run found by its content needs no daemon: its reference is handed
+      # over. Any other one is missing, and each is named.
+      for pair in ${INTEGRATION_CONTENT_REFS:-}; do
+        image=${pair%%=*} ref=${pair#*=}
+        check_ref "$ref"
+        [ "${ref%%@*}" = "$repo" ] || die "INTEGRATION_CONTENT_REFS gives $image '$ref', which is not in $repo"
+      done
+      for image in "$@"; do
+        [[ $image == *:* ]] || die "handoff publish: '$image' carries no tag"
+        listed+=("${image%:*}")
+        [ -z "$(content_ref_of "${image%:*}")" ] || continue
+        image_held "$image" || missing+=("${image%:*}")
+      done
+      for image in $names; do
+        [[ " ${listed[*]} " != *" $image "* ]] || continue
+        [ -n "$(content_ref_of "$image")" ] || missing+=("$image")
+      done
+      [ "${#missing[@]}" -eq 0 ] ||
+        die "handoff publish: the daemon does not hold ${missing[*]}, and the run has no content reference for it; nothing is handed over"
+      [ $# -ge 1 ] || die "handoff publish: no image to hand over"
+      tag=${1##*:}
+      for pair in ${INTEGRATION_CONTENT_REFS:-}; do
+        image=${pair%%=*}
+        [[ " ${listed[*]} " == *" $image "* ]] || set -- "$@" "$image:$tag"
+      done
       # #3189: a merge_group run keys its images to its run and to the tree
       # it built, mq-<run id>-<attempt>-<tree>-<image>, so the push to main
       # of that tree finds them (queue-cache); every other run keys them
@@ -1323,7 +1360,6 @@ handoff() {
       # order of the arguments, and the first push that fails fails the
       # publish after the refs before it.
       for image in "$@"; do
-        [[ $image == *:* ]] || die "handoff publish: '$image' carries no tag"
         i=$((i + 1))
         if [[ " $server_aliases " == *" ${image%:*} "* ]]; then
           aliases[i]=${image%:*}
@@ -1332,14 +1368,20 @@ handoff() {
         [ "$image" != "$server" ] || server_index=$i
         ct=$(content_tag_of "${image%:*}")
         if [ -n "$ct" ]; then
-          tag_content "$image" "$ct" || die "cannot tag $image as $ct"
           # The run pulled this image by its content (find): the shards
           # take that same digest, which a runner host that ran an earlier
-          # run of these inputs already holds.
+          # run of these inputs already holds. This host's content tag needs
+          # the image here; the reference does not (#4828).
           ref=$(content_ref_of "${image%:*}")
+          if [ -n "$ref" ] && ! image_held "$image"; then
+            echo "==> $image is no longer on this daemon; its content reference is handed over without it" >&2
+          elif ! tag_content "$image" "$ct"; then
+            if [ -z "$ref" ] || image_held "$image"; then
+              die "cannot tag $image as $ct"
+            fi
+            echo "==> $image is no longer on this daemon; its content reference is handed over without it" >&2
+          fi
           if [ -n "$ref" ]; then
-            check_ref "$ref"
-            [ "${ref%%@*}" = "$repo" ] || die "INTEGRATION_CONTENT_REFS gives ${image%:*} '$ref', which is not in $repo"
             echo "==> handed over $image as $ref (its content, $ct)" >&2
             printf '%s=%s\n' "${image%:*}" "$ref" >"$results/$i"
             pids[i]=""

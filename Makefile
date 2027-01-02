@@ -3628,6 +3628,11 @@ integration-images:
 # the handoff repository or the cache unchecked (the job's step checks the
 # pulled digests again before any shard starts). A finding, a failed build or
 # a failed publish fails the target before any later push.
+# The list names what the daemon holds; the publish is also given
+# INTEGRATION_IMAGE_NAMES, what the run must hand over (#4828). An image of
+# INTEGRATION_CONTENT_REFS the daemon lost is handed over by that reference;
+# any other image that is missing fails the publish before its first push, by
+# name. cache-save leaves out, with a warning, an image the daemon lost.
 # stdout is the <image>=<digest ref> lines handoff publish prints, and nothing
 # else; the build and check logs go to stderr.
 # Its recipe exports INTEGRATION_CONTENT_TAGS, set below TOOLCHAIN_INPUTS.
@@ -3639,16 +3644,19 @@ integration-images-push:
 	@[ -n "$(IMAGES_BUILDER)" ] || { echo "integration-images-push: IMAGES_BUILDER names no docker-container builder" >&2; exit 1; }
 	@$(MAKE) --no-print-directory integration-images >&2
 	@$(MAKE) --no-print-directory check-run-images IT_IMAGE="$(IT_IMAGE)" >&2
-	@images=$$($(MAKE) -s --no-print-directory integration-images-list IT_PROJECT="$(IT_PROJECT)") && [ -n "$$images" ] || { echo "integration-images-push: integration-images built no image of this run's tag" >&2; exit 1; }; \
-	scripts/ci-registry.sh handoff publish $$images && \
+	@images=$$($(MAKE) -s --no-print-directory integration-images-list IT_PROJECT="$(IT_PROJECT)") || { echo "integration-images-push: cannot list this run's images" >&2; exit 1; }; \
+	INTEGRATION_IMAGE_NAMES='$(INTEGRATION_IMAGE_NAMES)' scripts/ci-registry.sh handoff publish $$images && \
 	if [ -n "$(IT_CACHE_WRITE)" ] && [ -n "$(IT_CACHE_REPO)" ]; then scripts/ci-registry.sh cache-save $$images >&2 || echo "::warning::the layer cache was not saved; the next run builds with less cache" >&2; fi
 
 # The images integration-images built for this run, one <repository>:<tag> per
-# line: the integration-images CI job hands these to the shards (#2525).
+# line: the integration-images CI job hands these to the shards (#2525). They
+# are the images the daemon holds now. With IT_LIST_REQUIRED=1 it prints
+# INTEGRATION_IMAGE_NAMES instead, the repository names the job must hand over
+# (#4828), for the job's hand-over without a builder.
 .PHONY: integration-images-list
 ## integration-images-list: Print the images of this run's tag (what integration-images built)
 integration-images-list:
-	@$(call run-image-refs,exit 1); for ref in $$refs; do echo "$$ref"; done
+	@$(if $(IT_LIST_REQUIRED),echo $(INTEGRATION_IMAGE_NAMES),$(call run-image-refs,exit 1); for ref in $$refs; do echo "$$ref"; done)
 
 # The images integration-images builds, by repository name. The integration
 # CI job hands every one of them over; `ci-registry.sh handoff use` fails on
