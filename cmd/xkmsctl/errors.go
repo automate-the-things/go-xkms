@@ -16,6 +16,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
+	"google.golang.org/grpc/codes"
+
+	client "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
 // Sentinel errors for xkmsctl operations.
@@ -1594,6 +1602,144 @@ var (
 	// ErrActivateInvitePIVFailed is the sentinel error "failed to activate invitation with PIV credential".
 	ErrActivateInvitePIVFailed = errors.New("failed to activate invitation with PIV credential")
 )
+
+// Errors of the secret commands. Each says what to do next.
+var (
+	// ErrSecretNotFound answers a secret or version the service does not have.
+	ErrSecretNotFound = errors.New(`no such secret or version; "xkmsctl secret list" shows the names, "xkmsctl secret versions <name>" the versions`)
+
+	// ErrSecretDeleted answers a read of a deleted secret.
+	ErrSecretDeleted = errors.New(`the secret is deleted; "xkmsctl secret undelete <name>" restores it`)
+
+	// ErrSecretVersionDestroyed answers a read of a destroyed version.
+	ErrSecretVersionDestroyed = errors.New(`the version is destroyed and its value cannot be recovered; "xkmsctl secret versions <name>" shows the versions that can be read`)
+
+	// ErrSecretTransport answers a transport the secrets service is not offered on.
+	ErrSecretTransport = errors.New("the secret commands do not run over this transport; use --transport unix, rest, grpc or mcp")
+
+	// ErrSecretToken answers a session token on a rest or mcp connection.
+	ErrSecretToken = errors.New("the secret commands take no session token over rest or mcp; use --tls-cert and --tls-key, or --transport unix or grpc")
+
+	// ErrSecretValueEmpty answers an empty value.
+	ErrSecretValueEmpty = errors.New("the secret value is empty; give it with --file, on standard input or at the prompt")
+
+	// ErrSecretInvalidVersion answers a version number below 1.
+	ErrSecretInvalidVersion = errors.New("versions are numbered from 1")
+
+	// ErrSecretInvalidGrace answers a grace period the service cannot keep.
+	ErrSecretInvalidGrace = errors.New("--grace-period must be whole seconds and not negative")
+
+	// ErrSecretInvalidInterval answers a rotation interval that is not a
+	// positive duration.
+	ErrSecretInvalidInterval = errors.New("--interval must be a positive duration such as 720h")
+
+	// ErrSecretInvalidRetain answers a number of versions below 1.
+	ErrSecretInvalidRetain = errors.New("--retain-versions must be at least 1")
+
+	// ErrSecretPolicyFlags answers a policy with neither or both of its forms.
+	ErrSecretPolicyFlags = errors.New("give either --interval or --disable")
+
+	// ErrSecretMetadataFlags answers metadata with neither or both of its forms.
+	ErrSecretMetadataFlags = errors.New("give either --set key=value or --clear")
+
+	// ErrSecretMetadataPair answers a --set that is not key=value.
+	ErrSecretMetadataPair = errors.New("--set must be key=value")
+
+	// errSecretPathEmpty answers a path flag that was given without a path.
+	errSecretPathEmpty = errors.New("the path is empty; name a file or leave the flag out")
+
+	// errSecretAborted ends a command the operator did not confirm.
+	errSecretAborted = errors.New("aborted")
+)
+
+// SecretPermissionError reports a permission the caller does not have.
+type SecretPermissionError struct {
+	// Permission is the permission the command needs.
+	Permission string
+	// Err is the server's answer.
+	Err error
+}
+
+// Error names the permission and who can grant it.
+func (e *SecretPermissionError) Error() string {
+	return "permission denied: this command needs " + e.Permission +
+		" in your tenant; ask an administrator for a role that has it: " + e.Err.Error()
+}
+
+// Unwrap returns the server's answer.
+func (e *SecretPermissionError) Unwrap() error {
+	return e.Err
+}
+
+// JSON-RPC codes of the secrets service over MCP.
+const (
+	secretMCPDenied       = -32003
+	secretMCPPrecondition = -32009
+)
+
+// secretError turns an answer of the secrets service into one that says what
+// to do. permission is the one the command needs. An answer it does not know
+// is returned as it is.
+func secretError(err error, permission string) error {
+	var (
+		transportErr *client.SecretsTransportUnsupportedError
+		classified   *WrappedDetailError
+	)
+	switch {
+	case err == nil:
+		return nil
+	case errors.As(err, &classified):
+		return err
+	case errors.As(err, &transportErr):
+		return &WrappedError{Sentinel: ErrSecretTransport, Err: err}
+	case errors.Is(err, client.ErrNotSupported):
+		return &WrappedError{Sentinel: ErrSecretToken, Err: err}
+	case secretDenied(err):
+		return &SecretPermissionError{Permission: permission, Err: err}
+	case errors.Is(err, client.ErrSecretsVersionDestroyed):
+		return &WrappedError{Sentinel: ErrSecretVersionDestroyed, Err: err}
+	case secretDeleted(err):
+		return &WrappedError{Sentinel: ErrSecretDeleted, Err: err}
+	case secretNotFound(err):
+		return &WrappedError{Sentinel: ErrSecretNotFound, Err: err}
+	}
+	return err
+}
+
+// secretNotFound reports whether err says that a secret or version is not there.
+func secretNotFound(err error) bool {
+	var missing *client.SecretsKeyNotFoundError
+	return errors.As(err, &missing) || errors.Is(err, client.ErrSecretsNotFound) || errors.Is(err, client.ErrSecretsVersionNotFound)
+}
+
+// secretDenied reports whether err refuses a permission.
+func secretDenied(err error) bool {
+	return errors.Is(err, client.ErrSecretsAuthorizationDenied) ||
+		secretAnswered(err, http.StatusForbidden, int(codes.PermissionDenied), secretMCPDenied)
+}
+
+// secretDeleted reports whether err says that the secret is deleted. Over the
+// network the reason arrives as text, and its status code has other reasons too,
+// so both are read.
+func secretDeleted(err error) bool {
+	return errors.Is(err, client.ErrSecretsDeleted) ||
+		secretAnswered(err, http.StatusConflict, int(codes.FailedPrecondition), secretMCPPrecondition) &&
+			strings.Contains(err.Error(), client.ErrSecretsDeleted.Error())
+}
+
+// secretAnswered reports whether a request error in err's chain has one of the
+// status codes. Each transport has its own, and they do not overlap. Over MCP
+// the error that has the code is wrapped in another one, so each is read.
+func secretAnswered(err error, statuses ...int) bool {
+	var request *qrdbtransport.RequestError
+	for errors.As(err, &request) {
+		if slices.Contains(statuses, request.StatusCode) {
+			return true
+		}
+		err = request.Err
+	}
+	return false
+}
 
 // WrappedError pairs a sentinel error with an underlying cause, rendering
 // as "<sentinel>: <cause>". Both errors are exposed to errors.Is/errors.As

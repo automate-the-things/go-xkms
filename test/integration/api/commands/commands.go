@@ -184,6 +184,15 @@ type CommandDefinition struct {
 	// ExpectedOutputContains are strings that should be in successful output
 	ExpectedOutputContains []string
 
+	// stdin is the command's standard input (e.g. the answer to a question it
+	// asks); the command reads an empty one when it is not set.
+	stdin string
+
+	// refusal, when set, is what the command must print when it fails (e.g. a
+	// read of something an earlier cell removed); the cell fails when the
+	// command succeeds.
+	refusal string
+
 	// Skip, when non-empty, is the reason the matrix skips this command on
 	// every transport (e.g. the integration stack cannot serve it).
 	Skip string
@@ -251,6 +260,7 @@ func AllCommands() []CommandDefinition {
 		ClusterCommands(),
 		RebalanceCommands(),
 		BootstrapCommands(),
+		SecretCommands(),
 	)
 }
 
