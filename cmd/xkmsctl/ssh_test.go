@@ -17,11 +17,16 @@
 package main
 
 import (
+	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
 
 	"github.com/spf13/cobra"
+	gossh "golang.org/x/crypto/ssh"
+
+	"github.com/jeremyhahn/go-xkms/pkg/types"
+	sshsdk "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
 
 // newSSHTestConfig returns a Config wired to an embedded, file-backed SSH
@@ -89,6 +94,7 @@ func newSSHCmd() *cobra.Command {
 	cmd.Flags().String("comment", "", "")
 	cmd.Flags().String("key-backend", "", "")
 	cmd.Flags().String("data", "xkmsctl-ssh-sign", "")
+	cmd.Flags().String("algorithm", "", "")
 	return cmd
 }
 
@@ -286,6 +292,115 @@ func TestRunXkmsctlSSHSign_ClientError(t *testing.T) {
 	_ = cmd.Flags().Set("name", "id1")
 	if err := runXkmsctlSSHSign(cmd, nil); err == nil {
 		t.Fatal("expected error when the SSH client cannot be constructed")
+	}
+}
+
+// generateSSHTestKey generates a key of the given type through the command
+// and returns its public half.
+func generateSSHTestKey(t *testing.T, name, keyType string) gossh.PublicKey {
+	t.Helper()
+	gen := newSSHCmd()
+	_ = gen.Flags().Set("name", name)
+	_ = gen.Flags().Set("type", keyType)
+	captureStdout(t, func() {
+		if err := runXkmsctlSSHGenerate(gen, nil); err != nil {
+			t.Fatalf("generate %s: %v", keyType, err)
+		}
+	})
+	export := newSSHCmd()
+	_ = export.Flags().Set("name", name)
+	line := captureStdout(t, func() {
+		if err := runXkmsctlSSHExport(export, nil); err != nil {
+			t.Fatalf("export %s: %v", name, err)
+		}
+	})
+	pub, _, _, _, err := gossh.ParseAuthorizedKey([]byte(line))
+	if err != nil {
+		t.Fatalf("parse exported key: %v", err)
+	}
+	return pub
+}
+
+// TestRunXkmsctlSSHSign_Algorithm asserts --algorithm selects the signature
+// algorithm: an RSA key signs with SHA-2 under the default weak-hash policy,
+// and the printed signature verifies against the key.
+func TestRunXkmsctlSSHSign_Algorithm(t *testing.T) {
+	if types.AllowWeakHashes() {
+		t.Fatal("the default policy allows weak hashes; the test needs it to refuse them")
+	}
+	withGlobalConfig(t, newSSHTestConfig(t))
+	pubs := map[string]gossh.PublicKey{
+		"rsa":     generateSSHTestKey(t, "rsa", "rsa"),
+		"ed25519": generateSSHTestKey(t, "ed25519", "ed25519"),
+	}
+	for _, tc := range []struct{ key, algorithm string }{
+		{"rsa", gossh.KeyAlgoRSASHA256},
+		{"rsa", gossh.KeyAlgoRSASHA512},
+		{"ed25519", gossh.KeyAlgoED25519},
+	} {
+		t.Run(tc.key+" "+tc.algorithm, func(t *testing.T) {
+			cmd := newSSHCmd()
+			_ = cmd.Flags().Set("name", tc.key)
+			_ = cmd.Flags().Set("data", "hello-world")
+			_ = cmd.Flags().Set("algorithm", tc.algorithm)
+			out := captureStdout(t, func() {
+				if err := runXkmsctlSSHSign(cmd, nil); err != nil {
+					t.Fatalf("sign: %v", err)
+				}
+			})
+			format, encoded, ok := strings.Cut(strings.TrimSpace(out), "\nSignature: ")
+			if !ok || format != "Format: "+tc.algorithm {
+				t.Fatalf("output %q, want format %s and a signature", out, tc.algorithm)
+			}
+			blob, err := base64.StdEncoding.DecodeString(encoded)
+			if err != nil {
+				t.Fatalf("decode signature: %v", err)
+			}
+			if err := pubs[tc.key].Verify([]byte("hello-world"), &gossh.Signature{Format: tc.algorithm, Blob: blob}); err != nil {
+				t.Errorf("signature does not verify: %v", err)
+			}
+		})
+	}
+}
+
+// TestRunXkmsctlSSHSign_AlgorithmRefused asserts an algorithm the key cannot
+// use is refused and the message names those it can.
+func TestRunXkmsctlSSHSign_AlgorithmRefused(t *testing.T) {
+	withGlobalConfig(t, newSSHTestConfig(t))
+	generateSSHTestKey(t, "rsa", "rsa")
+	generateSSHTestKey(t, "ed25519", "ed25519")
+	const rsaFits = "use one of: rsa-sha2-512, rsa-sha2-256"
+	for _, tc := range []struct{ name, key, algorithm, want string }{
+		{"sha2 rsa on ed25519", "ed25519", gossh.KeyAlgoRSASHA256, "use one of: ssh-ed25519"},
+		{"ed25519 on rsa", "rsa", gossh.KeyAlgoED25519, rsaFits},
+		{"sha1 under the default policy", "rsa", gossh.KeyAlgoRSA, rsaFits},
+		{"unknown", "rsa", "rsa-sha3-256", rsaFits},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := newSSHCmd()
+			_ = cmd.Flags().Set("name", tc.key)
+			_ = cmd.Flags().Set("algorithm", tc.algorithm)
+			err := runXkmsctlSSHSign(cmd, nil)
+			var refusal *sshsdk.UnsupportedSignatureAlgorithmError
+			if !errors.As(err, &refusal) {
+				t.Fatalf("err = %v, want *UnsupportedSignatureAlgorithmError", err)
+			}
+			if !strings.Contains(err.Error(), tc.algorithm) || !strings.HasSuffix(err.Error(), tc.want) {
+				t.Errorf("message %q must name %q and end with %q", err, tc.algorithm, tc.want)
+			}
+		})
+	}
+}
+
+// TestSSHSignCmd_AlgorithmFlag asserts the registered command has the flag
+// and leaves the default algorithm to the server.
+func TestSSHSignCmd_AlgorithmFlag(t *testing.T) {
+	flag := sshKeysSignCmd.Flags().Lookup("algorithm")
+	if flag == nil {
+		t.Fatal("ssh keys sign has no --algorithm flag")
+	}
+	if flag.DefValue != "" {
+		t.Errorf("--algorithm default = %q, want empty", flag.DefValue)
 	}
 }
 
