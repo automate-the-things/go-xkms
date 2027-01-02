@@ -139,10 +139,19 @@ func (p *provisioningTenantService) DeleteTenant(ctx context.Context, id string)
 }
 
 // adoptTenantService installs the node's tenant service, wrapped to
-// provision login CA keys when the tenant login CA key factory is wired.
+// provision login CA keys when the tenant login CA key factory is wired. A
+// clustered node gets a service with the lifecycle lock of every replica
+// either way.
 func (s *Server) adoptTenantService(svc qrdbsdk.ServiceTenantServicer) {
-	if svc == nil || s.tenantCAKeys == nil {
+	if svc == nil {
+		s.tenantService = nil
+		return
+	}
+	if s.tenantCAKeys == nil {
 		s.tenantService = svc
+		if s.config != nil && s.config.Cluster.Enabled {
+			s.tenantService = &clusterTenantService{ServiceTenantServicer: svc, leases: s.clusterLeases}
+		}
 		return
 	}
 	s.tenantService = newProvisioningTenantService(svc, s.tenantCAKeys)
