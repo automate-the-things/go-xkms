@@ -264,9 +264,10 @@ type pushWorkflow struct {
 var pushPROnly = []string{"github.event.pull_request", "github.head_ref", "github.base_ref", "event_name == 'pull_request'", "GITHUB_HEAD_REF", "GITHUB_BASE_REF"}
 
 // pushEval evaluates a GitHub Actions expression (with or without ${{ }})
-// against ctx, the context of a push to main. A path under
-// github.event.pull_request is null, as on a push; any other path missing
-// from ctx is an error, so a condition never passes on an unknown value.
+// against ctx, the context of a run: a push to main in most gates. A path
+// under github.event.pull_request is null when ctx is no pull_request event;
+// any other path missing from ctx is an error, so a condition never passes on
+// an unknown value.
 func pushEval(expr string, ctx map[string]any) (any, error) {
 	expr = strings.TrimSpace(expr)
 	if strings.HasPrefix(expr, "${{") && strings.HasSuffix(expr, "}}") {
@@ -330,6 +331,13 @@ func pushTokens(s string) ([]string, error) {
 		}
 	}
 	return toks, nil
+}
+
+// pushArray is an array of strings: a list fromJSON read, or one the event
+// carries. contains() looks for a whole item in it, not for a part of its text.
+type pushArray struct {
+	text  string
+	items []string
 }
 
 type pushParser struct {
@@ -442,7 +450,8 @@ func (p *pushParser) primary() any {
 	if v, ok := p.ctx[t]; ok {
 		return v
 	}
-	if t == "github.event.pull_request" || strings.HasPrefix(t, "github.event.pull_request.") {
+	if p.ctx["github.event_name"] != "pull_request" &&
+		(t == "github.event.pull_request" || strings.HasPrefix(t, "github.event.pull_request.")) {
 		return nil
 	}
 	return p.fail(fmt.Errorf("unknown context %s", t))
@@ -455,12 +464,16 @@ func (p *pushParser) call(name string, args []any) any {
 	case "cancelled", "failure":
 		return false
 	case "fromJSON":
-		// v1.85: the hand-over prefix reads fromJSON('["success","skipped"]');
-		// the JSON text stands in for the array, which contains() then searches.
+		// v1.85: the hand-over prefix reads fromJSON('["success","skipped"]').
+		// What is not an array of strings stays the text it was.
 		if len(args) != 1 {
 			return p.fail(fmt.Errorf("fromJSON takes 1 argument"))
 		}
-		return args[0]
+		array := pushArray{text: pushString(args[0])}
+		if json.Unmarshal([]byte(array.text), &array.items) != nil || array.items == nil {
+			return args[0]
+		}
+		return array
 	case "format":
 		// v1.95.0: preflight's runs-on puts CI_LIGHT_RUNNER into its label list.
 		if len(args) < 1 {
@@ -474,6 +487,9 @@ func (p *pushParser) call(name string, args []any) any {
 	case "contains", "startsWith", "endsWith":
 		if len(args) != 2 {
 			return p.fail(fmt.Errorf("%s takes 2 arguments", name))
+		}
+		if array, ok := args[0].(pushArray); ok && name == "contains" {
+			return slices.ContainsFunc(array.items, func(item string) bool { return strings.EqualFold(item, pushString(args[1])) })
 		}
 		s, ok := args[0].(string)
 		if !ok {
@@ -555,6 +571,8 @@ func pushString(v any) string {
 		return strconv.FormatFloat(x, 'f', -1, 64)
 	case string:
 		return x
+	case pushArray:
+		return x.text
 	}
 	return fmt.Sprint(v)
 }
@@ -832,6 +850,30 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 	}
 	if _, err := pushEval("vars.UNKNOWN == 'x'", nil); err == nil {
 		t.Error("pushEval accepted an unknown context")
+	}
+
+	pr := map[string]any{
+		"github.event_name":                       "pull_request",
+		"github.event.pull_request.labels.*.name": pushArray{items: []string{"ci:full"}},
+		"needs.toolchain.result":                  "",
+	}
+	for _, c := range []struct {
+		expr string
+		want bool
+	}{
+		{"contains(github.event.pull_request.labels.*.name, 'CI:full')", true},
+		{"contains(github.event.pull_request.labels.*.name, 'ci')", false},
+		{`contains(fromJSON('["success","skipped"]'), 'skipped')`, true},
+		{`contains(fromJSON('["success","skipped"]'), 'skip')`, false},
+		{`contains(fromJSON('["success","skipped"]'), needs.toolchain.result)`, false},
+	} {
+		v, err := pushEval(c.expr, pr)
+		if err != nil || pushTruthy(v) != c.want {
+			t.Errorf("pushEval(%q) on a pull request = %v, %v; want %v", c.expr, v, err, c.want)
+		}
+	}
+	if _, err := pushEval("!github.event.pull_request.draft", pr); err == nil {
+		t.Error("pushEval took a pull request field the context leaves out for null")
 	}
 
 	read := func(path string) string {

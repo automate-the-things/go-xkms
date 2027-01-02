@@ -94,16 +94,17 @@ func githubRunsOn(expr, event, label string) (string, error) {
 		return expr, nil
 	}
 	v, err := pushEval(expr, map[string]any{
-		"github.server_url":                          "https://github.com",
-		"github.event_name":                          event,
-		"github.repository":                          "o/r",
-		"github.run_attempt":                         float64(1),
-		"vars.CI_RUNNER_POOL":                        "",
-		"vars.CI_LIGHT_RUNNER":                       "",
-		"vars.CI_QUEUE_RUNNER_LABEL":                 label,
-		"needs.preflight.outputs.runner":             queueList,
-		"needs.preflight.outputs.runner_docker":      queueDockerList,
-		"needs.preflight.outputs.runner_integration": queueDockerList,
+		"github.server_url":                             "https://github.com",
+		"github.event_name":                             event,
+		"github.repository":                             "o/r",
+		"github.event.pull_request.head.repo.full_name": "o/r",
+		"github.run_attempt":                            float64(1),
+		"vars.CI_RUNNER_POOL":                           "",
+		"vars.CI_LIGHT_RUNNER":                          "",
+		"vars.CI_QUEUE_RUNNER_LABEL":                    label,
+		"needs.preflight.outputs.runner":                queueList,
+		"needs.preflight.outputs.runner_docker":         queueDockerList,
+		"needs.preflight.outputs.runner_integration":    queueDockerList,
 	})
 	if err != nil {
 		return "", err

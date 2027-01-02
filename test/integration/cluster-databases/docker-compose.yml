@@ -1,0 +1,36 @@
+# Used only with SUITE_BUILD empty (the CI shards, make integration-test),
+# where the suite image is prebuilt and the runner may have no Go. A plain
+# `make integration-test-cluster-databases` runs go test directly. The members
+# of the cluster run in the test process on loopback ports: the suite needs no
+# device, privilege or other service.
+services:
+  test:
+    build:
+      context: ../../..
+      dockerfile: test/integration/Dockerfile.suite
+      secrets:
+        - gomodauth
+        - apt_proxy
+    image: go-xkms-integration-suite:${XKMS_IMAGE_TAG:-latest}
+    working_dir: /app
+    volumes:
+      - gocache:/root/.cache/go-build
+    # The Makefile target passes the go test command, so both runs share it.
+    command: ["go", "version"]
+
+volumes:
+  gocache:
+    external: true
+    name: ${XKMS_GOCACHE_VOLUME:-go-xkms-gocache-latest}
+
+# Staged by `make stage-gomodauth` into the gitignored
+# build/docker/devcontainer/gomodauth.env; empty when no credentials are
+# available, in which case the Dockerfile's optional secret mount falls back
+# to public module resolution.
+secrets:
+  gomodauth:
+    file: ../../../build/docker/devcontainer/gomodauth.env
+  # The apt cache of the runner, a build secret so that no layer keeps it;
+  # empty where there is none.
+  apt_proxy:
+    environment: DEVCACHE_APT_PROXY
