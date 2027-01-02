@@ -14,9 +14,11 @@
 package vtpmappraisal
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"unicode/utf8"
 
@@ -39,10 +41,6 @@ const (
 	// generationFormatVersion is the stored form this code writes, and the
 	// only one it reads.
 	generationFormatVersion = 1
-
-	// maxGenerationAttempts bounds the compare-and-swap retries of one
-	// Record; each lost attempt means another writer changed the record.
-	maxGenerationAttempts = 64
 )
 
 // generationEntity is the stored form of one VM's generation.
@@ -52,6 +50,33 @@ type generationEntity struct {
 	// Key names the whole VMRef (generationKey).
 	Key        string `json:"key"`
 	Generation uint64 `json:"generation"`
+
+	// stored is the JSON the record was read from, nil on one made here.
+	stored []byte
+}
+
+// UnmarshalJSON reads the record and keeps the JSON it was read from.
+func (e *generationEntity) UnmarshalJSON(data []byte) error {
+	type fields generationEntity
+	var f fields
+	if err := json.Unmarshal(data, &f); err != nil {
+		return err
+	}
+	*e = generationEntity(f)
+	e.stored = bytes.Clone(data)
+	return nil
+}
+
+// MarshalJSON returns a record that was read as it was stored. The DAO's
+// conditional writes compare these bytes with the store's, so a record of
+// another format version, whose fields this code does not know, still
+// matches itself. A record that was read is never changed and saved.
+func (e *generationEntity) MarshalJSON() ([]byte, error) {
+	if e.stored != nil {
+		return e.stored, nil
+	}
+	type fields generationEntity
+	return json.Marshal((*fields)(e))
 }
 
 // EntityID returns the entity ID.
@@ -89,7 +114,9 @@ func NewGenerationRecords(daos *qrdbsdk.DAOFactory) (*GenerationRecords, error) 
 // accepted again; a lower one is ErrGenerationRollback, and zero, which
 // means unknown, is ErrGenerationInvalid. Every write is conditional on the
 // record it was judged against, so of concurrent calls, in any number of
-// processes, the highest generation stays.
+// processes, the highest generation stays. A write that loses to another
+// one is judged again for as long as ctx is live; when ctx ends first, the
+// error is ErrGenerationStore with ctx's error, and nothing was written.
 func (r *GenerationRecords) Record(ctx context.Context, vm VMRef, generation uint64) error {
 	key, err := generationKey(vm)
 	if err != nil {
@@ -98,7 +125,7 @@ func (r *GenerationRecords) Record(ctx context.Context, vm VMRef, generation uin
 	if generation == 0 {
 		return fmt.Errorf("%w: generation 0 of VM %q", ErrGenerationInvalid, vm.VMID)
 	}
-	for range maxGenerationAttempts {
+	for {
 		current, err := r.read(ctx, key)
 		if err != nil {
 			return err
@@ -122,8 +149,10 @@ func (r *GenerationRecords) Record(ctx context.Context, vm VMRef, generation uin
 		if written {
 			return nil
 		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("%w: write %q: the record changed in every attempt: %w", ErrGenerationStore, key, err)
+		}
 	}
-	return fmt.Errorf("%w: write %q: the record changed in each of %d attempts", ErrGenerationStore, key, maxGenerationAttempts)
 }
 
 // Generation returns the generation recorded for exactly vm; found is false
@@ -142,7 +171,10 @@ func (r *GenerationRecords) Generation(ctx context.Context, vm VMRef) (generatio
 
 // Forget removes vm's record, whatever its format version. Whatever deletes
 // a vTPM's state calls it, so a VM made again under the same ID can start at
-// generation 1. A VM without a record is no error.
+// generation 1. A VM without a record is no error, also when another call
+// removes it first. Only the record Forget read is removed: one that changed
+// since, as when the VM was forgotten and started again in between, stays,
+// and the error is ErrGenerationStore.
 func (r *GenerationRecords) Forget(ctx context.Context, vm VMRef) error {
 	key, err := generationKey(vm)
 	if err != nil {
@@ -155,10 +187,21 @@ func (r *GenerationRecords) Forget(ctx context.Context, vm VMRef) error {
 	if err != nil {
 		return fmt.Errorf("%w: read %q: %w", ErrGenerationStore, key, err)
 	}
-	if err := r.records.Delete(ctx, current); err != nil {
+	deleted, err := r.records.DeleteIfMatch(ctx, current)
+	if err != nil {
 		return fmt.Errorf("%w: delete %q: %w", ErrGenerationStore, key, err)
 	}
-	return nil
+	if deleted {
+		return nil
+	}
+	_, err = r.records.GetByNaturalKey(ctx, key)
+	if qrdbsdk.IsDAONotFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: read %q: %w", ErrGenerationStore, key, err)
+	}
+	return fmt.Errorf("%w: delete %q: the record changed after it was read", ErrGenerationStore, key)
 }
 
 // read returns the record under key, or nil when there is none.
@@ -182,12 +225,15 @@ func (r *GenerationRecords) read(ctx context.Context, key string) (*generationEn
 // generationKey is the natural key of vm's record:
 // "{tenant}/vtpm-generations/shared/{host EK digest, hex}/{VM ID}". The
 // digest has one length and the VM ID is last, so no two VMRefs share a key.
-// An incomplete VMRef is refused: an empty tenant in particular is not read
+// A tenant or VM ID that is not UTF-8 is refused, since JSON would store it
+// changed. An incomplete VMRef is refused: an empty tenant in particular is not read
 // as the system tenant, which VMRef names in full.
 func generationKey(vm VMRef) (string, error) {
 	switch {
 	case vm.Tenant == "":
 		return "", fmt.Errorf("%w: the VM names no tenant", ErrGenerationInvalid)
+	case !utf8.ValidString(vm.Tenant):
+		return "", fmt.Errorf("%w: tenant %q", ErrGenerationInvalid, vm.Tenant)
 	case vm.HostEKDigest == [sha256.Size]byte{}:
 		return "", fmt.Errorf("%w: the VM names no host EK", ErrGenerationInvalid)
 	case vm.VMID == "" || !utf8.ValidString(vm.VMID):
