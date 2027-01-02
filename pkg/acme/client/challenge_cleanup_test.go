@@ -962,6 +962,8 @@ type detachingSolver struct {
 	alsoCleanup bool
 	// copies has Solve drop the challenge too, and pass on a copy.
 	copies bool
+	// copiesCleanup has Cleanup drop both, and pass on a copy.
+	copiesCleanup bool
 	// afterErr is what Solve returns once the DNSSolver has succeeded.
 	afterErr error
 }
@@ -977,8 +979,11 @@ func (s detachingSolver) Solve(_ context.Context, domain string, challenge *acme
 }
 
 func (s detachingSolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
-	if s.alsoCleanup {
+	if s.alsoCleanup || s.copiesCleanup {
 		ctx = context.Background()
+	}
+	if s.copiesCleanup {
+		challenge = cloneChallenge(challenge)
 	}
 	return s.DNSSolver.Cleanup(ctx, domain, challenge)
 }
@@ -1076,6 +1081,75 @@ func TestDNSSolver_UnknownOwner(t *testing.T) {
 	}
 	if n := len(resolver.outstanding); n != 0 {
 		t.Errorf("%d challenges outstanding, want 0", n)
+	}
+}
+
+// TestDNSSolver_UnnamedCleanupLeavesADirectOwner: when a wrapping solver drops
+// both the context and the challenge for Cleanup, the cleanup fails and leaves
+// the record of a direct owner, and its own. The direct owner can still end.
+func TestDNSSolver_UnnamedCleanupLeavesADirectOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		wrapper detachingSolver
+		// left is what is live after the direct owner has ended too.
+		left []string
+	}{
+		{name: "both calls", wrapper: detachingSolver{copies: true, copiesCleanup: true}},
+		{name: "Cleanup only", wrapper: detachingSolver{copiesCleanup: true}, left: []string{"wrapped"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			provider := newZoneProvider()
+			solver := newTestDNSSolver(t, provider.mockDNSProvider)
+			tc.wrapper.DNSSolver = solver
+			resolver, setups := solveSetups(t, tc.wrapper, "wrapped1")
+			challenge := setups[0].challenge
+			if err := solver.Solve(ctx, "example.com", challenge, "direct"); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := resolver.Cleanup(ctx, "example.com", challenge); !errors.Is(err, errUnknownOwner) {
+				t.Errorf("err = %v, want %v", err, errUnknownOwner)
+			}
+			provider.check(t, "after the refused cleanup", "direct", "wrapped")
+			if n := len(resolver.outstanding); n != 1 {
+				t.Errorf("%d challenges outstanding, want 1", n)
+			}
+
+			if err := solver.Cleanup(ctx, "example.com", challenge); err != nil {
+				t.Errorf("Cleanup of the direct owner: %v", err)
+			}
+			provider.check(t, "after the direct owner ended", tc.left...)
+		})
+	}
+}
+
+// TestDNSSolver_DirectCleanupDuringAResolverCall: a resolver's call for the same
+// domain and token does not stop a direct Cleanup when the resolver uses the
+// DNSSolver itself.
+func TestDNSSolver_DirectCleanupDuringAResolverCall(t *testing.T) {
+	ctx := context.Background()
+	for _, form := range dnsSolverForms {
+		t.Run(form.name, func(t *testing.T) {
+			provider := newZoneProvider()
+			solver := newTestDNSSolver(t, provider.mockDNSProvider)
+			resolver, setups := solveSetups(t, form.wrap(solver), "resolver1")
+			challenge := setups[0].challenge
+			if err := solver.Solve(ctx, "example.com", challenge, "direct"); err != nil {
+				t.Fatal(err)
+			}
+			_, err := callSolver(ctx, setups[0], challenge, func(context.Context, *acme.Challenge) error {
+				return solver.Cleanup(ctx, "example.com", challenge)
+			})
+			if err != nil {
+				t.Errorf("direct Cleanup: %v", err)
+			}
+			provider.check(t, "after the direct Cleanup", "resolver")
+			if err := resolver.Cleanup(ctx, "example.com", challenge); err != nil {
+				t.Error(err)
+			}
+			provider.check(t, "after both ended")
+		})
 	}
 }
 
