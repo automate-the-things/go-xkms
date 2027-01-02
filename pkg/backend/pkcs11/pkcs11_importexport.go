@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage/hardware"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/wrapping"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -280,6 +281,19 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		return err
 	}
 
+	// keyRemains is set once the imported key stays on the token whatever the
+	// result: the import is complete, or its rollback failed. Repeating it would
+	// put a second object under the same CKA_ID, so an error is then marked as
+	// spent. A rolled back import can be repeated and is not marked. This defer
+	// is registered first and so runs last, after the rollback, the logout and
+	// the close.
+	keyRemains := false
+	defer func() {
+		if err != nil && keyRemains {
+			err = &importtoken.SpentError{Err: err}
+		}
+	}()
+
 	// Open session
 	session, err := b.p11ctx.OpenSession(slot, pkcs11.CKF_SERIAL_SESSION|pkcs11.CKF_RW_SESSION)
 	if err != nil {
@@ -360,10 +374,9 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	// Defers run LIFO, so this rollback runs before the session logout and
 	// close registered above it, while the session is still usable.
 	var keyHandle pkcs11.ObjectHandle
-	committed := false
 
 	defer func() {
-		if committed || keyHandle == 0 {
+		if keyRemains || keyHandle == 0 {
 			return
 		}
 
@@ -371,15 +384,17 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 		if destroyErr == nil {
 			return
 		}
+		keyRemains = true
 
 		// Report the rollback failure without discarding whatever failed
 		// first: an orphaned key object on the token is an operator-visible
 		// event, but it is not the root cause.
+		rollbackErr := &errs.Joined{Lead: ErrImportRollbackFailed, Cause: destroyErr}
 		if err == nil {
-			err = &errs.Joined{Lead: ErrImportRollbackFailed, Cause: destroyErr}
+			err = rollbackErr
 			return
 		}
-		err = &errs.Joined{Lead: err, Detail: ErrImportRollbackFailed.Error(), Cause: destroyErr}
+		err = &errs.Joined{Lead: err, Cause: rollbackErr}
 	}()
 
 	// Determine the unwrapping mechanism based on the wrapping algorithm
@@ -457,7 +472,7 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 
 	// The key is on the token and the backend can find it again. Disarm the
 	// rollback; from here the import is the caller's to undo with DeleteKey.
-	committed = true
+	keyRemains = true
 
 	return nil
 }

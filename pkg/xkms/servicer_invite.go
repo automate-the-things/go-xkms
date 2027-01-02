@@ -29,6 +29,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-xkms/internal/passkeyreg"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
@@ -312,6 +313,11 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 		if errors.Is(err, xkmswebauthn.ErrRegistrationRefused) {
 			return nil, ErrInviteUnusable
 		}
+		if passkeyreg.FollowerAnswer(err) == passkeyreg.NoToken {
+			// The passkey is saved, the write of the account after it is not.
+			u, readErr := s.inviteUsers(req.TenantID).GetUser(ctx, invitedID)
+			err = inviteFailure(u, readErr, err)
+		}
 		return nil, &ErrWebAuthnCeremony{Operation: "finish invite registration", Err: err}
 	}
 
@@ -328,7 +334,8 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 			// under the attested credential ID.
 			credID := parsed.Response.AttestationObject.AuthData.AttData.CredentialID
 			if delErr := rp.DeleteCredential(ctx, credID); delErr != nil {
-				return nil, &ErrUserOperation{Operation: "withdraw refused invite passkey", Err: delErr}
+				return nil, &ErrUserOperation{Operation: "withdraw refused invite passkey",
+					Err: &passkeyreg.InviteError{Answer: passkeyreg.InviteNotWithdrawn, Err: delErr}}
 			}
 		}
 		return nil, err
@@ -450,12 +457,24 @@ func (s *XKMSService) activateInviteUser(ctx context.Context, users qrdbtranspor
 		if errors.As(err, &notPending) {
 			return ErrInviteUnusable
 		}
-		if u, gErr := users.GetUser(ctx, userID); gErr == nil && u != nil && u.Lifecycle == string(qrdbsdk.LifecycleActive) {
+		u, gErr := users.GetUser(ctx, userID)
+		if gErr == nil && u != nil && u.Lifecycle == string(qrdbsdk.LifecycleActive) {
 			return nil
 		}
-		return &ErrUserOperation{Operation: "activate invited user", Err: err}
+		return &ErrUserOperation{Operation: "activate invited user", Err: inviteFailure(u, gErr, err)}
 	}
 	return nil
+}
+
+// inviteFailure marks cause with the state of the account that a read after it
+// returned. Only a confirmed pending account is reported as not activated: the
+// answer for it has an administrator delete the account.
+func inviteFailure(u *qrdbtransport.User, readErr, cause error) error {
+	answer := passkeyreg.InviteUnconfirmed
+	if readErr == nil && u != nil && u.Lifecycle == string(qrdbsdk.LifecyclePending) {
+		answer = passkeyreg.InvitePending
+	}
+	return &passkeyreg.InviteError{Answer: answer, Err: cause}
 }
 
 // activatedWithBinding reports whether userID is active and thumbprint

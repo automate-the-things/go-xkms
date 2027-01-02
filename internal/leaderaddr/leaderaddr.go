@@ -24,6 +24,9 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"unicode"
+
+	"golang.org/x/net/idna"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -67,7 +70,9 @@ func validHost(host string) bool {
 	if ip, err := netip.ParseAddr(host); err == nil {
 		return ip.Zone() == ""
 	}
-	for label := range strings.SplitSeq(host, ".") {
+	// One final dot marks an absolute name; the name before it must not be empty,
+	// and the loop refuses it if it is.
+	for label := range strings.SplitSeq(strings.TrimSuffix(host, "."), ".") {
 		if label == "" || strings.Trim(label, nameChars) != "" {
 			return false
 		}
@@ -87,17 +92,48 @@ func FromResponse(base string, resp *http.Response) string {
 		return ""
 	}
 	u, err := url.Parse(base)
-	if err != nil || origin(u) != origin(resp.Request.URL) {
+	if err != nil {
+		return ""
+	}
+	want, ok := origin(u)
+	if !ok {
+		return ""
+	}
+	if got, ok := origin(resp.Request.URL); !ok || got != want {
 		return ""
 	}
 	return resp.Header.Get(Header)
 }
 
-// origin returns the scheme, host and port of u in one comparable form.
-func origin(u *url.URL) string {
+// origin returns the scheme, host and port of u in one comparable form, and
+// false when u has a host that no HTTP client can resolve.
+func origin(u *url.URL) (string, bool) {
+	host, ok := comparableHost(u.Hostname())
+	if !ok {
+		return "", false
+	}
 	scheme, port := strings.ToLower(u.Scheme), u.Port()
 	if port == "" {
 		port = map[string]string{"http": "80", "https": "443"}[scheme]
 	}
-	return scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+	return scheme + "://" + net.JoinHostPort(host, port), true
+}
+
+// comparableHost returns the form of host in which equal strings name the same
+// server. A name becomes what net/http looks up: a non-ASCII one is converted
+// as an internationalized domain name, because a plain change to lower case
+// turns some non-ASCII letters into ASCII ones and so one name into another. An
+// IP address keeps the case of its zone, which names a network interface.
+func comparableHost(host string) (string, bool) {
+	if ip, err := netip.ParseAddr(host); err == nil {
+		return ip.String(), true
+	}
+	if strings.ContainsFunc(host, func(r rune) bool { return r > unicode.MaxASCII }) {
+		ascii, err := idna.Lookup.ToASCII(host)
+		if err != nil {
+			return "", false
+		}
+		host = ascii
+	}
+	return strings.ToLower(host), true
 }

@@ -29,6 +29,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -42,6 +43,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/internal/passkeyreg"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/ca/provider"
@@ -51,6 +53,7 @@ import (
 	pkgwebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 	webauthnhttp "github.com/jeremyhahn/go-xkms/pkg/webauthn/http"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
+	xkmsmocks "github.com/jeremyhahn/go-xkms/pkg/xkms/mocks"
 )
 
 // followerCredentials is a passkey store on a node that is not the leader: it
@@ -314,7 +317,7 @@ func TestInvitePasskey_FollowerNamesTheStepLeft(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			path, id := invite()
 			refuse()
-			assertConflict(t, finishPasskey(t, f.router, rpID, path, ""), errInviteNotActivated.Error())
+			assertConflict(t, finishPasskey(t, f.router, rpID, path, ""), passkeyreg.InvitePending)
 
 			svc.SetUserClients(users, &restMockRoleClient{})
 			svc.SetWebAuthn(leader)
@@ -324,6 +327,80 @@ func TestInvitePasskey_FollowerNamesTheStepLeft(t *testing.T) {
 			rec := finishPasskey(t, f.router, rpID, path, "")
 			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 			require.NoError(t, users.DeleteUser(t.Context(), id))
+		})
+	}
+}
+
+// unsureUsers refuses to activate an account with refusal, and after that
+// cannot read it.
+type unsureUsers struct {
+	qrdbtransport.UserClient
+	refusal error
+	refused atomic.Bool
+}
+
+func (u *unsureUsers) ActivatePending(context.Context, uint64) (*qrdbtransport.User, error) {
+	u.refused.Store(true)
+	return nil, u.refusal
+}
+
+func (u *unsureUsers) GetUser(ctx context.Context, id uint64) (*qrdbtransport.User, error) {
+	if u.refused.Load() {
+		return nil, errScrubMarker
+	}
+	return u.UserClient.GetUser(ctx, id)
+}
+
+// keptCredentials is a passkey store that cannot remove a passkey.
+type keptCredentials struct {
+	pkgwebauthn.CredentialStore
+}
+
+func (keptCredentials) Delete(context.Context, []byte) error { return errNotLeaderTest() }
+
+// unreadInvites is an invitation store that fails every lookup after the first.
+type unreadInvites struct {
+	xkms.InviteStore
+	lookups atomic.Int32
+}
+
+func (s *unreadInvites) Lookup(ctx context.Context, tenantID, token string) (*qrdbsdk.InviteEntity, error) {
+	if s.lookups.Add(1) > 1 {
+		return nil, errNotLeaderTest()
+	}
+	return s.InviteStore.Lookup(ctx, tenantID, token)
+}
+
+// TestInvitePasskey_UnconfirmedAccountIsNotToBeDeleted checks the failures of an
+// invitation after which the account may be active: the answer says what is
+// known, and does not have an administrator delete the account.
+func TestInvitePasskey_UnconfirmedAccountIsNotToBeDeleted(t *testing.T) {
+	const rpID = "example.com"
+	for name, tc := range map[string]struct {
+		fail   func(*testing.T, *inviteHandlerFixture, *xkms.XKMSService)
+		answer string
+	}{
+		"invitation not read": {func(_ *testing.T, f *inviteHandlerFixture, svc *xkms.XKMSService) {
+			svc.SetInviteStore(&unreadInvites{InviteStore: f.inviteStore})
+		}, passkeyreg.InviteNotSaved},
+		"account not read again": {func(_ *testing.T, f *inviteHandlerFixture, svc *xkms.XKMSService) {
+			svc.SetUserClients(&unsureUsers{UserClient: f.users, refusal: errNotLeaderTest()}, &restMockRoleClient{})
+		}, passkeyreg.InviteUnconfirmed},
+		"passkey not withdrawn": {func(t *testing.T, f *inviteHandlerFixture, svc *xkms.XKMSService) {
+			stores := webauthntest.NewStoresFor(t, f.users)
+			svc.SetWebAuthn(newRegistrationWebAuthn(t, rpID, stores.Users, keptCredentials{CredentialStore: stores.Credentials}, nil))
+			svc.SetUserClients(&unsureUsers{UserClient: f.users, refusal: &qrdbtransport.AccountNotPendingError{ID: f.userID}}, &restMockRoleClient{})
+		}, passkeyreg.InviteNotWithdrawn},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupInviteHandlerTest(t)
+			svc, err := xkms.Get()
+			require.NoError(t, err)
+			tc.fail(t, f, svc)
+
+			rec := finishPasskey(t, f.router, rpID, "/invites/system/"+f.token(t)+"/fido2", "")
+			assertConflict(t, rec, tc.answer)
+			assert.NotContains(t, rec.Body.String(), "delete")
 		})
 	}
 }
@@ -492,13 +569,49 @@ func TestImportToken_UsedUpTokenNamesNoLeader(t *testing.T) {
 			assertStartAgain(t, postToFollower(tc.handler, "/", body+`, "import_token": "dG9rZW4="}`))
 
 			// The token of a PKCS#11 import names a wrapping key that outlives
-			// the failure, so the leader can serve the same request.
+			// the failure, so the leader can serve the same request while the
+			// failed import left no key behind.
 			refusal = errNotLeaderTest()
 			for _, token := range []string{`, "import_token": "dG9rZW4="}`, "}"} {
 				rec := postToFollower(tc.handler, "/", body+token)
 				assert.Equal(t, http.StatusMisdirectedRequest, rec.Code, rec.Body.String())
 				assert.Equal(t, "10.0.0.2:8443", rec.Header().Get(leaderAPIHeader))
 			}
+		})
+	}
+}
+
+// TestRequestLog_CarriesNoInviteToken checks every log entry of the full router
+// for each invitation route: the start and the end of a request name the path
+// with the token replaced, and no entry contains the token.
+func TestRequestLog_CarriesNoInviteToken(t *testing.T) {
+	for name, tc := range map[string]struct{ method, step string }{
+		"read":         {http.MethodGet, ""},
+		"begin fido2":  {http.MethodPost, "/fido2/begin"},
+		"finish fido2": {http.MethodPost, "/fido2/finish"},
+		"activate piv": {http.MethodPost, "/piv/activate"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupInviteHandlerTest(t)
+			svc, err := xkms.Get()
+			require.NoError(t, err)
+			var logs bytes.Buffer
+			server, err := NewServer(&Config{
+				Authenticator: auth.NewNoOpAuthenticator(),
+				Backends:      map[string]xkms.Backend{"mem": xkmsmocks.NewMockKeyStore()},
+				XKMSService:   svc,
+				Logger:        slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})),
+			})
+			require.NoError(t, err)
+			token := f.token(t)
+
+			rec := httptest.NewRecorder()
+			server.server.Handler.ServeHTTP(rec, httptest.NewRequest(tc.method, "/api/v1/invites/system/"+token+tc.step, strings.NewReader("{}")))
+			require.NotEqual(t, http.StatusNotFound, rec.Code, rec.Body.String())
+			assert.Equal(t, 2, strings.Count(logs.String(), "path=/api/v1/invites/system/{token}"+tc.step+" "), logs.String())
+			assert.Contains(t, logs.String(), "Request started")
+			assert.Contains(t, logs.String(), "Request completed")
+			assert.NotContains(t, logs.String(), token)
 		})
 	}
 }

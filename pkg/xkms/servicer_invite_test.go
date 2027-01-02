@@ -35,6 +35,7 @@ import (
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
+	"github.com/jeremyhahn/go-xkms/internal/passkeyreg"
 	xkmstransport "github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/invitetest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/webauthntest"
@@ -531,6 +532,37 @@ func TestInviteRedeemRefusedAfterActivation(t *testing.T) {
 			u, err := f.users.GetUser(context.Background(), inviteFixtureQRDBUserID)
 			require.NoError(t, err)
 			assert.Equal(t, string(qrdbsdk.LifecycleActive), u.Lifecycle)
+		})
+	}
+}
+
+// TestInviteActivationFailure_NamesTheAccountState checks an activation that was
+// refused: the account is reported as pending only where the read after it
+// confirms that, and the error is an ErrUserOperation with its cause either way.
+func TestInviteActivationFailure_NamesTheAccountState(t *testing.T) {
+	cause := &qrdbtransport.NotLeaderError{ShardID: 1, LeaderID: 2, LeaderAddress: "10.0.0.2:63001"}
+	for name, tc := range map[string]struct {
+		user    *qrdbtransport.User
+		readErr error
+		answer  string
+	}{
+		"pending":  {&qrdbtransport.User{Lifecycle: string(qrdbsdk.LifecyclePending)}, nil, passkeyreg.InvitePending},
+		"disabled": {&qrdbtransport.User{Lifecycle: string(qrdbsdk.LifecycleDisabled)}, nil, passkeyreg.InviteUnconfirmed},
+		"not read": {nil, errors.New("store unavailable"), passkeyreg.InviteUnconfirmed},
+		"no user":  {nil, nil, passkeyreg.InviteUnconfirmed},
+	} {
+		t.Run(name, func(t *testing.T) {
+			users := &mockUserClient{
+				activatePending: func(context.Context, uint64) (*qrdbtransport.User, error) { return nil, cause },
+				getUser:         func(context.Context, uint64) (*qrdbtransport.User, error) { return tc.user, tc.readErr },
+			}
+			err := (&XKMSService{}).activateInviteUser(context.Background(), users, inviteFixtureQRDBUserID)
+
+			var operation *ErrUserOperation
+			require.ErrorAs(t, err, &operation)
+			assert.Equal(t, "activate invited user", operation.Operation)
+			require.ErrorIs(t, err, cause)
+			assert.Equal(t, tc.answer, passkeyreg.InviteAnswer(err))
 		})
 	}
 }

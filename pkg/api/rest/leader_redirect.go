@@ -87,21 +87,16 @@ func refuseSpentRegistration(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// errInviteNotActivated is what the client reads when an invitation saved the
-// passkey and did not activate the account. The invitation enrols only an
-// account without a passkey, so it cannot be used again.
-var errInviteNotActivated = &errs.Message{Msg: "the passkey was saved but the account was not activated, an administrator has to delete the account and invite you again"}
-
-// refuseSpentInvite is refuseSpent for the passkey of an invitation, which
-// starts again only while the passkey is not saved.
+// refuseSpentInvite is refuseSpent for the passkey of an invitation: the answer
+// names the step that is left, which depends on whether the passkey is saved and
+// on what is known about the account.
 func refuseSpentInvite(w http.ResponseWriter, err error) bool {
-	var activation *xkms.ErrUserOperation
-	answer := passkeyreg.FollowerAnswer(err)
-	if answer == passkeyreg.NoToken || (answer != "" && errors.As(err, &activation)) {
-		writeSpent(w, err, errInviteNotActivated)
-		return true
+	answer := passkeyreg.InviteAnswer(err)
+	if answer == "" {
+		return false
 	}
-	return refuseSpent(w, err)
+	writeSpent(w, err, &errs.Message{Msg: answer})
+	return true
 }
 
 // refuseSpentImport is refuseSpent for a request that carries an import token.

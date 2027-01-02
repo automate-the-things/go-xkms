@@ -34,10 +34,13 @@ func (e *NotFoundError) Error() string {
 	return fmt.Sprintf("importtoken: token not found or expired: %s", e.Token)
 }
 
-// SpentError marks an import that failed after it had taken its token: the
-// token is gone, so the same request cannot succeed on any cluster member. A
-// backend marks at least each failed write this way; one whose tokens outlive a
-// failed import never does. It reads as its cause.
+// SpentError marks a failed import that cannot be repeated on any cluster
+// member. Either the import had taken its token and the token is gone, or it
+// had already created the key, or a key version, in the external key store and
+// the key is still there: repeating it would be refused or would create a
+// second one. A backend marks at least each failed write this way. A failed
+// import that left its token usable and no key behind is not marked. It reads
+// as its cause.
 type SpentError struct {
 	// Err is why the import failed.
 	Err error

@@ -24,6 +24,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/aead"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -301,5 +302,64 @@ func TestBackend_SatisfiesImportExportBackend(t *testing.T) {
 	}
 	if _, ok := provider.(backend.ImportExportBackend); !ok {
 		t.Error("vault backend must satisfy backend.ImportExportBackend")
+	}
+}
+
+// refusingStorage is a storage.Backend whose Put always fails with err.
+type refusingStorage struct {
+	storage.Backend
+	err error
+}
+
+func (s *refusingStorage) Put(context.Context, string, []byte) error { return s.err }
+
+// refusingTracker is an AEAD tracker that cannot save the options of a key.
+type refusingTracker struct {
+	types.AEADSafetyTracker
+	err error
+}
+
+func (r *refusingTracker) SetAEADOptions(string, *types.AEADOptions) error { return r.err }
+
+// TestImportKey_FailureAfterTheImportMarksItSpent checks an import whose key
+// exists in Vault and whose records cannot be saved: Vault would refuse a
+// repeat. An import that Vault refused is not marked.
+func TestImportKey_FailureAfterTheImportMarksItSpent(t *testing.T) {
+	cause := errors.New("store refused the write")
+	for name, refuse := range map[string]func(*Backend){
+		"metadata":     func(b *Backend) { b.config.KeyStorage = &refusingStorage{Backend: b.config.KeyStorage, err: cause} },
+		"AEAD options": func(b *Backend) { b.tracker = &refusingTracker{AEADSafetyTracker: b.tracker, err: cause} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, double := newVaultTestBackend(t)
+			ctx := context.Background()
+			attrs := &types.KeyAttributes{
+				CN: "byok-spent", KeyType: backend.KEY_TYPE_SECRET, StoreType: backend.STORE_VAULT,
+				SymmetricAlgorithm: types.SymmetricAES256GCM,
+			}
+			params, err := b.GetImportParameters(ctx, attrs, backend.WrappingAlgorithmVaultTransitBYOK)
+			require.NoError(t, err)
+			keyMaterial := make([]byte, 32)
+			_, err = rand.Read(keyMaterial)
+			require.NoError(t, err)
+			wrapped, err := b.WrapKey(ctx, keyMaterial, params)
+			if fips140.Enforced() {
+				require.ErrorIs(t, err, aead.ErrArbitraryIVGCMUnavailable)
+				return
+			}
+			require.NoError(t, err)
+
+			var spent *importtoken.SpentError
+			err = b.ImportKey(ctx, attrs, &backend.WrappedKeyMaterial{WrappedKey: []byte("not a wrapped key"), Algorithm: wrapped.Algorithm})
+			require.Error(t, err)
+			assert.False(t, errors.As(err, &spent), "Vault created no key: %v", err)
+
+			refuse(b)
+			err = b.ImportKey(ctx, attrs, wrapped)
+			require.ErrorIs(t, err, cause)
+			assert.True(t, errors.As(err, &spent), "the key exists in Vault: %v", err)
+			_, exists := double.exportable(b.sanitizeKeyName(attrs.CN))
+			assert.True(t, exists)
+		})
 	}
 }

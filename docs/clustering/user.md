@@ -322,10 +322,13 @@ server-side: your identity is what reaches the leader, not the follower's.
 | "database ... is recorded on backend ..., which one member alone serves" | the cluster was formed by an earlier build | set the cluster up again on empty data directories |
 | "cluster.peers must include this node's own node_id" | the bootstrapper's own `node_id=address` is missing from `peers` | add it |
 | a not-leader error you see directly (not auto-retried) | you're on the Unix socket or QUIC transport, or the node could not name the leader's API address, for example during an election | send the write again, or send it to the leader yourself (`xkmsctl cluster status` names it) |
-| `409` "the request used up its one-time input and was not completed" | a follower used up a one-time value, then could not write | start again from the first step, with a new challenge or import token; an invitation can be used again |
+| `409` "the request used up its one-time input and was not completed" | a follower used up a one-time value, then could not write | start again from the first step, with a new challenge or import token; for an import into Cloud KMS, Vault or a PKCS#11 token, first look there for the key and remove it |
+| `409` "the passkey was not saved, start again from the first step with the same invitation" | a follower could not save the passkey of an invitation | open the invitation again |
 | `409` "the passkey was not saved" | a follower could not save the passkey of a registration | signed in: add the passkey again; registering: an administrator deletes the new account, then register again |
 | `409` "the passkey was saved but no token was issued" | the passkey works, the session was not created | sign in with the new passkey |
 | `409` "the passkey was saved but the account was not activated" | an invitation was only half used | an administrator deletes the account and sends a new invitation |
+| `409` "the passkey was saved but it is not known whether the account was activated" | the account could not be read after the failure | sign in with the new passkey; if that is refused, an administrator checks the account and does not delete it unseen |
+| `409` "the account was already activated or disabled and the new passkey could not be removed" | another request changed the account first | an administrator checks the passkeys of the account |
 | `409` "the account is active, sign in" | the invitation did its work, but was not marked as redeemed | sign in |
 | `cluster add`/`remove` fails with a conflict | you ran it against a standalone (non-clustered) node | there's no Raft group to modify on a standalone node |
 | raft_tls partially set, server won't start | all three of `ca_cert_file`/`cert_file`/`key_file` must be set together | set all three, or remove all three and let the TrustedCA issue them |

@@ -20,6 +20,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -179,6 +180,34 @@ func TestDoRawRequest_LeaderRedirect_MalformedAddressReturnsTypedError(t *testin
 	require.Error(t, err)
 	var malformed *ErrMalformedLeaderAddress
 	assert.ErrorAs(t, err, &malformed)
+}
+
+func TestDoRawRequest_LeaderRedirect_NotTakenFromAnotherOrigin(t *testing.T) {
+	serve := func(h http.HandlerFunc) *httptest.Server {
+		srv := httptest.NewServer(h)
+		t.Cleanup(srv.Close)
+		return srv
+	}
+	var named atomic.Int32
+	leader := serve(func(http.ResponseWriter, *http.Request) { named.Add(1) })
+	other := serve(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-XKMS-Leader-API-Address", leader.Listener.Addr().String())
+		w.WriteHeader(http.StatusMisdirectedRequest)
+	})
+	configured := serve(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, other.URL+r.URL.Path, http.StatusTemporaryRedirect)
+	})
+
+	tr := &Transport{
+		config:     transport.DefaultConfig(),
+		httpClient: configured.Client(),
+		baseURL:    configured.URL,
+		connected:  true,
+	}
+
+	_, err := tr.DoRawRequest(context.Background(), http.MethodPost, "/api/v1/keys", map[string]string{"key_id": "k"})
+	require.Error(t, err)
+	assert.Zero(t, named.Load(), "an address named by another origin must get no request")
 }
 
 // --- Algorithms ---

@@ -23,6 +23,7 @@ import (
 
 	"cloud.google.com/go/kms/apiv1/kmspb"
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -214,5 +215,48 @@ func TestImportKey_RPCError(t *testing.T) {
 	}
 	if err := b.ImportKey(context.Background(), attrs, wrapped); err == nil {
 		t.Error("ImportKey() expected error when ImportCryptoKeyVersion fails, got nil")
+	}
+}
+
+// refusingStorage is a storage.Backend whose Put always fails with err.
+type refusingStorage struct {
+	storage.Backend
+	err error
+}
+
+func (s *refusingStorage) Put(context.Context, string, []byte) error { return s.err }
+
+// TestImportKey_UnsavedMetadataMarksTheImportSpent checks an import whose key
+// version exists in Cloud KMS and whose metadata cannot be saved: a repeat
+// would add a second version. A refused import has added none and is not marked.
+func TestImportKey_UnsavedMetadataMarksTheImportSpent(t *testing.T) {
+	cause := errors.New("store refused the write")
+	for name, tc := range map[string]struct {
+		importErr error
+		spent     bool
+	}{
+		"version imported": {nil, true},
+		"version refused":  {cause, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, client := newImportExportGapsBackend(t)
+			b.config.KeyStorage = &refusingStorage{Backend: storage.New(), err: cause}
+			client.ImportCryptoKeyVersionFunc = func(_ context.Context, req *kmspb.ImportCryptoKeyVersionRequest, _ ...interface{}) (*kmspb.CryptoKeyVersion, error) {
+				return &kmspb.CryptoKeyVersion{Name: req.Parent + "/cryptoKeyVersions/1"}, tc.importErr
+			}
+
+			err := b.ImportKey(context.Background(), &types.KeyAttributes{CN: "import-spent", KeyAlgorithm: x509.RSA}, &backend.WrappedKeyMaterial{
+				WrappedKey:  []byte("wrapped-key-material"),
+				Algorithm:   backend.WrappingAlgorithmRSAES_OAEP_SHA_256,
+				ImportToken: []byte("test-import-job"),
+			})
+			if !errors.Is(err, cause) {
+				t.Fatalf("ImportKey() error = %v, want the cause %v", err, cause)
+			}
+			var spent *importtoken.SpentError
+			if got := errors.As(err, &spent); got != tc.spent {
+				t.Errorf("ImportKey() error %v is a SpentError = %v, want %v", err, got, tc.spent)
+			}
+		})
 	}
 }

@@ -281,8 +281,8 @@ func (t *Transport) DoRequest(ctx context.Context, httpMethod, path string, body
 // request.
 //
 // A 421 from the retry is returned to the caller as-is: exactly one hop is
-// attempted, never chased further. A 421 with no address header is also
-// returned as-is, unchanged from the pre-redirect behavior.
+// attempted, never chased further. A 421 with no address header, or one from a
+// host that an HTTP redirect led to, is also returned as-is.
 func (t *Transport) DoRawRequest(ctx context.Context, method, path string, body interface{}) ([]byte, error) {
 	if t.httpClient == nil {
 		return nil, ErrNotConnected
@@ -297,23 +297,21 @@ func (t *Transport) DoRawRequest(ctx context.Context, method, path string, body 
 		bodyBytes = data
 	}
 
-	respBody, statusCode, header, err := t.doRawRequestOnce(ctx, method, t.baseURL, path, bodyBytes)
+	respBody, statusCode, leaderAddr, err := t.doRawRequestOnce(ctx, method, t.baseURL, path, bodyBytes)
 	if err != nil {
 		return nil, err
 	}
 
-	if statusCode == http.StatusMisdirectedRequest {
-		if leaderAddr := header.Get(leaderaddr.Header); leaderAddr != "" {
-			leaderBaseURL, addrErr := t.leaderBaseURL(leaderAddr)
-			if addrErr != nil {
-				return nil, addrErr
-			}
-			// Exactly one hop: whatever the leader returns (including another
-			// 421) is what the caller gets back.
-			respBody, statusCode, _, err = t.doRawRequestOnce(ctx, method, leaderBaseURL, path, bodyBytes)
-			if err != nil {
-				return nil, err
-			}
+	if leaderAddr != "" {
+		leaderBaseURL, addrErr := t.leaderBaseURL(leaderAddr)
+		if addrErr != nil {
+			return nil, addrErr
+		}
+		// Exactly one hop: whatever the leader returns (including another
+		// 421) is what the caller gets back.
+		respBody, statusCode, _, err = t.doRawRequestOnce(ctx, method, leaderBaseURL, path, bodyBytes)
+		if err != nil {
+			return nil, err
 		}
 	}
 
@@ -325,11 +323,11 @@ func (t *Transport) DoRawRequest(ctx context.Context, method, path string, body 
 }
 
 // doRawRequestOnce sends a single HTTP request to baseURL+path and returns
-// the raw response status, headers, and body without interpreting the status
-// code. It is the one place a request is actually built and sent, used both
+// the raw response body, its status and the leader address that baseURL itself
+// names in it (leaderaddr.FromResponse), without interpreting the status code. It is the one place a request is actually built and sent, used both
 // for a request's initial attempt and its one-hop leader retry so the two
 // attempts are identical apart from scheme+host.
-func (t *Transport) doRawRequestOnce(ctx context.Context, method, baseURL, path string, bodyBytes []byte) ([]byte, int, http.Header, error) {
+func (t *Transport) doRawRequestOnce(ctx context.Context, method, baseURL, path string, bodyBytes []byte) ([]byte, int, string, error) {
 	var reqBody io.Reader
 	if bodyBytes != nil {
 		reqBody = bytes.NewReader(bodyBytes)
@@ -339,7 +337,7 @@ func (t *Transport) doRawRequestOnce(ctx context.Context, method, baseURL, path 
 
 	req, err := http.NewRequestWithContext(ctx, method, reqURL, reqBody)
 	if err != nil {
-		return nil, 0, nil, &errs.Wrapped{Msg: "failed to create request", Err: err}
+		return nil, 0, "", &errs.Wrapped{Msg: "failed to create request", Err: err}
 	}
 
 	if bodyBytes != nil {
@@ -358,7 +356,7 @@ func (t *Transport) doRawRequestOnce(ctx context.Context, method, baseURL, path 
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		return nil, 0, nil, &errs.Wrapped{Msg: "request failed", Err: err}
+		return nil, 0, "", &errs.Wrapped{Msg: "request failed", Err: err}
 	}
 	defer func() {
 		if closeErr := resp.Body.Close(); closeErr != nil {
@@ -368,10 +366,10 @@ func (t *Transport) doRawRequestOnce(ctx context.Context, method, baseURL, path 
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, 0, nil, &errs.Wrapped{Msg: "failed to read response body", Err: err}
+		return nil, 0, "", &errs.Wrapped{Msg: "failed to read response body", Err: err}
 	}
 
-	return respBody, resp.StatusCode, resp.Header, nil
+	return respBody, resp.StatusCode, leaderaddr.FromResponse(baseURL, resp), nil
 }
 
 // leaderBaseURL turns a leader's advertised "host:port" API address into a
