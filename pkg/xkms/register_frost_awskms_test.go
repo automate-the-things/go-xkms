@@ -20,8 +20,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
+	"unicode"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/aws/aws-sdk-go-v2/service/kms"
@@ -68,7 +71,13 @@ func newFrostKMS() *frostKMS {
 		return id, nil
 	}
 	f.MockKMSClient = &awskms.MockKMSClient{
-		CreateKeyFunc: func(context.Context, *kms.CreateKeyInput, ...func(*kms.Options)) (*kms.CreateKeyOutput, error) {
+		CreateKeyFunc: func(_ context.Context, in *kms.CreateKeyInput, _ ...func(*kms.Options)) (*kms.CreateKeyOutput, error) {
+			// AWS KMS refuses a tag value with a control character.
+			for _, tag := range in.Tags {
+				if strings.ContainsFunc(aws.ToString(tag.TagValue), unicode.IsControl) {
+					return nil, &kmstypes.TagException{Message: aws.String(aws.ToString(tag.TagKey) + ": invalid tag value")}
+				}
+			}
 			return &kms.CreateKeyOutput{KeyMetadata: &kmstypes.KeyMetadata{KeyId: aws.String(f.newKey())}}, nil
 		},
 		CreateAliasFunc: func(_ context.Context, in *kms.CreateAliasInput, _ ...func(*kms.Options)) (*kms.CreateAliasOutput, error) {
@@ -144,6 +153,27 @@ func buildFROSTOverAWS(t *testing.T, client awskms.KMSClient, daos *qrdbsdk.DAOF
 	return fb, nil
 }
 
+// accessDenied is the plain refusal of a call by AWS.
+type accessDenied string
+
+func (e accessDenied) Error() string   { return string(e) }
+func (accessDenied) ErrorCode() string { return "AccessDeniedException" }
+
+// storeShare stores one participant's share of a new FROST key in fb and
+// returns its key package.
+func storeShare(t *testing.T, fb *frost.FrostBackend, keyID string) *frost.KeyPackage {
+	t.Helper()
+	packages, _, err := frost.NewTrustedDealer().Generate(frost.FrostConfig{
+		Threshold: 2, Total: 2, Algorithm: types.FrostAlgorithmEd25519, ParticipantID: 1,
+	})
+	require.NoError(t, err)
+	require.NoError(t, fb.KeyStore().StoreKeyPackage(t.Context(), keyID, packages[0], &frost.KeyMetadata{
+		KeyID: keyID, Algorithm: types.FrostAlgorithmEd25519, Threshold: 2, Total: 2,
+		ParticipantID: 1, CreatedAt: time.Now().Unix(), SecretBackendType: types.BackendTypeAWSKMS,
+	}))
+	return packages[0]
+}
+
 // TestFROSTFactory_AWSKeyIsFoundAfterRestart proves that a host whose AWS
 // provider keeps its records in memory opens, after a restart, the shares it
 // stored before: the wrapping key is found again, not made a second time, and
@@ -156,20 +186,13 @@ func TestFROSTFactory_AWSKeyIsFoundAfterRestart(t *testing.T) {
 
 	first, err := buildFROSTOverAWS(t, account, daos, storage.New())
 	require.NoError(t, err)
-	packages, _, err := frost.NewTrustedDealer().Generate(frost.FrostConfig{
-		Threshold: 2, Total: 2, Algorithm: types.FrostAlgorithmEd25519, ParticipantID: 1,
-	})
-	require.NoError(t, err)
-	require.NoError(t, first.KeyStore().StoreKeyPackage(ctx, keyID, packages[0], &frost.KeyMetadata{
-		KeyID: keyID, Algorithm: types.FrostAlgorithmEd25519, Threshold: 2, Total: 2,
-		ParticipantID: 1, CreatedAt: time.Now().Unix(), SecretBackendType: types.BackendTypeAWSKMS,
-	}))
+	stored := storeShare(t, first, keyID)
 
 	second, err := buildFROSTOverAWS(t, account, daos, storage.New())
 	require.NoError(t, err)
 	loaded, _, err := second.KeyStore().LoadKeyPackage(ctx, keyID, 1)
 	require.NoError(t, err)
-	require.Equal(t, packages[0].SecretShare, loaded.SecretShare)
+	require.Equal(t, stored.SecretShare, loaded.SecretShare)
 	require.Equal(t, 1, account.created)
 	require.Equal(t, "key-1", account.aliases[frostWrapAlias])
 }
@@ -178,7 +201,7 @@ func TestFROSTFactory_AWSKeyIsFoundAfterRestart(t *testing.T) {
 // under a key that a restart could not find: a key whose alias cannot be made
 // is given up and the factory fails.
 func TestFROSTFactory_AWSKeyWithoutAliasIsRefused(t *testing.T) {
-	denied := errors.New("kms:CreateAlias denied")
+	denied := accessDenied("kms:CreateAlias denied")
 	account := newFrostKMS()
 	account.CreateAliasFunc = func(context.Context, *kms.CreateAliasInput, ...func(*kms.Options)) (*kms.CreateAliasOutput, error) {
 		return nil, denied
@@ -216,7 +239,63 @@ func TestFROSTFactory_StoredAWSKeyThatIsGoneFails(t *testing.T) {
 
 	delete(account.keys, "key-1")
 	delete(account.aliases, frostWrapAlias)
-	_, err = buildFROSTOverAWS(t, account, daos, records)
-	require.ErrorIs(t, err, backend.ErrKeyNotFound)
+	// The record makes the alias look taken, so the factory waits for it.
+	synctest.Test(t, func(t *testing.T) {
+		_, err := buildFROSTOverAWS(t, account, daos, records)
+		require.ErrorIs(t, err, backend.ErrKeyNotFound)
+	})
 	require.Equal(t, 1, account.created)
+}
+
+// TestFROSTFactory_AWSKeyWithLostAlias proves that the factory makes no second
+// wrapping key while shares sealed under the first are stored, and that a store
+// without shares still gets its key.
+func TestFROSTFactory_AWSKeyWithLostAlias(t *testing.T) {
+	for _, withShare := range []bool{true, false} {
+		t.Run(fmt.Sprintf("share=%t", withShare), func(t *testing.T) {
+			account := newFrostKMS()
+			daos := dao.NewStoreFactory(qrdbsdk.NewMemoryKVStore())
+			first, err := buildFROSTOverAWS(t, account, daos, storage.New())
+			require.NoError(t, err)
+			if withShare {
+				storeShare(t, first, "lost-alias")
+			}
+			delete(account.aliases, frostWrapAlias)
+
+			_, err = buildFROSTOverAWS(t, account, daos, storage.New())
+			if !withShare {
+				require.NoError(t, err)
+				require.Equal(t, "key-2", account.aliases[frostWrapAlias])
+				return
+			}
+			require.ErrorIs(t, err, backend.ErrKeyNotFound)
+			require.ErrorContains(t, err, "stored shares were sealed under a key that cannot be found")
+			require.ErrorContains(t, err, frostWrapAlias)
+			require.Equal(t, 1, account.created)
+			require.Empty(t, account.aliases)
+		})
+	}
+}
+
+// unlistableStore fails every listing.
+type unlistableStore struct {
+	qrdbsdk.KVStore
+	err error
+}
+
+func (s *unlistableStore) List(context.Context, string) ([]string, error) { return nil, s.err }
+
+func (s *unlistableStore) Scan(context.Context, string, func(string, []byte) error) error {
+	return s.err
+}
+
+// TestFROSTFactory_ListingErrorIsNoEmptyStore proves that a FROST store that
+// cannot be listed is not taken for an empty one.
+func TestFROSTFactory_ListingErrorIsNoEmptyStore(t *testing.T) {
+	account := newFrostKMS()
+	failure := errors.New("listing failed")
+	daos := dao.NewStoreFactory(&unlistableStore{KVStore: qrdbsdk.NewMemoryKVStore(), err: failure})
+	_, err := buildFROSTOverAWS(t, account, daos, storage.New())
+	require.ErrorIs(t, err, failure)
+	require.Zero(t, account.created)
 }

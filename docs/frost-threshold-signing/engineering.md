@@ -329,6 +329,9 @@ wants durable FROST storage passes `"daos"` and a `"secret_backend_provider"`
 whose wrapping key can be resolved after a restart. For AWS KMS the factory finds
 the key again by its alias `alias/xkms-frost-wrap`, also when the provider keeps
 its key records in memory, and returns an error when it cannot make that alias.
+When `"daos"` already holds FROST keys it never makes a wrapping key: if the key
+is not found, it returns an error that names the alias, and the shares stay as
+they are.
 Any other provider needs a durable store for whatever it keeps locally about the
 key.
 

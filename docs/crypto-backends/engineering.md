@@ -863,7 +863,13 @@ already names the barrier's CMK keeps sealing its shares under that CMK and must
 keep it. The SDK's FROST factory finds the key by its alias when the provider
 holds no record of it, so its credentials need `kms:CreateAlias` and
 `kms:DescribeKey`; without the alias it returns an error and seals nothing.
-FROST factories in one AWS account and region share that key.
+When `CreateAlias` fails, the provider looks the alias up before it gives up the
+new key. It schedules that key for deletion, for which the credentials need
+`kms:ScheduleKeyDeletion`, only if another key holds the alias or AWS plainly
+refused it. Otherwise the key is kept and the error names the key ID and the
+alias. An alias that AWS reports as taken may not be visible at once, so the
+factory looks it up again for about 16 seconds. FROST factories in one AWS
+account and region share that key.
 
 `Validate` (`pkg/backend/awskms/config.go:131`) requires a well-formed `region`.
 Without a source, the access-key pair must be set together or not at all.
