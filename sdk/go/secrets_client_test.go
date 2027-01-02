@@ -34,6 +34,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -126,21 +128,29 @@ func secretsTLSPair(t *testing.T) (certFile, keyFile string, serverTLS *tls.Conf
 // A nil serverTLS serves gRPC in plaintext.
 func startSecretsFake(t *testing.T, protocol Protocol, serverTLS *tls.Config) (*secretsFake, string) {
 	t.Helper()
-	fake := &secretsFake{}
-	if protocol == ProtocolREST || protocol == ProtocolMCP {
-		srv := httptest.NewUnstartedServer(http.HandlerFunc(fake.serveHTTP))
-		srv.TLS = serverTLS
-		srv.StartTLS()
-		t.Cleanup(srv.Close)
-		return fake, srv.Listener.Addr().String()
-	}
 	network, address := "tcp", "127.0.0.1:0"
-	if protocol != ProtocolGRPC {
+	if protocol == ProtocolUnix || protocol == ProtocolUnixGRPC {
 		network, address = "unix", filepath.Join(t.TempDir(), "s.sock")
 	}
 	listener, err := net.Listen(network, address)
 	if err != nil {
 		t.Fatal(err)
+	}
+	return serveSecretsFake(t, protocol, serverTLS, listener), listener.Addr().String()
+}
+
+// serveSecretsFake serves protocol on listener until the test ends.
+func serveSecretsFake(t *testing.T, protocol Protocol, serverTLS *tls.Config, listener net.Listener) *secretsFake {
+	t.Helper()
+	fake := &secretsFake{}
+	if protocol == ProtocolREST || protocol == ProtocolMCP {
+		srv := httptest.NewUnstartedServer(http.HandlerFunc(fake.serveHTTP))
+		_ = srv.Listener.Close()
+		srv.Listener = listener
+		srv.TLS = serverTLS
+		srv.StartTLS()
+		t.Cleanup(srv.Close)
+		return fake
 	}
 	opts := []grpc.ServerOption{grpc.UnknownServiceHandler(fake.serveGRPC)}
 	if serverTLS != nil {
@@ -149,7 +159,7 @@ func startSecretsFake(t *testing.T, protocol Protocol, serverTLS *tls.Config) (*
 	srv := grpc.NewServer(opts...)
 	go func() { _ = srv.Serve(listener) }()
 	t.Cleanup(srv.Stop)
-	return fake, listener.Addr().String()
+	return fake
 }
 
 func (f *secretsFake) serveGRPC(_ any, stream grpc.ServerStream) error {
@@ -551,63 +561,135 @@ func TestOpenSecrets_CallMetadataNeedsTLS(t *testing.T) {
 	}
 }
 
+// listenOnDefaultPort listens on port of localhost, where OpenSecrets dials an
+// empty address. It waits for a port somebody else holds, and fails the test
+// when the port does not become free.
+func listenOnDefaultPort(t *testing.T, port string) net.Listener {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", port))
+		if err == nil {
+			// localhost may also be ::1, where nobody else may answer.
+			other, otherErr := net.Listen("tcp", net.JoinHostPort("::1", port))
+			if otherErr == nil {
+				_ = other.Close()
+			}
+			if !errors.Is(otherErr, syscall.EADDRINUSE) {
+				return listener
+			}
+			_ = listener.Close()
+			err = otherErr
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("this test needs the default port %s of localhost: %v", port, err)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// secretsHandshakes accepts every connection on listener as a TLS server until
+// the test ends, closes it after the handshake and sends the result.
+func secretsHandshakes(t *testing.T, listener net.Listener, serverTLS *tls.Config) <-chan error {
+	t.Helper()
+	results := make(chan error, 1024)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+			results <- tls.Server(conn, serverTLS).Handshake()
+			_ = conn.Close()
+		}
+	}()
+	t.Cleanup(func() {
+		_ = listener.Close()
+		<-done
+	})
+	return results
+}
+
 // xkmsd serves secrets over TLS alone, so an address nobody configured is the
-// default host and port with TLS on every network protocol.
+// default host and port with TLS on every network protocol. The client always
+// authenticates the server: with the trust the caller names, or else with the
+// system's roots, which do not know the certificate of this test.
 func TestOpenSecrets_EmptyAddressMeansTLS(t *testing.T) {
 	certFile, keyFile, serverTLS := secretsTLSPair(t)
 	serverTLS.ClientAuth = tls.VerifyClientCertIfGiven
-	for protocol, address := range map[Protocol]string{
-		ProtocolREST: "localhost:8443",
-		ProtocolGRPC: "localhost:9443",
-		ProtocolMCP:  "localhost:9444/mcp",
+	for protocol, port := range map[Protocol]string{
+		ProtocolREST: "8443",
+		ProtocolGRPC: "9443",
+		ProtocolMCP:  "9444",
 	} {
 		for _, tc := range []struct {
 			name        string
 			cfg         BackendConfig
 			certificate bool
-			ca          bool
 		}{
-			{"client_certificate", BackendConfig{TLSCertFile: certFile, TLSKeyFile: keyFile}, true, false},
-			{"client_certificate_and_ca", BackendConfig{TLSCertFile: certFile, TLSKeyFile: keyFile, TLSCAFile: certFile}, true, true},
-			{"ca_file", BackendConfig{TLSCAFile: certFile}, false, true},
-			{"neither", BackendConfig{}, false, false},
+			{"client_certificate_and_ca", BackendConfig{TLSCertFile: certFile, TLSKeyFile: keyFile, TLSCAFile: certFile}, true},
+			{"ca_file", BackendConfig{TLSCAFile: certFile}, false},
+			{"tls_config_with_roots", BackendConfig{TLSConfig: &tls.Config{RootCAs: serverTLS.ClientCAs, MinVersion: tls.VersionTLS13}}, false},
 		} {
 			t.Run(string(protocol)+"_"+tc.name, func(t *testing.T) {
+				var certificates atomic.Int64
+				listenerTLS := serverTLS.Clone()
+				listenerTLS.VerifyConnection = func(state tls.ConnectionState) error {
+					certificates.Add(int64(len(state.PeerCertificates)))
+					return nil
+				}
+				fake := serveSecretsFake(t, protocol, listenerTLS, listenOnDefaultPort(t, port))
 				cfg := tc.cfg
 				cfg.Protocol = protocol
-				endpoint, err := newSecretsEndpoint(&cfg)
+				client, err := OpenSecrets(secretsTestContext(t), &cfg)
 				if err != nil {
-					t.Fatalf("newSecretsEndpoint: %v", err)
+					t.Fatalf("OpenSecrets: %v", err)
 				}
-				if endpoint.address != address {
-					t.Errorf("address = %q, want %q", endpoint.address, address)
+				defer func() { _ = client.Close() }()
+				calls := fake.taken()
+				if len(calls) == 0 {
+					t.Fatal("OpenSecrets answered before it had reached the server")
 				}
-				if endpoint.tls == nil {
-					t.Fatal("the empty address is dialled without TLS")
+				if protocol == ProtocolMCP && strings.HasPrefix(calls[0].method, http.MethodPost) {
+					t.Errorf("the first MCP request is %q, want one on /mcp", calls[0].method)
 				}
-				if got := len(endpoint.tls.Certificates) > 0; got != tc.certificate {
+				if got := certificates.Load() > 0; got != tc.certificate {
 					t.Errorf("a client certificate is presented: %v, want %v", got, tc.certificate)
 				}
-				if got := endpoint.tls.RootCAs != nil; got != tc.ca {
-					t.Errorf("the CA file is used: %v, want %v", got, tc.ca)
+			})
+		}
+
+		for name, cfg := range map[string]BackendConfig{
+			"client_certificate": {TLSCertFile: certFile, TLSKeyFile: keyFile},
+			"neither":            {},
+		} {
+			t.Run(string(protocol)+"_"+name, func(t *testing.T) {
+				handshakes := secretsHandshakes(t, listenOnDefaultPort(t, port), serverTLS)
+				// The gRPC client dials again until its context ends.
+				ctx, cancel := context.WithTimeout(secretsTestContext(t), 5*time.Second)
+				defer cancel()
+				cfg.Protocol = protocol
+				if client, err := OpenSecrets(ctx, &cfg); err == nil || client != nil {
+					t.Errorf("OpenSecrets = %v, %v; want an error and no client", client, err)
 				}
-				if !tc.ca {
-					return
+				refused := 0
+				for len(handshakes) > 0 {
+					err := <-handshakes
+					var plaintext tls.RecordHeaderError
+					switch {
+					case err == nil:
+						t.Error("the client accepted a server the system does not trust")
+					case errors.As(err, &plaintext):
+						t.Errorf("the empty address is dialled without TLS: %v", err)
+					case strings.Contains(err.Error(), "remote error: tls:") && strings.Contains(err.Error(), "certificate"):
+						refused++ // the client's alert about the server's certificate
+					}
 				}
-				// The default port may belong to somebody else, so the same
-				// endpoint is dialled at a server of this test.
-				fake, listening := startSecretsFake(t, protocol, serverTLS)
-				endpoint.address = strings.Replace(endpoint.address, address[:len("localhost:0000")], listening, 1)
-				dialled, err := endpoint.transport()
-				if err != nil {
-					t.Fatalf("transport: %v", err)
-				}
-				defer func() { _ = dialled.Close() }()
-				if err := dialled.Connect(secretsTestContext(t)); err != nil {
-					t.Fatalf("Connect: %v", err)
-				}
-				if len(fake.taken()) == 0 {
-					t.Error("Connect answered before it had reached the server")
+				if refused == 0 {
+					t.Error("the client never refused the server's certificate")
 				}
 			})
 		}
