@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"io"
 	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -122,6 +123,63 @@ func TestExampleConfigs_SecretsResolve(t *testing.T) {
 			s := &Server{ctx: t.Context(), config: cfg}
 			require.NoError(t, s.resolveConfigSecrets(),
 				"every secret-bearing field must be unset or a resolvable reference")
+		})
+	}
+}
+
+// TestExampleConfigs_NoComplianceGaps asserts that no shipped daemon
+// configuration reports a compliance gap. cmd/xkmsd ends at startup on any gap
+// and has no override, so an example with one loads and validates and still
+// never starts a daemon.
+func TestExampleConfigs_NoComplianceGaps(t *testing.T) {
+	for _, rel := range exampleServerConfigs {
+		t.Run(rel, func(t *testing.T) {
+			cfg, err := config.Load(repoPath(rel))
+			require.NoError(t, err, "example configuration must load and validate")
+			assert.Empty(t, cfg.ComplianceGaps(), "xkmsd refuses to start with a compliance gap")
+		})
+	}
+}
+
+// TestExampleConfigs_CAStoreIsEnabled asserts that the backend each CA identity
+// keeps its key in is one the same file enables. The daemon resolves it only
+// after the unseal, so a file that names another one loads, starts and then
+// ends on the first unseal. "pkcs8" is a backend and no store type: with it the
+// CA starts and the node never replaces its self-signed bootstrap certificate.
+func TestExampleConfigs_CAStoreIsEnabled(t *testing.T) {
+	for _, rel := range exampleServerConfigs {
+		t.Run(rel, func(t *testing.T) {
+			cfg, err := config.Load(repoPath(rel))
+			require.NoError(t, err)
+			require.NotNil(t, cfg.CA)
+			require.NotEmpty(t, cfg.CA.Identity)
+
+			enabled := map[types.StoreType]bool{
+				types.StoreSoftware: cfg.Backends.Software != nil && cfg.Backends.Software.Enabled,
+			}
+			for i := range cfg.CA.Identity {
+				store := cfg.CA.Identity[i].GetStoreType()
+				assert.True(t, enabled[store], "CA identity %d keeps its key in %q, which is no CA store or which the file does not enable", i, store)
+			}
+		})
+	}
+}
+
+// TestExampleConfigs_NoQUICPort asserts that no example under examples/ sets
+// server.quic_port or protocols.quic. Neither opens a listener: HTTP/3 is on the
+// REST port (rest.http3), so an example that sets them names a port nobody can
+// reach.
+func TestExampleConfigs_NoQUICPort(t *testing.T) {
+	for _, rel := range exampleServerConfigs {
+		if !strings.HasPrefix(rel, "examples/") {
+			continue
+		}
+		t.Run(rel, func(t *testing.T) {
+			raw, err := os.ReadFile(repoPath(rel))
+			require.NoError(t, err)
+			assert.NotContains(t, string(raw), "quic_port:")
+			assert.NotContains(t, string(raw), "quic:")
+			assert.NotContains(t, string(raw), "8444")
 		})
 	}
 }

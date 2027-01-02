@@ -290,14 +290,24 @@ config or path changed. Builds whose context cannot reach `scripts/`
 context `softhsm-pin` from their compose file. The module is stripped and
 built with the file object store only, the one every token here uses.
 
+The images built from the repository root compile it in a stage named
+`softhsm` and copy `/build/softhsm-install/` from it. The stage is the same in
+each of those Dockerfiles, instruction for instruction, so BuildKit compiles
+SoftHSM once per builder and reuses the layer for the next image
+(`internal/buildgates/softhsm_stage_test.go` fails when one differs). The
+toolchain image (`build/docker/devcontainer/Dockerfile`), the sidecars on
+another base image and `release.yml`'s generated Dockerfile build it in a stage
+of their own.
+
 **Why 2.7.0 is the minimum.** On an AES-GCM tag mismatch SoftHSM 2.6.1's
 `C_Decrypt` returns `CKR_GENERAL_ERROR`, the code PKCS#11 reserves for an
 unrecoverable token error; 2.7.0 returns `CKR_ENCRYPTED_DATA_INVALID`. This
 backend reports a ciphertext refusal as sealed-data authentication only for
 a code that names the ciphertext, never for `CKR_GENERAL_ERROR`, so PKCS#11
 tamper is classified only on SoftHSM ≥ 2.7.0 (or a token that answers with
-`CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE` or
-`CKR_AEAD_DECRYPT_FAILED`). Unchanged between the two releases: RSA-OAEP is
+`CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE`,
+`CKR_AEAD_DECRYPT_FAILED` or, from `C_Decrypt`, `CKR_SIGNATURE_INVALID`; the
+table is `ckr.NamesCiphertext` in `pkg/pkcs11/ckr`). Unchanged between the two releases: RSA-OAEP is
 still SHA-1 only (see `docs/password-vault/engineering.md`).
 
 `TestSupportedSoftHSM_ReportsTamperAsSealedDataAuthentication`
@@ -324,6 +334,7 @@ mismatch with a code `ciphertextRejections` lists.
 |---|---|
 | `make integration-test-pkcs11-backend` (alias `integration-test-pkcs11`) | This backend, against SoftHSM2 in Docker (`test/integration/pkcs11`) |
 | `make integration-test-pkcs11-barrier` | The barrier PIN sealed to a TPM, across a restart (SoftHSM2 and a TPM simulator in Docker) |
+| `make integration-test-pkcs11-optee` | This backend, against OP-TEE's token on an emulated Armv8-A machine (`test/integration/pkcs11/optee`); see [OP-TEE's token](#op-tees-token) |
 | `make integration-test-pkcs11-module-all` | The provider module — a different layer, see architecture.md |
 | `make integration-test-pkcs11-android-signing` | The provider module: signs an App Bundle and an APK with a key held in xkmsd, through Java's SunPKCS11 provider. It starts its own xkmsd and is not part of `integration-test-pkcs11-module-all` |
 | `make coverage-pkcs11` | `./test/integration/pkcs11/...` + `./pkg/backend/pkcs11/...`, requires SoftHSM |
@@ -336,3 +347,50 @@ The client suite's Docker environment
 `PKCS11_TOKEN_LABEL=test-token`, `PKCS11_PIN=1234`, and initializes the
 token before running
 `go test -tags='integration pkcs11 codec_cbor codec_json codec_msgpack' ./test/integration/pkcs11`.
+
+### OP-TEE's token
+
+`make integration-test-pkcs11-optee` runs this backend against the PKCS#11
+trusted application of OP-TEE, through OP-TEE's client library `libckteec`.
+OP-TEE needs an Arm secure world, so the target boots an emulated one: QEMU's
+Armv8-A machine, from the fixture image that go-enclave builds and publishes.
+Docker is all the host has to have besides Go and an arm64 cross compiler; it
+needs no KVM and no Arm hardware.
+
+- **The image** is `OPTEE_FIXTURE_IMAGE` in `scripts/tool-pins.sh`, by digest.
+  It holds the built machine, so a run builds no firmware. The container has
+  no network.
+- **The test program** is `test/integration/pkcs11/optee`, built on the host
+  for arm64 with cgo. `PKCS11_OPTEE_CC` names the compiler, by default
+  `aarch64-linux-gnu-gcc` (Debian and Ubuntu: `gcc-aarch64-linux-gnu` and
+  `libc6-dev-arm64-cross`). The program must not ask for a newer C library
+  than the guest's, 2.40.
+- **`scripts/pkcs11-optee.sh`** runs in the container. It shares a directory
+  with the guest, boots the machine and runs the program in it. A run passes
+  only when the guest reports status 0, `PASS` and at least one passed test,
+  and no `FAIL`.
+- **The token's storage** is `/var/lib/tee` in the guest, whose file system is
+  in memory. So each run finds tokens that no one has initialized, and nothing
+  of a token remains after it.
+- **`testdata/mechanisms.golden`** records every mechanism the token lists,
+  with its key sizes and flags. When a new OP-TEE release changes the list,
+  `TestMechanismList_OnOPTEE` prints each line that differs, in the form the
+  file has.
+- **An altered ciphertext.** By its source, the token answers
+  `CKR_SIGNATURE_INVALID` from `C_Decrypt` when an AES-GCM ciphertext, its tag
+  or its additional data was altered, and `CKR_ENCRYPTED_DATA_LEN_RANGE` when
+  the input is shorter than the tag. Both are `ErrCiphertextRejected`, and
+  `types.ErrSealedDataAuthentication` through `Unseal`. The backend refuses a
+  tag of the wrong length itself, so the second value is not expected through
+  it. From `C_Verify`, `CKR_SIGNATURE_INVALID` remains
+  `backend.ErrSignatureInvalid`. `TestDecrypt_AlteredOnOPTEE` and
+  `TestUnseal_AlteredOnOPTEE` make each alteration in the machine and log the
+  value the token gave.
+
+The boot and the tests take two to four minutes on a busy host without KVM.
+The first run also downloads the image, which is several GB.
+
+The CI job `pkcs11-optee` runs the target on every push to main, every night,
+and for a pull request that changes the backend, the suite, the target or the
+job (`scripts/pkcs11-optee-selected.sh`). A merge group does not boot the
+machine. CI Gate accepts a skipped job only when the script answered `false`.
