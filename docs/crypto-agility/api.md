@@ -63,6 +63,10 @@ Use names: `key-release-wrap`, `evidence-binding-digest`,
 `image-signature`, `provenance-signature`, `package-signature`,
 `ipsec-key-exchange`, `ipsec-authentication`.
 
+`ipsec-key-exchange` takes the name of an elliptic curve, of an ML-KEM
+parameter set, or `P-384+ML-KEM-768`, the hybrid that runs both; any other name
+makes the policy invalid.
+
 **`channel-key-exchange` is stored but not enforced yet.** A policy for it is
 checked and kept like any other, but no TLS or QUIC handshake reads it: server
 and clients select key-exchange groups as they do without a policy. A peer that
@@ -93,9 +97,13 @@ used:
 
 | Operation | Use |
 |---|---|
-| Sign, verify, and creating a signing key | `signed-document` |
+| Sign, verify, and creating or rotating a signing key | `key-service-signature` |
 | Encrypt, decrypt, and creating a secret key | `stored-secret` |
 | Wrap and unwrap a key | `key-service-wrap` |
+
+Setting a device-share policy is checked under `device-policy-statement`, and
+signing or verifying a reference value under `reference-value`. A policy on
+`signed-document` limits none of these.
 
 A `channel-key-exchange` policy does not change a handshake yet; see
 [the policy document](#the-policy-document).
@@ -108,6 +116,35 @@ that made it, and within 30 seconds in every other server of a cluster.
 The algorithm discovery response (`Algorithms`) gives an authenticated caller
 the names its tenant may use and the default of each use, in `allowed`. The
 field is absent when the set cannot be computed.
+
+## Moving a `signed-document` policy to the split uses
+
+Before the uses were split, a policy on `signed-document` also limited signing
+with a key in the key service, device-share policies and reference values. A
+server with the split does not read that rule for them: until the policy names
+`key-service-signature`, `device-policy-statement` and `reference-value`, they
+are not limited. A server without the split refuses to write a policy that names
+the new uses, and refuses the key operations while such a policy is stored. The
+two versions therefore cannot serve side by side, and the move is made offline:
+
+1. Read the operator policy and the policy of every tenant, and keep those that
+   list `signed-document`. With none, only steps 2, 3 and 6 apply.
+2. Stop all key traffic to the cluster: signing, verifying, creating and
+   rotating keys, setting device-share policies, and signing and verifying
+   reference values.
+3. Stop every replica, upgrade it and start it again. No replica of the old
+   version may be left running.
+4. Write each policy kept in step 1 again, the operator policy first. Copy its
+   `signed-document` rule to `key-service-signature`, `device-policy-statement`
+   and `reference-value`. Keep the `signed-document` rule itself for the
+   documents it still covers.
+5. Read every policy back and check that it lists the new uses. Then wait 30
+   seconds, so that no replica still holds a policy it read before the writes.
+6. Let key traffic in again.
+
+Traffic let in before step 5 is complete is not held to the old restriction. To
+go back to a version without the split, stop the traffic again and take the new
+uses out of every policy before the first old replica starts.
 
 ## Go SDK
 

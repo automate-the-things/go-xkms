@@ -18,6 +18,7 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -125,14 +126,14 @@ func TestUseDefaults_Contract(t *testing.T) {
 		{"seed-signature", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
 		{"device-policy-statement", DefaultFromName, []Name{"Ed25519"}, ""},
 		{"reference-value", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
-		{"key-service-signature", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
+		{"key-service-signature", DefaultFromName, []Name{"ECDSA-SHA256", "ECDSA-SHA384"}, ""},
 		{"dpop-proof", DefaultFromName, []Name{"ECDSA-SHA256"}, ""},
 		{"access-token-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
 		{"id-token-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
 		{"image-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
 		{"provenance-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
 		{"package-signature", DefaultFromName, []Name{"ECDSA-SHA384+ML-DSA-65"}, ""},
-		{"ipsec-key-exchange", DefaultFromName, []Name{"P-384", "ML-KEM-768"}, ""},
+		{"ipsec-key-exchange", DefaultFromName, []Name{"P-384+ML-KEM-768"}, ""},
 		{"ipsec-authentication", DefaultFromName, []Name{"ECDSA-SHA384"}, ""},
 	}
 	uses := Uses()
@@ -240,6 +241,9 @@ func TestUseKindOf(t *testing.T) {
 		{UseUnitCertificateCurve, "X25519MLKEM768", 0, ErrUnknownAlgorithm},
 		{UseIPsecKeyExchange, "P-384", KindCurve, nil},
 		{UseIPsecKeyExchange, "ML-KEM-768", KindKeyAlgorithm, nil},
+		{UseIPsecKeyExchange, "P-384+ML-KEM-768", kindKeyExchangePair, nil},
+		{UseIPsecKeyExchange, "P-256+ML-KEM-768", 0, ErrUnknownAlgorithm},
+		{UseUnitCertificateKey, "P-384+ML-KEM-768", 0, ErrUnknownAlgorithm},
 		{UseAccessTokenSignature, "ECDSA-SHA384+ML-DSA-65", KindSignature, nil},
 		{Use("no-such-use"), Name(types.HashSHA256), 0, ErrUnknownUse},
 	} {
@@ -345,6 +349,62 @@ func TestAllowed_IPsecKeyExchangeNamesExchangesOnly(t *testing.T) {
 		if got.Contains(n) {
 			t.Errorf("allowed %v holds %s, no key exchange", got, n)
 		}
+	}
+}
+
+// TestChoose_IPsecKeyExchangeIsOneHybrid: contract §3 gives the exchange
+// one default, P-384 with ML-KEM-768 in one proposal, also where a policy
+// requires the hybrid class; one half alone never meets that class.
+func TestChoose_IPsecKeyExchangeIsOneHybrid(t *testing.T) {
+	const pair = Name("P-384+ML-KEM-768")
+	supported := supportedAll()
+	supported[pair] = struct{}{}
+	hybrid := &Policy{Uses: []UsePolicy{{Use: UseIPsecKeyExchange, RequiredClass: ClassHybrid, MinStrength: 192}}}
+	for what, op := range map[string]*Policy{"no policy": nil, "hybrid required": hybrid} {
+		allowed := mustAllowed(t, UseIPsecKeyExchange, supported, op, nil, nil)
+		if got, err := Choose(UseIPsecKeyExchange, allowed, op, nil, nil); err != nil || got != pair {
+			t.Errorf("%s: Choose = %q, %v; want %q", what, got, err, pair)
+		}
+		if op != nil && len(allowed) != 1 {
+			t.Errorf("%s: allowed %v, want %s alone", what, sortedNames(allowed), pair)
+		}
+	}
+	halves := mustAllowed(t, UseIPsecKeyExchange, supportedAll(), hybrid, nil, nil)
+	if got, err := Choose(UseIPsecKeyExchange, halves, hybrid, nil, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
+		t.Errorf("without the pair: Choose = %q, %v; want ErrNoAllowedAlgorithm", got, err)
+	}
+	p384 := &Key{Algorithm: Name(types.AlgorithmECDSA), Curve: Name(types.CurveP384)}
+	if mustAllowed(t, UseIPsecKeyExchange, supported, nil, nil, p384).Contains(pair) {
+		t.Error("one key runs both exchanges of the pair")
+	}
+}
+
+// TestIPsecKeyExchange_RefusesOtherNamesEverywhere: a name that is no key
+// exchange is refused when a policy is written and when a name is checked
+// directly, not only left out of the allowed set.
+func TestIPsecKeyExchange_RefusesOtherNamesEverywhere(t *testing.T) {
+	limit := &Policy{Uses: []UsePolicy{{Use: UseIPsecKeyExchange, MinStrength: 112}}}
+	for _, n := range []Name{"RSA", "ECDSA", "Ed25519", "ML-DSA-65"} {
+		if _, err := UseIPsecKeyExchange.KindOf(n); !errors.Is(err, ErrUnknownAlgorithm) {
+			t.Errorf("KindOf(%s) err = %v, want ErrUnknownAlgorithm", n, err)
+		}
+		for what, up := range map[string]UsePolicy{
+			"allowed": {Use: UseIPsecKeyExchange, Allowed: []Name{n}},
+			"retired": {Use: UseIPsecKeyExchange, Retired: []Retirement{{Name: n}}},
+		} {
+			if err := (&Policy{Uses: []UsePolicy{up}}).Validate(); !errors.Is(err, ErrUnknownAlgorithm) {
+				t.Errorf("policy with %s in %s: err = %v, want ErrUnknownAlgorithm", n, what, err)
+			}
+		}
+		if err := Permit(UseIPsecKeyExchange, n, limit, nil); !errors.Is(err, ErrNoAllowedAlgorithm) {
+			t.Errorf("Permit(%s) err = %v, want ErrNoAllowedAlgorithm", n, err)
+		}
+		if err := PermitVerify(UseIPsecKeyExchange, n, limit, nil, time.Now()); !errors.Is(err, ErrNoAllowedAlgorithm) {
+			t.Errorf("PermitVerify(%s) err = %v, want ErrNoAllowedAlgorithm", n, err)
+		}
+	}
+	if err := Permit(UseIPsecKeyExchange, "P-384", limit, nil); err != nil {
+		t.Errorf("Permit(P-384) = %v", err)
 	}
 }
 
