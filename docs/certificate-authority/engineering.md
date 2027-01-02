@@ -1439,9 +1439,9 @@ Open: confirmation of these exemptions in the row.
 
 Parent: `authz-tenant-iam`.
 
-## ca-ek-anchors
+## ca-ek-anchors (planned)
 
-The detail behind the `ca-ek-anchors` row of [SPEC.md](../SPEC.md).
+The `ca-ek-anchors` row of [SPEC.md](../SPEC.md) is planned, not built. Today the trust anchors of `TCGConfig` are a store of their own, built from the configured PEM paths (`pkg/ca/tcg_ek_trust.go`).
 
-- The PEM paths of `TCGConfig` seed the store at start and are no separate pool.
-- A CA built with no persisted store builds the in-memory store from the same configuration.
+- The PEM paths of `TCGConfig` are to seed the trust store at start and be no separate pool.
+- A CA built with no persisted store is to build the in-memory store from the same configuration.
