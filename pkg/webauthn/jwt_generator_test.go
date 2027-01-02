@@ -17,10 +17,14 @@ import (
 	"context"
 	"crypto"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"io"
+	"math/big"
 	"testing"
 	"time"
 
@@ -186,6 +190,90 @@ func TestDefaultJWTGenerator_SignsThroughHandle(t *testing.T) {
 	}
 }
 
+// messageOnlySigner is a handle that hashes the message itself, as a phone key
+// does: it refuses a digest.
+type messageOnlySigner struct{ key crypto.Signer }
+
+func (m messageOnlySigner) Public() crypto.PublicKey { return m.key.Public() }
+
+func (m messageOnlySigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("digest refused")
+}
+
+func (m messageOnlySigner) SignMessage(random io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return crypto.SignMessage(m.key, random, msg, opts)
+}
+
+// TestDefaultJWTGenerator_MessageSigner issues a token with a key that signs
+// only whole messages.
+func TestDefaultJWTGenerator_MessageSigner(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{
+		Signer: messageOnlySigner{key: key}, KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256),
+	})
+	require.NoError(t, err)
+
+	token, err := gen.GenerateToken(t.Context(), &mockWebAuthnUser{id: []byte("phone"), name: "phoneuser"})
+	require.NoError(t, err)
+	claims, err := gen.VerifyToken(token)
+	require.NoError(t, err)
+	assert.Equal(t, "phoneuser", claims["username"])
+}
+
+// TestDefaultJWTGenerator_OwnsKeyAttributes changes the caller's attributes
+// after construction: the next token's algorithm stays the validated one.
+func TestDefaultJWTGenerator_OwnsKeyAttributes(t *testing.T) {
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{SignatureAlgorithm: x509.SHA256WithRSA, Hash: crypto.SHA256}
+	gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{Signer: key, KeyAttributes: attrs})
+	require.NoError(t, err)
+
+	attrs.SignatureAlgorithm = x509.SHA512WithRSAPSS
+	attrs.Hash = crypto.SHA512
+
+	token, err := gen.GenerateToken(t.Context(), &mockWebAuthnUser{id: []byte("owner"), name: "owner"})
+	require.NoError(t, err)
+	parsed, err := xkmsjwt.NewVerifier().Verify(token, key.Public())
+	require.NoError(t, err)
+	assert.Equal(t, "RS256", parsed.Header["alg"])
+}
+
+// rsaPublicSigner shows an RSA public key and signs nothing.
+type rsaPublicSigner struct{ pub *rsa.PublicKey }
+
+func (r rsaPublicSigner) Public() crypto.PublicKey { return r.pub }
+
+func (r rsaPublicSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("not asked to sign")
+}
+
+// TestNewDefaultJWTGenerator_RSAKeySize pins the smallest RSA key of each RSA
+// algorithm (RFC 7518 Sections 3.3 and 3.5).
+func TestNewDefaultJWTGenerator_RSAKeySize(t *testing.T) {
+	for _, sigAlg := range []x509.SignatureAlgorithm{
+		x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
+	} {
+		t.Run(sigAlg.String(), func(t *testing.T) {
+			for _, bits := range []uint{2047, 2048} {
+				// Only the modulus length is read, so no small key is
+				// generated: FIPS mode refuses to make one.
+				n := new(big.Int).Lsh(big.NewInt(1), bits-1)
+				signer := rsaPublicSigner{pub: &rsa.PublicKey{N: n.SetBit(n, 0, 1), E: 65537}}
+				gen, err := NewDefaultJWTGenerator(&JWTGeneratorConfig{Signer: signer, KeyAttributes: testJWTKeyAttrs(sigAlg)})
+				if bits < 2048 {
+					require.ErrorIs(t, err, xkmsjwt.ErrInvalidKey)
+					assert.Nil(t, gen)
+					continue
+				}
+				require.NoError(t, err)
+			}
+		})
+	}
+}
+
 func TestNewDefaultJWTGenerator(t *testing.T) {
 	privateKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -205,6 +293,18 @@ func TestNewDefaultJWTGenerator(t *testing.T) {
 		{
 			name:    "nil signer",
 			config:  &JWTGeneratorConfig{},
+			wantErr: true,
+			errMsg:  "signer is required",
+		},
+		{
+			name:    "typed-nil signer",
+			config:  &JWTGeneratorConfig{Signer: (*ecdsa.PrivateKey)(nil), KeyAttributes: testJWTKeyAttrs(x509.ECDSAWithSHA256)},
+			wantErr: true,
+			errMsg:  "signer is required",
+		},
+		{
+			name:    "nil Ed25519 key",
+			config:  &JWTGeneratorConfig{Signer: ed25519.PrivateKey(nil), KeyAttributes: testJWTKeyAttrs(x509.PureEd25519)},
 			wantErr: true,
 			errMsg:  "signer is required",
 		},

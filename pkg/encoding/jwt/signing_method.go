@@ -18,6 +18,7 @@ import (
 	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
@@ -25,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -112,38 +114,87 @@ func (sm *SigningMethodSigner) Digest(signingString string) ([]byte, error) {
 	return hash.Sum(nil), nil
 }
 
+// CheckKey reports whether the key of pub can make a signature of the method's
+// algorithm, and returns ErrInvalidKey when it cannot. RS* and PS* take an RSA
+// key of 2048 bits or more (RFC 7518 Sections 3.3 and 3.5), each ES* algorithm
+// takes a key of its own curve (Section 3.4) and EdDSA takes an Ed25519 key. A
+// key with a part missing, or an Ed25519 key of another length, is refused.
+func (sm *SigningMethodSigner) CheckKey(pub crypto.PublicKey) error {
+	fits := false
+	switch key := pub.(type) {
+	case *rsa.PublicKey:
+		if strings.HasPrefix(sm.algorithm, "RS") || sm.isPSS {
+			if key == nil || key.N == nil {
+				return fmt.Errorf("%w: the RSA key has no modulus", ErrInvalidKey)
+			}
+			if bits := key.N.BitLen(); bits < types.RSAKeySize2048 {
+				return fmt.Errorf("%w: %s needs an RSA key of %d bits or more, this one has %d",
+					ErrInvalidKey, sm.algorithm, types.RSAKeySize2048, bits)
+			}
+			if key.E < 2 {
+				return fmt.Errorf("%w: the RSA key has no public exponent", ErrInvalidKey)
+			}
+			fits = true
+		}
+	case *ecdsa.PublicKey:
+		curve := curveForAlgorithm(sm.algorithm)
+		fits = key != nil && curve != nil && key.Curve == curve
+		if fits && !hasPoint(key) {
+			return fmt.Errorf("%w: the ECDSA key has no point of its curve", ErrInvalidKey)
+		}
+	case ed25519.PublicKey:
+		fits = sm.algorithm == string(EdDSA)
+		if fits && len(key) != ed25519.PublicKeySize {
+			return fmt.Errorf("%w: an Ed25519 key has %d bytes, this one has %d",
+				ErrInvalidKey, ed25519.PublicKeySize, len(key))
+		}
+	}
+	if !fits {
+		return fmt.Errorf("%w: a signer with a %T cannot sign %s", ErrInvalidKey, pub, sm.algorithm)
+	}
+	return nil
+}
+
 // Sign signs the signing string using the provided crypto.Signer key.
-// The key must implement crypto.Signer interface.
+// A nil key, or one that does not fit the algorithm (CheckKey), is refused with
+// ErrInvalidKey and is not asked to sign. A crypto.MessageSigner is given the
+// signing string itself, any other signer its digest.
 func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]byte, error) {
 	signer, ok := key.(crypto.Signer)
-	if !ok {
+	if !ok || isNilSigner(signer) {
 		return nil, ErrInvalidKey
 	}
-
-	// Ed25519 signs raw message (unhashed)
-	if sm.hash == 0 {
-		return signer.Sign(rand.Reader, []byte(signingString), crypto.Hash(0))
-	}
-
-	// For other algorithms, hash first
-	hash := sm.hash.New()
-	_, err := hash.Write([]byte(signingString))
-	if err != nil {
+	public := signer.Public()
+	if err := sm.CheckKey(public); err != nil {
 		return nil, err
 	}
-	digest := hash.Sum(nil)
 
-	var opts crypto.SignerOpts
+	// EdDSA has no hash: its options are crypto.Hash(0), and the message is
+	// signed unhashed.
+	var opts crypto.SignerOpts = sm.hash
 	if sm.isPSS {
 		opts = &rsa.PSSOptions{
 			Hash:       sm.hash,
 			SaltLength: rsa.PSSSaltLengthEqualsHash,
 		}
-	} else {
-		opts = sm.hash
 	}
 
-	sig, err := signer.Sign(rand.Reader, digest, opts)
+	if !strings.HasPrefix(sm.algorithm, "ES") {
+		return crypto.SignMessage(signer, rand.Reader, []byte(signingString), opts)
+	}
+
+	// The digest also checks the signature below, so a signer that takes a
+	// digest is given this one.
+	digest, err := sm.Digest(signingString)
+	if err != nil {
+		return nil, err
+	}
+	var sig []byte
+	if ms, ok := signer.(crypto.MessageSigner); ok {
+		sig, err = ms.SignMessage(rand.Reader, []byte(signingString), opts)
+	} else {
+		sig, err = signer.Sign(rand.Reader, digest, opts)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -153,10 +204,29 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 	// (software ecdsa, TPM, PKCS#11) or occasionally raw already (some cloud
 	// KMS backends); normalize to raw so every standards-compliant verifier
 	// — including golang-jwt's ES methods — accepts the token.
-	if strings.HasPrefix(sm.algorithm, "ES") {
-		return ECDSASignatureForDigest(sig, signer.Public(), digest)
+	return ECDSASignatureForDigest(sig, public, digest)
+}
+
+// hasPoint reports whether key holds a point of its curve. PublicKey.Bytes
+// checks the point, and panics when a coordinate is missing.
+func hasPoint(key *ecdsa.PublicKey) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	_, err := key.Bytes()
+	return err == nil
+}
+
+// isNilSigner reports whether signer holds no key: (*ecdsa.PrivateKey)(nil) is a
+// crypto.Signer that is not nil itself, and its Public method panics.
+func isNilSigner(signer crypto.Signer) bool {
+	switch v := reflect.ValueOf(signer); v.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return v.IsNil()
 	}
-	return sig, nil
+	return false
 }
 
 // Verify verifies the signature of the signing string using the provided public key.
@@ -376,8 +446,25 @@ func hashForAlgorithm(algorithm string) crypto.Hash {
 	}
 }
 
+// curveForAlgorithm returns the curve an ES* algorithm name fixes, or nil for
+// any other algorithm.
+func curveForAlgorithm(algorithm string) elliptic.Curve {
+	switch Algorithm(algorithm) {
+	case ES256:
+		return elliptic.P256()
+	case ES384:
+		return elliptic.P384()
+	case ES512:
+		return elliptic.P521()
+	default:
+		return nil
+	}
+}
+
 // SignWithSigner creates and signs a JWT using a crypto.Signer.
 // This is a convenience function that handles the full signing process.
+// A signer whose key does not fit the algorithm keyAttrs name is refused with
+// ErrInvalidKey and is not asked to sign (SigningMethodSigner.CheckKey).
 func (s *Signer) SignWithSigner(signer crypto.Signer, claims jwt.Claims, keyAttrs *types.KeyAttributes) (string, error) {
 	method, err := NewSigningMethodSigner(keyAttrs)
 	if err != nil {
@@ -388,6 +475,7 @@ func (s *Signer) SignWithSigner(signer crypto.Signer, claims jwt.Claims, keyAttr
 }
 
 // SignWithSignerAndKID creates and signs a JWT with a Key ID using a crypto.Signer.
+// It refuses the signers SignWithSigner refuses.
 func (s *Signer) SignWithSignerAndKID(signer crypto.Signer, claims jwt.Claims, keyAttrs *types.KeyAttributes, kid string) (string, error) {
 	method, err := NewSigningMethodSigner(keyAttrs)
 	if err != nil {

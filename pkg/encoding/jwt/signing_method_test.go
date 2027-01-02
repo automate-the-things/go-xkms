@@ -24,6 +24,9 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"io"
+	"math/big"
 	"strings"
 	"testing"
 	"time"
@@ -975,6 +978,181 @@ func TestSignWithSigner_BackendHandle(t *testing.T) {
 			kid, err := ExtractKID(withKID)
 			require.NoError(t, err)
 			assert.Equal(t, attrs.CN, kid)
+		})
+	}
+}
+
+// digestRefusingSigner is a handle that hashes the message itself, as a phone
+// key does: it signs through SignMessage and refuses a digest.
+type digestRefusingSigner struct{ key crypto.Signer }
+
+var errDigestRefused = errors.New("digest refused")
+
+func (s digestRefusingSigner) Public() crypto.PublicKey { return s.key.Public() }
+
+func (s digestRefusingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errDigestRefused
+}
+
+func (s digestRefusingSigner) SignMessage(random io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return crypto.SignMessage(s.key, random, msg, opts)
+}
+
+// TestSignWithSigner_MessageSigner signs with handles that refuse a digest:
+// they are given the whole signing input.
+func TestSignWithSigner_MessageSigner(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		alg     Algorithm
+		sigAlgo x509.SignatureAlgorithm
+		key     crypto.Signer
+	}{
+		{ES256, x509.ECDSAWithSHA256, ecKey},
+		{RS256, x509.SHA256WithRSA, rsaKey},
+		{PS256, x509.SHA256WithRSAPSS, rsaKey},
+		{EdDSA, x509.PureEd25519, edKey},
+	} {
+		t.Run(string(tc.alg), func(t *testing.T) {
+			handle := digestRefusingSigner{key: tc.key}
+			attrs := &types.KeyAttributes{SignatureAlgorithm: tc.sigAlgo}
+			claims := jwt.MapClaims{"sub": "phone-user"}
+			plain, err := NewSigner().SignWithSigner(handle, claims, attrs)
+			require.NoError(t, err)
+			withKID, err := NewSigner().SignWithSignerAndKID(handle, claims, attrs, "phone-key")
+			require.NoError(t, err)
+
+			for _, signed := range []string{plain, withKID} {
+				// GetSigningMethod returns golang-jwt's own implementation.
+				parts := strings.Split(signed, ".")
+				require.Len(t, parts, 3)
+				sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+				require.NoError(t, err)
+				require.NoError(t, jwt.GetSigningMethod(string(tc.alg)).Verify(parts[0]+"."+parts[1], sig, tc.key.Public()))
+			}
+		})
+	}
+}
+
+// publicOnlySigner shows a public key and counts the requests to sign.
+type publicOnlySigner struct {
+	pub   crypto.PublicKey
+	calls int
+}
+
+func (s *publicOnlySigner) Public() crypto.PublicKey { return s.pub }
+
+func (s *publicOnlySigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	s.calls++
+	return []byte("signature"), nil
+}
+
+// TestSignWithSigner_NilSigner gives both entry points a signer that holds
+// nothing: it is refused before its public key is read.
+func TestSignWithSigner_NilSigner(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		signer  crypto.Signer
+		sigAlgo x509.SignatureAlgorithm
+	}{
+		{"no signer", nil, x509.ECDSAWithSHA256},
+		{"nil ECDSA key", (*ecdsa.PrivateKey)(nil), x509.ECDSAWithSHA256},
+		{"nil RSA key", (*rsa.PrivateKey)(nil), x509.SHA256WithRSA},
+		{"nil Ed25519 key", ed25519.PrivateKey(nil), x509.PureEd25519},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := &types.KeyAttributes{SignatureAlgorithm: tc.sigAlgo}
+			for entry, sign := range map[string]func() (string, error){
+				"SignWithSigner": func() (string, error) {
+					return NewSigner().SignWithSigner(tc.signer, jwt.MapClaims{"sub": "alice"}, attrs)
+				},
+				"SignWithSignerAndKID": func() (string, error) {
+					return NewSigner().SignWithSignerAndKID(tc.signer, jwt.MapClaims{"sub": "alice"}, attrs, "kid")
+				},
+			} {
+				require.NotPanics(t, func() {
+					signed, err := sign()
+					require.ErrorIs(t, err, ErrInvalidKey, entry)
+					assert.Empty(t, signed, entry)
+				}, entry)
+			}
+		})
+	}
+}
+
+// TestSignWithSigner_KeyDoesNotFit pins that a key of another family, curve or
+// size than the algorithm asks for, or with a part missing, is refused and never
+// asked to sign.
+func TestSignWithSigner_KeyDoesNotFit(t *testing.T) {
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	edPub, _, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	// Of the modulus only the length is read, so no small key is generated: FIPS mode
+	// refuses to make one.
+	rsaPub := func(bits uint) *rsa.PublicKey {
+		n := new(big.Int).Lsh(big.NewInt(1), bits-1)
+		return &rsa.PublicKey{N: n.SetBit(n, 0, 1), E: 65537}
+	}
+	// p256With returns a P-256 key with only the coordinates of the JSON object.
+	p256With := func(coordinates string) *ecdsa.PublicKey {
+		key := &ecdsa.PublicKey{Curve: elliptic.P256()}
+		require.NoError(t, json.Unmarshal([]byte(coordinates), key))
+		return key
+	}
+
+	type refusal struct {
+		name    string
+		pub     crypto.PublicKey
+		sigAlgo x509.SignatureAlgorithm
+	}
+	cases := []refusal{
+		{"P-256 with RS256", p256.Public(), x509.SHA256WithRSA},
+		{"P-256 with PS256", p256.Public(), x509.SHA256WithRSAPSS},
+		{"P-256 with ES384", p256.Public(), x509.ECDSAWithSHA384},
+		{"P-384 with ES256", p384.Public(), x509.ECDSAWithSHA256},
+		{"P-256 with EdDSA", p256.Public(), x509.PureEd25519},
+		{"RSA with ES256", rsaPub(2048), x509.ECDSAWithSHA256},
+		{"RSA with EdDSA", rsaPub(2048), x509.PureEd25519},
+		{"Ed25519 with RS256", edPub, x509.SHA256WithRSA},
+		{"Ed25519 with ES256", edPub, x509.ECDSAWithSHA256},
+		{"no public key", nil, x509.SHA256WithRSA},
+		{"RSA without a modulus", &rsa.PublicKey{}, x509.SHA256WithRSA},
+		{"RSA without an exponent with RS256", &rsa.PublicKey{N: rsaPub(2048).N}, x509.SHA256WithRSA},
+		{"RSA without an exponent with PS256", &rsa.PublicKey{N: rsaPub(2048).N}, x509.SHA256WithRSAPSS},
+		{"P-256 without a point", &ecdsa.PublicKey{Curve: elliptic.P256()}, x509.ECDSAWithSHA256},
+		{"P-256 without X", p256With(`{"Y": 1}`), x509.ECDSAWithSHA256},
+		{"P-256 without Y", p256With(`{"X": 1}`), x509.ECDSAWithSHA256},
+		{"P-256 at infinity", p256With(`{"X": 0, "Y": 0}`), x509.ECDSAWithSHA256},
+		{"P-256 off the curve", p256With(`{"X": 1, "Y": 1}`), x509.ECDSAWithSHA256},
+		{"empty Ed25519", ed25519.PublicKey{}, x509.PureEd25519},
+		{"short Ed25519", edPub[:ed25519.PublicKeySize-1], x509.PureEd25519},
+		{"long Ed25519", append(edPub[:len(edPub):len(edPub)], 0), x509.PureEd25519},
+	}
+	for _, sigAlgo := range []x509.SignatureAlgorithm{
+		x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,
+		x509.SHA256WithRSAPSS, x509.SHA384WithRSAPSS, x509.SHA512WithRSAPSS,
+	} {
+		cases = append(cases, refusal{"2047 bits with " + sigAlgo.String(), rsaPub(2047), sigAlgo})
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			handle := &publicOnlySigner{pub: tc.pub}
+			attrs := &types.KeyAttributes{SignatureAlgorithm: tc.sigAlgo}
+			signed, err := NewSigner().SignWithSigner(handle, jwt.MapClaims{"sub": "alice"}, attrs)
+			require.ErrorIs(t, err, ErrInvalidKey)
+			assert.Empty(t, signed)
+			signed, err = NewSigner().SignWithSignerAndKID(handle, jwt.MapClaims{"sub": "alice"}, attrs, "kid")
+			require.ErrorIs(t, err, ErrInvalidKey)
+			assert.Empty(t, signed)
+			assert.Zero(t, handle.calls, "the handle is not asked to sign")
 		})
 	}
 }
