@@ -14,7 +14,7 @@ Every command that names one credential takes:
 
 | Flag | Default | Meaning |
 |---|---|---|
-| `--scope` | `user` | `user` (personal, visible only to you) or `tenant` (every user of the same tenant) |
+| `--scope` | `user` | `user` (personal, visible only to you) or `tenant` (every user of the same tenant who holds the permission; `oidc_credentials:token` for the token) |
 | `--owner` | you | owner of a personal credential; another user's is refused |
 | `--tenant` | your tenant | tenant holding the credential; any tenant but your own is refused, for a system caller too |
 
@@ -66,7 +66,8 @@ Every command that names one credential takes:
 ### Examples
 
 ```bash
-# A ChatGPT login for every user of the same tenant, from an existing codex login
+# A ChatGPT login for the users of the same tenant who hold oidc_credentials:token,
+# from an existing codex login
 xkmsctl oidc import codex --scope tenant --codex-auth ~/.codex/auth.json --create
 
 # ... or by device login, approved in any browser

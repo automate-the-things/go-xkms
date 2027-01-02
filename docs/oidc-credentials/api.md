@@ -13,7 +13,8 @@ transport model is in [key-management/api.md](../key-management/api.md).
   tenant — a system caller included (`scope.CrossTenantError`,
   go-xkms#1406) — and a request with no identity is refused
   (`scope.UnauthenticatedError`).
-- `scope` is `tenant` (every user of the same tenant) or `user` (personal). A personal credential's
+- `scope` is `tenant` (the callers of the same tenant, each operation under
+  its permission in the table below) or `user` (personal). A personal credential's
   `owner` defaults to the caller and is served to that owner only — a system
   caller is refused like anyone else (PermissionDenied).
 
