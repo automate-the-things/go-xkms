@@ -16,6 +16,7 @@
 package nodebackup
 
 import (
+	"context"
 	"io"
 	"log/slog"
 	"net/http"
@@ -62,16 +63,17 @@ func kmsEndpoint(t *testing.T) string {
 // TestInventory_CloudNodeSeal resolves the awskms node seal, which keeps the
 // metadata of the key it creates under the data directory.
 func TestInventory_CloudNodeSeal(t *testing.T) {
-	t.Setenv("AWS_ACCESS_KEY_ID", "test")
-	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	presealed := func(context.Context, string) ([]byte, error) {
+		return []byte(`{"access_key_id":"test","secret_access_key":"test"}`), nil
+	}
 	dataDir := t.TempDir()
 	resolved, err := embeddednode.ResolveNodeSeal(&config.Config{
 		Datastore: config.DatastoreConfig{Path: dataDir},
 		Barrier:   config.BarrierConfig{Enabled: true, Strategy: string(seal.StrategyAWSKMS)},
 		Backends: config.BackendsConfig{
-			AWSKMS: &config.AWSKMSConfig{Region: "us-east-1", Endpoint: kmsEndpoint(t)},
+			AWSKMS: &config.AWSKMSConfig{Region: "us-east-1", Endpoint: kmsEndpoint(t), CredentialSource: "preseal"},
 		},
-	}, slog.New(slog.DiscardHandler))
+	}, slog.New(slog.DiscardHandler), presealed)
 	require.NoError(t, err)
 	require.NoError(t, resolved.Close())
 
