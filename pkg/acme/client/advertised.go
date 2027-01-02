@@ -19,11 +19,16 @@ import (
 	"errors"
 	"net"
 	"strconv"
+	"strings"
 )
 
 // ErrAdvertisedURLMissingPort is the cause carried by an AdvertisedURLError
 // when the listen address names no port.
 var ErrAdvertisedURLMissingPort = errors.New("listen address has no port")
+
+// ErrAdvertisedURLZone is the cause carried by an AdvertisedURLError when the
+// host of the listen address names an IPv6 zone.
+var ErrAdvertisedURLZone = errors.New("listen address has an IPv6 zone, which means nothing to a client")
 
 // AdvertisedURLError reports a listen address from which no URL can be
 // advertised.
@@ -49,8 +54,9 @@ func (e *AdvertisedURLError) Unwrap() error {
 // configured none. The listen address is split into host and port, so a bare
 // port, an IPv6 literal, and a host:port pair all derive correctly. A wildcard
 // host (empty, 0.0.0.0, or ::) advertises localhost, because a wildcard is not
-// an address a client can reach; any other host is advertised as bound. The
-// result carries no path.
+// an address a client can reach; any other host is advertised as bound. An
+// address with an IPv6 zone derives none: a zone names an interface of this
+// host only. The result carries no path.
 func AdvertisedURL(scheme, listenAddr string) (string, error) {
 	host, port, err := net.SplitHostPort(listenAddr)
 	if err != nil {
@@ -58,6 +64,9 @@ func AdvertisedURL(scheme, listenAddr string) (string, error) {
 	}
 	if port == "" {
 		return "", &AdvertisedURLError{ListenAddr: listenAddr, Err: ErrAdvertisedURLMissingPort}
+	}
+	if strings.Contains(host, "%") {
+		return "", &AdvertisedURLError{ListenAddr: listenAddr, Err: ErrAdvertisedURLZone}
 	}
 	if host == "" || isUnspecifiedIP(host) {
 		host = "localhost"

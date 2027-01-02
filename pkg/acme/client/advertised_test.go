@@ -81,3 +81,20 @@ func TestAdvertisedURL_RejectsAddressesWithoutAPort(t *testing.T) {
 		})
 	}
 }
+
+// TestAdvertisedURL_RejectsAnIPv6Zone proves that no URL is derived from a
+// listen address with an IPv6 zone, also one whose zone would read as an
+// escaped character of a URL, and that the error is typed and names the
+// address.
+func TestAdvertisedURL_RejectsAnIPv6Zone(t *testing.T) {
+	for _, addr := range []string{"[fe80::1%eth0]:8443", "[fe80::1%251]:8443", "[::%1]:8443"} {
+		t.Run(addr, func(t *testing.T) {
+			got, err := AdvertisedURL("https", addr)
+			require.ErrorIs(t, err, ErrAdvertisedURLZone)
+			assert.Empty(t, got)
+			var derived *AdvertisedURLError
+			require.ErrorAs(t, err, &derived)
+			assert.Equal(t, addr, derived.ListenAddr)
+		})
+	}
+}

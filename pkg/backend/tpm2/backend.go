@@ -51,6 +51,10 @@ type Backend struct {
 	closed      bool
 	externalTPM bool // If true, TPM was provided externally and should not be closed
 
+	// attrsMu guards what GetKey writes to the attributes of its caller, and
+	// what a signature writes to those of its signer.
+	attrsMu sync.Mutex
+
 	// scopes, when set, routes every key and seal operation to the TPM
 	// scope of KeyAttributes.TenantID (see SetScopeProvider).
 	scopes ScopeProvider
@@ -326,7 +330,7 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 	// Return a TPM signer that wraps the key
 	return &tpm2Signer{
 		backend:   b,
-		attrs:     attrs,
+		attrs:     ownAttributes(attrs),
 		publicKey: pub,
 	}, nil
 }
@@ -393,10 +397,7 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		if err := refusePersistentTenant(attrs); err != nil {
 			return nil, err
 		}
-		if attrs.Parent == nil {
-			attrs.Parent = b.srkAttrs
-		}
-		attrs.StoreType = types.StoreTPM2
+		attrs = b.signerAttributes(attrs, true)
 		pubKey, err := b.persistentPublicKey(attrs, handle)
 		if err != nil {
 			return nil, err
@@ -413,14 +414,9 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		return nil, err
 	}
 
-	// Set parent to SRK if not specified. A tenant scope's parent is bound
+	// The parent is the SRK if not specified. A tenant scope's parent is bound
 	// per operation instead (see keyScope.bind).
-	if attrs.Parent == nil && (b.scopes == nil || isSystemTenant(attrs.TenantID)) {
-		attrs.Parent = b.srkAttrs
-	}
-
-	// Set store type
-	attrs.StoreType = types.StoreTPM2
+	attrs = b.signerAttributes(attrs, b.scopes == nil || isSystemTenant(attrs.TenantID))
 
 	// Try to load the key from the backend to verify it exists. Only a
 	// genuine "no such object" result from the key store (which surfaces
@@ -458,6 +454,33 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 		attrs:     attrs,
 		publicKey: pubKey,
 	}, nil
+}
+
+// signerAttributes returns the attributes of a signer of its own for the key
+// attrs names. The store type, and with underSRK a missing parent, are also set
+// in attrs, where callers read them. Calls that share attrs, as the signatures
+// of one opaque key do, take turns here and write only what is missing.
+func (b *Backend) signerAttributes(attrs *types.KeyAttributes, underSRK bool) *types.KeyAttributes {
+	b.attrsMu.Lock()
+	defer b.attrsMu.Unlock()
+	if underSRK && attrs.Parent == nil {
+		attrs.Parent = b.srkAttrs
+	}
+	if attrs.StoreType != types.StoreTPM2 {
+		attrs.StoreType = types.StoreTPM2
+	}
+	return ownAttributes(attrs)
+}
+
+// ownAttributes returns a copy of attrs that one signer or one signature can
+// write to. The password and the parent stay shared.
+func ownAttributes(attrs *types.KeyAttributes) *types.KeyAttributes {
+	own := *attrs
+	if attrs.TPMAttributes != nil {
+		object := *attrs.TPMAttributes
+		own.TPMAttributes = &object
+	}
+	return &own
 }
 
 // DeleteKey removes a key from the TPM and its associated storage. With a
@@ -916,12 +939,9 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 		return nil, ErrNotInitialized
 	}
 
-	// If opts contains hash info, use it
-	if opts != nil {
-		s.attrs.Hash = opts.HashFunc()
-	}
+	attrs := s.signatureAttributes(opts)
 
-	scope, err := s.backend.scope(context.Background(), s.attrs.TenantID)
+	scope, err := s.backend.scope(context.Background(), attrs.TenantID)
 	if err != nil {
 		return nil, err
 	}
@@ -931,13 +951,13 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 	// the handle is checked, and its Name goes with the signing command: the
 	// TPM then refuses an object that another process puts there after the
 	// check.
-	handle, err := signingHandle(s.attrs)
+	handle, err := signingHandle(attrs)
 	if err != nil {
 		return nil, err
 	}
-	bound := scope.bind(s.attrs)
+	bound := scope.bind(attrs)
 	if handle != 0 {
-		held, name, err := s.backend.signingObject(s.attrs, handle)
+		held, name, err := s.backend.signingObject(attrs, handle)
 		if err != nil {
 			return nil, err
 		}
@@ -987,7 +1007,7 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 		// The TPM does not say that it refused the Name, so the handle is
 		// read again.
 		if handle != 0 {
-			if held, _, readErr := s.backend.signingObject(s.attrs, handle); readErr != nil {
+			if held, _, readErr := s.backend.signingObject(attrs, handle); readErr != nil {
 				err = errors.Join(err, readErr)
 			} else {
 				err = errors.Join(err, s.requireSameKey(held))
@@ -997,6 +1017,18 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 	}
 
 	return signature, nil
+}
+
+// signatureAttributes returns the attributes of one signature, with the hash of
+// opts if it has one: another signature of s can run at the same time, with
+// another hash. The attributes of s keep the hash that was asked for last.
+func (s *tpm2Signer) signatureAttributes(opts crypto.SignerOpts) *types.KeyAttributes {
+	s.backend.attrsMu.Lock()
+	defer s.backend.attrsMu.Unlock()
+	if opts != nil {
+		s.attrs.Hash = opts.HashFunc()
+	}
+	return ownAttributes(s.attrs)
 }
 
 // requireSameKey returns an error matching ErrKeyNotFound unless held is the

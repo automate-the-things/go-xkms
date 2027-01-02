@@ -15,6 +15,7 @@ package client
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto"
 	"crypto/elliptic"
@@ -22,6 +23,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -631,6 +633,144 @@ func (l *unclosableLogger) Close() error {
 	return errors.Join(l.AuditLogger.Close(), errors.New("no space left"))
 }
 
+// heldCloseLogger is an audit logger whose Close closes entered, waits for
+// release and then fails.
+type heldCloseLogger struct {
+	unclosableLogger
+	entered, release chan struct{}
+}
+
+func (l *heldCloseLogger) Close() error {
+	close(l.entered)
+	<-l.release
+	return l.unclosableLogger.Close()
+}
+
+// TestShutdown_WaitsForTheTrailClose proves a Shutdown that arrives while
+// another one closes the audit trail waits for that close and returns its
+// failure too, and that its own deadline still ends the wait.
+func TestShutdown_WaitsForTheTrailClose(t *testing.T) {
+	const closeFailed = "audit trail close: no space left"
+	entered, release := make(chan struct{}), make(chan struct{})
+	tca, trail, addr, done := startAdmin(t, func(tca *TrustedCA) {
+		var once sync.Once
+		setLogHook(tca, auditTrailEnabledMsg, func() {
+			once.Do(func() {
+				tca.mu.Lock()
+				defer tca.mu.Unlock()
+				tca.auditLog = &heldCloseLogger{unclosableLogger{tca.auditLog}, entered, release}
+			})
+		})
+	})
+
+	first, second := make(chan error, 1), make(chan error, 1)
+	go func() { first <- tca.Shutdown(context.Background()) }()
+	<-entered
+
+	// This call must not wait for the close that outlives its deadline.
+	expired, cancel := context.WithDeadline(context.Background(), time.Now())
+	defer cancel()
+	late := make(chan error, 1)
+	go func() { late <- tca.Shutdown(expired) }()
+	select {
+	case err := <-late:
+		assert.ErrorContains(t, err, context.DeadlineExceeded.Error())
+	case <-time.After(3 * time.Second):
+		t.Error("a Shutdown outlived its deadline while the trail was closing")
+	}
+
+	go func() { second <- tca.Shutdown(context.Background()) }()
+	select {
+	case err := <-second:
+		t.Errorf("a Shutdown returned while the trail was closing: %v", err)
+		second <- err
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(release)
+	assert.ErrorContains(t, <-first, closeFailed)
+	assert.ErrorContains(t, <-second, closeFailed)
+	assert.ErrorContains(t, <-done, closeFailed)
+	requireRunEnded(t, tca, trail)
+	serveOnce(t, tca, addr)
+}
+
+// TestShutdown_KeepsItsDeadlineWhileTheTrailCloses proves the call that starts
+// the close of the audit trail and one that waits for it both return when their
+// context ends, that the close goes on without them, and that no Serve starts
+// until it is done.
+func TestShutdown_KeepsItsDeadlineWhileTheTrailCloses(t *testing.T) {
+	const closeFailed = "audit trail close: no space left"
+	entered, release := make(chan struct{}), make(chan struct{})
+	tca, trail, addr, done := startAdmin(t, func(tca *TrustedCA) {
+		var once sync.Once
+		setLogHook(tca, auditTrailEnabledMsg, func() {
+			once.Do(func() {
+				tca.mu.Lock()
+				defer tca.mu.Unlock()
+				tca.auditLog = &heldCloseLogger{unclosableLogger{tca.auditLog}, entered, release}
+			})
+		})
+	})
+	letClose := sync.OnceFunc(func() { close(release) })
+	defer letClose()
+
+	// shutdown runs a Shutdown whose deadline passes when expire is called.
+	shutdown := func() (ended <-chan error, expire func()) {
+		ctx := &manualDeadline{Context: context.Background(), passed: make(chan struct{})}
+		result := make(chan error, 1)
+		go func() { result <- tca.Shutdown(ctx) }()
+		return result, func() { close(ctx.passed) }
+	}
+	requireDeadline := func(call string, ended <-chan error) {
+		t.Helper()
+		select {
+		case err := <-ended:
+			require.ErrorContains(t, err, context.DeadlineExceeded.Error(), call)
+		case <-time.After(10 * time.Second):
+			require.FailNow(t, "a Shutdown outlived its deadline", call)
+		}
+	}
+
+	starting, expireStarting := shutdown()
+	<-entered
+	expireStarting()
+	requireDeadline("the call that started the close", starting)
+
+	waiting, expireWaiting := shutdown()
+	expireWaiting()
+	requireDeadline("a call that waited for the close", waiting)
+	require.ErrorIs(t, tca.Serve(context.Background()), ErrAlreadyStarted)
+
+	// This call has found the run before the close ends.
+	gate := &gatedContext{Context: context.Background(), waiting: make(chan struct{}), proceed: make(chan struct{})}
+	last := make(chan error, 1)
+	go func() { last <- tca.Shutdown(gate) }()
+	<-gate.waiting
+	letClose()
+	close(gate.proceed)
+	assert.ErrorContains(t, <-last, closeFailed)
+	assert.ErrorContains(t, <-done, closeFailed)
+	requireRunEnded(t, tca, trail)
+	serveOnce(t, tca, addr)
+}
+
+// manualDeadline is a context whose deadline passes when passed is closed.
+type manualDeadline struct {
+	context.Context
+	passed chan struct{}
+}
+
+func (c *manualDeadline) Done() <-chan struct{} { return c.passed }
+
+func (c *manualDeadline) Err() error {
+	select {
+	case <-c.passed:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // failFirstTrailClose makes closing the audit trail of tca's first run fail.
 func failFirstTrailClose(tca *TrustedCA) {
 	var once sync.Once
@@ -830,33 +970,176 @@ func TestServe_FailedCertificateLookup(t *testing.T) {
 	assert.NotContains(t, err.Error(), "holds no listener certificate")
 }
 
+// passwordSigningCA is a CA whose keystore reads the listener key's password
+// for each signature. Its first signature closes entered and waits for proceed
+// before it does.
+type passwordSigningCA struct {
+	*ca.CA
+	password         types.Password
+	entered, proceed chan struct{}
+}
+
+func (c *passwordSigningCA) TLSConfig(ctx context.Context, attrs *types.KeyAttributes) (*tls.Config, error) {
+	cert, err := c.TLSCertificate(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	signer, ok := cert.PrivateKey.(crypto.Signer)
+	if !ok {
+		return nil, fmt.Errorf("the listener key is a %T", cert.PrivateKey)
+	}
+	c.password = attrs.Password
+	cert.PrivateKey = &passwordSigner{Signer: signer, authority: c}
+	return &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS13}, nil
+}
+
+type passwordSigner struct {
+	crypto.Signer
+	authority *passwordSigningCA
+	once      sync.Once
+}
+
+func (s *passwordSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	s.once.Do(func() {
+		close(s.authority.entered)
+		<-s.authority.proceed
+	})
+	if string(s.authority.password.Bytes()) != "listener-key-s3cret" {
+		return nil, errors.New("the password of the listener key is gone")
+	}
+	return s.Signer.Sign(rand, digest, opts)
+}
+
+// TestServe_KeepsThePasswordForHandshakes proves the password of the listener
+// key outlives a handshake that an external Shutdown ran out of time for: the
+// handshake still signs, and Serve returns, the password cleared, after its
+// connection has ended.
+func TestServe_KeepsThePasswordForHandshakes(t *testing.T) {
+	const host, password = "acme.example.test", "listener-key-s3cret"
+	concrete := newConcreteCA(t, func(params *ca.MultiIdentityParams) {
+		sealed, err := types.NewLiteralSecretValue(context.Background(), []byte(password))
+		require.NoError(t, err)
+		params.Config.Identity[0].Keystores = &ca.CAKeystoresConfig{Software: &ca.CAKeystoreSoftwareConfig{Password: sealed}}
+	})
+	storeListenerCert(t, concrete, host, &types.KeyAttributes{
+		CN: host, KeyType: types.KeyTypeTLS, StoreType: types.StoreSoftware,
+		KeyAlgorithm: x509.ECDSA, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}, Hash: crypto.SHA256,
+	})
+	authority := &passwordSigningCA{CA: concrete, entered: make(chan struct{}), proceed: make(chan struct{})}
+
+	cfg := validConfig()
+	cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
+	cfg.ACME.ExternalURL = "https://" + host
+	tca, err := New(WithCA(authority), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg))
+	require.NoError(t, err)
+	// Serve is held at its end, so that the external Shutdown ends the run.
+	stopped, goOn := make(chan struct{}), make(chan struct{})
+	setServeStopHook(tca, func() {
+		close(stopped)
+		<-goOn
+	})
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	done := make(chan error, 1)
+	listening := onListening(tca, "ACME")
+	go func() { done <- tca.Serve(ctx) }()
+	select {
+	case <-listening:
+	case err := <-done:
+		t.Fatalf("Serve did not start: %v", err)
+	}
+
+	root, err := concrete.TrustedRoot()
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(root)
+	handshake := make(chan error, 1)
+	go func() {
+		conn, err := tls.Dial("tcp", cfg.ACME.HTTPSAddr, &tls.Config{RootCAs: roots, ServerName: host, MinVersion: tls.VersionTLS13})
+		if err == nil {
+			err = conn.Close()
+		}
+		handshake <- err
+	}()
+	<-authority.entered
+	stop()
+	<-stopped
+
+	expired, cancel := context.WithDeadline(context.Background(), time.Now())
+	defer cancel()
+	require.ErrorContains(t, tca.Shutdown(expired), context.DeadlineExceeded.Error())
+	close(goOn)
+	select {
+	case err := <-done:
+		t.Errorf("Serve returned with a handshake in progress: %v", err)
+		done = nil
+	case <-time.After(300 * time.Millisecond):
+	}
+	close(authority.proceed)
+	require.NoError(t, <-handshake)
+	if done != nil {
+		require.NoError(t, <-done)
+	}
+	assert.Empty(t, authority.password.Bytes(), "the password outlived the run")
+}
+
+// purposelessBackend is a keystore that lists its keys without their purpose,
+// as a TPM does.
+type purposelessBackend struct{ xkms.Backend }
+
+func (b *purposelessBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) {
+	listed, err := b.Backend.ListKeys(ctx)
+	keys := make([]*types.KeyAttributes, 0, len(listed))
+	for _, key := range listed {
+		unstated := *key
+		unstated.KeyType = 0
+		keys = append(keys, &unstated)
+	}
+	return keys, err
+}
+
 // TestServe_ResolvesTheStoredListenerKey proves Serve opens the listener key
 // the certificate belongs to under the tenant, the partition and the password
 // it was stored with, and serves a verified handshake with it.
 func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
-	const host, password = "acme.example.test", "listener-key-s3cret"
+	const defaultHost, password = "acme.example.test", "listener-key-s3cret"
 	for _, tt := range []struct {
 		name      string
 		tenant    string
 		partition types.Partition
 		protected bool
-		keystore  string // the software keystore password the CA is configured with
+		keystore  string          // the software keystore password the CA is configured with
+		unstated  bool            // the keystore lists no purpose
+		beside    types.Partition // the partition of another tenant's key of the same name
+		host      string          // the listener's name when it is not the constant one
 		wantErr   string
 	}{
 		{name: "tenant", tenant: "tenant-a"},
 		{name: "partition", partition: "listeners"},
+		{name: "keystore that lists no purpose", tenant: "tenant-a", unstated: true},
 		{name: "protected key", protected: true, keystore: password},
 		{name: "protected key of a tenant and partition", tenant: "tenant-a", partition: "listeners", protected: true, keystore: password},
+		{name: "IPv6 key", host: "::1"},
+		{name: "protected IPv6 key", host: "::1", protected: true, keystore: password},
+		{name: "protected IPv6 key of a tenant", host: "::1", tenant: "tenant-a", protected: true, keystore: password},
+		{name: "protected IPv6 key of a partition", host: "::1", partition: "listeners", protected: true, keystore: password},
+		{name: "protected IPv6 key of a tenant and partition", host: "::1", tenant: "tenant-a", partition: "listeners", protected: true, keystore: password},
+		{name: "protected IPv6 key beside one of a tenant and partition", host: "::1", protected: true, keystore: password, beside: "listeners"},
+		{name: "wrong password for an IPv6 key", host: "::1", protected: true, keystore: "another-s3cret", wantErr: "a password-protected key is opened with"},
 		{name: "no password configured", protected: true, wantErr: "a password-protected key is opened with"},
 		{name: "wrong password configured", protected: true, keystore: "another-s3cret", wantErr: "a password-protected key is opened with"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
+			host := cmp.Or(tt.host, defaultHost)
 			authority := newConcreteCA(t, func(params *ca.MultiIdentityParams) {
 				if tt.keystore != "" {
 					sealed, err := types.NewLiteralSecretValue(context.Background(), []byte(tt.keystore))
 					require.NoError(t, err)
 					params.Config.Identity[0].Keystores = &ca.CAKeystoresConfig{Software: &ca.CAKeystoreSoftwareConfig{Password: sealed}}
+				}
+				if tt.unstated {
+					params.KeyStore = &purposelessBackend{params.KeyStore}
 				}
 			})
 			newKey := func(tenant string) *types.KeyAttributes {
@@ -873,14 +1156,16 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 				key.Password = keyPassword
 			}
 			// Another tenant's key under the same name is not the listener's.
-			_, err := authority.KeyStore().GenerateECDSA(context.Background(), newKey("tenant-other"))
+			other := newKey("tenant-other")
+			other.Partition = tt.beside
+			_, err := authority.KeyStore().GenerateECDSA(context.Background(), other)
 			require.NoError(t, err)
 			issued := storeListenerCert(t, authority, host, key)
 
 			var logs bytes.Buffer
 			cfg := validConfig()
 			cfg.ACME.HTTPSAddr = fmt.Sprintf("127.0.0.1:%d", getAvailablePort(t))
-			cfg.ACME.ExternalURL = "https://" + host + ":8443"
+			cfg.ACME.ExternalURL = "https://" + net.JoinHostPort(host, "8443")
 			tca, err := New(WithCA(authority), WithStorageFactory(newMockStorageFactory()), WithConfig(cfg),
 				WithLogger(slog.New(slog.NewTextHandler(&logs, nil))))
 			require.NoError(t, err)
@@ -900,11 +1185,15 @@ func TestServe_ResolvesTheStoredListenerKey(t *testing.T) {
 // key names, stores it and returns it.
 func storeListenerCert(t *testing.T, authority *ca.CA, host string, key *types.KeyAttributes) *x509.Certificate {
 	t.Helper()
+	names := &ca.SubjectAlternativeNames{DNS: []string{host}}
+	if net.ParseIP(host) != nil {
+		names = &ca.SubjectAlternativeNames{IPs: []string{host}}
+	}
 	issued, err := authority.IssueCertificate(context.Background(), &ca.CertificateRequest{
 		TenantID:      "tenant-listener",
 		KeyAttributes: key,
 		Subject:       ca.Subject{CommonName: host},
-		SANS:          &ca.SubjectAlternativeNames{DNS: []string{host}},
+		SANS:          names,
 		Valid:         1,
 	})
 	require.NoError(t, err)

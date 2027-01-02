@@ -28,7 +28,10 @@ import (
 	"time"
 
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
 	"github.com/jeremyhahn/go-xkms/pkg/certstore"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/hardware"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 	"github.com/stretchr/testify/assert"
@@ -211,6 +214,49 @@ func TestCertificate_FailedLookupIsNotAMiss(t *testing.T) {
 			}
 		})
 	}
+}
+
+// unreadableHardware is a hardware certificate storage that cannot be read.
+type unreadableHardware struct {
+	hardware.HardwareCertStorage
+}
+
+func (unreadableHardware) GetCert(string) (*x509.Certificate, error) {
+	return nil, hardware.ErrHardwareUnavailable
+}
+
+// TestCertificate_UnreadableHardwareIsNotAMiss proves that a certificate the
+// keystore's hardware could not read is not reported as absent because the
+// keystore's external storage has no copy, and that one neither of them holds
+// is.
+func TestCertificate_UnreadableHardwareIsNotAMiss(t *testing.T) {
+	const name = "on-hardware.example.com"
+	newCA := func(certs hardware.HardwareCertStorage) *CA {
+		hybrid, err := hardware.NewHybridCertStorage(certs, hardware.NewBackendCertStorageAdapter(storage.NewMemory()))
+		require.NoError(t, err)
+		keys, err := software.NewBackend(&software.Config{KeyStorage: storage.NewMemory()})
+		require.NoError(t, err)
+		keystore, err := xkms.New(&xkms.BackendConfig{Backend: keys, CertStorage: hardware.NewHardwareBackendAdapter(hybrid)})
+		require.NoError(t, err)
+		ca := setupTestCA(t)
+		ca.keyStore = keystore
+		return ca
+	}
+	inHardware := hardware.NewBackendCertStorageAdapter(storage.NewMemory())
+	stored, _ := makeSelfSignedCert(t, name)
+	require.NoError(t, inHardware.SaveCert(name, stored))
+
+	cert, err := newCA(unreadableHardware{inHardware}).Certificate(context.Background(), &types.KeyAttributes{CN: name})
+	assert.Nil(t, cert)
+	assert.ErrorIs(t, err, hardware.ErrHardwareUnavailable)
+	assert.NotErrorIs(t, err, ErrCertificateNotFound)
+
+	readable := newCA(inHardware)
+	cert, err = readable.Certificate(context.Background(), &types.KeyAttributes{CN: name})
+	require.NoError(t, err)
+	assert.True(t, stored.Equal(cert))
+	_, err = readable.Certificate(context.Background(), &types.KeyAttributes{CN: "missing"})
+	assert.ErrorIs(t, err, ErrCertificateNotFound)
 }
 
 func TestCertificatePEM_Roundtrip(t *testing.T) {
