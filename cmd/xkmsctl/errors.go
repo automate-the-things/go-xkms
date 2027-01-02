@@ -1623,10 +1623,6 @@ var (
 	// ErrSecretValueEmpty answers an empty value.
 	ErrSecretValueEmpty = errors.New("the secret value is empty; give it with --file, on standard input or at the prompt")
 
-	// ErrSecretConfirmNoTerminal answers a step that must be confirmed when
-	// nobody can be asked.
-	ErrSecretConfirmNoTerminal = errors.New("this cannot be undone and standard input is not a terminal to confirm it on; pass --force to go ahead")
-
 	// ErrSecretInvalidVersion answers a version number below 1.
 	ErrSecretInvalidVersion = errors.New("versions are numbered from 1")
 

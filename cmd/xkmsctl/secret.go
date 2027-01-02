@@ -235,20 +235,10 @@ func readSecretBytes(r io.Reader) ([]byte, error) {
 	}
 }
 
-// confirmSecret asks before a step that cannot be undone. --force skips the
-// question; without a terminal and without --force the step is refused.
-func confirmSecret(cmd *cobra.Command, question string) error {
-	fr := newFlagReader(cmd)
-	force := fr.Bool("force")
-	if err := fr.Err(); err != nil {
-		return err
-	}
-	if force {
-		return nil
-	}
-	if !isTerminalFn(secretStdinFd()) {
-		return ErrSecretConfirmNoTerminal
-	}
+// confirmSecret asks before a step that cannot be undone and reads one line from
+// standard input, which need not be a terminal. Only "y" goes ahead: any other
+// line, or none, ends the command.
+func confirmSecret(question string) error {
 	if _, err := fmt.Fprintf(os.Stderr, "%s [y/N]: ", question); err != nil {
 		return err
 	}
@@ -614,8 +604,8 @@ var secretDestroyCmd = &cobra.Command{
 	Long: `Wipe the value of the versions --versions names, or of every version when it
 names none. The version numbers and the name stay. This cannot be undone.
 
-The command asks first. --force skips the question; without a terminal and
-without --force nothing is destroyed.`,
+The command always asks first and reads the answer from standard input. Nothing
+is destroyed unless the answer is "y".`,
 	Args: cobra.ExactArgs(1),
 	Run: runSecret("credentials:delete", func(cmd *cobra.Command, args []string) error {
 		versions, err := secretVersions(cmd)
@@ -626,7 +616,7 @@ without --force nothing is destroyed.`,
 		if len(versions) > 0 {
 			what = "version " + secretVersionList(versions)
 		}
-		return confirmSecret(cmd, fmt.Sprintf("Destroy %s of secret '%s'? This cannot be undone.", what, args[0]))
+		return confirmSecret(fmt.Sprintf("Destroy %s of secret '%s'? This cannot be undone.", what, args[0]))
 	}, func(ctx context.Context, cmd *cobra.Command, args []string, c secretsClient) error {
 		versions, err := secretVersions(cmd)
 		if err != nil {
@@ -649,11 +639,11 @@ var secretPurgeCmd = &cobra.Command{
 	Long: `Remove the record of a secret: its name, its metadata and every version. This
 cannot be undone.
 
-The command asks first. --force skips the question; without a terminal and
-without --force nothing is removed.`,
+The command always asks first and reads the answer from standard input. Nothing
+is removed unless the answer is "y".`,
 	Args: cobra.ExactArgs(1),
-	Run: runSecret("credentials:delete", func(cmd *cobra.Command, args []string) error {
-		return confirmSecret(cmd, fmt.Sprintf("Remove secret '%s' and all of its versions? This cannot be undone.", args[0]))
+	Run: runSecret("credentials:delete", func(_ *cobra.Command, args []string) error {
+		return confirmSecret(fmt.Sprintf("Remove secret '%s' and all of its versions? This cannot be undone.", args[0]))
 	}, func(ctx context.Context, _ *cobra.Command, args []string, c secretsClient) error {
 		if err := c.CredentialDelete(ctx, args[0]); err != nil {
 			return err
@@ -817,9 +807,6 @@ func init() {
 	secretMetadataCmd.Flags().StringArray("set", nil, "metadata pair key=value (repeatable)")
 	secretMetadataCmd.Flags().Bool("clear", false, "remove all metadata")
 	secretDestroyCmd.Flags().IntSlice("versions", nil, "versions to destroy, for example 1,2 (default: every version)")
-	for _, cmd := range []*cobra.Command{secretDestroyCmd, secretPurgeCmd} {
-		cmd.Flags().BoolP("force", "f", false, "Skip confirmation prompt")
-	}
 	secretRotationPolicySetCmd.Flags().String("interval", "", "time between rotations, for example 720h")
 	secretRotationPolicySetCmd.Flags().Int("retain-versions", 1, "how many versions to keep, the current one included")
 	secretRotationPolicySetCmd.Flags().Bool("disable", false, "turn scheduled rotation off")

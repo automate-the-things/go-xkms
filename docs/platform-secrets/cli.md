@@ -275,21 +275,20 @@ a source that the program that hosts the node supplies. Without one, use
 | Flag | Verb | Type | Default | Purpose |
 |---|---|---|---|---|
 | `--versions` | `destroy` | ints | every version | versions to wipe, for example `1,2` |
-| `--force`, `-f` | `destroy`, `purge` | bool | `false` | do not ask |
 
 ```
 xkmsctl secret delete db-password
 xkmsctl secret undelete db-password
 xkmsctl secret destroy db-password --versions 1
-xkmsctl secret purge db-password --force
+xkmsctl secret purge db-password
 ```
 
 `delete` keeps the values and `undelete` brings them back. `destroy` wipes values
 and keeps the name and the version numbers. `purge` leaves nothing; it also
 succeeds for a name that does not exist.
 
-`destroy` and `purge` ask first. When standard input is not a terminal they
-refuse, unless `--force` is given.
+`destroy` and `purge` always ask first and read the answer from standard input,
+terminal or not. Any answer but `y`, or none, changes nothing.
 
 ### What the errors say
 
