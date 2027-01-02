@@ -184,9 +184,13 @@ RFC 5246. TLS itself is RFC 9846.
     Section 3.9.2 defines the report a quote is made from, and section 3.9.7
     the measurements and runtime registers of the guest in it. The TDX
     appraisal of [plan 2892](../plans/2892.md), slice 4.
-- `DWG_Smart-Card_CCID_Rev110.pdf` — USB Implementers Forum, "Universal Serial
-  Bus Device Class: Smart Card CCID", revision 1.1, 22 April 2005. No package
-  here implements CCID framing; the virtual USB CCID smartcard is part of
+- USB Implementers Forum, "Universal Serial Bus Device Class: Smart Card CCID",
+  revision 1.1, 22 April 2005. Not kept here: its licence page allows copies
+  "for internal use only". Read it at
+  https://www.usb.org/sites/default/files/DWG_Smart-Card_CCID_Rev110.pdf.
+  SHA-256 `bdea660bd0fa36c0ea407eab3436796af09387c257d15b24204d0497a9bf9013`.
+  No package here implements CCID framing; the virtual USB CCID smartcard is
+  part of
   [go-xkey](https://github.com/automate-the-things/go-xkey/tree/main/docs/usb).
 - `kmip-spec-v2.1-os.html` with its figures in `kmip-spec-v2.1-os_files/`,
   `kmip-spec-v1.4-os.pdf` — OASIS "Key Management
