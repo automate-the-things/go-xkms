@@ -913,28 +913,11 @@ in-memory `storage.Backend` for the non-barrier cases, independent of
 - **Makefile targets** — `test-datastore`, `test-dao`, `test-compose`,
   `test-storage`; `integration-test-storage`.
 
-## node-backup-restore (planned)
+## node-backup-restore
 
-The requirement in full behind the `node-backup-restore` row of [SPEC.md](../SPEC.md). It is planned, not built.
+The `node-backup-restore` row of [SPEC.md](../SPEC.md) states the requirement and its acceptance in full. The row is `in progress`; no command of `xkmsctl` or `xkmsd` takes or restores a backup yet.
 
-- `xkmsctl` takes one encrypted, verified backup of everything a single
-  `xkmsd` node needs to start again: the go-qrdb store, the key material and
-  certificates of the software backends, the vaults, the configuration and the
-  barrier state.
-- The restore brings it back onto an empty directory on the same host or on
-  another one.
-- go-qrdb's standalone backup (go-qrdb #1777) carries the store; go-xkms adds
-  only what lies outside it.
-- A key held in a TPM or another hardware backend cannot leave it: the backup
-  lists each such key, and the restore names each one it could not bring back.
-- A node with a `tpm2` barrier restores on another host through its recovery
-  credential.
-
-Acceptance:
-
-- A test backs up a node under write load, restores it on an empty second
-  node, unseals it, signs with a restored software key, reads a vault entry,
-  and refuses a truncated or altered backup with a typed error.
+What the row asks that a reader may not expect: a key held in a TPM or another hardware backend is listed in the backup, not copied, and every tenant's part is under that tenant's own seal, so the operator's recovery key opens the node's own part only.
 
 ## Observability
 

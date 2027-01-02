@@ -11,8 +11,8 @@
 | Upgrade a data directory to a newer release | not available, and not guaranteed to work |
 | Move data to another `datastore.engine` or `datastore.mode` | not available; see [Switching engines or modes](../datastore/user.md#switching-engines-or-modes) |
 
-The planned row `node-backup-restore` of the [specification](../SPEC.md) covers
-backup and restore. Nothing covers upgrades: during alpha, no release promises
+The row `node-backup-restore` of the [specification](../SPEC.md) covers
+backup and restore and is not finished. Nothing covers upgrades: during alpha, no release promises
 to open a data directory that another release wrote. Treat a node's data as
 something you may have to create again. Do not make a node the only holder of a
 key you cannot lose.
@@ -26,7 +26,7 @@ test such a copy or a start from one.
 |---|---|
 | Datastore: key records, users, vaults and the barrier | `datastore.path` |
 | CA bundle, bootstrap TLS certificate, administrator files from `xkmsd init` | `datastore.path` |
-| Seal secrets for the `pkcs11` and `vault` barriers | `<datastore.path>/preseal` |
+| Seal secrets for the `pkcs11` and `vault` barriers, and for a cloud seal with `credential_source: preseal` | `<datastore.path>/preseal` |
 | TPM key blobs that unseal the barrier | `<datastore.path>/tpm2-keys` |
 | PIN state | `<datastore.path>/pin` |
 | ACME state and its audit log | `acme.data_dir`, by default `<datastore.path>/acme` |
