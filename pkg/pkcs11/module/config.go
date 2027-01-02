@@ -355,18 +355,15 @@ func isPlainHost(host string) bool {
 	return err == nil
 }
 
-// hideTarget returns err with the credentials of target removed from its text.
-// A transport reports the address it dialed, whole or in part. The cause stays
-// reachable for errors.Is and errors.As.
+// hideTarget returns err with the credentials of target removed from its text,
+// and what a redirect chose. A transport reports the address it dialed, whole or
+// in part. The cause stays reachable for errors.Is and errors.As.
 func hideTarget(target string, err error) error {
 	safe := safeTarget(target)
-	if safe == target {
-		return err
-	}
 	_, address := cutScheme(target)
 	address = strings.TrimLeft(address, "/")
-	if address == "" {
-		return err // nothing to hide, and an empty key would match everywhere
+	if safe == target {
+		address = "" // the target holds nothing to hide, a dialed URL may
 	}
 	suppressed := func() error {
 		text := hiddenErrorText
@@ -391,17 +388,17 @@ func hideTarget(target string, err error) error {
 		text := strconv.Quote(form)
 		return text[1 : len(text)-1]
 	}
-	hidden := map[string]string{
-		quoted(target):  quoted(safe),
-		quoted(address): quoted(safeAddress),
-		target:          safe,
-		address:         safeAddress,
+	hidden := make(map[string]string)
+	if address != "" { // an empty key would match everywhere
+		hidden[quoted(target)], hidden[quoted(address)] = quoted(safe), quoted(safeAddress)
+		hidden[target] = safe
+		hidden[address] = safeAddress
 	}
 	// A url.Error names the URL it dialed, in the spelling of net/url, so that
 	// URL is replaced as a whole.
 	var dialed *url.Error
 	for chain := err; errors.As(chain, &dialed); chain = dialed.Err {
-		if _, known := hidden[dialed.URL]; known || dialed.URL == "" || len(dialed.URL) > maxRedactedLength {
+		if _, known := hidden[dialed.URL]; known || dialed.URL == "" || dialed.URL == safe || len(dialed.URL) > maxRedactedLength {
 			continue
 		}
 		scheme, _ := cutScheme(dialed.URL)
@@ -571,6 +568,9 @@ func replaceHidden(text string, hidden map[string]string, secrets []string) (rep
 		cuts = append(cuts, part, "\x00") // keeps the text on both sides apart
 	}
 	rest := strings.NewReplacer(cuts...).Replace(text)
+	if _, complete := plainSpelling(rest); !complete {
+		return "", false
+	}
 	// Only the forms that hold the whole secret are cut before the search for it:
 	// one that holds a piece would tear another spelling of the secret apart.
 	remains := func(secret string) bool {
