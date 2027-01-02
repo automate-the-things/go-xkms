@@ -1,6 +1,6 @@
 # PKCS#11 Provider Module — Architecture
 
-> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -33,8 +33,8 @@ Two modes, selected by `XKMS_PKCS11_MODE`:
 
 | Mode | Value | What it is |
 |---|---|---|
-| **remote** | anything else, including unset — the default | the module is a client of an xkmsd; token and object state travel over the `PKCS11State*` RPCs |
-| **local / offline** | `local` or `offline` | the module runs the SDK's embedded service against local key material; no server, no network |
+| **remote** | anything else, including unset — the default | the module is a client of an xkmsd; with `XKMS_PKCS11_STORAGE_TYPE=remote`, token and object state travel over the `PKCS11State*` RPCs |
+| **local / offline** | `local` or `offline` | the module runs the SDK's embedded service against local key material and its `software` backend; no server, no network |
 
 Offline mode exists because a Cryptoki consumer often has no network at the
 moment it needs a key — early boot, a disk-unlock hook, an air-gapped host.
@@ -68,8 +68,9 @@ Both exist; they point opposite ways.
 
 ## Data flow
 
-**Remote mode** — token state is server-side, so several hosts can share one
-token view:
+**Remote mode with remote storage** (`XKMS_PKCS11_STORAGE_TYPE=remote` and a
+token label) — token state is server-side, so several hosts can share one token
+view. The default storage is `memory`: the state then belongs to one process.
 
 ```
 OpenSSL / NSS / Java  →  libxkms_pkcs11.so
@@ -90,7 +91,7 @@ stale view of it.
 ```
 consumer  →  libxkms_pkcs11.so  (XKMS_PKCS11_MODE=local)
    → SDK embedded service
-     → key material under XKMS_PKCS11_LOCAL_KEYDIR (default <StoragePath>/keys)
+     → key material under XKMS_PKCS11_LOCAL_KEYDIR (default <StoragePath>/keys, else ~/.xkms/pkcs11/keys)
        → at-rest protection per XKMS_PKCS11_SEAL_STRATEGY
 ```
 
@@ -114,7 +115,7 @@ The node-local, sign-only server a consumer's remote-mode module connects to is
 Each record is one go-qrdb DAO entity (`pkcs11state.Record`,
 `pkg/pkcs11state/entity.go:20`) of type `pkcs11_state_records` in the
 `pkcs11state` database. Its name, `<tenant>/<token>/<key>`, is the natural key
-the entity ID is hashed from (`pkg/pkcs11state/store.go:73-92`). The system
+the entity ID is hashed from (`pkg/pkcs11state/store.go:69-87`). The system
 scope (no tenant identity) is stored under the system tenant's ID,
 `system/<token>/`. `List` reads the entity type page by page and keeps the
 records of the requested scope and prefix; the go-qrdb SDK cannot register an
@@ -146,11 +147,11 @@ existing remote tokens are re-provisioned.
 - **Remote state is confined to the caller's tenant by the server, not by
   the request.** xkmsd keeps every tenant's token state in one shared
   `pkcs11state` database, opened and written as the embedded node's service
-  principal (`initializePKCS11StateStore`, `pkg/server/server.go:1674-1678`).
+  principal (`initializePKCS11StateStore`, `pkg/server/server.go:2310`).
   It is not behind a tenant barrier. Records are named
-  `<tenant>/<token>/<key>` (`pkg/pkcs11state/store.go:81-92`), and
+  `<tenant>/<token>/<key>` (`pkg/pkcs11state/store.go:77-87`), and
   the service fills the tenant segment from the authenticated identity
-  (`XKMSService.pkcs11StateScope`, `pkg/xkms/servicer_pkcs11state.go:79`,
+  (`XKMSService.pkcs11StateScope`, `pkg/xkms/servicer_pkcs11state.go:92`,
   reusing `scopedTenantIDFromContext`). A request's `tenant_id` is only a
   statement of that tenant. A value naming any other tenant is refused with
   `ErrPKCS11StateTenantMismatch`, and so is a token label containing `/`, which
@@ -164,7 +165,7 @@ existing remote tokens are re-provisioned.
   Environment variables are visible to anything that can read the process
   environment — scope them accordingly.
 - **`CKR_FUNCTION_NOT_SUPPORTED` is a deliberate, distinguishable answer.**
-  `crypto.go:3327` documents the intent: the caller can tell "this token will
+  `crypto.go:3518` documents the intent: the caller can tell "this token will
   never do that" from "that failed".
 
 ### Rejected: taking the tenant from the request body
@@ -177,7 +178,7 @@ always resolved against the caller's own tenant, so it could not catch this.
 
 We also considered accepting only an empty `tenant_id`, the rule the key-op
 transports apply (`tenantForRequest`). It was rejected because the module sends
-its configured `tenant_id` on every call (`pkg/pkcs11/module/module.go:722`).
+its configured `tenant_id` on every call (`pkg/pkcs11/module/module.go:819`).
 Refusing a correct statement of the caller's own tenant would break every
 module that sets one.
 

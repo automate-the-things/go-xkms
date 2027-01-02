@@ -28,21 +28,20 @@ import (
 
 // Common errors
 var (
-	ErrInvalidRequest      = errors.New("invalid request")
-	ErrInvalidBackend      = errors.New("invalid backend")
-	ErrInvalidKeyType      = errors.New("invalid key type")
-	ErrMissingAlgorithm    = errors.New("missing algorithm")
-	ErrMissingKeyID        = errors.New("missing key_id")
-	ErrMissingBackend      = errors.New("missing backend parameter")
-	ErrMissingData         = errors.New("missing data")
-	ErrMissingCiphertext   = errors.New("missing ciphertext")
-	ErrInvalidKeyVersion   = errors.New("invalid key version: must be a positive integer")
-	ErrBackendNotFound     = errors.New("backend not found")
-	ErrInternalError       = errors.New("internal server error")
-	ErrUnauthorized        = errors.New("unauthorized")
-	ErrForbidden           = errors.New("forbidden")
-	ErrServiceUnavailable  = errors.New("service unavailable")
-	ErrSealingNotSupported = errors.New("backend does not support sealing operations")
+	ErrInvalidRequest     = errors.New("invalid request")
+	ErrInvalidBackend     = errors.New("invalid backend")
+	ErrInvalidKeyType     = errors.New("invalid key type")
+	ErrMissingAlgorithm   = errors.New("missing algorithm")
+	ErrMissingKeyID       = errors.New("missing key_id")
+	ErrMissingBackend     = errors.New("missing backend parameter")
+	ErrMissingData        = errors.New("missing data")
+	ErrMissingCiphertext  = errors.New("missing ciphertext")
+	ErrInvalidKeyVersion  = errors.New("invalid key version: must be a positive integer")
+	ErrBackendNotFound    = errors.New("backend not found")
+	ErrInternalError      = errors.New("internal server error")
+	ErrUnauthorized       = errors.New("unauthorized")
+	ErrForbidden          = errors.New("forbidden")
+	ErrServiceUnavailable = errors.New("service unavailable")
 
 	// ErrAuthenticatorRequired is returned by NewServer when Config carries no
 	// Authenticator. The constructor refuses to substitute a NoOp authenticator
@@ -143,8 +142,13 @@ func writeError(w http.ResponseWriter, err error, statusCode int) {
 
 // writeErrorWithMessage writes an error response with a custom message. The
 // error field is scrubbed exactly as writeError scrubs it; message is always
-// a caller-chosen literal and is written as given.
+// a caller-chosen literal and is written as given. A not-leader error is
+// answered with the redirect to the leader (redirectNotLeader) whatever
+// statusCode the caller chose.
 func writeErrorWithMessage(w http.ResponseWriter, err error, message string, statusCode int) {
+	if redirectNotLeader(w, err) {
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(statusCode)
 
@@ -161,7 +165,8 @@ func writeErrorWithMessage(w http.ResponseWriter, err error, message string, sta
 
 // isInternalStatus reports whether statusCode is the server-fault floor
 // whose error text is withheld from the client. Every 5xx status is, except
-// the two this package assigns only to a named, client-facing sentinel:
+// the three this package assigns only to a named, client-facing sentinel:
+// 507 Insufficient Storage (a TPM with no NV space left),
 // 501 Not Implemented (a backend capability boundary such as
 // backend.ErrExportNotSupported or xkms.ErrOperationNotSupported,
 // apierrors.ClassUnimplemented) and 503 Service Unavailable (an unconfigured
@@ -172,7 +177,8 @@ func writeErrorWithMessage(w http.ResponseWriter, err error, message string, sta
 func isInternalStatus(statusCode int) bool {
 	return statusCode >= http.StatusInternalServerError &&
 		statusCode != http.StatusNotImplemented &&
-		statusCode != http.StatusServiceUnavailable
+		statusCode != http.StatusServiceUnavailable &&
+		statusCode != http.StatusInsufficientStorage
 }
 
 // clientErrorText returns the text an error response may carry for err at
@@ -234,8 +240,7 @@ func mapErrorToStatusCode(err error) int {
 		errors.Is(err, ErrMissingCiphertext),
 		errors.Is(err, backend.ErrInvalidKeyType),
 		errors.Is(err, backend.ErrInvalidKeyPartition),
-		errors.Is(err, backend.ErrAsymmetricKeyExportNotAllowed),
-		errors.Is(err, ErrSealingNotSupported):
+		errors.Is(err, backend.ErrAsymmetricKeyExportNotAllowed):
 		return http.StatusBadRequest
 	case errors.Is(err, storage.ErrAlreadyExists):
 		return http.StatusConflict
@@ -246,9 +251,10 @@ func mapErrorToStatusCode(err error) int {
 	// so no key or operation on this backend was ever going to succeed here
 	// -- is a capability boundary, not a fault: 501, matching how
 	// xkms.ErrOperationNotSupported is reported by mapKeyOpError for the same
-	// reason on the crypto RPCs.
+	// reason on the crypto RPCs. So is a backend that cannot seal.
 	case errors.Is(err, backend.ErrExportNotSupported),
-		errors.Is(err, backend.ErrImportNotSupported):
+		errors.Is(err, backend.ErrImportNotSupported),
+		errors.Is(err, xkms.ErrSealingNotSupported):
 		return http.StatusNotImplemented
 	// A specific key that exists but was not created with Exportable=true is
 	// a policy refusal on that key, not a missing backend capability: 403,
@@ -261,21 +267,16 @@ func mapErrorToStatusCode(err error) int {
 }
 
 // handleError is a convenience function that maps the error to a status code
-// and writes the error response. A clustered not-leader condition is handled
-// specially: it is surfaced as 421 Misdirected Request with the leader's Raft
-// coordinates so the client can retry against the leader.
+// and writes the error response. A clustered not-leader condition is a 421
+// naming the leader, as for every writeError caller.
 func handleError(w http.ResponseWriter, err error) {
-	if nl, ok := xkms.AsNotLeader(err); ok {
-		writeNotLeader(w, nl)
-		return
-	}
 	statusCode := mapErrorToStatusCode(err)
 	writeError(w, err, statusCode)
 }
 
 // NotLeaderResponse is the JSON body returned for a clustered not-leader
 // condition. It carries the leader's Raft coordinates, and — when resolvable
-// — the leader's dialable REST address, so the client can retry the write
+// — the leader's dialable API address, so the client can retry the write
 // against the current leader without out-of-band knowledge of the topology.
 type NotLeaderResponse struct {
 	Error            string `json:"error"`
@@ -288,7 +289,7 @@ type NotLeaderResponse struct {
 // writeNotLeader writes a 421 Misdirected Request response for a clustered
 // write that reached a follower. The leader's Raft address (when known) is
 // echoed in the X-XKMS-Leader-Address header and the JSON body; the leader's
-// dialable REST address (when resolved by the caller) is echoed in the
+// dialable API address (when resolved by redirectNotLeader) is echoed in the
 // X-XKMS-Leader-API-Address header and the JSON body. Neither header is ever
 // emitted empty: an unresolved value is simply omitted, which callers treat
 // as "unknown" rather than "empty string".

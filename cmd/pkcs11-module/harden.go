@@ -14,10 +14,8 @@
 package main
 
 import (
-	"log/slog"
 	"sync"
 
-	"github.com/jeremyhahn/go-xkms/pkg/pkcs11/module"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
 
@@ -32,13 +30,15 @@ import (
 // failure by aborting the host. Once, because an application may initialize
 // again after C_Finalize, and the outcome does not change.
 //
-// Like the module's other helpers it answers with a CK_RV rather than a Go
-// error, which the C_Initialize export returns as-is; the error itself is
-// logged here because a CK_RV cannot carry it.
-var hardenProcess = sync.OnceValue(func() module.CK_RV {
-	if _, err := secure.HardenProcess(nil); err != nil {
-		slog.Error("pkcs11: process hardening failed; refusing to initialize", "error", err)
-		return module.CKR_GENERAL_ERROR
-	}
-	return module.CKR_OK
+// Every call returns the error of that one attempt, and C_Initialize logs it
+// each time it refuses because of it.
+var hardenProcess = hardenOnce(func() error {
+	_, err := secure.HardenProcess(nil)
+	return err
 })
+
+// hardenOnce returns a function that calls harden on its first call and answers
+// every call with that result.
+func hardenOnce(harden func() error) func() error {
+	return sync.OnceValue(harden)
+}

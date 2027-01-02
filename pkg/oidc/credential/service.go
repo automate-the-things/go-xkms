@@ -565,6 +565,9 @@ func (s *Service) refresh(ctx context.Context, back Backend, key string, force b
 		// The provider has rotated the refresh token and the write of the
 		// new one failed: the credential most likely needs a new login.
 		s.logger.Error("oidc credential: refreshed tokens could not be stored", "name", rec.Ref.Name, "error", err)
+		if force && tokens.RefreshToken != rec.Tokens.RefreshToken {
+			return nil, afterRedemption(err)
+		}
 		return nil, err
 	}
 	s.emit(ctx, EventRefreshed, next.Ref, "")
@@ -684,6 +687,10 @@ func (s *Service) PollDeviceLogin(ctx context.Context, p scope.Principal, ref Re
 	}
 	out, err := cur.replace(ctx, next, now)
 	if err != nil {
+		if pollErr == nil {
+			s.logger.Error("oidc credential: tokens of a device login could not be stored", "name", next.Ref.Name, "error", err)
+			return nil, afterRedemption(err)
+		}
 		return nil, err
 	}
 	return out.rec.view(), nil

@@ -28,15 +28,17 @@
 //
 // # Basic Usage
 //
-// Signing a JWT with a standard crypto key:
+// Signing a JWT through a key handle. Any crypto.Signer will do: one from a
+// backend, whose private key stays in the HSM, TPM or cloud KMS, or a software
+// key. The key attributes name the signature algorithm, which must fit the key:
 //
-//	privateKey, _ := rsa.GenerateKey(rand.Reader, 2048)
+//	keySigner, _ := backend.Signer(ctx, keyAttrs)
 //	signer := jwt.NewSigner()
 //	claims := jwt.MapClaims{
 //	    "sub": "user123",
 //	    "exp": time.Now().Add(time.Hour).Unix(),
 //	}
-//	token, err := signer.Sign(privateKey, claims)
+//	token, err := signer.SignWithSigner(keySigner, claims, keyAttrs)
 //
 // Verifying a JWT:
 //
@@ -89,7 +91,7 @@
 // The package supports the kid (Key ID) header for key identification:
 //
 //	// Sign with kid
-//	token, err := signer.SignWithKID(privateKey, claims, "pkcs11:key-1")
+//	token, err := signer.SignWithSignerAndKID(keySigner, claims, keyAttrs, "pkcs11:key-1")
 //
 //	// Extract kid from token
 //	kid, err := jwt.ExtractKID(tokenString)
@@ -111,7 +113,7 @@
 //	        ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
 //	    },
 //	}
-//	token, err := signer.Sign(privateKey, claims)
+//	token, err := signer.SignWithSigner(keySigner, claims, keyAttrs)
 //
 // # Verification Options
 //
