@@ -16,13 +16,15 @@
 package main
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/fido2"
 )
 
 // TestVirtualFIDO2HandlerFactory_RequireResidentKey registers a credential
-// that is not resident, with and without the setting.
+// that is not resident, with and without the setting. The setting must give the
+// device's own operation-denied status, not just any enrollment error.
 func TestVirtualFIDO2HandlerFactory_RequireResidentKey(t *testing.T) {
 	for _, required := range []string{"", "true"} {
 		t.Run("required="+required, func(t *testing.T) {
@@ -35,8 +37,19 @@ func TestVirtualFIDO2HandlerFactory_RequireResidentKey(t *testing.T) {
 			}
 			defer func() { _ = handler.Close() }()
 			_, err = handler.EnrollKey(fido2.DefaultEnrollmentConfig("user"))
-			if refused := err != nil; refused != (required == "true") {
-				t.Errorf("EnrollKey error = %v", err)
+			if required == "" {
+				if err != nil {
+					t.Errorf("EnrollKey without the setting: %v", err)
+				}
+				return
+			}
+			// The status error has no exported name: it is the innermost one.
+			status := err
+			for next := errors.Unwrap(status); next != nil; next = errors.Unwrap(status) {
+				status = next
+			}
+			if status == nil || status.Error() != "operation denied" {
+				t.Errorf("EnrollKey with the setting: error = %v, want operation denied", err)
 			}
 		})
 	}
