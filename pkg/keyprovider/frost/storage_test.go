@@ -347,6 +347,36 @@ func TestKeyStore_DeleteKey(t *testing.T) {
 	assert.NoError(t, err, "deleting one key must not touch another")
 }
 
+// TestKeyStore_ReplaceKeyPackage_FewerShares proves a replacement with fewer
+// verification shares leaves none of the old key's behind, and that a failed
+// one brings a deleted share back and removes a share the old key never had.
+func TestKeyStore_ReplaceKeyPackage_FewerShares(t *testing.T) {
+	ctx := context.Background()
+	kv, daos := newFailingDAOs()
+	ks := mustKeyStore(t, daos, newMockSecretBackend(), nil)
+	old, metadata := testKeyPackage("test-key")
+	metadata.Total = 3
+	require.NoError(t, ks.StoreKeyPackage(ctx, "test-key", old, metadata))
+
+	next, _ := testKeyPackage("test-key")
+	next.GroupPublicKey = []byte{11}
+	next.VerificationShares = map[uint32][]byte{2: {21}, 3: {31}}
+
+	kv.failOn(failPut, keyEntityType)
+	requireStoreError(t, ks.replaceKeyPackage(ctx, "test-key", next, metadata), "save key")
+	public, _, err := ks.LoadPublicKeyPackage(ctx, "test-key")
+	require.NoError(t, err)
+	assert.Equal(t, old.GroupPublicKey, public.GroupPublicKey)
+	assert.Equal(t, old.VerificationShares, public.VerificationShares)
+
+	kv.failOn("", "")
+	require.NoError(t, ks.replaceKeyPackage(ctx, "test-key", next, metadata))
+	public, _, err = ks.LoadPublicKeyPackage(ctx, "test-key")
+	require.NoError(t, err)
+	assert.Equal(t, next.GroupPublicKey, public.GroupPublicKey)
+	assert.Equal(t, next.VerificationShares, public.VerificationShares)
+}
+
 func TestKeyStore_DeleteKey_NotFound(t *testing.T) {
 	ks := mustKeyStore(t, testutil.NewMemoryDAOFactory(), newMockSecretBackend(), nil)
 

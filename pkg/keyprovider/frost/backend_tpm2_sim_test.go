@@ -114,6 +114,38 @@ func TestKeyStore_TPM2_MultipleKeys_DistinctSealedObjects(t *testing.T) {
 	require.True(t, bytes.Equal(pkg2.SecretShare.Value, loaded2.SecretShare.Value))
 }
 
+// TestFrostBackend_TPM2_RotateKey_FailureKeepsOldKey proves the old secret
+// share still unseals after a rotation that sealed a new one under the same
+// TPM object name and then failed to save it.
+func TestFrostBackend_TPM2_RotateKey_FailureKeepsOldKey(t *testing.T) {
+	ctx := context.Background()
+	secretBackend, sealAttrs := newTPM2FrostSecretBackend(t)
+	kv, daos := newFailingDAOs()
+	backend, err := NewBackend(&Config{
+		DAOs:                    daos,
+		SecretBackend:           secretBackend,
+		SecretSealKeyAttributes: sealAttrs,
+		Algorithm:               types.FrostAlgorithmEd25519,
+		DefaultThreshold:        2,
+		DefaultTotal:            3,
+		ParticipantID:           1,
+	})
+	require.NoError(t, err)
+	old := rotateTestPackage(t)
+	attrs := tenantKeyAttrs("tenant-a", "k1")
+	require.NoError(t, backend.ImportKeyPackage(ctx, attrs, old))
+
+	kv.failOn(failPut, keyEntityType)
+	require.ErrorIs(t, backend.RotateKey(ctx, attrs), errInjected)
+
+	keyID, err := storageKeyIDOf(attrs)
+	require.NoError(t, err)
+	loaded, _, err := backend.keystore.LoadKeyPackage(ctx, keyID, 0)
+	require.NoError(t, err)
+	require.Equal(t, old.GroupPublicKey, loaded.GroupPublicKey)
+	require.True(t, bytes.Equal(old.SecretShare.Value, loaded.SecretShare.Value))
+}
+
 // TestKeyStore_TPM2_CorruptSealedBlob_TypedError proves that a corrupted
 // (or tampered) sealed secret-share envelope fails to unseal with a typed
 // error rather than returning corrupted plaintext.
