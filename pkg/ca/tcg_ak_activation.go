@@ -19,14 +19,109 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/x509"
+	"crypto/x509/pkix"
+	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	gotpm "github.com/google/go-tpm/tpm2"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
+
+// ErrVTPMAKVirtualPolicyMissing is returned when the AK certificate signed
+// for a virtual TPM lacks the virtual TPM policy
+// (evidence.OIDVirtualTPMPolicy): such a certificate could pass for a
+// platform TPM's, so it is never stored or returned.
+var ErrVTPMAKVirtualPolicyMissing = errors.New("ca: vTPM AK certificate lacks the virtual TPM policy")
+
+// virtualAKCommonNamePrefix comes before the EK certificate's common name in
+// the common name of a virtual TPM's AK certificate.
+const virtualAKCommonNamePrefix = "ak-"
+
+// virtualTPMProfile adds the virtual TPM policy to the policies of the
+// profile it wraps.
+type virtualTPMProfile struct {
+	ProfileProvider
+}
+
+// Apply applies the wrapped profile and then adds the virtual TPM policy.
+func (p virtualTPMProfile) Apply(template *x509.Certificate, request *CertificateRequest) error {
+	if err := p.ProfileProvider.Apply(template, request); err != nil {
+		return err
+	}
+	template.Policies = append(slices.Clone(template.Policies), evidence.OIDVirtualTPMPolicy)
+	return nil
+}
+
+// ValidateTemplate passes the finished template, the virtual TPM policy
+// included, to the wrapped profile when that one validates templates.
+func (p virtualTPMProfile) ValidateTemplate(template *x509.Certificate) error {
+	if validator, ok := p.ProfileProvider.(TemplateValidator); ok {
+		return validator.ValidateTemplate(template)
+	}
+	return nil
+}
+
+// requireVirtualAKPolicy refuses a virtual TPM's AK certificate without the
+// virtual TPM policy.
+func requireVirtualAKPolicy(cert *x509.Certificate) error {
+	if !evidence.HasVirtualTPMPolicy(cert) {
+		return &errs.Detail{Err: ErrVTPMAKVirtualPolicyMissing, Detail: "certificate " + cert.Subject.CommonName}
+	}
+	return nil
+}
+
+// snapshotAKRequest returns a copy of request that shares no field an AK
+// certificate is made from, or a profile reads, with the caller's: the
+// alternative names, the key usages, the extensions, the TPM specification
+// and the external issuer certificate, which is parsed again from its
+// encoding. Signer and KeyAttributes stay the caller's: a signer cannot be
+// copied, and an AK certificate is made from no key attributes.
+func snapshotAKRequest(request *CertificateRequest) (*CertificateRequest, error) {
+	cp := *request
+	if request.SANS != nil {
+		sans := *request.SANS
+		sans.DNS = slices.Clone(sans.DNS)
+		sans.IPs = slices.Clone(sans.IPs)
+		sans.Email = slices.Clone(sans.Email)
+		sans.URIs = slices.Clone(sans.URIs)
+		if sans.HardwareModuleName != nil {
+			module := *sans.HardwareModuleName
+			module.HWType = slices.Clone(module.HWType)
+			sans.HardwareModuleName = &module
+		}
+		cp.SANS = &sans
+	}
+	cp.ExtKeyUsage = slices.Clone(request.ExtKeyUsage)
+	cp.ExtraExtensions = cloneExtensions(request.ExtraExtensions)
+	cp.CSRExtensions = cloneExtensions(request.CSRExtensions)
+	if request.TPMSpecification != nil {
+		specification := *request.TPMSpecification
+		cp.TPMSpecification = &specification
+	}
+	if request.IssuerCert != nil {
+		issuer, err := x509.ParseCertificate(request.IssuerCert.Raw)
+		if err != nil {
+			return nil, &errs.Joined{Lead: ErrInvalidCertificate, Detail: "external issuer certificate", Cause: err}
+		}
+		cp.IssuerCert = issuer
+	}
+	return &cp, nil
+}
+
+// cloneExtensions copies extensions with their identifiers and values.
+func cloneExtensions(extensions []pkix.Extension) []pkix.Extension {
+	cp := slices.Clone(extensions)
+	for i := range cp {
+		cp[i].Id = slices.Clone(cp[i].Id)
+		cp[i].Value = slices.Clone(cp[i].Value)
+	}
+	return cp
+}
 
 // TCGAKActivationChallenge is the credential challenge BeginAKActivation
 // returns: the TPM2_MakeCredential output bound to the requester's verified
@@ -60,7 +155,10 @@ var newAKCredentialChallenge = tpm2.NewCredentialChallenge
 //
 //  1. Verifies the EK certificate chain (ekCertChain: one DER certificate,
 //     or PEM with any intermediates after the leaf) against the configured
-//     TPM-manufacturer trust anchors; with none configured it refuses.
+//     TPM-manufacturer trust anchors; with none configured it refuses. An EK
+//     certificate with the virtual TPM policy is verified against this CA's
+//     own endorsement intermediate alone, never against those anchors; it
+//     must be of request.TenantID and not revoked.
 //  2. Requires akPublicArea (a marshaled TPMT_PUBLIC) to be a restricted
 //     signing key with fixedTPM and fixedParent, and not a decryption key.
 //  3. Builds a TPM2_MakeCredential challenge against the EK for the AK's
@@ -79,6 +177,12 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 	if request == nil {
 		return nil, ErrInvalidRequest
 	}
+	// The certificate is issued for the request as it is judged here: the
+	// caller may change its own before completion.
+	request, err := snapshotAKRequest(request)
+	if err != nil {
+		return nil, err
+	}
 	if len(akPublicArea) == 0 {
 		return nil, &errs.Detail{Err: ErrTCGAKResidencyRequired, Detail: "no ak public area"}
 	}
@@ -90,7 +194,12 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 	if err != nil {
 		return nil, err
 	}
-	if err := ca.verifyEKCertificateChain(ekCert, ekIntermediates); err != nil {
+	if evidence.HasVirtualTPMPolicy(ekCert) {
+		err = ca.verifyVirtualEKCertificate(ctx, ekCert, request.TenantID)
+	} else {
+		err = ca.verifyEKCertificateChain(ekCert, ekIntermediates)
+	}
+	if err != nil {
 		return nil, err
 	}
 
@@ -141,7 +250,9 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 // CompleteAKActivation is the completion step of AK certificate issuance:
 // the device presents the secret TPM2_ActivateCredential recovered from the
 // challenge BeginAKActivation issued, and only when it matches does the CA
-// sign and store the AK certificate with both TCG residency OIDs.
+// sign and store the AK certificate with both TCG residency OIDs. When the EK
+// BeginAKActivation verified is a virtual TPM's, the certificate also carries
+// the virtual TPM policy and a subject the CA wrote.
 //
 // The pending activation is removed on every attempt, successful or not:
 // an activation completes at most once, and a wrong secret ends it.
@@ -150,8 +261,10 @@ func (ca *CA) BeginAKActivation(ctx context.Context, request *CertificateRequest
 // Returns ErrTCGActivationSecretRequired if activationID or activatedSecret
 // is empty, ErrTCGEnrollmentNotFound if no pending activation of tenantID
 // has that id (unknown, already completed or replayed),
-// ErrTCGEnrollmentExpired past its deadline, and
-// ErrTCGActivationSecretMismatch if the secret does not match.
+// ErrTCGEnrollmentExpired past its deadline,
+// ErrTCGActivationSecretMismatch if the secret does not match, and
+// ErrCertificateRevoked if the virtual TPM's EK certificate was revoked since
+// the activation began.
 //
 // Thread-safe: Yes
 func (ca *CA) CompleteAKActivation(ctx context.Context, activationID string, activatedSecret []byte, tenantID string) (*x509.Certificate, error) {
@@ -173,6 +286,12 @@ func (ca *CA) CompleteAKActivation(ctx context.Context, activationID string, act
 	presented := sha256.Sum256(activatedSecret)
 	if subtle.ConstantTimeCompare(presented[:], pending.secretDigest[:]) != 1 {
 		return nil, ErrTCGActivationSecretMismatch
+	}
+
+	if pending.akEK != nil && pending.akEK.virtual {
+		if err := ca.checkVirtualEKNotRevoked(ctx, pending.akEK.serial); err != nil {
+			return nil, err
+		}
 	}
 
 	return ca.issueAKCertificateNamingEK(ctx, pending.request, pending.akPublicKey, pending.akEK)
