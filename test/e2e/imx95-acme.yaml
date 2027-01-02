@@ -1,12 +1,17 @@
 # ACME and CA sections for the i.MX 95 board (row enrolment-imx95-e2e, #2258).
 #
 # The shipped configs/xkmsd.yaml keeps ACME off, and its CA signs no
-# endorsement key certificate. Put the ca section below in the place of the
-# board's own (YAML refuses a second ca key), append the acme section, edit
-# the marked values and restart xkmsd. The root is the shipped one, so a
-# board keeps the CA it has and gets the endorsement CA beside it. Then save
-# the board's root certificate as the trust anchor (tcg-config below) and run
-# test/e2e/enrolment-imx95.sh from the lab node with
+# endorsement key certificate. In the board's own configuration:
+#   1. Keep the ca section as it is deployed: the root, the issuing identity
+#      and selected-ca. Another root entry can make another root CA.
+#   2. Append the identity "xkms TPM Endorsement CA" below, and no other, as
+#      the last entry of ca.identity, and set its parent-ca to the cn of the
+#      deployed root.
+#   3. Add tcg-config below to the ca section (YAML refuses a second ca key).
+#   4. Append the acme section, edit the marked values and restart xkmsd.
+#   5. Save the certificate of the endorsement CA as the trust anchor
+#      (tcg-config below says where it comes from).
+# Then run test/e2e/enrolment-imx95.sh from the lab node with
 #   ACME_DIR=https://<board>:8555/acme/directory
 #   ACME_IDENTIFIER=<a DNS name the board resolves to the lab node; not
 #     localhost, *.local (mDNS), *.test or example.*: the default
@@ -14,10 +19,11 @@
 #     needs the lint exclusion below>
 #   ACME_CLIENT=<trusted-acme-client built with codec_cbor codec_json codec_msgpack>
 # test/e2e/enrolment_imx95_boardconfig_test.go loads the shipped
-# configuration with this section and checks that xkmsd accepts it.
+# configuration with these additions and checks that xkmsd accepts it.
 ca:
   identity:
-    # The root of configs/xkmsd.yaml, unchanged.
+    # KEEP: stands for the identities the board has. This is the root of
+    # configs/xkmsd.yaml; do not copy it over the deployed one.
     - subject:
         cn: "xkms Root CA"
         organization: "go-xkms"
@@ -30,8 +36,8 @@ ca:
           key-type: "CA"
       keystore-type: "software"
       is-root: true
-    # Signs the endorsement key certificates endorse-01 issues, and nothing
-    # else. Without it the server refuses the endorse-01 order.
+    # APPEND: signs the endorsement key certificates endorse-01 issues, and
+    # nothing else. Without it the server refuses the endorse-01 order.
     - subject:
         cn: "xkms TPM Endorsement CA"
         organization: "go-xkms"
@@ -43,20 +49,27 @@ ca:
           hash: "SHA-256"
           key-type: "CA"
       keystore-type: "software"
+      # EDIT: the cn of the deployed root.
       parent-ca: "xkms Root CA"
       purpose: "tpm-endorsement"
       max-path-length-zero: true
+  # KEEP: the deployed values.
   selected-ca: 0
   default-validity-days: 365
-  # The roots enroll-01 accepts an endorsement key certificate from: here the
-  # board's own, which signs the endorsement CA above.
+  # APPEND: the CAs enroll-01 accepts an endorsement key certificate from: here
+  # the endorsement CA above, never the root, which signs certificates of
+  # every kind.
   tcg-config:
     trust-anchors:
       external_root_paths:
-        # EDIT: PEM file of the root certificate "xkms Root CA", saved after
-        # the first start. It is read at each enroll-01 order, so xkmsd needs
-        # no restart for it.
-        - "xkms-data/acme/ek-root.pem"
+        # EDIT: PEM file of the certificate "xkms TPM Endorsement CA". xkmsd
+        # makes it at the first start with that identity. The endorse step of
+        # the script gets it: after "OK step endorse" it is the first
+        # certificate of attested/ek-chain.pem in the run's directory
+        # (WORK/enrolment-imx95.*). Save that one alone here and run the
+        # script again. The file is read at each enroll-01 order, so xkmsd
+        # needs no restart for it.
+        - "xkms-data/acme/ek-endorsement-ca.pem"
 
 acme:
   enabled: true

@@ -47,7 +47,11 @@
 #                writes into a new private subdirectory of it. The account key
 #                of the attested steps and the endorsement request sent for
 #                approval stay in its attested-state: a run that failed after
-#                the approval is repeated with the same WORK
+#                the approval is repeated with the same WORK. When the answer
+#                to the approval was lost, that run stops at "endorse" and
+#                says how to confirm the request. They are kept
+#                per ACME directory and ENDORSE01_EAB_KID, with a lock: while
+#                one run endorses with them, another one stops at "endorse"
 #   STRICT=1     treat the first step that does not work as a failure:
 #                print FAIL and exit 1 there. A run that does not reach both
 #                "OK step endorse" and "OK step enroll" exits 1, whatever
@@ -60,7 +64,10 @@
 # attested steps run next and the certificate-authority path (SignCSR) last.
 # In "endorse" the admin approves the endorsement request of ATTESTED_TPM and
 # the board issues the certificate of its endorsement key (endorse-01); in
-# "enroll" it issues the IAK and IDevID certificates (enroll-01). Each is OK
+# "enroll" it issues the IAK and IDevID certificates (enroll-01), once the
+# certificate of its endorsement CA, the first one of attested/ek-chain.pem in
+# the run's directory, is its trust anchor (tcg-config of
+# test/e2e/imx95-acme.yaml), never the root. Each is OK
 # once the certificates chain to the authenticated board CA alone and certify
 # the keys that TPM holds. With ACME_CLIENT and
 # ACME_IDENTIFIER the ACME path ends at "OK step 6" once the certificate the
@@ -726,6 +733,8 @@ step_attested() {
 		missing="the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset): the admin client certificate is not presented"
 	elif ! command -v timeout >/dev/null 2>&1; then
 		missing="timeout not installed: the attested steps cannot be bounded"
+	elif ! command -v flock >/dev/null 2>&1; then
+		missing="flock not installed: two runs could use one binding at a time"
 	fi
 	if [[ -n "$missing" ]]; then
 		stop endorse "$missing"
@@ -739,7 +748,18 @@ step_attested() {
 		attested_not_reached enroll "the endorse step stopped"
 		return 0
 	fi
-	step_endorse
+	# One run at a time endorses with a binding: a second one would send the
+	# request the first one's order is about to use up. The lock is held on
+	# file descriptor 9 until the step ends or this process does: the commands
+	# it starts do not get the descriptor. The file stays, since a run that
+	# waits for a removed one would lock another file than the next run.
+	if ! exec 9>>"${STATE:?}/lock" || ! flock -n 9; then
+		stop endorse "another run holds ${STATE}/lock: it endorses with the same binding, repeat this run after it"
+		attested_not_reached enroll "the endorse step stopped"
+		return 0
+	fi
+	step_endorse 9>&-
+	exec 9>&-
 	if ((ENDORSED != 1)); then
 		attested_not_reached enroll "the TPM has no endorsement key certificate of the board"
 		return 0
@@ -750,10 +770,13 @@ step_attested() {
 # step_endorse: the TPM's endorsement request, the admin's approval of it in
 # the tenant of the attested account, then endorse-01. A request is kept from
 # before its approval until the board issued with it, so a repeat of a failed
-# run sends the same one: the board approves it, or answers 409 when its
-# approval of it still waits for the order.
+# run sends the same one. The board approves it, or answers 409 when an
+# approval for that TPM still waits for its order. It does not say of which
+# request, and has no route that does. So its 201 to a request is kept beside
+# it (.approved): the order goes on after a 409 only with that answer to the
+# same request, and stops without it.
 step_endorse() {
-	local request code tenant route ek kept repeated=0
+	local request code tenant route ek kept waiting repeated=0
 	if ! tenant=$(attested_tenant); then
 		stop endorse "ENDORSE01_EAB_KID names no usable tenant before its colon"
 		return 0
@@ -786,11 +809,23 @@ step_endorse() {
 	code=$(curl_board --cert "$ADMIN_CERT" --key "$ADMIN_KEY" -o "$ATTESTED/approved.json" -w '%{http_code}' \
 		-H 'Content-Type: application/json' --data @"$ATTESTED/approve.json" "https://${BOARD}${route}" || true)
 	echo "POST ${route} with the admin client certificate: HTTP ${code}"
-	if [[ "$code" == "409" ]] && ((repeated == 1)); then
-		echo "the approval of the earlier run still waits for its order"
-	elif [[ "$code" != "201" ]]; then
+	if [[ "$code" == "201" ]]; then
+		cp "$ATTESTED/endorsement-request.txt" "${kept:?}.approved.new"
+		mv "${kept:?}.approved.new" "${kept:?}.approved"
+	elif [[ "$code" == "409" ]] && ((repeated == 1)) && cmp -s "$kept" "$kept.approved"; then
+		echo "the board approved this request in an earlier run: its approval still waits for the order"
+	elif [[ "$code" == "409" ]] && ((repeated == 1)); then
+		ek=$(openssl pkey -pubin -in "$ATTESTED/ek.pub" -outform DER | openssl dgst -sha256 -r) || ek="unknown"
+		waiting="an approval for this TPM waits, and the board does not say of which request."
+		waiting+=" This run's request is kept in ${kept}, whose date is the time it was first sent."
+		waiting+=" Look up the last approval of ek_sha256 ${ek%% *} in the board's audit trail."
+		waiting+=" If a run with this request made it, copy ${kept} to ${kept}.approved and repeat the run with WORK=${WORK}."
+		waiting+=" If another run made it, repeat that one with its own WORK, whose order uses the approval up, and then this one"
+		stop endorse "POST ${route} -> HTTP 409: ${waiting}"
+		return 0
+	else
 		# 409 to a new request: the approval that waits is of another one.
-		if [[ "$code" == "409" ]]; then rm -f -- "$kept"; fi
+		if [[ "$code" == "409" ]]; then rm -f -- "${kept:?}"; fi
 		stop endorse "POST ${route} -> HTTP ${code} $(body "$ATTESTED/approved.json" 2>/dev/null || true)"
 		return 0
 	fi
@@ -800,7 +835,7 @@ step_endorse() {
 		return 0
 	fi
 	# The certificate used the approval up.
-	rm -f -- "$kept"
+	rm -f -- "${kept:?}" "${kept:?}.approved"
 	attested_certificate endorse EK ek.crt ek-chain.pem ek.pub || return 0
 	ok endorse
 	ENDORSED=1

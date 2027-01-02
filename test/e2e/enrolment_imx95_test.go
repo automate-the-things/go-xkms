@@ -32,9 +32,9 @@ func fakeBoard(t *testing.T, signCSRStatus int) string {
 	return strings.TrimPrefix(srv.URL, "https://")
 }
 
-// runScript runs test/e2e/enrolment-imx95.sh against board and returns its
-// output and exit code.
-func runScript(t *testing.T, board string, env ...string) (string, int) {
+// scriptCommand returns the command that runs test/e2e/enrolment-imx95.sh
+// against board, with a WORK of its own unless env names one.
+func scriptCommand(t *testing.T, board string, env ...string) *exec.Cmd {
 	t.Helper()
 	for _, tool := range []string{"bash", "openssl", "curl"} {
 		if _, err := exec.LookPath(tool); err != nil {
@@ -45,6 +45,14 @@ func runScript(t *testing.T, board string, env ...string) (string, int) {
 	cmd.Env = append(os.Environ(), "BOARD="+board, "WORK="+t.TempDir(), "ACME_CLIENT=", "STRICT=",
 		"ADMIN_CERT=", "ADMIN_KEY=", "BOARD_CA=", "BOARD_CA_SHA256=", "ACME_TENANT=")
 	cmd.Env = append(cmd.Env, env...)
+	return cmd
+}
+
+// runScript runs test/e2e/enrolment-imx95.sh against board and returns its
+// output and exit code.
+func runScript(t *testing.T, board string, env ...string) (string, int) {
+	t.Helper()
+	cmd := scriptCommand(t, board, env...)
 	done := make(chan struct{})
 	var out []byte
 	var err error
