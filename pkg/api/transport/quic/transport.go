@@ -37,6 +37,7 @@ import (
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/tlogerr"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 	"github.com/quic-go/quic-go/http3"
 )
@@ -448,15 +449,35 @@ func (t *Transport) doOnce(ctx context.Context, baseURL, method, path string, bo
 	return respBody, resp.StatusCode, resp.Header, nil
 }
 
+// responseError is a server's refusal with the HTTP status it came with. It
+// reads as its cause. A caller finds the status with errors.As and an
+// interface that has the StatusCode method.
+type responseError struct {
+	status int
+	cause  error
+}
+
+func (e *responseError) Error() string { return e.cause.Error() }
+
+// Unwrap returns the refusal without its status.
+func (e *responseError) Unwrap() error { return e.cause }
+
+// StatusCode returns the HTTP status of the answer.
+func (e *responseError) StatusCode() int { return e.status }
+
 // finishRawResponse turns a completed response's body and status code into
 // the (respBody, error) shape DoRawRequest returns to callers, mirroring the
-// server-error decoding that was previously inline in DoRawRequest.
+// server-error decoding that was previously inline in DoRawRequest. The error
+// keeps the status.
 func finishRawResponse(respBody []byte, status int) ([]byte, error) {
 	if status >= 400 {
 		var errResp struct {
 			Error   string `json:"error"`
 			Message string `json:"message"`
 			Reason  string `json:"reason"`
+			// Details is decoded on its own: a malformed one does not cost
+			// the message.
+			Details json.RawMessage `json:"details"`
 		}
 		var cause error
 		if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Error != "" {
@@ -464,12 +485,14 @@ func finishRawResponse(respBody []byte, status int) ([]byte, error) {
 		} else if err == nil && errResp.Message != "" {
 			cause = &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)}
 		} else {
-			return nil, &errs.Message{Msg: fmt.Sprintf("server returned status %d: %s", status, string(respBody))}
+			cause = &errs.Message{Msg: fmt.Sprintf("server returned status %d: %s", status, string(respBody))}
+			return nil, &responseError{status: status, cause: cause}
 		}
+		cause = &responseError{status: status, cause: cause}
 		if errResp.Reason == appraisal.EvidenceRefusedCode {
 			return nil, &appraisal.RemoteEvidenceRefusedError{Cause: cause}
 		}
-		return nil, cause
+		return nil, tlogerr.RestoreJSON(cause, errResp.Reason, errResp.Details)
 	}
 
 	return respBody, nil

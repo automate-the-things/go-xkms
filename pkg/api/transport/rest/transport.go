@@ -35,6 +35,7 @@ import (
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/internal/tlogerr"
 	"github.com/jeremyhahn/go-xkms/pkg/trust/bootstrap"
 )
 
@@ -386,26 +387,54 @@ func (t *Transport) leaderBaseURL(addr string) (string, error) {
 	return base, nil
 }
 
+// responseError is a server's refusal with the HTTP status it came with. It
+// reads as its cause. A caller finds the status with errors.As and an
+// interface that has the StatusCode method.
+type responseError struct {
+	status int
+	cause  error
+}
+
+func (e *responseError) Error() string { return e.cause.Error() }
+
+// Unwrap returns the refusal without its status.
+func (e *responseError) Unwrap() error { return e.cause }
+
+// StatusCode returns the HTTP status of the answer.
+func (e *responseError) StatusCode() int { return e.status }
+
 // parseRESTErrorResponse renders a non-2xx REST response body into the
-// client-facing error, preferring the server's structured "error"/"message"
+// client-facing error, which keeps the status, preferring the server's structured "error"/"message"
 // field over the raw body.
 func parseRESTErrorResponse(statusCode int, respBody []byte) error {
 	var errResp struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
 		Reason  string `json:"reason"`
+		// Details is decoded on its own: a malformed one does not cost the
+		// message.
+		Details json.RawMessage `json:"details"`
 	}
 	if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Error != "" {
-		cause := &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)}
+		cause := &responseError{
+			status: statusCode,
+			cause:  &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)},
+		}
 		if errResp.Reason == appraisal.EvidenceRefusedCode {
 			return &appraisal.RemoteEvidenceRefusedError{Cause: cause}
 		}
-		return cause
+		return tlogerr.RestoreJSON(cause, errResp.Reason, errResp.Details)
 	}
 	if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Message != "" {
-		return &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)}
+		return &responseError{
+			status: statusCode,
+			cause:  &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)},
+		}
 	}
-	return &errs.Message{Msg: fmt.Sprintf("server returned status %d: %s", statusCode, string(respBody))}
+	return &responseError{
+		status: statusCode,
+		cause:  &errs.Message{Msg: fmt.Sprintf("server returned status %d: %s", statusCode, string(respBody))},
+	}
 }
 
 // DoRequestWithHeaders performs an HTTP request and returns response headers.
@@ -465,17 +494,7 @@ func (t *Transport) DoRequestWithHeaders(ctx context.Context, method, path strin
 	}
 
 	if resp.StatusCode >= 400 {
-		var errResp struct {
-			Error   string `json:"error"`
-			Message string `json:"message"`
-		}
-		if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Error != "" {
-			return nil, resp.Header, &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Error)}
-		}
-		if err := json.Unmarshal(respBody, &errResp); err == nil && errResp.Message != "" {
-			return nil, resp.Header, &errs.Message{Msg: fmt.Sprintf("server error: %s", errResp.Message)}
-		}
-		return nil, resp.Header, &errs.Message{Msg: fmt.Sprintf("server returned status %d: %s", resp.StatusCode, string(respBody))}
+		return nil, resp.Header, parseRESTErrorResponse(resp.StatusCode, respBody)
 	}
 
 	return respBody, resp.Header, nil

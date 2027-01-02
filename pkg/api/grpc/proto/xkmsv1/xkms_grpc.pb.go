@@ -219,6 +219,10 @@ const (
 	KeystoreService_ListAttestationReferenceValues_FullMethodName   = "/xkms.v1.KeystoreService/ListAttestationReferenceValues"
 	KeystoreService_DeleteAttestationReferenceValues_FullMethodName = "/xkms.v1.KeystoreService/DeleteAttestationReferenceValues"
 	KeystoreService_AppraiseAttestationQuote_FullMethodName         = "/xkms.v1.KeystoreService/AppraiseAttestationQuote"
+	KeystoreService_TransparencyLogAppend_FullMethodName            = "/xkms.v1.KeystoreService/TransparencyLogAppend"
+	KeystoreService_TransparencyLogHead_FullMethodName              = "/xkms.v1.KeystoreService/TransparencyLogHead"
+	KeystoreService_TransparencyLogInclusionProof_FullMethodName    = "/xkms.v1.KeystoreService/TransparencyLogInclusionProof"
+	KeystoreService_TransparencyLogConsistencyProof_FullMethodName  = "/xkms.v1.KeystoreService/TransparencyLogConsistencyProof"
 	KeystoreService_PKCS11StatePut_FullMethodName                   = "/xkms.v1.KeystoreService/PKCS11StatePut"
 	KeystoreService_PKCS11StatePutIfAbsent_FullMethodName           = "/xkms.v1.KeystoreService/PKCS11StatePutIfAbsent"
 	KeystoreService_PKCS11StateCAS_FullMethodName                   = "/xkms.v1.KeystoreService/PKCS11StateCAS"
@@ -765,6 +769,19 @@ type KeystoreServiceClient interface {
 	// AppraiseAttestationQuote appraises a TPM quote and returns the
 	// attestation result.
 	AppraiseAttestationQuote(ctx context.Context, in *AppraiseAttestationQuoteRequest, opts ...grpc.CallOption) (*AttestationResult, error)
+	// TransparencyLogAppend appends an entry under the caller's SPIFFE ID. The
+	// declared permission admits the call; the service then requires the append
+	// or revoke permission of the entry's kind.
+	TransparencyLogAppend(ctx context.Context, in *TransparencyLogAppendRequest, opts ...grpc.CallOption) (*TransparencyLogAppendResponse, error)
+	// TransparencyLogHead returns a log's current head and its signed
+	// checkpoint.
+	TransparencyLogHead(ctx context.Context, in *TransparencyLogHeadRequest, opts ...grpc.CallOption) (*TransparencyLogHeadResponse, error)
+	// TransparencyLogInclusionProof returns the RFC 9162 proof that an entry is
+	// in a tree of the log.
+	TransparencyLogInclusionProof(ctx context.Context, in *TransparencyLogInclusionProofRequest, opts ...grpc.CallOption) (*TransparencyLogInclusionProofResponse, error)
+	// TransparencyLogConsistencyProof returns the RFC 9162 proof that one tree
+	// of the log is a prefix of another.
+	TransparencyLogConsistencyProof(ctx context.Context, in *TransparencyLogConsistencyProofRequest, opts ...grpc.CallOption) (*TransparencyLogConsistencyProofResponse, error)
 	PKCS11StatePut(ctx context.Context, in *PKCS11StatePutRequest, opts ...grpc.CallOption) (*PKCS11StatePutResponse, error)
 	PKCS11StatePutIfAbsent(ctx context.Context, in *PKCS11StatePutIfAbsentRequest, opts ...grpc.CallOption) (*PKCS11StatePutIfAbsentResponse, error)
 	PKCS11StateCAS(ctx context.Context, in *PKCS11StateCASRequest, opts ...grpc.CallOption) (*PKCS11StateCASResponse, error)
@@ -2816,6 +2833,46 @@ func (c *keystoreServiceClient) AppraiseAttestationQuote(ctx context.Context, in
 	return out, nil
 }
 
+func (c *keystoreServiceClient) TransparencyLogAppend(ctx context.Context, in *TransparencyLogAppendRequest, opts ...grpc.CallOption) (*TransparencyLogAppendResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TransparencyLogAppendResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_TransparencyLogAppend_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) TransparencyLogHead(ctx context.Context, in *TransparencyLogHeadRequest, opts ...grpc.CallOption) (*TransparencyLogHeadResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TransparencyLogHeadResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_TransparencyLogHead_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) TransparencyLogInclusionProof(ctx context.Context, in *TransparencyLogInclusionProofRequest, opts ...grpc.CallOption) (*TransparencyLogInclusionProofResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TransparencyLogInclusionProofResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_TransparencyLogInclusionProof_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *keystoreServiceClient) TransparencyLogConsistencyProof(ctx context.Context, in *TransparencyLogConsistencyProofRequest, opts ...grpc.CallOption) (*TransparencyLogConsistencyProofResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(TransparencyLogConsistencyProofResponse)
+	err := c.cc.Invoke(ctx, KeystoreService_TransparencyLogConsistencyProof_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *keystoreServiceClient) PKCS11StatePut(ctx context.Context, in *PKCS11StatePutRequest, opts ...grpc.CallOption) (*PKCS11StatePutResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(PKCS11StatePutResponse)
@@ -3747,6 +3804,19 @@ type KeystoreServiceServer interface {
 	// AppraiseAttestationQuote appraises a TPM quote and returns the
 	// attestation result.
 	AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error)
+	// TransparencyLogAppend appends an entry under the caller's SPIFFE ID. The
+	// declared permission admits the call; the service then requires the append
+	// or revoke permission of the entry's kind.
+	TransparencyLogAppend(context.Context, *TransparencyLogAppendRequest) (*TransparencyLogAppendResponse, error)
+	// TransparencyLogHead returns a log's current head and its signed
+	// checkpoint.
+	TransparencyLogHead(context.Context, *TransparencyLogHeadRequest) (*TransparencyLogHeadResponse, error)
+	// TransparencyLogInclusionProof returns the RFC 9162 proof that an entry is
+	// in a tree of the log.
+	TransparencyLogInclusionProof(context.Context, *TransparencyLogInclusionProofRequest) (*TransparencyLogInclusionProofResponse, error)
+	// TransparencyLogConsistencyProof returns the RFC 9162 proof that one tree
+	// of the log is a prefix of another.
+	TransparencyLogConsistencyProof(context.Context, *TransparencyLogConsistencyProofRequest) (*TransparencyLogConsistencyProofResponse, error)
 	PKCS11StatePut(context.Context, *PKCS11StatePutRequest) (*PKCS11StatePutResponse, error)
 	PKCS11StatePutIfAbsent(context.Context, *PKCS11StatePutIfAbsentRequest) (*PKCS11StatePutIfAbsentResponse, error)
 	PKCS11StateCAS(context.Context, *PKCS11StateCASRequest) (*PKCS11StateCASResponse, error)
@@ -4425,6 +4495,18 @@ func (UnimplementedKeystoreServiceServer) DeleteAttestationReferenceValues(conte
 }
 func (UnimplementedKeystoreServiceServer) AppraiseAttestationQuote(context.Context, *AppraiseAttestationQuoteRequest) (*AttestationResult, error) {
 	return nil, status.Error(codes.Unimplemented, "method AppraiseAttestationQuote not implemented")
+}
+func (UnimplementedKeystoreServiceServer) TransparencyLogAppend(context.Context, *TransparencyLogAppendRequest) (*TransparencyLogAppendResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TransparencyLogAppend not implemented")
+}
+func (UnimplementedKeystoreServiceServer) TransparencyLogHead(context.Context, *TransparencyLogHeadRequest) (*TransparencyLogHeadResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TransparencyLogHead not implemented")
+}
+func (UnimplementedKeystoreServiceServer) TransparencyLogInclusionProof(context.Context, *TransparencyLogInclusionProofRequest) (*TransparencyLogInclusionProofResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TransparencyLogInclusionProof not implemented")
+}
+func (UnimplementedKeystoreServiceServer) TransparencyLogConsistencyProof(context.Context, *TransparencyLogConsistencyProofRequest) (*TransparencyLogConsistencyProofResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method TransparencyLogConsistencyProof not implemented")
 }
 func (UnimplementedKeystoreServiceServer) PKCS11StatePut(context.Context, *PKCS11StatePutRequest) (*PKCS11StatePutResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method PKCS11StatePut not implemented")
@@ -8104,6 +8186,78 @@ func _KeystoreService_AppraiseAttestationQuote_Handler(srv interface{}, ctx cont
 	return interceptor(ctx, in, info, handler)
 }
 
+func _KeystoreService_TransparencyLogAppend_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TransparencyLogAppendRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).TransparencyLogAppend(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_TransparencyLogAppend_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).TransparencyLogAppend(ctx, req.(*TransparencyLogAppendRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_TransparencyLogHead_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TransparencyLogHeadRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).TransparencyLogHead(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_TransparencyLogHead_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).TransparencyLogHead(ctx, req.(*TransparencyLogHeadRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_TransparencyLogInclusionProof_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TransparencyLogInclusionProofRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).TransparencyLogInclusionProof(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_TransparencyLogInclusionProof_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).TransparencyLogInclusionProof(ctx, req.(*TransparencyLogInclusionProofRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _KeystoreService_TransparencyLogConsistencyProof_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(TransparencyLogConsistencyProofRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(KeystoreServiceServer).TransparencyLogConsistencyProof(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: KeystoreService_TransparencyLogConsistencyProof_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(KeystoreServiceServer).TransparencyLogConsistencyProof(ctx, req.(*TransparencyLogConsistencyProofRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _KeystoreService_PKCS11StatePut_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(PKCS11StatePutRequest)
 	if err := dec(in); err != nil {
@@ -9668,6 +9822,22 @@ var KeystoreService_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "AppraiseAttestationQuote",
 			Handler:    _KeystoreService_AppraiseAttestationQuote_Handler,
+		},
+		{
+			MethodName: "TransparencyLogAppend",
+			Handler:    _KeystoreService_TransparencyLogAppend_Handler,
+		},
+		{
+			MethodName: "TransparencyLogHead",
+			Handler:    _KeystoreService_TransparencyLogHead_Handler,
+		},
+		{
+			MethodName: "TransparencyLogInclusionProof",
+			Handler:    _KeystoreService_TransparencyLogInclusionProof_Handler,
+		},
+		{
+			MethodName: "TransparencyLogConsistencyProof",
+			Handler:    _KeystoreService_TransparencyLogConsistencyProof_Handler,
 		},
 		{
 			MethodName: "PKCS11StatePut",

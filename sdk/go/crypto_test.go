@@ -1116,6 +1116,18 @@ func (*noopClient) DeleteSigningKeyBinding(context.Context, *transport.DeleteSig
 func (*noopClient) ResolveSigningKey(context.Context, *transport.ResolveSigningKeyRequest) (*transport.SigningKeyResolution, error) {
 	return nil, nil
 }
+func (*noopClient) TransparencyLogAppend(context.Context, *transport.TransparencyLogAppendRequest) (*transport.TransparencyLogAppendResponse, error) {
+	return nil, nil
+}
+func (*noopClient) TransparencyLogHead(context.Context, *transport.TransparencyLogHeadRequest) (*transport.TransparencyLogHeadResponse, error) {
+	return nil, nil
+}
+func (*noopClient) TransparencyLogInclusionProof(context.Context, *transport.TransparencyLogInclusionProofRequest) (*transport.TransparencyLogInclusionProofResponse, error) {
+	return nil, nil
+}
+func (*noopClient) TransparencyLogConsistencyProof(context.Context, *transport.TransparencyLogConsistencyProofRequest) (*transport.TransparencyLogConsistencyProofResponse, error) {
+	return nil, nil
+}
 func (*noopClient) PutAttestationEndorsement(context.Context, *transport.PutAttestationEndorsementRequest) (*transport.AttestationEndorsement, error) {
 	return nil, nil
 }

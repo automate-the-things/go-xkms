@@ -47,6 +47,7 @@ __export(index_exports, {
   SshClient: () => SshClient,
   TenantsClient: () => TenantsClient,
   TpmPolicyClient: () => TpmPolicyClient,
+  TransparencyLogClient: () => TransparencyLogClient,
   UnsupportedSignatureAlgorithmError: () => UnsupportedSignatureAlgorithmError,
   UsersClient: () => UsersClient,
   VAULT_PASSKEY_RP_NAME: () => VAULT_PASSKEY_RP_NAME,
@@ -190,9 +191,9 @@ function resolveAuthPaths(overrides) {
 }
 
 // src/http.ts
-function buildURL(baseURL, path, query) {
+function buildURL(baseURL, path2, query) {
   const base = baseURL.replace(/\/+$/, "");
-  let url = `${base}${path.startsWith("/") ? path : `/${path}`}`;
+  let url = `${base}${path2.startsWith("/") ? path2 : `/${path2}`}`;
   if (query) {
     const parts = [];
     for (const [key, value] of Object.entries(query)) {
@@ -220,13 +221,13 @@ var HttpCore = class {
     this.fetchImpl = config.fetch ?? globalThis.fetch.bind(globalThis);
   }
   /** request performs a call and returns the decoded body. */
-  async request(method, path, opts = {}) {
-    const { data } = await this.requestRaw(method, path, opts);
+  async request(method, path2, opts = {}) {
+    const { data } = await this.requestRaw(method, path2, opts);
     return data;
   }
   /** requestRaw performs a call and returns the decoded body plus the Response. */
-  async requestRaw(method, path, opts = {}) {
-    const url = buildURL(this.baseURL, path, opts.query);
+  async requestRaw(method, path2, opts = {}) {
+    const url = buildURL(this.baseURL, path2, opts.query);
     const headers = { ...opts.headers ?? {} };
     const useAuth = opts.auth !== false;
     if (useAuth && this.token && headers["Authorization"] === void 0) {
@@ -893,8 +894,8 @@ var OIDCDeviceLoginError = class extends Error {
   }
 };
 function credentialPath(ref, action) {
-  const path = `${BASE7}/${encodePathSegment(ref.scope)}/${encodePathSegment(ref.name)}`;
-  return action ? `${path}/${action}` : path;
+  const path2 = `${BASE7}/${encodePathSegment(ref.scope)}/${encodePathSegment(ref.name)}`;
+  return action ? `${path2}/${action}` : path2;
 }
 function refQuery(ref) {
   return { tenant_id: ref.tenant_id, owner: ref.owner };
@@ -1447,8 +1448,8 @@ function pcrBranch(bank, pcrs) {
   return { conditions: [{ type: "pcr", bank, pcrs }] };
 }
 function policyPath(name, action) {
-  const path = `${BASE15}/${encodePathSegment(name)}`;
-  return action ? `${path}/${action}` : path;
+  const path2 = `${BASE15}/${encodePathSegment(name)}`;
+  return action ? `${path2}/${action}` : path2;
 }
 var TpmPolicyClient = class {
   constructor(http) {
@@ -1539,6 +1540,33 @@ var TpmPolicyClient = class {
   }
 };
 
+// src/clients/transparencyLog.ts
+var LOG_OF_KIND = "-";
+function path(log, verb) {
+  return `/api/v1/transparency-log/${encodeURIComponent(log || LOG_OF_KIND)}/${verb}`;
+}
+var TransparencyLogClient = class {
+  constructor(http) {
+    __publicField(this, "http", http);
+  }
+  /** POST /api/v1/transparency-log/{log}/entries — appends an entry under the caller's SPIFFE ID. */
+  append(req) {
+    return this.http.request("POST", path(req.log, "entries"), { body: req });
+  }
+  /** GET /api/v1/transparency-log/{log}/head — the current head and its signed checkpoint. */
+  head(log, tenantId) {
+    return this.http.request("GET", path(log, "head"), { query: { tenant_id: tenantId } });
+  }
+  /** GET /api/v1/transparency-log/{log}/inclusion-proof — proves entry index is in the tree of size entries. */
+  inclusionProof(log, index, size, tenantId) {
+    return this.http.request("GET", path(log, "inclusion-proof"), { query: { tenant_id: tenantId, index, size } });
+  }
+  /** GET /api/v1/transparency-log/{log}/consistency-proof — proves the tree of size1 is a prefix of the tree of size2. */
+  consistencyProof(log, size1, size2, tenantId) {
+    return this.http.request("GET", path(log, "consistency-proof"), { query: { tenant_id: tenantId, size1, size2 } });
+  }
+};
+
 // src/clients/users.ts
 var BASE16 = "/api/v1/users";
 function userPath(username, suffix = "") {
@@ -1603,6 +1631,7 @@ var XkmsClient = class {
     __publicField(this, "oidcCredentials");
     __publicField(this, "signingKeys");
     __publicField(this, "attestation");
+    __publicField(this, "transparencyLog");
     __publicField(this, "platform");
     __publicField(this, "tpmPolicies");
     __publicField(this, "credentials");
@@ -1626,6 +1655,7 @@ var XkmsClient = class {
     this.oidcCredentials = new OidcCredentialClient(this.http);
     this.signingKeys = new SigningKeyClient(this.http);
     this.attestation = new AttestationAppraisalClient(this.http);
+    this.transparencyLog = new TransparencyLogClient(this.http);
     this.platform = new PlatformClient(this.http);
     this.tpmPolicies = new TpmPolicyClient(this.http);
     this.credentials = new CredentialsClient(this.http);
@@ -1982,6 +2012,7 @@ async function unlockWithXkey(fingerprints, win = window, timeoutMs = XKEY_UNLOC
   SshClient,
   TenantsClient,
   TpmPolicyClient,
+  TransparencyLogClient,
   UnsupportedSignatureAlgorithmError,
   UsersClient,
   VAULT_PASSKEY_RP_NAME,

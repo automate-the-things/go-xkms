@@ -577,6 +577,13 @@ var rpcMethods = map[string]rpcMethod{
 	"attestation.reference_values.delete": handle(auth.ResourceAttestationReferenceValues, auth.ActionDelete, (*Server).handleAttestationReferenceValuesDelete),
 	"attestation.appraise":                handle(auth.ResourceAttestationVerifier, auth.ActionVerify, (*Server).handleAttestationAppraise),
 
+	// Transparency log (go-xkms#1601): the gate of the TransparencyLog RPCs. The
+	// service requires the permission of an append's kind.
+	"transparency.log.append":            handle(auth.ResourceTransparencyLog, auth.ActionGet, (*Server).handleTransparencyLogAppend),
+	"transparency.log.head":              handle(auth.ResourceTransparencyLog, auth.ActionGet, (*Server).handleTransparencyLogHead),
+	"transparency.log.inclusion_proof":   handle(auth.ResourceTransparencyLog, auth.ActionGet, (*Server).handleTransparencyLogInclusionProof),
+	"transparency.log.consistency_proof": handle(auth.ResourceTransparencyLog, auth.ActionGet, (*Server).handleTransparencyLogConsistencyProof),
+
 	// Attested-caller evidence (pkg/attestation/peergate) --
 	// pkg/auth.ResourcePeerAttestation, an xkms-owned resource family scoped
 	// in pkg/apimodule/module_scopes.go and exempt from the gate itself.

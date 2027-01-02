@@ -46,7 +46,7 @@ COPY . .
 
 # Build xkmsd with the raft tag so NewClusteredNode is available.
 RUN CGO_ENABLED=1 go build -buildvcs=false \
-    -tags "raft pkcs8 codec_cbor codec_json codec_msgpack" \
+    -tags "raft pkcs8 codec_cbor codec_json codec_msgpack qrdb_vlog" \
     -ldflags "-w -s" \
     -o /out/xkmsd \
     ./cmd/xkmsd/

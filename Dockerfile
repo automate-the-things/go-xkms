@@ -283,7 +283,7 @@ USER testuser
 # buildcache), so an unchanged package is not compiled again.
 RUN --mount=type=cache,id=go-xkms-server-gocache,target=/gocache,uid=1000,gid=1000 \
     mkdir -p /app && \
-    GOCACHE=/gocache CGO_ENABLED=1 go build -buildvcs=false -tags "pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,frost,gms_pure_go,codec_cbor,codec_json,codec_msgpack" \
+    GOCACHE=/gocache CGO_ENABLED=1 go build -buildvcs=false -tags "pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,frost,gms_pure_go,codec_cbor,codec_json,codec_msgpack,qrdb_vlog" \
     -o /app/xkmsd ./cmd/xkmsd/
 
 # Validate that the server binary exists
@@ -291,7 +291,7 @@ RUN test -f /app/xkmsd || (echo "ERROR: Server binary not built" && exit 1)
 
 # Build the application with all backends enabled
 RUN --mount=type=cache,id=go-xkms-server-gocache,target=/gocache,uid=1000,gid=1000 \
-    GOCACHE=/gocache go build -buildvcs=false -tags "pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,frost,gms_pure_go,codec_cbor,codec_json,codec_msgpack" -v ./... 2>&1 | grep -v "build constraints exclude all Go files" || true
+    GOCACHE=/gocache go build -buildvcs=false -tags "pkcs8,tpm2,awskms,gcpkms,azurekv,pkcs11,frost,gms_pure_go,codec_cbor,codec_json,codec_msgpack,qrdb_vlog" -v ./... 2>&1 | grep -v "build constraints exclude all Go files" || true
 
 # Health check to verify SoftHSM is accessible
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

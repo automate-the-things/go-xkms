@@ -184,6 +184,7 @@ type XKMSService struct {
 	devices        subsystem[*devicereg.Registry]
 	peerEvidence   subsystem[*peergate.Collector]
 	appraiser      subsystem[*appraisal.Appraiser]
+	tlogConfig     subsystem[*TransparencyLogConfig]
 	dekStatus      subsystem[DEKStatusSource] // tenant DEK keyring status; nil reports no DEKs
 	// The relying party and tenant router are published by host builds
 	// while ceremonies may already read them.
