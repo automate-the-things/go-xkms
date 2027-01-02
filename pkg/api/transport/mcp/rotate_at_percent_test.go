@@ -15,6 +15,7 @@ package mcp
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	mcpclient "github.com/mark3labs/mcp-go/client"
@@ -38,17 +39,42 @@ import (
 // usage limits. It is spelled out, so a change of the derived name fails here.
 const setKeySafetyTool = "xkms_v1_KeystoreService_SetKeySafety"
 
-// toolCallRecorder is an MCP session transport that notes the name of each
-// tool called through it. The tests call it from one goroutine.
-type toolCallRecorder struct {
-	mcptransport.Interface
-	tools []string
+// recordedToolCall is the name and the arguments of one tools/call request,
+// decoded from the JSON that goes over the wire.
+type recordedToolCall struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments"`
 }
 
-// SendRequest notes the tool a tools/call request names and sends it on.
+// toolCallRecorder is an MCP session transport that notes each tool call made
+// through it. The tests call it from one goroutine.
+type toolCallRecorder struct {
+	mcptransport.Interface
+	calls []recordedToolCall
+}
+
+// tools returns the names of the tools called, in order.
+func (r *toolCallRecorder) tools() []string {
+	names := make([]string, 0, len(r.calls))
+	for _, call := range r.calls {
+		names = append(names, call.Name)
+	}
+	return names
+}
+
+// SendRequest notes the tool a tools/call request names and the arguments it
+// carries, and sends it on.
 func (r *toolCallRecorder) SendRequest(ctx context.Context, req mcptransport.JSONRPCRequest) (*mcptransport.JSONRPCResponse, error) {
-	if params, ok := req.Params.(mcpgo.CallToolParams); ok && req.Method == string(mcpgo.MethodToolsCall) {
-		r.tools = append(r.tools, params.Name)
+	if req.Method == string(mcpgo.MethodToolsCall) {
+		params, err := json.Marshal(req.Params)
+		if err != nil {
+			return nil, err
+		}
+		var call recordedToolCall
+		if err := json.Unmarshal(params, &call); err != nil {
+			return nil, err
+		}
+		r.calls = append(r.calls, call)
 	}
 	return r.Interface.SendRequest(ctx, req)
 }
@@ -88,16 +114,26 @@ func storedSafety(t *testing.T, svc *xkms.XKMSService) *keypolicy.Safety {
 }
 
 // TestE2E_RotateAtPercentIsStored proves rotate_at_percent reaches the key's
-// stored limits unchanged through the derived SetKeySafety tool.
+// stored limits unchanged through the derived SetKeySafety tool, a zero
+// included, which resets the threshold stored before it. Both uint64 limits go
+// out as decimal strings, the form protojson gives a uint64.
 func TestE2E_RotateAtPercentIsStored(t *testing.T) {
 	tr, svc, recorder := connectWithSafetyKey(t)
+	ctx := context.Background()
+	const earlierPercent = 42 // no case sends it
 
 	for name, percent := range map[string]int32{"lowest": 1, "between": 85, "highest": 100, "absent": 0} {
 		t.Run(name, func(t *testing.T) {
-			recorder.tools = nil
-			_, err := tr.SetKeySafety(context.Background(), &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 100, MaxBytes: 4096, WarningPercent: 70, RotateAtPercent: percent})
+			_, err := tr.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 100, RotateAtPercent: earlierPercent})
 			require.NoError(t, err)
-			assert.Equal(t, []string{setKeySafetyTool}, recorder.tools)
+			require.Equal(t, int32(earlierPercent), storedSafety(t, svc).RotateAtPercent)
+
+			recorder.calls = nil
+			_, err = tr.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 100, MaxBytes: 4096, WarningPercent: 70, RotateAtPercent: percent})
+			require.NoError(t, err)
+			require.Equal(t, []string{setKeySafetyTool}, recorder.tools())
+			assert.Equal(t, "100", recorder.calls[0].Arguments["maxOperations"])
+			assert.Equal(t, "4096", recorder.calls[0].Arguments["maxBytes"])
 			assert.Equal(t, &keypolicy.Safety{MaxOperations: 100, MaxBytes: 4096, WarningPercent: 70, RotateAtPercent: percent}, storedSafety(t, svc))
 		})
 	}
@@ -115,14 +151,14 @@ func TestE2E_RotateAtPercentOutOfRangeIsInvalidArgument(t *testing.T) {
 
 	for name, percent := range map[string]int32{"over 100": 101, "negative": -1} {
 		t.Run(name, func(t *testing.T) {
-			recorder.tools = nil
+			recorder.calls = nil
 			_, err := tr.SetKeySafety(ctx, &transport.SetKeySafetyRequest{Backend: "software", KeyID: "aead", MaxOperations: 50, RotateAtPercent: percent})
 			var rpcErr *RPCError
 			require.ErrorAs(t, err, &rpcErr)
 			assert.Equal(t, qrdbsdk.MCPCodeInvalidArgument, rpcErr.WireCode)
 			assert.Equal(t, xkmsmcp.ErrCodeInvalidParams, rpcErr.Code)
 			assert.Contains(t, rpcErr.Message, "rotate_at_percent")
-			assert.Equal(t, []string{setKeySafetyTool}, recorder.tools)
+			assert.Equal(t, []string{setKeySafetyTool}, recorder.tools())
 			assert.Equal(t, &keypolicy.Safety{MaxOperations: 100, RotateAtPercent: 90}, storedSafety(t, svc))
 		})
 	}
