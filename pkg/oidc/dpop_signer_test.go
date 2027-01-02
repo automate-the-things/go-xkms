@@ -21,7 +21,9 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
 	"io"
 	"math/big"
@@ -119,6 +121,85 @@ func verifyDPoPProof(t *testing.T, proof string) *jwt.Token {
 	return token
 }
 
+// dpopPrivateKey returns the private key that SerializePrivateKey writes for a
+// generated or deserialized key.
+func dpopPrivateKey(t *testing.T, key *DPoPKey) *ecdsa.PrivateKey {
+	t.Helper()
+	pemData, err := key.SerializePrivateKey()
+	require.NoError(t, err)
+	block, rest := pem.Decode([]byte(pemData))
+	require.NotNil(t, block)
+	require.Empty(t, rest)
+	require.Equal(t, "EC PRIVATE KEY", block.Type)
+	priv, err := x509.ParseECPrivateKey(block.Bytes)
+	require.NoError(t, err)
+	return priv
+}
+
+// recordingSigner passes SignMessage on to a key's own signer and records the
+// messages.
+type recordingSigner struct {
+	DPoPSigner
+	msgs  []string
+	spoil bool // change the signature before it is returned
+}
+
+func (r *recordingSigner) SignMessage(random io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	r.msgs = append(r.msgs, string(msg))
+	if r.spoil {
+		msg = append([]byte("x"), msg...)
+	}
+	return r.DPoPSigner.SignMessage(random, msg, opts)
+}
+
+// requireSignsThroughSigner proves that key makes its proofs with its signer
+// alone and verifies each signature before it returns the proof.
+func requireSignsThroughSigner(t *testing.T, key *DPoPKey) {
+	t.Helper()
+	require.IsType(t, &softwareDPoPSigner{}, key.signer)
+	rec := &recordingSigner{DPoPSigner: key.signer}
+	key.signer = rec
+
+	proof, err := key.GenerateProof(testProofOptions())
+	require.NoError(t, err)
+	token := verifyDPoPProof(t, proof)
+	assert.Equal(t, "dpop+jwt", token.Header["typ"])
+	assert.Equal(t, []string{proof[:strings.LastIndex(proof, ".")]}, rec.msgs)
+
+	rec.spoil = true
+	proof, err = key.GenerateProof(testProofOptions())
+	require.ErrorIs(t, err, xkmsjwt.ErrECDSASignatureUnverified)
+	assert.Empty(t, proof)
+}
+
+func TestDPoPKey_GeneratedKeySignsThroughSigner(t *testing.T) {
+	key, err := GenerateDPoPKey()
+	require.NoError(t, err)
+	requireSignsThroughSigner(t, key)
+}
+
+func TestDPoPKey_DeserializedKeySignsThroughSigner(t *testing.T) {
+	generated, err := GenerateDPoPKey()
+	require.NoError(t, err)
+	pemData, err := generated.SerializePrivateKey()
+	require.NoError(t, err)
+
+	key, err := DeserializeDPoPKey(pemData)
+	require.NoError(t, err)
+	assert.Equal(t, generated.PublicJWK(), key.PublicJWK())
+	again, err := key.SerializePrivateKey()
+	require.NoError(t, err)
+	assert.Equal(t, pemData, again, "the PEM form must not change")
+	requireSignsThroughSigner(t, key)
+
+	x, y := dpopCoordinates(generated.public)
+	d, err := dpopPrivateKey(t, generated).Bytes()
+	require.NoError(t, err)
+	fromJWK, err := DPoPKeyFromCoordinates(x, y, d)
+	require.NoError(t, err)
+	requireSignsThroughSigner(t, fromJWK)
+}
+
 func testProofOptions() *DPoPProofOptions {
 	return &DPoPProofOptions{HTTPMethod: "POST", HTTPUri: "https://idp.example/token"}
 }
@@ -132,7 +213,7 @@ func TestNewDPoPKeyFromSigner_ProofVerifies(t *testing.T) {
 			signer := newFakeSigner(t, tc.raw)
 			key, err := NewDPoPKeyFromSigner(signer)
 			require.NoError(t, err)
-			assert.Nil(t, key.PrivateKey)
+			assert.Same(t, signer, key.signer, "the key must sign through the signer it was given")
 
 			proof, err := key.GenerateProof(testProofOptions())
 			require.NoError(t, err)
@@ -280,7 +361,9 @@ func TestDPoPKey_Signer_PublicJWK(t *testing.T) {
 	key, err := NewDPoPKeyFromSigner(signer)
 	require.NoError(t, err)
 
-	want := (&DPoPKey{PrivateKey: signer.priv}).PublicJWK()
+	software, err := newSoftwareDPoPKey(signer.priv)
+	require.NoError(t, err)
+	want := software.PublicJWK()
 	require.NotNil(t, want)
 	assert.Equal(t, want, key.PublicJWK())
 
