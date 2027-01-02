@@ -14,7 +14,8 @@
 package testutil
 
 import (
-	"crypto/sha256"
+	"bytes"
+	"crypto"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
@@ -23,14 +24,17 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/go-jose/go-jose/v4"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/deviceconfig"
 )
@@ -44,6 +48,12 @@ import (
 // the http-01 validator follow the identifiers the client ordered; when every
 // one is a DNS name, finalize refuses a CSR that names anything else.
 //
+// It holds the client to the protocol as a server does: every request but
+// the directory and newNonce is a POST of a flattened JWS whose signature,
+// nonce, URL and key are checked (RFC 8555 §6), and an order moves only
+// through the states of §7.1.6. It keeps one order, the latest, and only the
+// account that made it reaches the order and its resources.
+//
 // It exists to test client code that must talk to something shaped like a
 // real ACME server — including go-xkms's enroll-01 and device-attest-01
 // device-identity challenges, whose CSR is a packed TCG-CSR-IDEVID rather
@@ -53,25 +63,25 @@ import (
 type FakeACMEDirectory struct {
 	*httptest.Server
 
-	mu             sync.Mutex
-	nonceCounter   int64
+	mu           sync.Mutex
+	nonceCounter int64
+
+	// nonces are the nonces handed out and not used yet: a request redeems
+	// its nonce once (RFC 8555 §6.5).
+	nonces map[string]bool
+
 	challengeTypes []string
-	certs          [][]byte
 
-	orderStatus     string
-	authzStatus     string
-	challengeStatus string
+	// certs are the certificates an order gets at finalize, unless
+	// certsFromCSR is set.
+	certs [][]byte
 
-	// accountKeys tracks the JWK (RFC 7517, encoded as jwkEncode in
-	// golang.org/x/crypto/acme produces it — deterministic per public key)
-	// of every account key that has completed a newAccount request, so a
-	// repeat request for the same key is answered per RFC 8555 §7.3.1
-	// rather than treated as a brand new account.
-	accountKeys map[string]bool
+	// accounts holds the public key of every registered account by its URL,
+	// the "kid" of the account's requests (RFC 8555 §6.2).
+	accounts map[string]*jose.JSONWebKey
 
-	// accountJWK is the JWK of the latest newAccount request: an http-01
-	// validator receives the key authorization derived from it.
-	accountJWK string
+	// order is the latest order, nil until the first new-order request.
+	order *fakeOrder
 
 	// certsFromCSR, when set with SetCertsFromCSR, overrides certs with
 	// certificates computed from the CSR bytes the client submits at
@@ -90,13 +100,6 @@ type FakeACMEDirectory struct {
 	// challenge, its authorization and the order invalid.
 	http01Validate func(identifier, token, keyAuth string) error
 
-	// identifiers are the identifiers of the latest new-order request; the
-	// order and its authorization name them, the http-01 validator gets the
-	// first one's value, and finalize of an order of DNS identifiers refuses
-	// a CSR whose DNS names differ (RFC 8555 §7.4). A request without any
-	// leaves defaultIdentifiers.
-	identifiers []FakeIdentifier
-
 	// deviceConfigMAC and deviceConfigTemplate, set with
 	// SetDeviceConfiguration, are the one device configuration the order's
 	// device-configuration resource answers for; with none set (or another
@@ -105,13 +108,79 @@ type FakeACMEDirectory struct {
 	deviceConfigTemplate []byte
 }
 
+// fakeOrder is one order with its authorization and challenges. The
+// directory's mutex guards every field that changes after new-order.
+type fakeOrder struct {
+	// account is the URL of the account that made the order.
+	account     string
+	identifiers []FakeIdentifier
+	status      string
+	authzStatus string
+	challenges  []fakeChallenge
+
+	// certs is the issued chain (DER, leaf-first) of a valid order.
+	certs [][]byte
+}
+
+// fakeChallenge is the state of one challenge of an order's authorization;
+// err is why an invalid one failed.
+type fakeChallenge struct {
+	challengeType string
+	status        string
+	err           *fakeProblem
+}
+
+// fakeProblem is an RFC 8555 §6.7 problem: errType is the last part of its
+// urn:ietf:params:acme:error type.
+type fakeProblem struct {
+	status  int
+	errType string
+	err     error
+}
+
+// document is the problem's JSON object.
+func (p *fakeProblem) document() map[string]interface{} {
+	return map[string]interface{}{
+		"type":   "urn:ietf:params:acme:error:" + p.errType,
+		"detail": p.err.Error(),
+		"status": p.status,
+	}
+}
+
+// malformed is the 400 problem for a request that breaks the protocol.
+func malformed(format string, args ...interface{}) *fakeProblem {
+	return &fakeProblem{http.StatusBadRequest, "malformed", fmt.Errorf(format, args...)}
+}
+
+// notFound is the 404 problem for a resource the directory does not have.
+func notFound(format string, args ...interface{}) *fakeProblem {
+	return &fakeProblem{http.StatusNotFound, "malformed", fmt.Errorf(format, args...)}
+}
+
+// orderNotReady is the problem for a request that an order in state status
+// does not allow.
+func orderNotReady(status string) *fakeProblem {
+	return &fakeProblem{http.StatusForbidden, "orderNotReady", fmt.Errorf("the order is %s", status)}
+}
+
+// signedRequest is a request whose JWS passed verifyRequest.
+type signedRequest struct {
+	// account is the URL of the account that signed the request, empty when
+	// the request carries its key ("jwk") instead of a key identifier.
+	account string
+	key     *jose.JSONWebKey
+	payload []byte
+	// challenge is the index in the URL of a request for a challenge.
+	challenge string
+}
+
 // FakeIdentifier is an ACME identifier object (RFC 8555 §9.7.7).
 type FakeIdentifier struct {
 	Type  string `json:"type"`
 	Value string `json:"value"`
 }
 
-// defaultIdentifiers name the order until a new-order request names its own.
+// defaultIdentifiers name an order whose new-order request names none.
 var defaultIdentifiers = []FakeIdentifier{{Type: "permanent-identifier", Value: "device-under-test"}}
 
 // OrderedIdentifiers returns the identifiers of the latest new-order
@@ -119,7 +188,10 @@ var defaultIdentifiers = []FakeIdentifier{{Type: "permanent-identifier", Value: 
 func (d *FakeACMEDirectory) OrderedIdentifiers() []FakeIdentifier {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return append([]FakeIdentifier(nil), d.identifiers...)
+	if d.order == nil {
+		return append([]FakeIdentifier(nil), defaultIdentifiers...)
+	}
+	return append([]FakeIdentifier(nil), d.order.identifiers...)
 }
 
 // SetCertsFromCSR installs f as the source of finalize/cert response bodies,
@@ -161,26 +233,24 @@ func NewFakeACMEDirectoryTLS(t *testing.T, challengeTypes []string, certs [][]by
 // newFakeACMEDirectory builds the unstarted server with its routes.
 func newFakeACMEDirectory(challengeTypes []string, certs [][]byte) *FakeACMEDirectory {
 	d := &FakeACMEDirectory{
-		challengeTypes:  challengeTypes,
-		certs:           certs,
-		orderStatus:     "pending",
-		authzStatus:     "pending",
-		challengeStatus: "pending",
-		identifiers:     defaultIdentifiers,
+		challengeTypes: challengeTypes,
+		certs:          certs,
+		nonces:         make(map[string]bool),
+		accounts:       make(map[string]*jose.JSONWebKey),
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/directory", d.handleDirectory)
 	mux.HandleFunc("/new-nonce", d.handleNewNonce)
-	mux.HandleFunc("/new-account", d.handleNewAccount)
-	mux.HandleFunc("/new-order", d.handleNewOrder)
-	mux.HandleFunc("/order/1", d.handleOrder)
-	mux.HandleFunc("/order/1/device-configuration", d.handleDeviceConfiguration)
-	mux.HandleFunc("/authz/1", d.handleAuthz)
-	mux.HandleFunc("/challenge/", d.handleChallenge)
-	mux.HandleFunc("/finalize/1", d.handleFinalize)
-	mux.HandleFunc("/cert/1", d.handleCert)
-	mux.HandleFunc("/revoke-cert", d.handleRevokeCert)
+	mux.HandleFunc("/new-account", d.signed(d.handleNewAccount))
+	mux.HandleFunc("/new-order", d.byAccount(d.handleNewOrder))
+	mux.HandleFunc("/order/1", d.orderResource(d.postAsGet(d.handleOrder)))
+	mux.HandleFunc("/order/1/device-configuration", d.orderResource(d.handleDeviceConfiguration))
+	mux.HandleFunc("/authz/1", d.orderResource(d.postAsGet(d.handleAuthz)))
+	mux.HandleFunc("/challenge/{index}", d.orderResource(d.handleChallenge))
+	mux.HandleFunc("/finalize/1", d.orderResource(d.handleFinalize))
+	mux.HandleFunc("/cert/1", d.orderResource(d.postAsGet(d.handleCert)))
+	mux.HandleFunc("/revoke-cert", d.signed(d.handleRevokeCert))
 
 	d.Server = httptest.NewUnstartedServer(mux)
 	return d
@@ -204,8 +274,22 @@ func (d *FakeACMEDirectory) SetHTTP01Validator(fn func(identifier, token, keyAut
 }
 
 func (d *FakeACMEDirectory) nextNonce() string {
-	n := atomic.AddInt64(&d.nonceCounter, 1)
-	return base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("fake-nonce-%d-%d", n, time.Now().UnixNano())))
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.nonceCounter++
+	nonce := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf("fake-nonce-%d-%d", d.nonceCounter, time.Now().UnixNano())))
+	d.nonces[nonce] = true
+	return nonce
+}
+
+// redeemNonce reports whether nonce was handed out and not used before, and
+// uses it up.
+func (d *FakeACMEDirectory) redeemNonce(nonce string) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ok := d.nonces[nonce]
+	delete(d.nonces, nonce)
+	return ok
 }
 
 func (d *FakeACMEDirectory) setHeaders(w http.ResponseWriter) {
@@ -243,6 +327,135 @@ func (d *FakeACMEDirectory) handleNewNonce(w http.ResponseWriter, _ *http.Reques
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// requestAlgorithms are the JWS algorithms a request may be signed with: no
+// MAC and not "none" (RFC 8555 §6.2).
+var requestAlgorithms = []jose.SignatureAlgorithm{
+	jose.RS256, jose.RS384, jose.RS512,
+	jose.PS256, jose.PS384, jose.PS512,
+	jose.ES256, jose.ES384, jose.ES512,
+	jose.EdDSA,
+}
+
+// verifyRequest checks r the way a server checks every request but those for
+// the directory and a nonce (RFC 8555 §6.2 to §6.5): a POST of a flattened
+// JWS, under an unused nonce of this directory, for the URL it is sent to,
+// signed by the key it names. That key is the registered account's when the
+// request has a "kid", and the request's own when it has a "jwk".
+func (d *FakeACMEDirectory) verifyRequest(r *http.Request) (*signedRequest, *fakeProblem) {
+	if r.Method != http.MethodPost {
+		return nil, &fakeProblem{http.StatusMethodNotAllowed, "malformed", fmt.Errorf("method %s, want POST", r.Method)}
+	}
+	if mediaType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || mediaType != "application/jose+json" {
+		return nil, &fakeProblem{http.StatusUnsupportedMediaType, "malformed",
+			fmt.Errorf("content type %q, want application/jose+json", r.Header.Get("Content-Type"))}
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, malformed("read request: %w", err)
+	}
+
+	// go-jose also takes the general serialization and an unprotected
+	// header, which RFC 8555 §6.2 rules out.
+	var envelope map[string]json.RawMessage
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		return nil, malformed("request is no JSON object: %w", err)
+	}
+	for _, member := range []string{"signatures", "header"} {
+		if _, ok := envelope[member]; ok {
+			return nil, malformed("JWS has a %q member", member)
+		}
+	}
+	jws, err := jose.ParseSignedJSON(string(body), requestAlgorithms)
+	if err != nil {
+		return nil, malformed("parse JWS: %w", err)
+	}
+	if len(jws.Signatures) != 1 {
+		return nil, malformed("JWS has %d signatures, want 1", len(jws.Signatures))
+	}
+	header := jws.Signatures[0].Protected
+
+	if !d.redeemNonce(header.Nonce) {
+		return nil, &fakeProblem{http.StatusBadRequest, "badNonce", fmt.Errorf("nonce %q is unknown or used", header.Nonce)}
+	}
+	if got, want := header.ExtraHeaders["url"], d.URL+r.URL.Path; got != want {
+		return nil, &fakeProblem{http.StatusForbidden, "unauthorized", fmt.Errorf("JWS url %v, request URL %s", got, want)}
+	}
+
+	key := header.JSONWebKey
+	if (key == nil) == (header.KeyID == "") {
+		return nil, malformed("JWS must have exactly one of jwk and kid")
+	}
+	if key == nil {
+		d.mu.Lock()
+		key = d.accounts[header.KeyID]
+		d.mu.Unlock()
+		if key == nil {
+			return nil, &fakeProblem{http.StatusBadRequest, "accountDoesNotExist", fmt.Errorf("no account %q", header.KeyID)}
+		}
+	}
+	payload, err := jws.Verify(key)
+	if err != nil {
+		return nil, malformed("JWS signature: %w", err)
+	}
+	return &signedRequest{account: header.KeyID, key: key, payload: payload, challenge: r.PathValue("index")}, nil
+}
+
+// signed passes h only requests that verifyRequest accepts.
+func (d *FakeACMEDirectory) signed(h func(http.ResponseWriter, *signedRequest)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		req, problem := d.verifyRequest(r)
+		if problem != nil {
+			d.problem(w, problem)
+			return
+		}
+		h(w, req)
+	}
+}
+
+// byAccount passes h only requests a registered account signed under its key
+// identifier, which every resource but newAccount and revokeCert requires
+// (RFC 8555 §6.2).
+func (d *FakeACMEDirectory) byAccount(h func(http.ResponseWriter, *signedRequest)) http.HandlerFunc {
+	return d.signed(func(w http.ResponseWriter, req *signedRequest) {
+		if req.account == "" {
+			d.problem(w, malformed("JWS has a jwk, want the account's kid"))
+			return
+		}
+		h(w, req)
+	})
+}
+
+// orderHandler answers a request for a resource of order.
+type orderHandler func(w http.ResponseWriter, order *fakeOrder, req *signedRequest)
+
+// orderResource passes h the latest order when the account that made it
+// signed the request; for any other account, and before the first order, the
+// resource is not found.
+func (d *FakeACMEDirectory) orderResource(h orderHandler) http.HandlerFunc {
+	return d.byAccount(func(w http.ResponseWriter, req *signedRequest) {
+		d.mu.Lock()
+		order := d.order
+		d.mu.Unlock()
+		if order == nil || order.account != req.account {
+			d.problem(w, notFound("account %s has no such order", req.account))
+			return
+		}
+		h(w, order, req)
+	})
+}
+
+// postAsGet makes h answer POST-as-GET requests only: their payload is empty
+// (RFC 8555 §6.3).
+func (d *FakeACMEDirectory) postAsGet(h orderHandler) orderHandler {
+	return func(w http.ResponseWriter, order *fakeOrder, req *signedRequest) {
+		if len(req.payload) != 0 {
+			d.problem(w, malformed("POST-as-GET with a payload"))
+			return
+		}
+		h(w, order, req)
+	}
+}
+
 // handleNewAccount implements RFC 8555 §7.3's newAccount semantics for the
 // two request shapes golang.org/x/crypto/acme sends, distinguished by the
 // account key's JWK (every newAccount request is JWK-signed — there is no
@@ -255,357 +468,301 @@ func (d *FakeACMEDirectory) handleNewNonce(w http.ResponseWriter, _ *http.Reques
 //     ErrAccountAlreadyExists after caching the returned account URL as its
 //     KID — the idempotent path production code (and go-xkms#988's tests)
 //     depends on.
-//   - A POST-as-GET existing-account lookup (Client.GetReg, payload
+//   - An existing-account lookup (Client.GetReg, payload
 //     {"onlyReturnExisting":true}): 200 OK with the existing account if the
-//     key is known, otherwise 404 with an accountDoesNotExist problem
-//     document, per §7.3.1.
-func (d *FakeACMEDirectory) handleNewAccount(w http.ResponseWriter, r *http.Request) {
-	jwk, onlyReturnExisting, err := parseACMEAccountJWS(r)
-	if err != nil {
-		d.setHeaders(w)
-		w.WriteHeader(http.StatusBadRequest)
-		d.encodeJSON(w, map[string]interface{}{
-			"type":   "urn:ietf:params:acme:error:malformed",
-			"detail": err.Error(),
-		})
+//     key is known, otherwise an accountDoesNotExist problem document, per
+//     §7.3.1.
+func (d *FakeACMEDirectory) handleNewAccount(w http.ResponseWriter, req *signedRequest) {
+	if req.account != "" {
+		d.problem(w, malformed("newAccount request has a kid, want the account key as jwk"))
+		return
+	}
+	var payload struct {
+		OnlyReturnExisting bool `json:"onlyReturnExisting"`
+	}
+	if err := json.Unmarshal(req.payload, &payload); err != nil {
+		d.problem(w, malformed("newAccount payload: %w", err))
 		return
 	}
 
-	d.mu.Lock()
-	known := d.accountKeys[jwk]
-	if onlyReturnExisting && !known {
-		d.mu.Unlock()
-		d.setHeaders(w)
-		w.WriteHeader(http.StatusNotFound)
-		d.encodeJSON(w, map[string]interface{}{
-			"type":   "urn:ietf:params:acme:error:accountDoesNotExist",
-			"detail": "no account associated with this key",
-		})
+	account, created, err := d.accountFor(req.key, !payload.OnlyReturnExisting)
+	if err != nil {
+		d.problem(w, malformed("account key: %w", err))
 		return
 	}
-	if !known {
-		if d.accountKeys == nil {
-			d.accountKeys = make(map[string]bool)
-		}
-		d.accountKeys[jwk] = true
+	if account == "" {
+		d.problem(w, &fakeProblem{http.StatusNotFound, "accountDoesNotExist", errors.New("no account associated with this key")})
+		return
 	}
-	d.accountJWK = jwk
-	d.mu.Unlock()
 
 	d.setHeaders(w)
-	w.Header().Set("Location", d.URL+"/account/1")
-	if known {
-		w.WriteHeader(http.StatusOK)
-	} else {
+	w.Header().Set("Location", account)
+	if created {
 		w.WriteHeader(http.StatusCreated)
 	}
 	d.encodeJSON(w, map[string]interface{}{
 		"status":  "valid",
 		"contact": []string{"mailto:test@example.com"},
-		"orders":  d.URL + "/account/1/orders",
+		"orders":  account + "/orders",
 	})
 }
 
-// parseACMEAccountJWS extracts the account public key (as its raw JWK JSON,
-// a stable identity for a given key since golang.org/x/crypto/acme encodes
-// it deterministically with a fixed field order) and the
-// "onlyReturnExisting" flag from a JWS-wrapped newAccount request body, per
-// RFC 7515 §3.2 and RFC 8555 §7.3.
-func parseACMEAccountJWS(r *http.Request) (jwk string, onlyReturnExisting bool, err error) {
-	body, err := io.ReadAll(r.Body)
+// accountFor returns the URL of the account registered for key. For a key
+// without one it registers an account when create is set, and otherwise
+// returns an empty URL.
+func (d *FakeACMEDirectory) accountFor(key *jose.JSONWebKey, create bool) (account string, created bool, err error) {
+	want, err := key.Thumbprint(crypto.SHA256)
 	if err != nil {
 		return "", false, err
 	}
-
-	var jws struct {
-		Protected string `json:"protected"`
-		Payload   string `json:"payload"`
-	}
-	if err := json.Unmarshal(body, &jws); err != nil {
-		return "", false, err
-	}
-
-	protectedJSON, err := base64.RawURLEncoding.DecodeString(jws.Protected)
-	if err != nil {
-		return "", false, err
-	}
-	var protected struct {
-		JWK json.RawMessage `json:"jwk"`
-	}
-	if err := json.Unmarshal(protectedJSON, &protected); err != nil {
-		return "", false, err
-	}
-	if len(protected.JWK) == 0 {
-		return "", false, errors.New("newAccount request missing jwk in protected header")
-	}
-
-	if jws.Payload != "" {
-		payloadJSON, err := base64.RawURLEncoding.DecodeString(jws.Payload)
-		if err != nil {
-			return "", false, err
-		}
-		var payload struct {
-			OnlyReturnExisting bool `json:"onlyReturnExisting"`
-		}
-		if err := json.Unmarshal(payloadJSON, &payload); err != nil {
-			return "", false, err
-		}
-		onlyReturnExisting = payload.OnlyReturnExisting
-	}
-
-	return string(protected.JWK), onlyReturnExisting, nil
-}
-
-// jwkThumbprint is the RFC 7638 SHA-256 thumbprint of jwk, base64url without
-// padding: the hash of the key's required members in lexicographic order.
-func jwkThumbprint(jwk string) (string, error) {
-	var k map[string]string
-	if err := json.Unmarshal([]byte(jwk), &k); err != nil {
-		return "", fmt.Errorf("account jwk: %w", err)
-	}
-	var members []string
-	switch k["kty"] {
-	case "EC":
-		members = []string{"crv", "kty", "x", "y"}
-	case "RSA":
-		members = []string{"e", "kty", "n"}
-	case "OKP":
-		members = []string{"crv", "kty", "x"}
-	default:
-		return "", fmt.Errorf("account jwk: unsupported kty %q", k["kty"])
-	}
-	parts := make([]string, 0, len(members))
-	for _, m := range members {
-		v, err := json.Marshal(k[m])
-		if err != nil {
-			return "", err
-		}
-		parts = append(parts, fmt.Sprintf("%q:%s", m, v))
-	}
-	sum := sha256.Sum256([]byte("{" + strings.Join(parts, ",") + "}"))
-	return base64.RawURLEncoding.EncodeToString(sum[:]), nil
-}
-
-// parseACMEFinalizeCSR extracts the raw CSR bytes from a JWS-wrapped
-// finalize request body, per RFC 8555 §7.4 (the payload is {"csr":
-// base64url(csrDER)} -- golang.org/x/crypto/acme.Client.CreateOrderCert's
-// exact request shape).
-func parseACMEFinalizeCSR(r *http.Request) ([]byte, error) {
-	payloadJSON, err := parseACMEJWSPayload(r)
-	if err != nil {
-		return nil, err
-	}
-	var payload struct {
-		CSR string `json:"csr"`
-	}
-	if err := json.Unmarshal(payloadJSON, &payload); err != nil {
-		return nil, err
-	}
-
-	return base64.RawURLEncoding.DecodeString(payload.CSR)
-}
-
-// parseACMEJWSPayload returns the decoded payload of a flattened JWS request
-// body (RFC 7515 §7.2.2); a POST-as-GET's empty payload decodes to nothing.
-func parseACMEJWSPayload(r *http.Request) ([]byte, error) {
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		return nil, err
-	}
-
-	var jws struct {
-		Protected string `json:"protected"`
-		Payload   string `json:"payload"`
-	}
-	if err := json.Unmarshal(body, &jws); err != nil {
-		return nil, err
-	}
-
-	return base64.RawURLEncoding.DecodeString(jws.Payload)
-}
-
-func (d *FakeACMEDirectory) handleNewOrder(w http.ResponseWriter, r *http.Request) {
-	ids := defaultIdentifiers
-	if payload, err := parseACMEJWSPayload(r); err == nil && len(payload) > 0 {
-		var req struct {
-			Identifiers []FakeIdentifier `json:"identifiers"`
-		}
-		if err := json.Unmarshal(payload, &req); err == nil && len(req.Identifiers) > 0 {
-			ids = req.Identifiers
-		}
-	}
-
-	d.setHeaders(w)
-
 	d.mu.Lock()
-	d.orderStatus = "pending"
-	d.authzStatus = "pending"
-	d.challengeStatus = "pending"
-	d.identifiers = ids
+	defer d.mu.Unlock()
+	for url, known := range d.accounts {
+		got, err := known.Thumbprint(crypto.SHA256)
+		if err != nil {
+			return "", false, err
+		}
+		if bytes.Equal(got, want) {
+			return url, false, nil
+		}
+	}
+	if !create {
+		return "", false, nil
+	}
+	account = fmt.Sprintf("%s/account/%d", d.URL, len(d.accounts)+1)
+	d.accounts[account] = key
+	return account, true, nil
+}
+
+func (d *FakeACMEDirectory) handleNewOrder(w http.ResponseWriter, req *signedRequest) {
+	var payload struct {
+		Identifiers []FakeIdentifier `json:"identifiers"`
+	}
+	if err := json.Unmarshal(req.payload, &payload); err != nil {
+		d.problem(w, malformed("newOrder payload: %w", err))
+		return
+	}
+	ids := payload.Identifiers
+	if len(ids) == 0 {
+		ids = defaultIdentifiers
+	}
+
+	order := &fakeOrder{account: req.account, identifiers: ids, status: "pending", authzStatus: "pending"}
+	for _, ct := range d.challengeTypes {
+		order.challenges = append(order.challenges, fakeChallenge{challengeType: ct, status: "pending"})
+	}
+	d.mu.Lock()
+	d.order = order
 	d.mu.Unlock()
 
+	d.setHeaders(w)
 	w.Header().Set("Location", d.URL+"/order/1")
 	w.WriteHeader(http.StatusCreated)
-	d.encodeJSON(w, map[string]interface{}{
-		"status":         "pending",
-		"expires":        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		"identifiers":    ids,
-		"authorizations": []string{d.URL + "/authz/1"},
-		"finalize":       d.URL + "/finalize/1",
-	})
+	d.encodeJSON(w, d.orderObject(order))
 }
 
-func (d *FakeACMEDirectory) handleOrder(w http.ResponseWriter, r *http.Request) {
-	d.setHeaders(w)
-
+// orderObject is the JSON object of order (RFC 8555 §7.1.3).
+func (d *FakeACMEDirectory) orderObject(order *fakeOrder) map[string]interface{} {
 	d.mu.Lock()
-	status := d.orderStatus
-	ids := d.identifiers
-	d.mu.Unlock()
-
-	resp := map[string]interface{}{
-		"status":         status,
+	defer d.mu.Unlock()
+	object := map[string]interface{}{
+		"status":         order.status,
 		"expires":        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		"identifiers":    ids,
+		"identifiers":    order.identifiers,
 		"authorizations": []string{d.URL + "/authz/1"},
 		"finalize":       d.URL + "/finalize/1",
 	}
-	if status == "valid" {
-		resp["certificate"] = d.URL + "/cert/1"
+	if order.status == "valid" {
+		object["certificate"] = d.URL + "/cert/1"
 	}
-	d.encodeJSON(w, resp)
+	return object
 }
 
-func (d *FakeACMEDirectory) handleAuthz(w http.ResponseWriter, r *http.Request) {
+func (d *FakeACMEDirectory) handleOrder(w http.ResponseWriter, order *fakeOrder, _ *signedRequest) {
 	d.setHeaders(w)
+	d.encodeJSON(w, d.orderObject(order))
+}
 
+func (d *FakeACMEDirectory) handleAuthz(w http.ResponseWriter, order *fakeOrder, _ *signedRequest) {
+	challenges := make([]map[string]interface{}, 0, len(order.challenges))
+	for i := range order.challenges {
+		challenges = append(challenges, d.challengeObject(order, i))
+	}
 	d.mu.Lock()
-	status := d.authzStatus
-	id := d.identifiers[0]
+	status := order.authzStatus
 	d.mu.Unlock()
 
-	challenges := make([]map[string]interface{}, 0, len(d.challengeTypes))
-	for i, ct := range d.challengeTypes {
-		challenges = append(challenges, map[string]interface{}{
-			"type":   ct,
-			"url":    fmt.Sprintf("%s/challenge/%d", d.URL, i+1),
-			"token":  fmt.Sprintf("fake-token-%d", i+1),
-			"status": status,
-		})
-	}
-
+	d.setHeaders(w)
 	d.encodeJSON(w, map[string]interface{}{
 		"status":     status,
-		"identifier": id,
+		"identifier": order.identifiers[0],
 		"challenges": challenges,
 		"expires":    time.Now().Add(24 * time.Hour).Format(time.RFC3339),
 	})
 }
 
-func (d *FakeACMEDirectory) handleChallenge(w http.ResponseWriter, r *http.Request) {
-	d.setHeaders(w)
-
-	idx := strings.TrimPrefix(r.URL.Path, "/challenge/")
-	token := "fake-token-" + idx
-	var challengeType string
-	d.mu.Lock()
-	for i, ct := range d.challengeTypes {
-		if fmt.Sprintf("%d", i+1) == idx {
-			challengeType = ct
-			break
-		}
-	}
-	validate := d.http01Validate
-	accountJWK := d.accountJWK
-	identifier := d.identifiers[0].Value
-	d.mu.Unlock()
-
-	if r.Method == http.MethodPost {
-		// The validator runs outside the lock: it calls back into the
-		// client, which may poll this directory while it answers.
-		result := "valid"
-		if challengeType == "http-01" && validate != nil {
-			thumb, err := jwkThumbprint(accountJWK)
-			if err != nil || validate(identifier, token, token+"."+thumb) != nil {
-				result = "invalid"
-			}
-		}
-		d.mu.Lock()
-		d.challengeStatus = result
-		d.authzStatus = result
-		if result == "valid" {
-			d.orderStatus = "ready"
-		} else {
-			d.orderStatus = "invalid"
-		}
-		d.mu.Unlock()
-	}
-	d.mu.Lock()
-	status := d.challengeStatus
-	d.mu.Unlock()
-
-	d.encodeJSON(w, map[string]interface{}{
-		"type":   challengeType,
-		"url":    d.URL + "/challenge/" + idx,
-		"token":  token,
-		"status": status,
-	})
+// challengeToken is the token of an order's challenge i.
+func challengeToken(i int) string {
+	return fmt.Sprintf("fake-token-%d", i+1)
 }
 
-func (d *FakeACMEDirectory) handleFinalize(w http.ResponseWriter, r *http.Request) {
+// challengeObject is the JSON object of order's challenge i (RFC 8555 §8).
+func (d *FakeACMEDirectory) challengeObject(order *fakeOrder, i int) map[string]interface{} {
 	d.mu.Lock()
-	certsFromCSR := d.certsFromCSR
-	ids := d.identifiers
-	d.mu.Unlock()
+	defer d.mu.Unlock()
+	challenge := order.challenges[i]
+	object := map[string]interface{}{
+		"type":   challenge.challengeType,
+		"url":    fmt.Sprintf("%s/challenge/%d", d.URL, i+1),
+		"token":  challengeToken(i),
+		"status": challenge.status,
+	}
+	if challenge.err != nil {
+		object["error"] = challenge.err.document()
+	}
+	return object
+}
 
-	dnsNames := orderedDNSNames(ids)
-	if certsFromCSR != nil || dnsNames != nil {
-		csr, err := parseACMEFinalizeCSR(r)
-		if err != nil {
-			d.problem(w, http.StatusBadRequest, "malformed", err)
+// handleChallenge answers a POST-as-GET with the challenge, and attempts it
+// when the request has a payload, the client's response (RFC 8555 §7.5.1).
+// A challenge is attempted once, and only while its authorization is
+// pending: after that a response changes nothing.
+func (d *FakeACMEDirectory) handleChallenge(w http.ResponseWriter, order *fakeOrder, req *signedRequest) {
+	n, err := strconv.Atoi(req.challenge)
+	if err != nil || n < 1 || n > len(order.challenges) {
+		d.problem(w, notFound("no challenge %q", req.challenge))
+		return
+	}
+	i := n - 1
+	if len(req.payload) > 0 {
+		var response map[string]json.RawMessage
+		if err := json.Unmarshal(req.payload, &response); err != nil {
+			d.problem(w, malformed("challenge response: %w", err))
 			return
 		}
-		if dnsNames != nil {
-			if err := csrNamesMatch(csr, dnsNames); err != nil {
-				d.problem(w, http.StatusForbidden, "badCSR", err)
-				return
-			}
-		}
-		if certsFromCSR != nil {
-			certs, err := certsFromCSR(csr)
-			if err != nil {
-				d.problem(w, http.StatusInternalServerError, "serverInternal", err)
-				return
-			}
-			d.mu.Lock()
-			d.certs = certs
-			d.mu.Unlock()
+		d.attemptChallenge(order, i, req.key)
+	}
+	d.setHeaders(w)
+	d.encodeJSON(w, d.challengeObject(order, i))
+}
+
+// attemptChallenge validates order's challenge i for the account key, unless
+// it or its authorization is past pending, and moves the challenge, the
+// authorization and the order to the state the result gives them (RFC 8555
+// §7.1.6).
+func (d *FakeACMEDirectory) attemptChallenge(order *fakeOrder, i int, key *jose.JSONWebKey) {
+	d.mu.Lock()
+	challenge := &order.challenges[i]
+	if order.authzStatus != "pending" || challenge.status != "pending" {
+		d.mu.Unlock()
+		return
+	}
+	challenge.status = "processing"
+	validate := d.http01Validate
+	d.mu.Unlock()
+
+	// The validator runs outside the lock: it calls back into the client,
+	// which may poll this directory while it answers.
+	var err error
+	if challenge.challengeType == "http-01" && validate != nil {
+		var thumbprint []byte
+		if thumbprint, err = key.Thumbprint(crypto.SHA256); err == nil {
+			token := challengeToken(i)
+			err = validate(order.identifiers[0].Value, token, token+"."+base64.RawURLEncoding.EncodeToString(thumbprint))
 		}
 	}
 
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err != nil {
+		challenge.status = "invalid"
+		challenge.err = &fakeProblem{http.StatusForbidden, "incorrectResponse", err}
+		order.authzStatus = "invalid"
+		order.status = "invalid"
+		return
+	}
+	challenge.status = "valid"
+	// Another challenge may have decided the authorization meanwhile.
+	if order.authzStatus == "pending" {
+		order.authzStatus = "valid"
+		order.status = "ready"
+	}
+}
+
+// handleFinalize issues the certificates of a ready order and of no other
+// (RFC 8555 §7.4). A refused CSR leaves the order ready.
+func (d *FakeACMEDirectory) handleFinalize(w http.ResponseWriter, order *fakeOrder, req *signedRequest) {
+	d.mu.Lock()
+	status := order.status
+	if status == "ready" {
+		order.status = "processing"
+	}
+	d.mu.Unlock()
+	if status != "ready" {
+		d.problem(w, orderNotReady(status))
+		return
+	}
+
+	certs, problem := d.issue(order.identifiers, req.payload)
+	d.mu.Lock()
+	if problem != nil {
+		order.status = "ready"
+	} else {
+		order.certs = certs
+		order.status = "valid"
+	}
+	d.mu.Unlock()
+	if problem != nil {
+		d.problem(w, problem)
+		return
+	}
+
 	d.setHeaders(w)
+	w.Header().Set("Location", d.URL+"/order/1")
+	d.encodeJSON(w, d.orderObject(order))
+}
+
+// issue returns the certificates (DER, leaf-first) for a finalize payload,
+// {"csr": base64url(CSR)}, on an order for ids.
+func (d *FakeACMEDirectory) issue(ids []FakeIdentifier, payload []byte) ([][]byte, *fakeProblem) {
+	var finalize struct {
+		CSR string `json:"csr"`
+	}
+	if err := json.Unmarshal(payload, &finalize); err != nil {
+		return nil, malformed("finalize payload: %w", err)
+	}
+	csr, err := base64.RawURLEncoding.DecodeString(finalize.CSR)
+	if err != nil {
+		return nil, malformed("finalize csr: %w", err)
+	}
+	if len(csr) == 0 {
+		return nil, malformed("finalize payload has no csr")
+	}
+	if dnsNames := orderedDNSNames(ids); dnsNames != nil {
+		if err := csrNamesMatch(csr, dnsNames); err != nil {
+			return nil, &fakeProblem{http.StatusForbidden, "badCSR", err}
+		}
+	}
 
 	d.mu.Lock()
-	d.orderStatus = "valid"
+	certs := d.certs
+	certsFromCSR := d.certsFromCSR
 	d.mu.Unlock()
-
-	w.Header().Set("Location", d.URL+"/order/1")
-	d.encodeJSON(w, map[string]interface{}{
-		"status":         "valid",
-		"expires":        time.Now().Add(24 * time.Hour).Format(time.RFC3339),
-		"identifiers":    ids,
-		"authorizations": []string{d.URL + "/authz/1"},
-		"finalize":       d.URL + "/finalize/1",
-		"certificate":    d.URL + "/cert/1",
-	})
+	if certsFromCSR == nil {
+		return certs, nil
+	}
+	if certs, err = certsFromCSR(csr); err != nil {
+		return nil, &fakeProblem{http.StatusInternalServerError, "serverInternal", err}
+	}
+	return certs, nil
 }
 
 // SetDeviceConfiguration defines the configuration template of the device
 // with mac (any spelling deviceconfig.ParseMAC accepts): the order's
-// device-configuration resource answers that MAC 204 while the order is not
-// yet valid and the template once it is, the way go-xkms's
+// device-configuration resource answers that MAC 204 while the order is ready
+// and the template once it is valid, the way go-xkms's
 // OrderDeviceConfigurationHandler does, and any other MAC the
-// noDeviceConfiguration problem.
+// noDeviceConfiguration problem. An order in another state is not ready.
 func (d *FakeACMEDirectory) SetDeviceConfiguration(mac string, template []byte) error {
 	hw, err := deviceconfig.ParseMAC(mac)
 	if err != nil {
@@ -618,31 +775,30 @@ func (d *FakeACMEDirectory) SetDeviceConfiguration(mac string, template []byte) 
 	return nil
 }
 
-func (d *FakeACMEDirectory) handleDeviceConfiguration(w http.ResponseWriter, r *http.Request) {
-	payload, err := parseACMEJWSPayload(r)
-	if err != nil {
-		d.problem(w, http.StatusBadRequest, "malformed", err)
-		return
-	}
-	var req struct {
+func (d *FakeACMEDirectory) handleDeviceConfiguration(w http.ResponseWriter, order *fakeOrder, req *signedRequest) {
+	var payload struct {
 		MAC string `json:"mac"`
 	}
-	if err := json.Unmarshal(payload, &req); err != nil {
-		d.problem(w, http.StatusBadRequest, "malformed", err)
+	if err := json.Unmarshal(req.payload, &payload); err != nil {
+		d.problem(w, malformed("device configuration payload: %w", err))
 		return
 	}
-	hw, err := deviceconfig.ParseMAC(req.MAC)
+	hw, err := deviceconfig.ParseMAC(payload.MAC)
 	if err != nil {
-		d.problem(w, http.StatusBadRequest, "malformed", err)
+		d.problem(w, malformed("device configuration MAC: %w", err))
 		return
 	}
 
 	d.mu.Lock()
-	status := d.orderStatus
+	status := order.status
 	configured := d.deviceConfigMAC
 	template := d.deviceConfigTemplate
 	d.mu.Unlock()
 
+	if status != "ready" && status != "valid" {
+		d.problem(w, orderNotReady(status))
+		return
+	}
 	if configured == "" || configured != hw.String() {
 		w.Header().Set("Replay-Nonce", d.nextNonce())
 		w.Header().Set("Content-Type", "application/problem+json")
@@ -665,14 +821,12 @@ func (d *FakeACMEDirectory) handleDeviceConfiguration(w http.ResponseWriter, r *
 	}
 }
 
-// problem writes an RFC 8555 §6.7 problem document of the given error type.
-func (d *FakeACMEDirectory) problem(w http.ResponseWriter, status int, errType string, err error) {
+// problem writes p as an RFC 8555 §6.7 problem document.
+func (d *FakeACMEDirectory) problem(w http.ResponseWriter, p *fakeProblem) {
 	d.setHeaders(w)
-	w.WriteHeader(status)
-	d.encodeJSON(w, map[string]interface{}{
-		"type":   "urn:ietf:params:acme:error:" + errType,
-		"detail": err.Error(),
-	})
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(p.status)
+	d.encodeJSON(w, p.document())
 }
 
 // orderedDNSNames returns the sorted values of ids when every one is a DNS
@@ -721,18 +875,53 @@ func csrNamesMatch(csr []byte, want []string) error {
 	return nil
 }
 
-// handleRevokeCert accepts any well-formed revocation request and reports
-// success, mirroring the rest of this fake: it proves out client code that
-// drives golang.org/x/crypto/acme.Client.RevokeCert, not CA revocation
-// business logic (belongs to pkg/acme/server's own tests).
-func (d *FakeACMEDirectory) handleRevokeCert(w http.ResponseWriter, _ *http.Request) {
+// handleRevokeCert reports success for any certificate, mirroring the rest of
+// this fake: it proves out client code that drives
+// golang.org/x/crypto/acme.Client.RevokeCert, not CA revocation business
+// logic (belongs to pkg/acme/server's own tests). A request signed by a key
+// instead of an account must be signed by the certificate's (RFC 8555 §7.6).
+func (d *FakeACMEDirectory) handleRevokeCert(w http.ResponseWriter, req *signedRequest) {
+	var payload struct {
+		Certificate string `json:"certificate"`
+	}
+	if err := json.Unmarshal(req.payload, &payload); err != nil {
+		d.problem(w, malformed("revokeCert payload: %w", err))
+		return
+	}
+	der, err := base64.RawURLEncoding.DecodeString(payload.Certificate)
+	if err != nil {
+		d.problem(w, malformed("revokeCert certificate: %w", err))
+		return
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		d.problem(w, malformed("revokeCert certificate: %w", err))
+		return
+	}
+	if req.account == "" {
+		public, ok := cert.PublicKey.(interface{ Equal(crypto.PublicKey) bool })
+		if !ok || !public.Equal(req.key.Key) {
+			d.problem(w, &fakeProblem{http.StatusForbidden, "unauthorized", errors.New("the request is not signed by the certificate's key")})
+			return
+		}
+	}
 	d.setHeaders(w)
 	w.WriteHeader(http.StatusOK)
 }
 
-func (d *FakeACMEDirectory) handleCert(w http.ResponseWriter, _ *http.Request) {
+// handleCert serves the chain of a valid order; before that there is none.
+func (d *FakeACMEDirectory) handleCert(w http.ResponseWriter, order *fakeOrder, _ *signedRequest) {
+	d.mu.Lock()
+	status := order.status
+	certs := order.certs
+	d.mu.Unlock()
+	if status != "valid" {
+		d.problem(w, notFound("the order is %s and has no certificate", status))
+		return
+	}
+	d.setHeaders(w)
 	w.Header().Set("Content-Type", "application/pem-certificate-chain")
-	for _, der := range d.certs {
+	for _, der := range certs {
 		if err := pemEncodeCertificate(w, der); err != nil {
 			log.Printf("testutil: FakeACMEDirectory failed to PEM-encode a certificate: %v", err)
 			return
