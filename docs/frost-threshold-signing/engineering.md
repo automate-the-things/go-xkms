@@ -199,7 +199,7 @@ dispatches on `backends.frost.secret_backend`'s name and provisions
 | `secret_backend` | Provisioning |
 |---|---|
 | `tpm2` | None — `frost.TPM2SecretSealKeyAttributes(backend.SRKAttributes())`. |
-| `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` | `seal.EnsureSealKey(ctx, <matching StrategyID>, provider, attrs)` — the same idempotent check-and-skip (`GetSymmetricKey`/`GenerateSymmetricKey`) the barrier's hardware seal strategies use (go-xkms#757). |
+| `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` | `seal.EnsureSealKey(ctx, <matching StrategyID>, provider, attrs)` — the same idempotent check-and-skip (`GetSymmetricKey`/`GenerateSymmetricKey`) the barrier's hardware seal strategies use (go-xkms#757). The CMK an operator names in `backends.awskms.key_id` is the barrier's only: `EnsureSealKey` applies it to `seal.SealKeyCN`, and creates a separate key for FROST. |
 | `software`, `pkcs8` | `seal.EnsurePrivateSealKey(ctx, provider, attrs)` (`pkg/seal/cloud_provision.go`) — the asymmetric counterpart to `EnsureSealKey`: `GetKey`-then-`GenerateKey` check-and-skip for a backend whose `Seal` derives its wrapping key from an existing private key rather than a symmetric primitive. |
 
 `pkg/xkms/register_frost.go`'s `newFROSTKeyProvider` factory (see below)
@@ -291,11 +291,18 @@ value and unwrap to a sentinel — for example `NonceReuseError` to
 
 `init()` calls `RegisterBackend(BackendFROST)` and
 `RegisterBackendFactory(BackendFROST, newFROSTKeyProvider)`. The factory
-(`register_frost.go:56`) builds a software-backed `frost.Config` (a `pkcs8`
-`SecretBackend`, and a `DAOs` factory over an in-memory go-qrdb KV store) from a
-`map[string]interface{}` with four optional keys: `"threshold"` (int),
-`"total"` (int), `"participant_id"` (int), and `"allow_plaintext_keys"`
-(bool, default `false`). It provisions the `pkcs8` backend's Ed25519
+reads the keys of the `xkmsd` section `backends.frost` (`"secret_backend"`,
+`"algorithm"`, `"default_threshold"`, `"default_total"`) and two of its own:
+`"participant_id"` (int) and `"allow_plaintext_keys"` (bool, default `false`).
+A host can pass the backend that `"secret_backend"` names as
+`"secret_backend_provider"`, and its database as `"daos"`; the factory then
+creates the seal key as `pkg/server` does. The wrapping key in that backend
+must outlive the shares in `"daos"`: a share cannot be opened without the key
+that sealed it. The factory therefore refuses `"daos"` without a provider, and
+a provider whose type is not the one `"secret_backend"` names, both with
+`ErrInvalidBackendConfigValue` and before it makes a key. Without the two it
+builds a software-backed `frost.Config`: a `pkcs8` `SecretBackend`, and a `DAOs` factory
+over an in-memory go-qrdb KV store. It then provisions the `pkcs8` backend's Ed25519
 wrapping key with `seal.EnsurePrivateSealKey` before constructing
 `frost.Config`, mirroring `pkg/server`'s composition. This factory is
 reachable only through `xkms.AutoInitialize`/direct library embedding —
@@ -305,12 +312,12 @@ wiring `xkmsd` actually uses, and it is independent of this factory.
 
 **`allow_plaintext_keys` (go-xkms#1237).** Before this flag existed, the
 factory built its internal `pkcs8.Config` with no way to ever set
-`AllowPlaintextKeys` (`register_frost.go:65-68`), so `seal.EnsurePrivateSealKey`
+`AllowPlaintextKeys`, so `seal.EnsurePrivateSealKey`
 always failed with `pkcs8.ErrPlaintextKeyNotAllowed` — the factory could
 never produce a working backend at all. It now threads
 `config["allow_plaintext_keys"]` straight through to `pkcs8.Config`, the same
 knob and the same fail-closed default `newPKCS8KeyProvider`
-(`register_pkcs8.go:41`) already exposes for the standalone `pkcs8`
+(`register_pkcs8.go`) already exposes for the standalone `pkcs8`
 backend: `false` unless the caller opts in, because this in-memory,
 per-process secret store has no other encryption-at-rest layer to fall back
 on (unlike `pkg/server`'s `pkcs8` backend, whose plaintext permission is
