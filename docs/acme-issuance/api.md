@@ -268,7 +268,7 @@ that passed credential activation.
 The EK certificate endorse-01 issues uses the `tcg-ek` profile: extended key
 usage tcg-kp-EKCertificate (2.23.133.8.1) (`pkg/ca/profiles.go:566,646`), and
 the TPM's permanent identifier as an otherName in the subjectAltName
-(`pkg/ca/tcg.go:193`).
+(`pkg/ca/tcg.go:194`).
 
 A host that keeps endorsement approvals (`RestService.endorsementApprovals`,
 backed by `endorsement.ApprovalStore`; xkmsd wires one from its ACME
@@ -333,7 +333,7 @@ An enroll-01 order finalized with a TCG-CSR-IDEVID is signed by
 order then serves is one PEM bundle, in this order:
 
 1. the IAK certificate, Common Name `ca.IAKCommonName` (`iak-` prefix,
-   `pkg/ca/tcg.go:484,503`);
+   `pkg/ca/tcg.go:489,503`);
 2. the IDevID certificate, Common Name `<model>-<serial>` from the CSR's
    `ProdModel` and `ProdSerial` (`order_finalize.go:1957`);
 3. the issuing chain (`appendIssuingChain`). When the cluster CA that
