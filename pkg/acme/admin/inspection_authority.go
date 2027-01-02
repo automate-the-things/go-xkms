@@ -452,11 +452,16 @@ func (s *TenantAwareAdminService) makeInspectionKey(ctx context.Context, keys km
 		if err := s.checkInspectionReservation(ctx, tenantID, reserved.ID); err != nil {
 			return nil, err
 		}
-		signer, err := keys.CreateNonExportableCAKey(ctx, tenantID, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm)
+		ended := false
+		signer, err := keys.CreateNonExportableCAKey(ctx, tenantID, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm, func(ctx context.Context) error {
+			ended = true
+			return s.endCreation(ctx, tenantID, reserved.ID)
+		})
 		if err == nil {
 			return signer, nil
 		}
-		notMade := errors.Is(err, kms.ErrInvalidInput)
+		// A key that was made and refused has ended the reservation.
+		notMade := !ended && errors.Is(err, kms.ErrInvalidInput)
 		err = inspectionKeyError("create the key of", err)
 		if req.KeyAlgorithm != "" || !notMade {
 			return nil, err
@@ -611,9 +616,7 @@ func mayStillMakeKey(ctx context.Context, keys kms.InspectionCAKeys, tenantID, c
 func (s *TenantAwareAdminService) abandonInspectionCA(ctx context.Context, keys kms.InspectionCAKeys, tenantID string, reserved entities.TenantInspectionCA) error {
 	// A cancelled request still removes what it made.
 	ctx = context.WithoutCancel(ctx)
-	s.inspection.setEnded(reserved.ID, true)
-	// A record that no longer names the authority has nothing to note.
-	if err := s.recordAbandoned(ctx, tenantID, reserved.ID); err != nil && !isInspectionRecordGone(err) {
+	if err := s.endCreation(ctx, tenantID, reserved.ID); err != nil {
 		return fmt.Errorf("admin: note the end of the failed inspection authority; destroy the authority to remove it: %w", err)
 	}
 	keyErr := keys.DeleteNonExportableCAKey(ctx, tenantID, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm, reserved.ProviderKeyID)
@@ -654,6 +657,18 @@ func (s *TenantAwareAdminService) abandonInspectionCA(ctx context.Context, keys 
 		return keyErr
 	}
 	return errors.Join(keyErr, fmt.Errorf("admin: clear the failed inspection authority; destroy the authority to remove it: %w", err))
+}
+
+// endCreation notes, here and in the record, that the creator of the authority
+// caID makes no key any more, whether or not its request still runs. It comes
+// before every deletion of a key the creation made.
+func (s *TenantAwareAdminService) endCreation(ctx context.Context, tenantID, caID string) error {
+	s.inspection.setEnded(caID, true)
+	// A record that no longer names the authority has nothing to note.
+	if err := s.recordAbandoned(context.WithoutCancel(ctx), tenantID, caID); err != nil && !isInspectionRecordGone(err) {
+		return err
+	}
+	return nil
 }
 
 // recordAbandoned revokes the authority caID and notes that its creator makes

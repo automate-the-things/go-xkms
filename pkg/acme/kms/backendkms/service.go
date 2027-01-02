@@ -378,7 +378,7 @@ func (s *Service) createKey(ctx context.Context, tenantID, caID string, spec key
 	if err != nil {
 		return nil, err
 	}
-	return s.createKeyIn(ctx, b, tenantID, caID, spec)
+	return s.createKeyIn(ctx, b, tenantID, caID, spec, nil)
 }
 
 // inspectionView is tenant for the key of an inspection authority, which is
@@ -536,8 +536,8 @@ func (s *Service) NonExportableBackend(ctx context.Context, tenantID, algorithm 
 // reports the custody of its keys (types.KeyCustodyReporter) must report the
 // new key non-exportable, and one that reports none must declare that it
 // exports no key. Anything else is refused with kms.ErrKeyExportable; a key
-// whose custody is refused is deleted.
-func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error) {
+// whose custody is refused is deleted, after ended (removeRefused).
+func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string, ended func(context.Context) error) (crypto.Signer, error) {
 	spec, err := parseAlgorithm(algorithm)
 	if err != nil {
 		return nil, err
@@ -553,7 +553,7 @@ func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err := deletionDeferred(b.base); err != nil {
 		return nil, err
 	}
-	signer, err := s.createKeyIn(ctx, b, tenantID, caID, spec)
+	signer, err := s.createKeyIn(ctx, b, tenantID, caID, spec, ended)
 	if notMadeByDevice(err) {
 		err = fmt.Errorf("%w: %w", kms.ErrInvalidInput, err)
 	}
@@ -563,9 +563,25 @@ func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err := checkNonExportable(ctx, b, reporter, KeyName(tenantID, caID), spec); err != nil {
 		err = fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
 		// A cancelled request still deletes the key it made.
-		return nil, errors.Join(err, deleteConfirmed(context.WithoutCancel(ctx), b, tenantID, caID, spec, ""))
+		ctx = context.WithoutCancel(ctx)
+		return nil, removeRefused(ctx, err, ended, func() error {
+			return deleteConfirmed(ctx, b, tenantID, caID, spec, "")
+		})
 	}
 	return signer, nil
+}
+
+// removeRefused deletes, with remove, a key that was made and is refused with
+// err, and returns err with what failed beside it. ended, unless it is nil, is
+// called first and stores that the creation has ended: after the deletion the
+// key no longer shows that. When it fails the key stays.
+func removeRefused(ctx context.Context, err error, ended func(context.Context) error, remove func() error) error {
+	if ended != nil {
+		if endErr := ended(ctx); endErr != nil {
+			return errors.Join(err, fmt.Errorf("backendkms: the key is not deleted, the end of its creation was not stored: %w", endErr))
+		}
+	}
+	return errors.Join(err, remove())
 }
 
 // unansweredError is the error of a key generation whose time ran out, or that
@@ -859,8 +875,9 @@ func checkNonExportable(ctx context.Context, b *tenantView, reporter types.KeyCu
 	return nil
 }
 
-// createKeyIn is createKey in the tenant's view b.
-func (s *Service) createKeyIn(ctx context.Context, b *tenantView, tenantID, caID string, spec keySpec) (crypto.Signer, error) {
+// createKeyIn is createKey in the tenant's view b. ended is called before a key
+// it made is deleted again (removeRefused).
+func (s *Service) createKeyIn(ctx context.Context, b *tenantView, tenantID, caID string, spec keySpec, ended func(context.Context) error) (crypto.Signer, error) {
 	name := KeyName(tenantID, caID)
 	unlock := s.creating.lock(name)
 	defer unlock()
@@ -869,7 +886,7 @@ func (s *Service) createKeyIn(ctx context.Context, b *tenantView, tenantID, caID
 		return nil, err
 	}
 	if existing != nil {
-		return s.renewDestroyedKey(ctx, b, tenantID, caID, existing, spec)
+		return s.renewDestroyedKey(ctx, b, tenantID, caID, existing, spec, ended)
 	}
 	attrs, err := genAttrs(b.TenantScopedBackend, name, spec)
 	if err != nil {
@@ -899,12 +916,17 @@ func (s *Service) createKeyIn(ctx context.Context, b *tenantView, tenantID, caID
 		// No caller holds the new key: delete it, so the CA has no key no
 		// one can use and a retry can create it.
 		err = fmt.Errorf("backendkms: tenant %s CA %s signer: %w", tenantID, caID, err)
-		if delErr := b.DeleteKey(ctx, attrs); delErr != nil {
-			err = errors.Join(err, fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, delErr))
-		}
-		return nil, err
+		return nil, removeRefused(ctx, err, ended, func() error { return deleteMade(ctx, b, tenantID, caID, attrs) })
 	}
 	return s.newHandle(tenantID, caID, signer.Public())
+}
+
+// deleteMade deletes the key attrs, which no caller was given.
+func deleteMade(ctx context.Context, b *tenantView, tenantID, caID string, attrs *types.KeyAttributes) error {
+	if err := b.DeleteKey(ctx, attrs); err != nil {
+		return fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, err)
+	}
+	return nil
 }
 
 // renewDestroyedKey answers a create for a CA whose key name is already
@@ -914,7 +936,7 @@ func (s *Service) createKeyIn(ctx context.Context, b *tenantView, tenantID, caID
 // backenderr.ErrKeyDestroyed. Such a key gets a fresh version through the
 // key provider's own rotation, as the login CA key factory does, so a
 // deleted CA can be created again under the same tenant ID.
-func (s *Service) renewDestroyedKey(ctx context.Context, b *tenantView, tenantID, caID string, existing *types.KeyAttributes, spec keySpec) (crypto.Signer, error) {
+func (s *Service) renewDestroyedKey(ctx context.Context, b *tenantView, tenantID, caID string, existing *types.KeyAttributes, spec keySpec, ended func(context.Context) error) (crypto.Signer, error) {
 	if _, err := b.Signer(ctx, existing); err == nil {
 		return nil, fmt.Errorf("backendkms: tenant %s CA %s already has a key", tenantID, caID)
 	} else if !errors.Is(err, backenderr.ErrKeyDestroyed) {
@@ -939,10 +961,7 @@ func (s *Service) renewDestroyedKey(ctx context.Context, b *tenantView, tenantID
 	// checked too; one that does not fit is destroyed again.
 	if !spec.fits(signer.Public()) {
 		err := fmt.Errorf("%w: tenant %s CA %s: the renewed key is not %s-%d", kms.ErrInvalidInput, tenantID, caID, spec.alg, spec.size())
-		if delErr := b.DeleteKey(ctx, existing); delErr != nil {
-			err = errors.Join(err, fmt.Errorf("backendkms: delete tenant %s CA %s key: %w", tenantID, caID, delErr))
-		}
-		return nil, err
+		return nil, removeRefused(ctx, err, ended, func() error { return deleteMade(ctx, b, tenantID, caID, existing) })
 	}
 	return s.newHandle(tenantID, caID, signer.Public())
 }

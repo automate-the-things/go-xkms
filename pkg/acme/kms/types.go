@@ -98,7 +98,11 @@ type InspectionCAKeys interface {
 	// wraps ErrInvalidInput, and no key is left. When the backend was asked
 	// for the key and gave no answer, the error holds one with a method
 	// OutcomeUnknown() bool that returns true: the key may still be made.
-	CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error)
+	// A key that was made and is refused is deleted. Before that ended is
+	// called, unless it is nil, for the caller to store that no other key
+	// follows: once the key is gone nothing else says so. When ended fails
+	// the key is left, and the error says it.
+	CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string, ended func(context.Context) error) (crypto.Signer, error)
 
 	// DeleteNonExportableCAKey deletes the key made with the same
 	// arguments, and a certificate stored under its name. Nil means that

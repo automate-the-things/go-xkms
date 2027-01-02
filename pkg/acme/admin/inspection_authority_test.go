@@ -313,14 +313,14 @@ func (k *faultyKeys) NonExportableBackend(ctx context.Context, tenantID, algorit
 	return backend, full, err
 }
 
-func (k *faultyKeys) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error) {
+func (k *faultyKeys) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string, ended func(context.Context) error) (crypto.Signer, error) {
 	if k.beforeCreate != nil {
 		k.beforeCreate()
 	}
 	if slices.Contains(k.notMade, algorithm) {
 		return nil, fmt.Errorf("%w: the device makes no %s key", kms.ErrInvalidInput, algorithm)
 	}
-	signer, err := k.Service.CreateNonExportableCAKey(ctx, tenantID, caID, backend, algorithm)
+	signer, err := k.Service.CreateNonExportableCAKey(ctx, tenantID, caID, backend, algorithm, ended)
 	if err != nil {
 		return nil, err
 	}
@@ -761,7 +761,7 @@ func TestInspectionCA_CreatorFindsReservationGone(t *testing.T) {
 		reserved = *tenantRecord(t, svc, inspectedTenant).InspectionCA
 		assert.NoError(t, other.DestroyInspectionCA(ctx, inspectedTenant))
 		// The backend makes the key once more, after the entry is gone.
-		_, err := f.keys.CreateNonExportableCAKey(ctx, inspectedTenant, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm)
+		_, err := f.keys.CreateNonExportableCAKey(ctx, inspectedTenant, reserved.ID, reserved.KeyBackend, reserved.KeyAlgorithm, nil)
 		assert.NoError(t, err)
 	}
 	svc.SetTenantCAKeys(keys)
@@ -1168,7 +1168,7 @@ func TestInspectionCA_RecordWithoutKeyBackend(t *testing.T) {
 	}
 	atHand = namedBackend{elsewhere.base, "second"}
 	refused("the backend at hand has no such key")
-	_, err = keys.Service.CreateNonExportableCAKey(ctx, inspectedTenant, made.ID, "software:second@here", "ECDSA-P-384")
+	_, err = keys.Service.CreateNonExportableCAKey(ctx, inspectedTenant, made.ID, "software:second@here", "ECDSA-P-384", nil)
 	require.NoError(t, err)
 	refused("the backend at hand has another key under the name")
 	assert.Equal(t, 1, elsewhere.keyCount(t))
@@ -1292,8 +1292,8 @@ type interruptedKeys struct {
 	deleted   func()
 }
 
-func (k *interruptedKeys) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string) (crypto.Signer, error) {
-	if _, err := k.Service.CreateNonExportableCAKey(ctx, tenantID, caID, backend, algorithm); err != nil {
+func (k *interruptedKeys) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, backend, algorithm string, ended func(context.Context) error) (crypto.Signer, error) {
+	if _, err := k.Service.CreateNonExportableCAKey(ctx, tenantID, caID, backend, algorithm, ended); err != nil {
 		return nil, err
 	}
 	return nil, k.createErr
@@ -1324,6 +1324,97 @@ func TestInspectionCA_CreatorStoppedAfterKeyDeleted(t *testing.T) {
 	require.NotNil(t, tenantRecord(t, fresh, inspectedTenant).InspectionCA)
 	require.NoError(t, fresh.DestroyInspectionCA(ctx, inspectedTenant))
 	assert.Nil(t, tenantRecord(t, fresh, inspectedTenant).InspectionCA)
+}
+
+// refusingBackend makes keys it then refuses: their custody cannot be read, or
+// they cannot be opened. deleted runs once such a key is deleted.
+type refusingBackend struct {
+	xkms.Backend
+	signerErr error
+}
+
+func (b refusingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	if b.signerErr != nil {
+		return nil, b.signerErr
+	}
+	return b.Backend.Signer(ctx, attrs)
+}
+
+type refusingProvider struct {
+	types.KeyProvider
+	custody func() error
+	deleted func()
+}
+
+func (p refusingProvider) KeyCustody(context.Context, *types.KeyAttributes) (types.KeyCustodyReport, error) {
+	return types.KeyCustodyReport{StorageClass: types.StorageSoftware, Exportability: types.KeyNonExportable}, p.custody()
+}
+
+func (p refusingProvider) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
+	defer p.deleted()
+	return p.KeyProvider.DeleteKey(ctx, attrs)
+}
+
+var errKeyRefused = errors.New("the new key did not answer")
+
+// The key service deletes a key whose custody or signer fails before the
+// creator hears of it. A process that stops right after that deletion has
+// stored the end of the creation, so a service that never knew it and finds no
+// key finishes the destruction.
+func TestInspectionCA_StoppedAfterRefusedKeyDeleted(t *testing.T) {
+	for name, refusal := range map[string]struct{ custody, signer error }{
+		"custody": {custody: errKeyRefused},
+		"signer":  {signer: errKeyRefused},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := callerCtx(inspectedTenant)
+			f := newInspectionFixture(t)
+			base, err := xkms.New(&xkms.BackendConfig{CertStorage: f.certStorage, Backend: refusingProvider{
+				KeyProvider: f.base.KeyProvider(),
+				custody:     func() error { return refusal.custody },
+				deleted:     runtime.Goexit,
+			}})
+			require.NoError(t, err)
+			svc := f.replica(t)
+			svc.SetTenantCAKeys(keysOver(namedBackend{refusingBackend{base, refusal.signer}, ""}))
+			stopped, returned := make(chan struct{}), false
+			go func() {
+				defer close(stopped)
+				_, _ = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+				returned = true
+			}()
+			<-stopped
+			require.False(t, returned, "the creator stops at the deletion of the key")
+			require.Zero(t, f.keyCount(t))
+
+			fresh := f.replica(t)
+			require.NotNil(t, tenantRecord(t, fresh, inspectedTenant).InspectionCA)
+			require.NoError(t, fresh.DestroyInspectionCA(ctx, inspectedTenant))
+			assert.Nil(t, tenantRecord(t, fresh, inspectedTenant).InspectionCA)
+		})
+	}
+
+	// While the end cannot be stored the key stays, and says it.
+	ctx := callerCtx(inspectedTenant)
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	dao := svc.tenantDAO
+	base, err := xkms.New(&xkms.BackendConfig{CertStorage: f.certStorage, Backend: refusingProvider{
+		KeyProvider: f.base.KeyProvider(),
+		custody: func() error {
+			svc.tenantDAO = unwritableTenantDAO{dao}
+			return errKeyRefused
+		},
+		deleted: func() {},
+	}})
+	require.NoError(t, err)
+	svc.SetTenantCAKeys(keysOver(namedBackend{base, ""}))
+	_, err = svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.ErrorIs(t, err, errKeyRefused)
+	require.ErrorIs(t, err, errRecordUnwritable)
+	require.Equal(t, 1, f.keyCount(t))
+	require.NoError(t, f.replica(t).DestroyInspectionCA(ctx, inspectedTenant))
+	assert.Zero(t, f.keyCount(t))
 }
 
 // That another backend holds no key says nothing about a creation recorded in
