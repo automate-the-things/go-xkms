@@ -1,6 +1,6 @@
 # Datastore — User Guide
 
-> **Status: NORMATIVE** · Feature: `datastore` · Repo: `go-xkms` · Last verified: 2026-10-07
+> **Status: NORMATIVE** · Feature: `datastore` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What this is
 
@@ -22,7 +22,7 @@ Set `datastore.engine` in `xkmsd.yaml` (or `XKMS_DATASTORE_ENGINE`):
 | Value | What it is | When to use it |
 |---|---|---|
 | `pebble` (default) | An embedded LSM-tree database in one directory | Production, single node. This is what you get if you set nothing. |
-| `file` | One plain file per key, human-inspectable | Development, or when you want to look at what is stored without a tool |
+| `file` | One owner-only file per key, named by a hash of the key. The directory must be empty or already initialised by this engine | Development |
 | `memory` | Nothing survives a restart | Tests only |
 
 ```yaml
@@ -34,6 +34,11 @@ datastore:
 A `"standalone"` server with `datastore.path` unset will not start, whatever
 the engine (`memory` included: go-qrdb keeps node state there) — there is
 no built-in default directory. Set it explicitly.
+
+On a cluster member (`cluster.enabled: true`) the named databases, such as
+`ca` and `trust_roots`, are always on Raft, whatever `datastore.engine` says.
+A `datastore.databases` entry may leave its `backend` out or set it to
+`raft`; the server refuses any other value.
 
 ## Choosing standalone vs. remote
 
@@ -61,9 +66,9 @@ datastore:
 
 ## What a remote datastore rules out
 
-Two settings need `datastore.mode: "standalone"`, because both are built on
+Five settings need `datastore.mode: "standalone"`, because all are built on
 the qrdb node this process hosts and a `"remote"` deployment hosts none.
-Validation refuses either one with `"remote"`, before any storage is opened:
+Validation refuses each one with `"remote"`, before any storage is opened:
 
 - **The API protocols: Unix socket, REST, gRPC, QUIC and MCP.** The embedded
   qrdb node is the unified API server, the local Unix socket included. A
@@ -74,6 +79,11 @@ Validation refuses either one with `"remote"`, before any storage is opened:
   embedded node. `xkmsd` requires a CA, so it cannot use `"remote"` at all.
   `server.New` does not require one: a program that embeds the server can
   leave `ca` unset and run without a CA.
+- **Clustering (`cluster.enabled`).** The Raft member is the embedded node.
+- **The attested-caller gate (`attestation.peer_gate`, any mode but off).** It
+  is installed on the embedded node.
+- **`credentials.seal_strategy: barrier`.** It needs the embedded node's
+  barrier, so `barrier.enabled` must be true as well.
 
 RBAC has no such restriction: it works in either mode, because every
 deployment is qrdb-backed now. See [`../rbac/user.md`](../rbac/user.md).
@@ -117,10 +127,12 @@ if one is needed), never as a config edit on a running system.
 
 | What you see | What it means | What to do |
 |---|---|---|
-| server refuses to start: "datastore.path must be specified for datastore.engine ..." | `datastore.path` is empty | Set `datastore.path` (or `XKMS_DATASTORE_PATH`) |
+| server refuses to start: "datastore.path must be specified for datastore.mode ..." | `datastore.path` is empty | Set `datastore.path` (or `XKMS_DATASTORE_PATH`) |
 | server refuses to start: "the unix, rest, grpc, quic and mcp protocols require datastore.mode \"standalone\" ..." | you enabled the Unix socket, REST, gRPC, QUIC or MCP with `datastore.mode: remote` | for `xkmsd`, set `datastore.mode: standalone`; a program that embeds the server can instead disable all five, since only `noise` works with a remote datastore |
 | server refuses to start: "ca requires datastore.mode \"standalone\" ..." | the configuration has a `ca` section and `datastore.mode: remote` | for `xkmsd`, set `datastore.mode: standalone` and keep the `ca` section, which it requires; a program that embeds the server can instead leave `ca` unset |
 | `xkmsd` refuses to start with an insecure configuration, and the gaps list "no CA configured (ca is unset) ..." | the configuration has no `ca` section | add the `ca` section, with `datastore.mode: standalone` |
 | server refuses to start: "config: unknown datastore.engine ..." / "config: unknown datastore.mode ..." | a typo in `datastore.engine`/`datastore.mode` | use one of `memory`/`file`/`pebble` for engine, `standalone`/`remote` for mode |
-| "storage: engine open-pebble: database already open" | two `xkmsd` processes pointed at the same `pebble` path | use separate `path` values, or run one server |
+| server refuses to start: "config: datastore.databases[...].backend is ..., but with cluster.enabled every database is on "raft" ..." | an entry places a database on one member of the cluster | remove the entry's `backend`, or set it to `raft` |
+| server refuses to start: "datastore: database ... is recorded on backend ..., which one member alone serves ..." | the cluster was formed by an earlier build, or someone created a database on one member's own backend | set the cluster up again on empty data directories; nothing migrates the data |
+| the server does not start because the `pebble` directory is locked | two `xkmsd` processes pointed at the same `pebble` path | use separate `path` values, or run one server |
 | data from before a `datastore.engine`/`.mode` change is gone | expected — see "Switching engines or modes" above | restore the old configuration, or plan a real migration |

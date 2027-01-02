@@ -1,0 +1,1 @@
+- **Direct dependencies brought within the deps-check 7-day window (root, sdk/go).** go-viper/mapstructure/v2 v2.5.0 -> v2.6.0, quic-go v0.66.0 -> v0.67.0 and wailsapp/wails/v2 v2.17.2 -> v2.17.4 (#4217).

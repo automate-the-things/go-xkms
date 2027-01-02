@@ -19,6 +19,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"log"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -73,14 +75,98 @@ const (
 	CIDBroadcast  = 0xFFFFFFFF
 )
 
-// CTAPHIDDevice wraps a HID device with CTAP protocol handling
+// cancelWait bounds what follows a timed-out command, all of it together:
+// sending CTAPHID_CANCEL, waiting for the command's answer, and closing the
+// device. A close with no such deadline ahead of it may take as long by itself.
+const cancelWait = 500 * time.Millisecond
+
+// errChannelInUse refuses a command while an earlier one that timed out still
+// uses the device. It wraps ErrOperationTimeout: the caller could not be
+// served because of that timeout.
+var errChannelInUse = &errs.Wrapped{
+	Msg: "the security key has not ended the previous request",
+	Err: ErrOperationTimeout,
+}
+
+// errCancelFailed refuses a command after the cancel of an earlier one that
+// timed out could not be written: the device does not take packets as it should.
+var errCancelFailed = &errs.Wrapped{
+	Msg: "the previous security key request timed out and could not be cancelled",
+	Err: ErrOperationTimeout,
+}
+
+// errChannelOutOfStep refuses a command after an earlier one failed before its
+// final response was read. That response may still arrive, and the refused
+// command would take it for its own.
+var errChannelOutOfStep = &errs.Message{
+	Msg: "the answer to the previous security key request was not read to its end",
+}
+
+// errWriteStalled reports a device that is not closed yet because a write to
+// it has not returned.
+var errWriteStalled = &errs.Wrapped{
+	Msg: "the security key is closed only once the stalled write to it has ended",
+	Err: ErrOperationTimeout,
+}
+
+// errCloseStalled reports a device whose own Close has not returned in time,
+// although no write to it is stalled.
+var errCloseStalled = &errs.Wrapped{
+	Msg: "the security key has not finished closing",
+	Err: ErrOperationTimeout,
+}
+
+// CTAPHIDDevice wraps a HID device with CTAP protocol handling. It carries one
+// command at a time and is not safe for concurrent commands.
 type CTAPHIDDevice struct {
 	device HIDDevice
 	cid    uint32
 	config *Config
+
+	// retired, when non-nil, refuses every later command. It is set when a
+	// write outlasted its command, since what the key received is then unknown,
+	// and when a cancel could not be written.
+	retired error
+
+	// late is the reader that the last command left behind when it timed out.
+	// No other command starts until that reader has ended.
+	late *reply
+
+	// unanswered is true from the start of a command until its reader has
+	// taken the final response. Until late has ended it belongs to that reader.
+	unanswered bool
+
+	// writing is non-nil after a write outlasted its command. It is closed
+	// once the writer no longer uses device, the cancel it owes included.
+	writing <-chan struct{}
+
+	// closeBy is cancelWait after the last command's timeout: the one deadline
+	// for its cancel, its late answer, and the close. It is zero after a command
+	// that ended before its timeout.
+	closeBy time.Time
+
+	// closeOnce starts the one close of device, whichever call asks first.
+	// closeErr is its result, valid once closed is closed.
+	closeOnce sync.Once
+	closed    chan struct{}
+	closeErr  error
+
+	// closeLeft is true once a call returned before the close had ended.
+	closeLeft atomic.Bool
 }
 
-// NewCTAPHIDDevice creates a new CTAP HID device
+// reply is what a reader took from the device. data and err are valid once
+// ended is closed.
+type reply struct {
+	ended chan struct{}
+	data  []byte
+	err   error
+}
+
+// NewCTAPHIDDevice creates a new CTAP HID device. config must not be nil. It
+// takes device over: on an error it closes device itself, and the caller must
+// not. It returns at most cancelWait after config.Timeout even when a stalled
+// write delays that close.
 func NewCTAPHIDDevice(device HIDDevice, config *Config) (*CTAPHIDDevice, error) {
 	ctapDev := &CTAPHIDDevice{
 		device: device,
@@ -89,7 +175,8 @@ func NewCTAPHIDDevice(device HIDDevice, config *Config) (*CTAPHIDDevice, error) 
 
 	// Initialize the channel
 	if err := ctapDev.init(); err != nil {
-		if closeErr := device.Close(); closeErr != nil {
+		// Channel setup owes the key no cancel, so nothing waits for the handle.
+		if closeErr := ctapDev.closeDevice(false); closeErr != nil {
 			log.Printf("failed to close device after init error: %v", closeErr)
 		}
 		return nil, &errs.Wrapped{Msg: "failed to initialize CTAP channel", Err: err}
@@ -124,23 +211,201 @@ func (d *CTAPHIDDevice) init() error {
 	return nil
 }
 
-// sendCommand sends a CTAPHID command and waits for response
+// sendCommand sends a CTAPHID command and waits for its response. timeout
+// covers both the writes and the wait. A command that times out returns
+// ErrOperationTimeout, at most cancelWait after the timeout. When the key
+// completed the command before it processed the cancel, sendCommand returns
+// that answer instead.
+//
+// A timed-out CTAPHID_CBOR command is cancelled on the key, whatever CTAP
+// command it carries, so that a later touch does not complete a request the
+// caller has given up. No other command is: CTAP 2.1 section 11.2.9.1.5
+// defines CTAPHID_CANCEL for the processing of a CTAPHID_CBOR request only,
+// and CTAPHID_INIT has no channel of its own to cancel on.
 func (d *CTAPHIDDevice) sendCommand(cid uint32, cmd byte, data []byte, timeout time.Duration) ([]byte, error) {
-	// Create HID packets
-	packets := d.createPackets(cid, cmd, data)
-
-	// Send all packets
-	for _, packet := range packets {
-		if _, err := d.device.Write(packet); err != nil {
-			return nil, &errs.Wrapped{Msg: "failed to write HID packet", Err: err}
+	if err := d.claimChannel(); err != nil {
+		return nil, err
+	}
+	deadline := time.Now().Add(timeout)
+	d.closeBy = deadline.Add(cancelWait)
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	defer func() {
+		if ctx.Err() == nil {
+			d.closeBy = time.Time{} // no timeout, so no deadline follows from it
 		}
+	}()
+
+	var cancelPacket []byte
+	if cmd == CTAPHID_CBOR {
+		cancelPacket = d.createPackets(cid, CTAPHID_CANCEL, nil)[0]
+	}
+	w := d.startWriter(ctx, d.createPackets(cid, cmd, data), cancelPacket)
+	select {
+	case err := <-w.result:
+		if err != nil {
+			return nil, err
+		}
+	case <-ctx.Done():
+		skipped := w.takeLast()
+		d.abandon(w)
+		if cancelPacket == nil || skipped {
+			return nil, ErrOperationTimeout
+		}
+		// The last packet went out or is about to: the key may hold the whole
+		// command, and its answer may already be here. The writer sends the
+		// cancel.
+		d.late = d.startReader(cid, cmd)
+		return d.lateAnswer()
 	}
 
-	// Read response with timeout
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
+	resp, err := d.readResponse(ctx, cid, cmd)
+	if d.late == nil || cancelPacket == nil {
+		return resp, err
+	}
+	d.sendCancel(cancelPacket)
+	return d.lateAnswer()
+}
 
-	return d.readResponse(ctx, cid)
+// claimChannel starts a command, or refuses it while the response of an earlier
+// one is outstanding: nothing in a response tells which command it answers.
+func (d *CTAPHIDDevice) claimChannel() error {
+	if d.retired != nil {
+		return d.retired
+	}
+	if d.late != nil {
+		select {
+		case <-d.late.ended:
+		default:
+			return errChannelInUse
+		}
+		if d.unanswered {
+			return errChannelInUse
+		}
+	}
+	if d.unanswered {
+		return errChannelOutOfStep
+	}
+	d.late, d.unanswered = nil, true
+	return nil
+}
+
+// writer writes packets to the device in the background. Whoever starts one
+// either receives from result or hands it to abandon.
+type writer struct {
+	result    chan error    // unbuffered: the outcome, while someone waits for it
+	abandoned chan struct{} // closed when nobody does any more
+	ended     chan struct{} // closed once the writer no longer uses the device
+	last      atomic.Bool   // taken by takeLast
+}
+
+// takeLast settles, once, whether the last packet goes out. The writer takes it
+// to write that packet, whatever happens after that. A caller that gives the
+// command up takes it so that the packet never goes out. It returns false when
+// the other one was first.
+func (w *writer) takeLast() bool { return w.last.CompareAndSwap(false, true) }
+
+// startWriter writes packets in order and starts none after ctx has ended. When
+// the last packet still goes out after the writer was abandoned, the key holds
+// the command in full: lateCancel, when non-nil, is then written to end it.
+func (d *CTAPHIDDevice) startWriter(ctx context.Context, packets [][]byte, lateCancel []byte) *writer {
+	w := &writer{
+		result:    make(chan error),
+		abandoned: make(chan struct{}),
+		ended:     make(chan struct{}),
+	}
+	go func() {
+		defer close(w.ended)
+		err := d.writeAll(ctx, packets, w)
+		select {
+		case w.result <- err:
+		case <-w.abandoned:
+			if err == nil && lateCancel != nil {
+				_, err = d.device.Write(lateCancel)
+				logCancelFailure(err)
+			}
+		}
+	}()
+	return w
+}
+
+// abandon leaves the device to w, whose write has stalled, and retires the
+// channel.
+func (d *CTAPHIDDevice) abandon(w *writer) {
+	close(w.abandoned)
+	d.retired = errChannelInUse
+	d.writing = w.ended
+}
+
+// writeAll writes packets in order for w and starts none after ctx has ended,
+// except that a last packet it has taken goes out: the caller then waits for the
+// answer. When the caller took it first, writeAll leaves it out.
+func (d *CTAPHIDDevice) writeAll(ctx context.Context, packets [][]byte, w *writer) error {
+	for i, packet := range packets {
+		if ctx.Err() != nil {
+			return ErrOperationTimeout
+		}
+		if i == len(packets)-1 && !w.takeLast() {
+			return ErrOperationTimeout
+		}
+		if _, err := d.device.Write(packet); err != nil {
+			return &errs.Wrapped{Msg: "failed to write HID packet", Err: err}
+		}
+	}
+	return nil
+}
+
+// sendCancel sends cancelPacket for the command that timed out, and waits for
+// the write until closeBy. A cancel that is not written retires the channel; it
+// says nothing about the command's answer, which may still arrive.
+func (d *CTAPHIDDevice) sendCancel(cancelPacket []byte) {
+	bound := time.NewTimer(time.Until(d.closeBy))
+	defer bound.Stop()
+
+	w := d.startWriter(context.Background(), [][]byte{cancelPacket}, nil)
+	select {
+	case err := <-w.result:
+		if err != nil {
+			logCancelFailure(err)
+			d.retired = errCancelFailed
+		}
+	case <-bound.C:
+		logCancelFailure(ErrOperationTimeout)
+		d.abandon(w)
+	}
+}
+
+// lateAnswer waits until closeBy for the answer to a command that timed out,
+// which d.late reads. CTAPHID_CANCEL has no answer of its own: the cancelled
+// command answers CTAP2_ERR_KEEPALIVE_CANCEL, and lateAnswer then returns
+// ErrOperationTimeout. A key that completed the command before the cancel
+// reached it sends that answer instead, and lateAnswer returns it.
+func (d *CTAPHIDDevice) lateAnswer() ([]byte, error) {
+	bound := time.NewTimer(time.Until(d.closeBy))
+	defer bound.Stop()
+
+	select {
+	case <-d.late.ended:
+	case <-bound.C:
+		select {
+		case <-d.late.ended: // an answer that came with the deadline still counts
+		default:
+			return nil, ErrOperationTimeout
+		}
+	}
+	answer := d.late.data
+	if d.late.err != nil || len(answer) == 0 || answer[0] == StatusKeepaliveCancel {
+		return nil, ErrOperationTimeout
+	}
+	return answer, nil
+}
+
+// logCancelFailure logs a CTAPHID_CANCEL that was not sent in time. The command
+// it was meant for has already timed out.
+func logCancelFailure(err error) {
+	if err != nil {
+		log.Printf("failed to cancel the timed-out security key request: %v", err)
+	}
 }
 
 // createPackets creates CTAPHID packets from payload
@@ -188,31 +453,41 @@ func (d *CTAPHIDDevice) createPackets(cid uint32, cmd byte, data []byte) [][]byt
 	return packets
 }
 
-// readResponse reads CTAPHID response packets
-func (d *CTAPHIDDevice) readResponse(ctx context.Context, expectedCID uint32) ([]byte, error) {
-	done := make(chan struct {
-		data []byte
-		err  error
-	}, 1)
-
+// startReader reads the response to cmd in the background.
+func (d *CTAPHIDDevice) startReader(expectedCID uint32, cmd byte) *reply {
+	reader := &reply{ended: make(chan struct{})}
 	go func() {
-		data, err := d.readResponseSync(expectedCID)
-		done <- struct {
-			data []byte
-			err  error
-		}{data, err}
+		defer close(reader.ended)
+		reader.data, reader.err = d.readResponseSync(expectedCID, cmd)
 	}()
+	return reader
+}
+
+// readResponse reads the response to cmd until ctx ends. On a timeout its
+// reader still waits for the key, and becomes d.late.
+func (d *CTAPHIDDevice) readResponse(ctx context.Context, expectedCID uint32, cmd byte) ([]byte, error) {
+	reader := d.startReader(expectedCID, cmd)
 
 	select {
+	case <-reader.ended:
+		return reader.data, reader.err
 	case <-ctx.Done():
+		select {
+		case <-reader.ended: // an answer that came with the deadline still counts
+			return reader.data, reader.err
+		default:
+		}
+		d.late = reader
 		return nil, ErrOperationTimeout
-	case result := <-done:
-		return result.data, result.err
 	}
 }
 
-// readResponseSync synchronously reads response packets
-func (d *CTAPHIDDevice) readResponseSync(expectedCID uint32) ([]byte, error) {
+// readResponseSync synchronously reads the response to expectedCmd, the byte the
+// request carried: CTAP 2.1 section 11.2.9.1 answers CTAPHID_INIT, CTAPHID_PING
+// and CTAPHID_CBOR each with their own command byte, or with CTAPHID_ERROR. It
+// clears d.unanswered only when it has read such a response to its end. After
+// any other frame or error that response is outstanding.
+func (d *CTAPHIDDevice) readResponseSync(expectedCID uint32, expectedCmd byte) ([]byte, error) {
 	// Read first packet
 	packet := make([]byte, HIDPacketSize)
 	n, err := d.device.Read(packet)
@@ -235,21 +510,26 @@ func (d *CTAPHIDDevice) readResponseSync(expectedCID uint32) ([]byte, error) {
 	if cmd == CTAPHID_KEEPALIVE {
 		// Status byte in packet[7]
 		// Continue waiting for actual response
-		return d.readResponseSync(expectedCID)
+		return d.readResponseSync(expectedCID, expectedCmd)
 	}
 
-	// Handle error responses
-	if cmd == CTAPHID_ERROR {
-		if n >= 8 {
-			errCode := packet[7]
-			return nil, &errs.Message{Msg: fmt.Sprintf("CTAPHID error: 0x%02X", errCode)}
-		}
-		return nil, ErrDeviceError
-	}
-
-	// Get payload length
 	payloadLen := int(binary.BigEndian.Uint16(packet[5:7]))
+
+	// Handle error responses: one byte, the error code
+	if cmd == CTAPHID_ERROR {
+		if payloadLen != 1 {
+			return nil, &errs.Message{Msg: fmt.Sprintf("invalid CTAPHID_ERROR length: %d", payloadLen)}
+		}
+		d.unanswered = false
+		return nil, &errs.Message{Msg: fmt.Sprintf("CTAPHID error: 0x%02X", packet[7])}
+	}
+
+	if cmd != expectedCmd {
+		return nil, &errs.Message{Msg: fmt.Sprintf("unexpected response: expected command 0x%02X, got 0x%02X", expectedCmd, cmd)}
+	}
+
 	if payloadLen == 0 {
+		d.unanswered = false
 		return []byte{}, nil
 	}
 
@@ -259,6 +539,7 @@ func (d *CTAPHIDDevice) readResponseSync(expectedCID uint32) ([]byte, error) {
 	if payloadLen <= firstPayloadSize {
 		response = make([]byte, payloadLen)
 		copy(response, packet[7:7+payloadLen])
+		d.unanswered = false
 		return response, nil
 	}
 
@@ -301,6 +582,7 @@ func (d *CTAPHIDDevice) readResponseSync(expectedCID uint32) ([]byte, error) {
 		seq++
 	}
 
+	d.unanswered = false
 	return response, nil
 }
 
@@ -428,9 +710,80 @@ func (d *CTAPHIDDevice) Ping(data []byte) ([]byte, error) {
 	return d.sendCommand(d.cid, CTAPHID_PING, data, d.config.Timeout)
 }
 
-// Close closes the device
+// Close closes the device, once: a repeated Close waits for the same close and
+// returns its result. When a write outlasted its command, the writer keeps the
+// device until that write has returned and the cancel it may owe the key is
+// out; the device is closed after that. Close waits until the device is closed,
+// but at most until cancelWait after the command's timeout, then returns an
+// error that wraps ErrOperationTimeout and leaves the rest to the background.
+// When no command timed out, or that moment has passed and no write is stalled,
+// Close waits at most cancelWait from its own start.
 func (d *CTAPHIDDevice) Close() error {
-	return d.device.Close()
+	return d.closeDevice(true)
+}
+
+// closeDevice starts the close of the device unless an earlier call has, and
+// bounds the wait until the device's own Close has returned. With afterWriter
+// the close starts only once the writer has ended, otherwise at once.
+func (d *CTAPHIDDevice) closeDevice(afterWriter bool) error {
+	writing := d.writing
+	d.closeOnce.Do(func() {
+		d.closed = make(chan struct{})
+		go func() {
+			defer close(d.closed)
+			if afterWriter && writing != nil {
+				<-writing
+			}
+			d.closeErr = d.device.Close()
+			if d.closeErr != nil && d.closeLeft.Load() {
+				log.Printf("failed to close the security key in the background: %v", d.closeErr)
+			}
+		}()
+	})
+
+	bound := time.NewTimer(d.closeWait())
+	defer bound.Stop()
+	select {
+	case <-d.closed:
+		return d.closeErr
+	case <-bound.C:
+	}
+	select {
+	case <-d.closed: // a close that ended with the deadline still counts
+		return d.closeErr
+	default:
+	}
+	d.closeLeft.Store(true)
+	if d.writeStalled() {
+		return errWriteStalled
+	}
+	return errCloseStalled
+}
+
+// closeWait returns how long a close may take from now: until closeBy, which it
+// shares with the timed-out command. That deadline says nothing about a close
+// when no command timed out, or once it has passed and the writer has ended: a
+// key that closes at once would be reported as stalled. The close then gets
+// cancelWait of its own. A write that is still stalled at closeBy gets no more.
+func (d *CTAPHIDDevice) closeWait() time.Duration {
+	wait := time.Until(d.closeBy)
+	if wait <= 0 && !d.writeStalled() {
+		return cancelWait
+	}
+	return wait
+}
+
+// writeStalled reports whether an abandoned writer still uses the device.
+func (d *CTAPHIDDevice) writeStalled() bool {
+	if d.writing == nil {
+		return false
+	}
+	select {
+	case <-d.writing:
+		return false
+	default:
+		return true
+	}
 }
 
 // Info returns device information

@@ -173,11 +173,13 @@ func TestGoTestPkgsUnsetListsEveryUnitPackage(t *testing.T) {
 	}
 }
 
-// kubernetesOnlyPkgs are the KMS v2 plugin's packages, whose files all carry
-// the kubernetes build tag.
+// kubernetesOnlyPkgs are the packages of the KMS v2 plugin and of the
+// service-account token signer binary, whose files all carry the kubernetes
+// build tag.
 var kubernetesOnlyPkgs = []string{
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/kmsplugin",
 	"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-kms",
+	"github.com/jeremyhahn/go-xkms/cmd/xkms-kubernetes-signer",
 }
 
 // TestGoTestPkgsKubernetesUnitTestsRun asserts test-go, and through it the
@@ -219,6 +221,22 @@ func TestUnitTestPkgsBuildWithBatchRaceTags(t *testing.T) {
 			if slices.Contains(got, pkg) {
 				t.Errorf("make unit-test-pkgs lists %s, which batch.yml's RACE_TAGS %v cannot build", pkg, tags)
 			}
+		}
+	}
+}
+
+// TestUnitTestPkgsRaceJobRunsTheKubernetesPlugin asserts batch.yml's RACE_TAGS
+// carry the kubernetes tag and that make unit-test-pkgs, under them, lists the
+// KMS v2 plugin's packages, so the race job runs their tests (#3071).
+func TestUnitTestPkgsRaceJobRunsTheKubernetesPlugin(t *testing.T) {
+	raceTags := batchRaceTags(t)
+	if !slices.Contains(strings.Fields(raceTags), "kubernetes") {
+		t.Errorf("batch.yml's RACE_TAGS %q has no kubernetes tag", raceTags)
+	}
+	got := nonEmptyLines(runGoTestPkgsMake(t, "unit-test-pkgs", "RACE_TAGS="+raceTags))
+	for _, pkg := range kubernetesOnlyPkgs {
+		if !slices.Contains(got, pkg) {
+			t.Errorf("make unit-test-pkgs RACE_TAGS=%q leaves out %s", raceTags, pkg)
 		}
 	}
 }
