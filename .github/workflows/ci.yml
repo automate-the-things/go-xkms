@@ -23,6 +23,9 @@
 # ci-template v1.95.0, taken ahead of the full catch-up: under `balanced`, the
 # preflight of a same-repository pull request may run on a self-hosted unit,
 # the one CI_LIGHT_RUNNER names; see the job's comment.
+# ci-template v1.97.0, taken ahead of the full catch-up: the CI Gate job of a
+# merge_group run, and no other job of it, may run on that unit too, under
+# every CI_RUNNER_POOL; see the job's comment.
 # v1.87.0 (owner order 2026-12-26): a push to main whose diff from the
 # previous main commit (github.event.before) is documentation only, by
 # DOCS_ONLY_PATTERN and the same file list a pull request uses, runs only the
@@ -7015,7 +7018,14 @@ jobs:
     # ubuntu-latest, or the bigdisk pool when the hosted pool is full. The
     # guard keeps ubuntu-latest when preflight was skipped or failed, and the
     # gate then fails on its own. Replaces CA m2475 (2h)'s bigdisk routing.
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
+    # v1.97.0: in a merge_group run this job alone takes the self-hosted unit
+    # that CI_LIGHT_RUNNER names, under every CI_RUNNER_POOL: a finished group
+    # must not wait for one short job behind the hosted jobs of the groups after
+    # it. Only a run's first attempt takes it: a run that finds no unit is
+    # cancelled and re-run, and its re-run is hosted. This job must stay as it
+    # is: it reads the needs results and has no checkout, no action, no cache
+    # and no secret.
+    runs-on: ${{ github.server_url == 'https://github.com' && github.event_name == 'merge_group' && github.run_attempt == 1 && contains(fromJSON('["light","bigdisk","bigdisk-docker"]'), vars.CI_LIGHT_RUNNER) && fromJSON(format('["self-hosted","linux","x64","{0}","pr-tier"]', vars.CI_LIGHT_RUNNER)) || github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48, v1.97.0
     # v1.29.3: on a schedule run the schedule guard decides. `busy` skips the
     # gate, so `CI / CI Gate (schedule)` posts `skipped` (Gitea 1.27.1 posts a
     # skipped job as `skipped`, not `success`), never a green nightly. Every
