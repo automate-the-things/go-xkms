@@ -421,7 +421,9 @@ func (s *DNSSolver) lockName(ctx context.Context, fqdn string) (func(), error) {
 // provider reports that it deleted it, so a failed Cleanup can be called
 // again. That the record is gone rests on the provider's answer; Cleanup does
 // not query the DNS for it. While the provider works on the same DNS name for
-// another call, Cleanup waits for it, until ctx ends.
+// another call, Cleanup waits for it, until ctx ends. When a wrapping solver
+// passed on only the challenge, the wait and the deletion also end with the
+// context of the resolver's call.
 //
 // A ChallengeResolver cleans up one setup of its own, and only the record of
 // that setup is released. If it is gone already, Cleanup succeeds. A Cleanup
@@ -447,6 +449,8 @@ func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.
 
 	key := buildRecordKey(domain, challenge.Token)
 	setup := setupFrom(ctx, challenge)
+	ctx, cancel := withinCall(ctx, challenge)
+	defer cancel()
 	records, others := s.trackedRecords(key, setup)
 	if len(records) == 0 && setup != nil {
 		if unowned, _ := s.trackedRecords(key, nil); len(unowned) > 0 && !setup.tracked.Load() {
@@ -476,9 +480,13 @@ func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.
 // of the setup cannot tell whether that solver is its caller.
 func wrapperCalledFor(recordKey string) bool {
 	found := false
-	setupsByChallenge.Range(func(_, value any) bool {
-		solved, ok := value.(*solvedChallenge)
-		if !ok || solved.key.challengeType != string(ChallengeTypeDNS01) ||
+	callsByChallenge.Range(func(_, value any) bool {
+		call, ok := value.(*solverCall)
+		if !ok {
+			return true
+		}
+		solved := call.setup
+		if solved.key.challengeType != string(ChallengeTypeDNS01) ||
 			buildRecordKey(solved.domain, solved.key.token) != recordKey {
 			return true
 		}
