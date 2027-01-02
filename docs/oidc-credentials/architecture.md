@@ -1,6 +1,6 @@
 # OIDC Credentials — Architecture
 
-> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-10-08
+> **Status: NORMATIVE** · Feature: `oidc-credentials` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What it is
 
@@ -12,19 +12,15 @@ each credential before its access token expires and records when a provider
 rejects a refresh, so the consumer sees "re-login needed" instead of a token
 that silently stopped working.
 
-The feature is **added alongside** xkey's local OIDC. This feature's own
-records, locking, and scheduler below are unchanged. What did change is
-`pkg/oidc`'s own token *cache* (xkey's local login, and xkmsctl/xkey's own
-process, not this feature's tenant-shared credentials): its persistence
-moved off a raw `storage.Backend` `Put`/`Get` pair onto go-qrdb's DAO/entity
-pattern (`pkg/oidc.DAOStore`, on the injected `qrdbsdk.DAOFactory`) — see
+The feature stands **alongside** xkey's local OIDC. The token cache of
+`pkg/oidc` (the local login of xkey and xkmsctl, in their own process) is a
+different store: it persists through go-qrdb's DAO/entity pattern
+(`pkg/oidc.DAOStore`, on the injected `qrdbsdk.DAOFactory`) — see
 [go-xkey/docs/oidc](https://github.com/automate-the-things/go-xkey/tree/main/docs/oidc) and
 [`../datastore/architecture.md`](../datastore/architecture.md)'s
-"Feature-owned databases". `pkg/oidc/credential` (this feature) was not
-touched: it stays on the tenant-barrier `Backend` it already uses for
-compare-and-swap refresh locking (see "Ownership and storage" below), a
-different and still-correct pattern for a different problem (per-tenant
-sealing, not a DAO's typed entity shape).
+"Feature-owned databases". `pkg/oidc/credential` (this feature) uses the
+tenant barrier's `Backend` instead, for per-tenant sealing and the
+compare-and-swap its refresh needs (see "Ownership and storage" below).
 
 ## Components
 
@@ -114,7 +110,7 @@ each credential that is due in every unsealed tenant, and renews its lease.
 The others campaign each interval and take over when the leader's lease
 lapses.
 
-Since go-qrdb v0.27 a standalone node serves leases with raft mode's
+A standalone node serves leases with raft mode's
 semantics, so the service takes the same leases on either run mode. A node
 whose storage backend cannot serve leases (go-qrdb's file and objstore
 backends) refuses the lease family with a typed error
@@ -155,7 +151,7 @@ format knowledge; the host only writes the bytes.
 ## Rejected alternatives
 
 - **Container write-back** (workloads refreshing and writing tokens back):
-  removed by owner ruling. Every refresh happens in the server.
+  removed. Every refresh happens in the server.
 - **A per-user key for personal credentials**: the scheduler could not
   refresh them unattended.
 - **CAS-emulated leases on a standalone node**: inventing a lock primitive;

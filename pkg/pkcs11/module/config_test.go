@@ -14,12 +14,18 @@
 package module
 
 import (
+	"context"
 	"errors"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -729,6 +735,27 @@ unknown_key = value
 		}
 	})
 
+	t.Run("unknown key is reported by its line number", func(t *testing.T) {
+		configFile := filepath.Join(t.TempDir(), "pkcs11.conf")
+		content := "target = localhost:9000\nuser_pin: opened=sesame\n"
+		if err := os.WriteFile(configFile, []byte(content), 0600); err != nil {
+			t.Fatalf("failed to write config file: %v", err)
+		}
+
+		_, err := LoadFromFile(configFile)
+		if !errors.Is(err, ErrConfigFileParse) {
+			t.Fatalf("LoadFromFile() error = %v, want ErrConfigFileParse", err)
+		}
+		if !strings.Contains(err.Error(), "line 2: unknown configuration key") {
+			t.Errorf("LoadFromFile() error = %q, want the number of the line", err)
+		}
+		for _, text := range []string{"user_pin", "opened", "sesame"} {
+			if strings.Contains(err.Error(), text) {
+				t.Errorf("LoadFromFile() error = %q repeats %q from the line", err, text)
+			}
+		}
+	})
+
 	t.Run("invalid timeout duration", func(t *testing.T) {
 		tempDir := t.TempDir()
 		configFile := filepath.Join(tempDir, "pkcs11.conf")
@@ -875,6 +902,11 @@ func TestConfig_String(t *testing.T) {
 			},
 			want: []string{"dns:///secure:443", "enabled", "1m0s"},
 		},
+		{
+			name:   "target with credentials",
+			config: &Config{Target: "quic://alice@secure:443?key=opened"},
+			want:   []string{"Target: quic://secure:443,"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -888,6 +920,180 @@ func TestConfig_String(t *testing.T) {
 			// Ensure sensitive paths are not exposed (just the status)
 			if strings.Contains(result, "/secret/") {
 				t.Error("Config.String() should not expose file paths")
+			}
+		})
+	}
+}
+
+func TestSafeTarget(t *testing.T) {
+	for target, want := range map[string]string{
+		"unix:///run/xkms.sock":               "unix:///run/xkms.sock",
+		"unix:///run/xkms.sock?key=opened#s":  "unix:///run/xkms.sock",
+		"unix:///run/xkms.sock#secret":        "unix:///run/xkms.sock",
+		"unix://alice:secret@run/xkms.sock":   "unix://run/xkms.sock",
+		"/run/a@b?c#d.sock":                   "/run/a@b?c#d.sock",
+		"localhost:9443":                      "localhost:9443",
+		"dns:///kms.example:9443":             "dns:///kms.example:9443",
+		"quic://[::1]:9443":                   "quic://[::1]:9443",
+		"rest://[fe80::1%25eth0]":             "rest://[fe80::1%25eth0]",
+		"mcp://alice:secret@host:9444":        "mcp://host:9444",
+		"mcp://alice:sec@ret@host:9444/a?b#c": "mcp://host:9444/a",
+		"mcp://host#secret":                   "mcp://host",
+		"dns:///alice:secret@host:9444":       "dns:///host:9444",
+		"alice:secret@host:9444?key=opened":   "host:9444",
+		"alice:secret@host?u=http://x":        "host",
+		"mcp://alice:sec%zzret@host:9444":     "mcp://host:9444",
+
+		// Only a single leading "/" makes a target a socket path.
+		"//alice:secret@host:9444?key=x": "//host:9444",
+		"//alice@host:9444":              "//host:9444",
+
+		// Where the credentials end is not clear.
+		"unix:///run/a@b?c#d.sock":           "unix://",
+		"unix://alice:secret@/run/xkms.sock": "unix://",
+		"mcp://alice:sec/ret@host:9444":      "mcp://",
+		"mcp://alice:sec?ret@host:9444":      "mcp://",
+		"mcp://alice:sec#ret@host:9444":      "mcp://",
+		"mcp://alice:secret":                 "mcp://",
+		"mcp://alice:secret:9444":            "mcp://",
+		"mcp://alice%40host:9444":            "mcp://",
+		"mcp://alice:secret@":                "mcp://",
+		"alice:sec/ret@host:9444":            hiddenText,
+	} {
+		if got := safeTarget(target); got != want {
+			t.Errorf("safeTarget(%q) = %q, want %q", target, got, want)
+		}
+	}
+}
+
+// parseFailure returns the text net/url gives when it refuses target.
+func parseFailure(t *testing.T, target string) string {
+	t.Helper()
+	_, err := url.Parse(target)
+	if err == nil {
+		t.Fatalf("url.Parse(%q) succeeded, want an error", target)
+	}
+	return err.Error()
+}
+
+func TestHideTarget(t *testing.T) {
+	cause := errors.New("refused")
+	tests := []struct {
+		name, target, text, want string
+	}{
+		{"nothing to hide", "host:9444", "dial host:9444", "dial host:9444: refused"},
+		{"not repeated", "mcp://alice@host:9444", "no route", "no route: refused"},
+		{"address", "quic://alice:secret@host:9444", "dial alice:secret@host:9444", "dial host:9444: refused"},
+		{"parts", "quic://alice:secret@host?key=opened", "user alice, secret, opened", "user (hidden), (hidden), (hidden): refused"},
+		{"escaped by the transport", "quic://al{ce@host", "Get https://al%7Bce@host/", "Get https://(hidden)@host/: refused"},
+		{"unescaped by the transport", "quic://al%7Bce@host", "user al{ce", "user (hidden): refused"},
+		{"unclear", "quic://alice:sec/ret@host", "alice, sec, ret, alice:sec/ret@host", "(hidden), (hidden), (hidden), (hidden): refused"},
+		{"no address, dns", "dns:///", "dial dns:///", "dial dns:///: refused"},
+		{"no address, quic", "quic:///", `Get "quic:///"`, `Get "quic:///": refused`},
+		{"unclear, no separator", "quic://alice:secret", "lookup alice on port secret", "lookup (hidden) on port (hidden): refused"},
+		{"user name, quoted target", `quic://al"i\ce@host:9444`, `parse "quic://al\"i\\ce@host:9444"`, `parse "quic://host:9444": refused`},
+		{"user name, quoted address", `quic://al"i\ce@host:9444`, `dial "al\"i\\ce@host:9444"`, `dial "host:9444": refused`},
+		{"user name, quoted alone", `quic://al"i\ce@host:9444`, `user "al\"i\\ce"`, `user "(hidden)": refused`},
+		{"query value, quoted target", `quic://host:9444?key=op"en\ed`, `parse "quic://host:9444?key=op\"en\\ed"`, `parse "quic://host:9444": refused`},
+		{"query value, quoted address", `quic://host:9444?key=op"en\ed`, `Get "https://host:9444?key=op\"en\\ed"`, `Get "https://host:9444": refused`},
+		{"query value, quoted alone", `quic://host:9444?key=op"en\ed`, `key "op\"en\\ed"`, `key "(hidden)": refused`},
+		{"unclear, port after a user name", "quic://alice@corp.example:secret", parseFailure(t, "quic://alice@corp.example:secret"), `parse "quic://": invalid port ":(hidden)" after host: refused`},
+		{"unclear, port before a query", "quic://alice:secret?x=1", parseFailure(t, "quic://alice:secret?x=1"), `parse "quic://": invalid port ":(hidden)" after host: refused`},
+		{"unclear, every part", "quic://alice@corp.example:secret", "lookup corp.example on port secret", "lookup (hidden) on port (hidden): refused"},
+		{"invalid escape", "quic://alice:sec%zzret@host:9444", parseFailure(t, "quic://alice:sec%zzret@host:9444"), `parse "quic://host:9444": invalid URL escape "(hidden)": refused`},
+		{"invalid escape in a query", "quic://host:9444?key=op%zzened", `invalid URL escape "%zz"`, `invalid URL escape "(hidden)": refused`},
+		{"invalid escape at the end", "quic://alice:secret%z@host:9444", parseFailure(t, "quic://alice:secret%z@host:9444"), hiddenErrorText},
+		{"one letter, inside a word", "quic://a@host:9444", "dial a@host:9444", hiddenErrorText},
+		{"one letter, alone", "quic://a:secret@host:9444", "user a, secret", hiddenErrorText},
+		{"one letter, not in the text", "quic://a@host:9444", "lookup host", "lookup host: refused"},
+		{"one letter, only in the address", "quic://a@host:9444", "lookup a@host:9444", "lookup host:9444: refused"},
+		{"query value, plus sign as a space", "quic://host:9444?key=open+sesame", `bad key "open sesame"`, `bad key "(hidden)": refused`},
+		{"query value, plus sign and escape", "quic://host:9444?key=open+s%C3%A9same", `bad key "open sésame"`, `bad key "(hidden)": refused`},
+		{"query value, plus sign escaped anew", "quic://host:9444?key=open+sesame", "bad key open%20sesame", "bad key (hidden): refused"},
+		{"query value, plus sign as itself", "quic://host:9444?key=open+sesame", "bad key open+sesame", "bad key (hidden): refused"},
+		{"unix, query", "unix:///run/xkms.sock?key=opened", "dial unix /run/xkms.sock?key=opened, key opened", "dial unix /run/xkms.sock, key (hidden): refused"},
+		{"unix, user information", "unix://alice:secret@run/xkms.sock", "dial alice:secret@run/xkms.sock as alice", "dial run/xkms.sock as (hidden): refused"},
+		{"query value, unescaped and quoted", `quic://host:9444?key=op%22en%5Ced`, `key "op\"en\\ed"`, `key "(hidden)": refused`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := hideTarget(tt.target, &errs.Wrapped{Msg: tt.text, Err: cause})
+			if got.Error() != tt.want {
+				t.Errorf("hideTarget() = %q, want %q", got, tt.want)
+			}
+			var wrapped *errs.Wrapped
+			if !errors.Is(got, cause) || !errors.As(got, &wrapped) {
+				t.Error("hideTarget() lost the cause")
+			}
+		})
+	}
+}
+
+// roundTripFunc is a transport that answers with an error.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// getFailure returns the error net/http gives when a request for address fails
+// with cause. It holds the URL as net/url writes it, not as address spells it.
+func getFailure(t *testing.T, address string, cause error) error {
+	t.Helper()
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) { return nil, cause })}
+	resp, err := client.Get(address)
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatalf("Get(%q) succeeded, want an error", address)
+	}
+	return err
+}
+
+// TestHideTarget_TransportSpelling: a transport writes a part of the target in
+// a spelling of its own, which must not get past the comparison with the parts.
+func TestHideTarget_TransportSpelling(t *testing.T) {
+	refused := errors.New("refused")
+	const fragment = "quic://host:9444#open!secret phrase"
+	const query = "quic://host:9444?key=open!s%c3%a9same"
+	tests := []struct {
+		name, target string
+		err          error
+		want         string
+	}{
+		{
+			"fragment in the URL of a request", fragment,
+			getFailure(t, "https://host:9444#open!secret phrase/health", refused),
+			`Get "https://host:9444": refused`,
+		},
+		{
+			"fragment in the text only", fragment,
+			errors.New(getFailure(t, "https://host:9444#open!secret phrase/health", refused).Error()),
+			`Get "https://host:9444#(hidden)/health": refused`,
+		},
+		{
+			"URL of a wrapped error", fragment,
+			&errs.Wrapped{Msg: "health check", Err: getFailure(t, "https://host:9444/health?key=open!secret phrase", refused)},
+			`health check: Get "https://host:9444/health": refused`,
+		},
+		{
+			"URL of another host", fragment,
+			getFailure(t, "https://other/open!secret%20phrase", refused),
+			`Get "https://(hidden)": refused`,
+		},
+		{
+			"unclear target", "quic://alice:sec/ret@host",
+			getFailure(t, "https://alice:sec/ret@host/health", refused),
+			`parse "https://(hidden)": invalid port ":(hidden)" after (hidden)`,
+		},
+		{"needless escape", fragment, errors.New("bad fragment %6Fpen!secret phrase"), hiddenErrorText},
+		{"escaped twice", fragment, errors.New("bad fragment open%2521secret%2520phrase"), hiddenErrorText},
+		{"other case of an escape", query, errors.New("bad key open%21s%C3%a9same"), hiddenErrorText},
+		{"one part inside another", "quic://alice:malice5@host", errors.New("bad password %6Dalice5"), hiddenErrorText},
+		{"deadline", fragment, &errs.Wrapped{Msg: "bad %6Fpen!secret phrase", Err: context.DeadlineExceeded}, hiddenErrorText + ": context deadline exceeded"},
+		{"system error", fragment, &errs.Wrapped{Msg: "bad %6Fpen!secret phrase", Err: syscall.ECONNREFUSED}, hiddenErrorText + ": connection refused"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := hideTarget(tt.target, tt.err); got.Error() != tt.want {
+				t.Errorf("hideTarget() = %q, want %q", got, tt.want)
 			}
 		})
 	}

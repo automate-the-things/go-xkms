@@ -1,6 +1,6 @@
 # Crypto Backends — CLI
 
-> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `crypto-backends` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Backends have no command group of their own. They are **selected** by the
 global `--backend` flag on `xkmsctl` and **inspected** through the `backends`
@@ -24,12 +24,12 @@ xkmsctl backends list -o json
 xkmsctl backends info tpm2 -o json
 ```
 
-`backends info` returns the backend's `types.Capabilities` — `HardwareBacked`,
-`Signing`, `Decryption`, `KeyRotation`, `SymmetricEncryption`, `Sealing`,
-`Import`, `Export`, `KeyAgreement`, `ECIES`, `Attestation`, `QuantumSigning`,
-`KeyEncapsulation`, `SecurityLevel`. Read this before scripting anything that
-assumes a capability; the answer differs per deployment, not just per backend
-type.
+`backends info` prints five capabilities: `keys`, `hardware_backed`, `signing`,
+`decryption` and `key_rotation` (`cmd/xkmsctl/output.go`, `PrintBackendInfo`).
+The others, such as `Export`, `Import`, `Sealing` and `Attestation`, are not
+printed. Read them with `GET /api/v1/backends/{id}`; see [`api.md`](api.md).
+Read them before scripting anything that assumes a capability; the answer
+differs per deployment, not just per backend type.
 
 ## Global flags that touch backends
 
@@ -52,16 +52,25 @@ put them in shell history and process listings.
 
 ## A backend that was not compiled in
 
-`xkmsctl backends list` shows only what the server actually loaded. An
-`awskms`, `gcpkms`, `azurekv` or `vault` section enabled in an `xkmsd` built
-without that backend's tag is logged as a warning at start-up and the backend
-is absent (`pkg/server/backend_vault_stub.go:19-24`). An enabled `pkcs11`
-section, or an RNG with `rng.mode` or `rng.fallback_mode` set to `pkcs11`,
-stops the server with `server: backend not compiled in: PKCS#11 (use -tags
-pkcs11)` before it waits for an unseal (`pkg/server/backend_pkcs11_stub.go`),
-and an enabled `frost` section stops it with the same "not compiled in"
-error naming FROST (`pkg/server/backend_frost_stub.go:25-30`). Either way a
-restart with that configuration leaves the daemon down. Rebuild with the toggle on rather
+`xkmsctl backends list` shows only what the server actually loaded. An `xkmsd`
+configured for a backend it was built without refuses to start, before it
+waits for an unseal. This covers an enabled `awskms`, `gcpkms`, `azurekv`,
+`vault` or `frost` section, and such a backend named by `default_backend`,
+`backends.frost.secret_backend`, `barrier.strategy`,
+`credentials.seal_strategy` or, in a cluster of more than one member without
+`raft_tls` files, `cluster.raft_enrollment.key_backend`. The error names the backend and its toggle
+(`refuseBackendsNotCompiledIn` in `pkg/server/backend_notcompiled.go`):
+
+```
+xkms: backend "vault" is not compiled into this binary; build with WITH_VAULT=1 (build tag "vault")
+```
+
+An enabled `pkcs11` section, or an RNG with `rng.mode` or `rng.fallback_mode`
+set to `pkcs11`, is refused with `server: backend not compiled in: PKCS#11
+(use -tags pkcs11)` (`refusePKCS11NotCompiledIn` in
+`pkg/server/backend_pkcs11_stub.go`). `xkmsd init` refuses the same
+configurations before it writes anything. Either way a restart with that
+configuration leaves the daemon down. Rebuild with the toggle on rather
 than working around it; see [`engineering.md`](engineering.md)
 §Configuration.
 
@@ -75,5 +84,7 @@ xkmsctl backends list      # confirms what the server actually has
 
 `backends-list` has a `CommandDefinition` in
 `test/integration/api/commands/commands.go` and runs on every protocol.
-**Defect:** `backends info` and `algorithms` have no definition — see the note in
+`algorithms` is defined in `commands_platform.go` beside it. **Defect:**
+`backends info` has no definition; `test/integration/api/cli_complete_test.go`
+runs it on every protocol instead. See the note in
 [`../key-management/cli.md`](../key-management/cli.md).

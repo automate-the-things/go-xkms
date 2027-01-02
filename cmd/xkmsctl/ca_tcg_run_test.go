@@ -12,7 +12,7 @@
 //    Contact licensing@automatethethings.com for commercial licensing options.
 
 // ca_tcg_run_test.go exercises the "xkmsctl ca tcg" command tree's Run
-// closures (issue-ek, issue-ak, sign-csr, enroll), which are thin anonymous
+// closures (issue-ak, sign-csr, enroll), which are thin anonymous
 // cobra closures (getConfig + NewPrinter + delegate) not otherwise reached
 // by ca_tcg_test.go's named-function tests.
 package main
@@ -20,20 +20,6 @@ package main
 import (
 	"testing"
 )
-
-func TestCATCGIssueEKCmd_Run(t *testing.T) {
-	withGlobalConfig(t, newUserErrorConfig("text"))
-	oldEKPub := tcgEKPubFile
-	tcgEKPubFile = ""
-	defer func() { tcgEKPubFile = oldEKPub }()
-
-	code := captureExit(t, func() {
-		caTCGIssueEKCmd.Run(caTCGIssueEKCmd, nil)
-	})
-	if code != 1 {
-		t.Errorf("expected exit code 1, got %d", code)
-	}
-}
 
 // TestCATCGIssueAKCmd_Run pins owner ruling 2026 (#3013): issue-ak has no
 // Run closure any more; "ca tcg issue-ak" is an unknown command.

@@ -42,6 +42,8 @@ import (
 	"crypto/x509"
 	"log/slog"
 	"os"
+	"slices"
+	"time"
 
 	clusterenroll "github.com/jeremyhahn/go-qrdb/sdk/go/clusterenroll"
 	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
@@ -302,34 +304,84 @@ func (p *Provisioner) expectedNodeURI() string {
 }
 
 // verifyLeafAgainstAnchor verifies that leaf chains to the anchor pool
-// (optionally through intermediates) and carries this node's SPIFFE SAN.
-func (p *Provisioner) verifyLeafAgainstAnchor(leaf *x509.Certificate, intermediates []*x509.Certificate, anchorPEM []byte) error {
+// (optionally through intermediates) and carries this node's SPIFFE SAN. It
+// returns the intermediates of a path that verified, leaf issuer first and
+// without the root: what a node presents behind its leaf. The caller passes
+// every intermediate it knows and presents no other, because two certificates
+// of one renewed intermediate both fit the leaf and only one may be valid, or
+// only one may allow both sides of mutual TLS.
+func (p *Provisioner) verifyLeafAgainstAnchor(leaf *x509.Certificate, intermediates []*x509.Certificate, anchorPEM []byte) ([]*x509.Certificate, error) {
 	// Only the self-signed roots of the bundle are trust anchors; its
 	// intermediates are chain material, so a name constraint above an
 	// intermediate still applies (#3426).
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(anchorRootsPEM(anchorPEM)) {
-		return &ErrAnchorMismatch{Reason: "trust anchor contains no self-signed root certificate"}
+		return nil, &ErrAnchorMismatch{Reason: "trust anchor contains no self-signed root certificate"}
 	}
 	pool := x509.NewCertPool()
 	for _, ic := range intermediates {
 		pool.AddCert(ic)
 	}
-	if _, err := leaf.Verify(x509.VerifyOptions{
+	chains, err := mutualTLSPaths(leaf, x509.VerifyOptions{
 		Roots:         roots,
 		Intermediates: pool,
-		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
-	}); err != nil {
-		return &ErrAnchorMismatch{Reason: err.Error()}
+		CurrentTime:   time.Now(),
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	expected := p.expectedNodeURI()
 	got := make([]string, 0, len(leaf.URIs))
 	for _, u := range leaf.URIs {
 		if u.String() == expected {
-			return nil
+			return longestValidPath(chains), nil
 		}
 		got = append(got, u.String())
 	}
-	return &ErrSPIFFEMismatch{Expected: expected, Got: got}
+	return nil, &ErrSPIFFEMismatch{Expected: expected, Got: got}
+}
+
+// mutualTLSPaths returns the paths from leaf to a root of opts that verify for
+// TLS client and for TLS server authentication: a node presents one chain on
+// both sides of cluster mTLS, and an intermediate can allow only one of them.
+func mutualTLSPaths(leaf *x509.Certificate, opts x509.VerifyOptions) ([][]*x509.Certificate, error) {
+	opts.KeyUsages = []x509.ExtKeyUsage{x509.ExtKeyUsageAny}
+	paths, err := leaf.Verify(opts)
+	if err != nil {
+		return nil, &ErrAnchorMismatch{Reason: err.Error()}
+	}
+	// Verify accepts a path that fits any one of the listed usages, so each
+	// usage is verified alone.
+	for _, usage := range []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth} {
+		opts.KeyUsages = []x509.ExtKeyUsage{usage}
+		usable, _ := leaf.Verify(opts) // no path on error, reported below
+		paths = slices.DeleteFunc(paths, func(path []*x509.Certificate) bool {
+			return !slices.ContainsFunc(usable, func(other []*x509.Certificate) bool {
+				return slices.EqualFunc(path, other, (*x509.Certificate).Equal)
+			})
+		})
+	}
+	if len(paths) == 0 {
+		return nil, &ErrAnchorMismatch{Reason: "the certificate has a path to the trust anchor, but no path allows both TLS client and TLS server authentication"}
+	}
+	return paths, nil
+}
+
+// longestValidPath returns the intermediates of the verified chain that stays
+// valid longest, so a renewed intermediate is preferred to its older
+// certificate while both are valid. Each chain runs from the leaf to a root.
+func longestValidPath(chains [][]*x509.Certificate) []*x509.Certificate {
+	firstExpiry := func(chain []*x509.Certificate) time.Time {
+		return slices.MinFunc(chain, func(a, b *x509.Certificate) int {
+			return a.NotAfter.Compare(b.NotAfter)
+		}).NotAfter
+	}
+	best := slices.MaxFunc(chains, func(a, b []*x509.Certificate) int {
+		return firstExpiry(a).Compare(firstExpiry(b))
+	})
+	if len(best) < 2 {
+		return nil // the leaf is itself a root of the anchor
+	}
+	return slices.Clone(best[1 : len(best)-1])
 }
