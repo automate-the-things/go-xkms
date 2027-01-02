@@ -24,7 +24,7 @@
 | `(*DAOStore).ApplyRootList(ctx, RootListAuthority, signed)` | `rootlist_dao.go:93` | verifies a signed list and replaces the roots of its purpose; see [architecture.md](architecture.md#signed-trust-root-lists) |
 | `(*DAOStore).RootListPosition`, `RootListPositions` | `rootlist_dao.go:244`, `:257` | the position of the held list of one purpose, or of every held list |
 | `(*DAOStore).RemovedFingerprints` | `dao_store.go:1023` | the fingerprints of withdrawn roots |
-| `RootListAuthority`, `RootList`, `RootListEnvelope`, `RootListPosition` | `rootlist.go:68-103` | the authority, the payload, the DSSE envelope and the held position |
+| `RootListAuthority`, `RootList`, `RootListEnvelope`, `RootListPosition` | `rootlist.go:75-113` | the authority with the crypto policies its signature must satisfy, the payload, the DSSE envelope and the held position |
 | `RootListPAE`, `RootListPayloadType` | `rootlist.go:124`, `:35` | the bytes an authority signs, and the payload type |
 | `ErrRootListUnsigned`, `ErrRootListAuthority`, `ErrRootListStale`, `ErrRootListInvalid` | `rootlist.go:43-57` | no signature; another key or purpose than the authority's; not newer than the held list; malformed |
 
