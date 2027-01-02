@@ -615,10 +615,10 @@ func TestClearAllCredentials_DeleteErrors(t *testing.T) {
 	}
 	defer func() { _ = auth.Close() }()
 
-	// clearAllCredentials should continue even when individual deletes fail
+	// clearAllCredentials must report that credentials are left
 	err = auth.clearAllCredentials()
-	if err != nil {
-		t.Errorf("unexpected error: %v", err)
+	if !errors.Is(err, storage.deleteErr) {
+		t.Errorf("clearAllCredentials() = %v, want %v", err, storage.deleteErr)
 	}
 }
 
