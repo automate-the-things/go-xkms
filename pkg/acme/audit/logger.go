@@ -131,6 +131,9 @@ type FileAuditLogger struct {
 	logPath string // Store path for potential direct file operations
 	// syncFile puts an open log file on disk; nil for (*os.File).Sync.
 	syncFile func(*os.File) error
+	// torn is set while the file ends in the middle of a record. The next
+	// write then ends that line first. Guarded by mu.
+	torn bool
 }
 
 // NewFileAuditLogger creates a new file-based audit logger
@@ -161,9 +164,13 @@ func NewFileAuditLogger(config *Config) (AuditLogger, error) {
 	}
 
 	// Create the log file immediately to ensure it exists at the specified path
-	f, err := os.OpenFile(config.LogPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+	f, err := os.OpenFile(config.LogPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
 	if err != nil {
 		return nil, caerrors.StorageFailureError("failed to create audit log file: %v", err)
+	}
+	torn, err := endsMidRecord(f)
+	if err != nil {
+		return nil, errors.Join(caerrors.StorageFailureError("failed to read the end of the audit log file: %v", err), f.Close())
 	}
 	if err := f.Close(); err != nil {
 		return nil, caerrors.StorageFailureError("failed to close audit log file after creation: %v", err)
@@ -189,6 +196,7 @@ func NewFileAuditLogger(config *Config) (AuditLogger, error) {
 		procDone:    make(chan struct{}),
 		enabled:     true,
 		logPath:     config.LogPath,
+		torn:        torn,
 	}
 
 	// Start background writer goroutine
@@ -487,23 +495,40 @@ func (l *FileAuditLogger) drainBufferInternal() error {
 func (l *FileAuditLogger) writeEvent(event *AuditEvent) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	return l.writeEventLocked(event)
+}
 
+// writeEventLocked writes event as one line in one write (caller must hold
+// mutex). The writer rotates the file only before a write, so the line is
+// never split over two files. A write that stops midway leaves a line without
+// an end; the next one ends it first, so that only the failed event is lost.
+func (l *FileAuditLogger) writeEventLocked(event *AuditEvent) error {
 	data, err := l.codec.Marshal(event)
 	if err != nil {
 		return caerrors.SerializationFailureError("audit: failed to marshal event: %v", err)
 	}
 
-	// JSON-lines format, each event on its own line. The line is one write, so
-	// a rotation never splits it over two files.
-	data = append(data, '\n')
-	if err := l.syncBeforeRotationLocked(len(data)); err != nil {
+	line := make([]byte, 0, len(data)+2)
+	if l.torn {
+		line = append(line, '\n')
+	}
+	line = append(line, data...)
+	line = append(line, '\n')
+	if err := l.syncBeforeRotationLocked(len(line)); err != nil {
 		// The next Flush reports it: it would sync only the new file.
 		l.lost(err)
 	}
-	if _, err := l.writer.Write(data); err != nil {
+
+	n, err := l.writer.Write(line)
+	if n > 0 {
+		l.torn = n < len(line)
+	}
+	if err == nil && n < len(line) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
 		return caerrors.StorageFailureError("audit: failed to write event data: %v", err)
 	}
-
 	return nil
 }
 
@@ -529,6 +554,20 @@ func (l *FileAuditLogger) syncBeforeRotationLocked(size int) error {
 		return nil
 	}
 	return l.syncWriterLocked()
+}
+
+// endsMidRecord reports whether the last record of f has no end, as a process
+// that stopped during a write leaves it.
+func endsMidRecord(f *os.File) (bool, error) {
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		return false, err
+	}
+	last := make([]byte, 1)
+	if _, err := f.ReadAt(last, info.Size()-1); err != nil {
+		return false, err
+	}
+	return last[0] != '\n', nil
 }
 
 // Context key types for extracting values from context.Context

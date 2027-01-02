@@ -98,9 +98,9 @@ func (w *countingWriter) Close() error {
 	return nil
 }
 
-// TestCoverageBoost_WriteEvent_NewlineWriteError tests that a record and its
+// TestCoverageBoost_WriteEvent_RefusedWrite tests that a record and its
 // newline are one write, and that a refused one is reported.
-func TestCoverageBoost_WriteEvent_NewlineWriteError(t *testing.T) {
+func TestCoverageBoost_WriteEvent_RefusedWrite(t *testing.T) {
 	cw := &countingWriter{failAfter: 1}
 	logger := &FileAuditLogger{
 		writer:  cw,
@@ -115,6 +115,35 @@ func TestCoverageBoost_WriteEvent_NewlineWriteError(t *testing.T) {
 	err := logger.writeEvent(newTestAuditEvent())
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "write event data")
+}
+
+// newlineCutter takes everything but the last byte of a write and fails.
+type newlineCutter struct{ calls int }
+
+func (w *newlineCutter) Write(p []byte) (int, error) {
+	w.calls++
+	return len(p) - 1, errForcedWrite
+}
+
+func (w *newlineCutter) Close() error { return nil }
+
+// TestCoverageBoost_WriteEvent_NewlineWriteError tests writeEvent when the
+// event is written and its newline is not. Both are one write.
+func TestCoverageBoost_WriteEvent_NewlineWriteError(t *testing.T) {
+	cutter := &newlineCutter{}
+	logger := &FileAuditLogger{
+		writer:  cutter,
+		codec:   DefaultCodec(),
+		buffer:  make(chan *AuditEvent, 10),
+		enabled: true,
+	}
+
+	event := newTestAuditEvent()
+
+	err := logger.writeEvent(event)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "write event data")
+	assert.Equal(t, 1, cutter.calls)
 }
 
 // TestCoverageBoost_DrainBuffer_WriteError tests drainBuffer when writeEvent

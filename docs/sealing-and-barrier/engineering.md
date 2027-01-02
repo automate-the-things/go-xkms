@@ -228,7 +228,7 @@ type ResolvedNodeSeal struct {
 	Close    func() error
 }
 
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error)
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error)
 func NodeSealOptions(res ResolvedNodeSeal) ([]qrdbnode.NodeOption, []qrdbserver.ServerOption, error)
 const CloudNodeSealSubdir = "node-seal"
 ```
@@ -287,9 +287,10 @@ xkms's sealers. The platform sealed-secret store is built on it
 `sealed.Backend` wraps any `storage.Backend` and seals each value with a
 `types.Sealer`; keys stay in the clear so `List` and `Exists` need no unseal.
 It encrypts values, not a volume — for the volume see [`../luks/`](../luks/).
-Production callers: the platform store over a `PlatformSealer`
-(`pkg/compose/builders.go:360`) and the pre-barrier store over the PCR-policy
-TPM sealer (`pkg/preseal/store.go:97`).
+Production caller: the platform store over a `PlatformSealer`
+(`pkg/compose/builders.go:360`). The pre-barrier store does not use it, because
+its records are longer than a TPM object (see
+[Configuration](#configuration)).
 
 - `New(inner, sealer, sealOpts)` wraps `ErrSealerNotAvailable` when `inner`
   or `sealer` is nil, and returns it when `sealer.CanSeal()` is false, so a
@@ -522,7 +523,7 @@ would also fail authentication.
 | GCP KMS (`pkg/backend/gcpkms/sealer.go`) | backend type or `KeyID` mismatch; empty ciphertext; `Decrypt` → `codes.InvalidArgument` (the key is resolved with `GetCryptoKey` first, so `InvalidArgument` names the ciphertext or AAD) | an `InvalidArgument` reporting a request `crc32c` mismatch (corruption in transit, which Google says to retry); every other status (`Unavailable`, `DeadlineExceeded`, `ResourceExhausted`, `PermissionDenied`, `Unauthenticated`, `FailedPrecondition`, `NotFound`, `Internal`), a response failing its plaintext CRC32C |
 | Azure Key Vault (`pkg/backend/azurekv/sealer.go`) | backend type or `KeyID` mismatch; an unknown `azurekv:gcm_nonce_mode`; `azurekv.ErrCiphertextRejected` from the local AES-GCM open (wrong-length tag or nonce, `gcm.Open` failure) | the key secret not retrievable (503, 429, 403, 404, network), key material that is not an AES key, a GCM construction the FIPS mode refuses |
 | HashiCorp Vault (`pkg/backend/vault/sealer.go`) | backend type or `KeyID` mismatch; empty ciphertext; Transit `400` whose messages are all `cipher: message authentication failed` or `invalid ciphertext…` | 5xx, 429, 403, `encryption key not found`, `invalid ciphertext: version is too new`, `…disallowed by policy (too old)`, `vault.ErrAssociatedDataIgnored` |
-| PKCS#11 (`pkg/backend/pkcs11/sealer.go`) | backend type or `KeyID` mismatch; `ErrInvalidNonceLength` / `ErrInvalidTagLength`; `pkcs11.ErrCiphertextRejected` from `C_Decrypt` answering `CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE` or `CKR_AEAD_DECRYPT_FAILED` | uninitialized or closed backend, key not on the token, `C_DecryptInit` failures (`pkcs11.ErrDecryptInit`), `CKR_DEVICE_*`, `CKR_SESSION_*`, `CKR_*_MEMORY`, `CKR_USER_NOT_LOGGED_IN`, `CKR_PIN_*`, and `CKR_GENERAL_ERROR` -- the specification's unrecoverable token error. SoftHSM before 2.7.0 also returns `CKR_GENERAL_ERROR` for a GCM tag mismatch, indistinguishably from an OpenSSL engine fault, so on those versions a tampered ciphertext is reported with that native code and without the sentinel (SoftHSM 2.7.0 answers `CKR_ENCRYPTED_DATA_INVALID` and is classified; every image in this repository ships 2.7.0, built by `scripts/build-softhsm.sh` -- see [`../pkcs11-backend/engineering.md`](../pkcs11-backend/engineering.md) §"SoftHSM version") |
+| PKCS#11 (`pkg/backend/pkcs11/sealer.go`) | backend type or `KeyID` mismatch; `ErrInvalidNonceLength` / `ErrInvalidTagLength`; `pkcs11.ErrCiphertextRejected` from `C_Decrypt` answering `CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE`, `CKR_AEAD_DECRYPT_FAILED` or `CKR_SIGNATURE_INVALID` (OP-TEE's token) | uninitialized or closed backend, key not on the token, `C_DecryptInit` failures (`pkcs11.ErrDecryptInit`), `CKR_DEVICE_*`, `CKR_SESSION_*`, `CKR_*_MEMORY`, `CKR_USER_NOT_LOGGED_IN`, `CKR_PIN_*`, and `CKR_GENERAL_ERROR` -- the specification's unrecoverable token error. SoftHSM before 2.7.0 also returns `CKR_GENERAL_ERROR` for a GCM tag mismatch, indistinguishably from an OpenSSL engine fault, so on those versions a tampered ciphertext is reported with that native code and without the sentinel (SoftHSM 2.7.0 answers `CKR_ENCRYPTED_DATA_INVALID` and is classified; every image in this repository ships 2.7.0, built by `scripts/build-softhsm.sh` -- see [`../pkcs11-backend/engineering.md`](../pkcs11-backend/engineering.md) §"SoftHSM version") |
 | TPM 2.0 (`pkg/tpm2/sealer.go`; `pkg/backend/tpm2/sealer.go` passes it through) | backend type mismatch; only one of `TPMPublic`/`TPMPrivate`; an area over 2048 bytes or the two over 3072, larger than any TPM creates and than one `TPM2_Load` command carries (`tpm2.ErrObjectAreaTooLarge`, checked before the TPM is asked); `TPM2_Load` refusing the object with a parameter-scoped code — `TPM_RC_INTEGRITY` (tampered private area, or one created under another parent or TPM), `TPM_RC_BINDING`, `TPM_RC_SIZE`, `TPM_RC_INSUFFICIENT` — or `TPM_RC_SENSITIVE`, inline or from storage (`tpm2.ErrSealedObjectRejected`); `TPM2_Unseal` refusing a loaded object that is not sealed data (`TPM_RC_TYPE` / `TPM_RC_ATTRIBUTES` on the item handle, e.g. an AES or HMAC key); an AAD binding that does not match | missing Platform SRK or stored object, transport errors, warnings (`TPM_RC_RETRY`, `TPM_RC_OBJECT_MEMORY`, `TPM_RC_LOCKOUT`), handle- and session-scoped codes: `TPM_RC_POLICY_FAIL` / PolicyPCR `TPM_RC_VALUE` (PCRs moved), `TPM_RC_AUTH_FAIL` / `TPM_RC_BAD_AUTH` (wrong UserAuth) |
 | Software / PKCS#8 (`pkg/backend/software/software.go`, `pkg/keyprovider/pkcs8/sealer.go`) | backend type or `KeyID` mismatch; nonce not 12 or tag not 16 bytes; `gcm.Open` failure | closed backend, private key not loadable, sealing key not derivable |
 | Secret sealer (`pkg/seal/secret_sealer.go`) | backend type not software; nonce not 12 bytes; payload shorter than the AEAD overhead (`PlaintextLen`); `gcm.Open` failure | sealer without a key |
@@ -612,6 +613,14 @@ store), so its credential is needed after the unseal. A stored AWS key is
 released again for each request and not kept. Tokens and instance credentials
 are kept in memory until they expire or the node closes.
 
+Reading the pre-barrier store needs the TPM, and a TPM in use cannot be opened
+a second time. A server therefore reads over the connection it already holds,
+whether the node seal, the platform secret store or the `tpm2` key backend
+opened it, and opens the TPM for one read only while it holds none
+(`heldTPM`, `pkg/server/held_tpm.go`). It passes that reader to
+`ResolveNodeSeal` as `readSecret`. A caller that passes none gets a reader that
+opens the TPM for each read, which fails while its process has the TPM open.
+
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`
 (`pkg/embeddednode/embedded_node.go`) calls `resolvePKCS11NodeSeal`
@@ -636,6 +645,22 @@ xkey's barrier takes the same path through
 `PlatformSRKAttributes()`. `New` refuses a TPM with no enrolled Platform SRK
 (`*PlatformSRKError`), because go-xkms seals under no other parent.
 
+A TPM object holds at most 128 bytes, and a cloud credential document is
+longer. So `Put` draws a random 32-byte wrapping key, encrypts the secret under
+it with AES-256-GCM (`pkg/crypto/aesgcm`), and has the TPM seal only the key.
+Every entry, short or long, has this one form, a JSON record under
+`platform-store/<name>`:
+
+| Field | Content |
+|---|---|
+| `wrapping_key` | the `types.SealedData` of the wrapping key |
+| `secret` | nonce, ciphertext and tag; the entry's name is additional authenticated data |
+
+A record that was changed or cut, or that was stored under another name, is
+refused, and so is a secret the TPM sealed directly. Each `Put` takes a new
+wrapping key and replaces both fields in one write. `Put` and `Get` wipe the
+wrapping key before they return. The secret belongs to the caller, who wipes it.
+
 | Error | When |
 |---|---|
 | `ErrTPMRequired`, `ErrRecordsRequired`, `ErrDirRequired` | a nil TPM, a nil record backend, or an empty directory |
@@ -645,14 +670,16 @@ xkey's barrier takes the same path through
 | `*SealError` | the TPM refuses to seal |
 | `*NotFoundError` | `Get` of a name that was never sealed |
 | `*RefusedError` | the TPM refuses to release: the platform PCRs, or the TPM, differ from the ones it was sealed under |
-| `*UnsealError` | any other unseal failure |
+| `*UnsealError` | any other unseal failure, such as a damaged record or the record of another name |
 | `pkcs11strategy.ErrPINSourceRequired` | `BuildWithSealedPIN` with a nil store |
 | `*pkcs11strategy.BuildError` | the release, or the login with the released PIN, failed; the cause is kept |
 | `*embeddednode.NodeSealError` | wraps every node-seal failure, including `backends.pkcs11` not being set |
 
 Tests:
-- `pkg/preseal/store_simulator_test.go` covers the round trip and refusal
-  after a PCR change, on the simulator.
+- `pkg/preseal/store_simulator_test.go` covers the round trip, also of each
+  cloud provider's credential document, and refusal after a PCR change, on the
+  simulator. `pkg/preseal/store_test.go` covers damaged records and the wipe of
+  the wrapping key.
 - `pkg/pkcs11strategy/sealed_pin_test.go` and `builder_softhsm_test.go`
   cover the release, the wipe and a SoftHSM login.
 - `pkg/embeddednode/node_seal_pkcs11_*_test.go` covers the node seal.

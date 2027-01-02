@@ -22,11 +22,7 @@
 package xkms
 
 import (
-	"context"
-	"fmt"
-
 	"github.com/jeremyhahn/go-xkms/pkg/backend/azurekv"
-	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -41,7 +37,7 @@ func init() {
 //   - "vault_url" (string): Azure Key Vault URL (required)
 //   - "tenant_id" (string): Azure AD tenant ID (optional)
 //   - "client_id" (string): Azure service principal client ID (optional)
-//   - "client_secret" (string): Azure service principal secret (optional)
+//   - "client_secret" (*types.SecretValue): Azure service principal secret (optional)
 //   - "allow_local_vault_url" (bool): permit "vault_url" to name localhost
 //     or 127.0.0.1, for local development against an emulator or mock.
 //     Off by default; a value present under this key that is not a bool
@@ -49,14 +45,16 @@ func init() {
 //     (#140).
 //   - "credential_source" (cloudidentity.Source): supplies the credential; when it is
 //     there, no other credential is used: "tenant_id", "client_id" and "client_secret"
-//     are ignored (optional)
+//     are ignored (optional). The names an xkmsd block has here, "instance"
+//     and "preseal", are for its seal and change nothing.
 //   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
 //   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
 //     checks that it is there; the keystore saves certificates elsewhere, see
 //     AutoConfig.BackendConfigs (optional, in memory if absent)
 //
-// A "credential_source", "key_storage" or "cert_storage" that is present but nil
-// or of another type fails with ErrInvalidBackendConfigValue.
+// A value of another type, or a nil object, fails with
+// ErrInvalidBackendConfigValue. A secret given as a plain string does too: the
+// host owns the secret value, and keeps it until it has closed the backend.
 func newAzureKVKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
 	cfg, err := azureKVFactoryConfig(config)
 	if err != nil {
@@ -76,40 +74,27 @@ func azureKVFactoryConfig(config map[string]interface{}) (*azurekv.Config, error
 	if err != nil {
 		return nil, err
 	}
-	source, err := cloudCredentialSource(config, BackendAzureKV)
+	source, err := cloudCredentialSource(withoutSealCredentialName(config), BackendAzureKV)
 	if err != nil {
 		return nil, err
 	}
-	azConfig := &azurekv.Config{KeyStorage: keyStorage, CertStorage: certStorage, Credentials: source}
-
-	if vaultURL, ok := config["vault_url"].(string); ok {
-		azConfig.VaultURL = vaultURL
+	r := readSettings(config, BackendAzureKV)
+	clientSecret := r.secret("client_secret")
+	if source != nil {
+		clientSecret = nil // the source replaces it
 	}
-	if tenantID, ok := config["tenant_id"].(string); ok {
-		azConfig.TenantID = tenantID
+	azConfig := &azurekv.Config{
+		VaultURL:           r.text("vault_url"),
+		TenantID:           r.text("tenant_id"),
+		ClientID:           r.text("client_id"),
+		ClientSecret:       clientSecret,
+		AllowLocalVaultURL: r.flag("allow_local_vault_url"),
+		KeyStorage:         keyStorage,
+		CertStorage:        certStorage,
+		Credentials:        source,
 	}
-	if clientID, ok := config["client_id"].(string); ok {
-		azConfig.ClientID = clientID
+	if r.err != nil {
+		return nil, r.err
 	}
-	// With a source the secret is ignored, so none is sealed: a failure to seal
-	// it must not stop the start.
-	if clientSecret, ok := config["client_secret"].(string); ok && source == nil {
-		secret, err := types.NewLiteralSecretValue(context.Background(), []byte(clientSecret))
-		if err != nil {
-			return nil, err
-		}
-		azConfig.ClientSecret = secret
-	}
-	if v, present := config["allow_local_vault_url"]; present {
-		allowLocal, ok := v.(bool)
-		if !ok {
-			return nil, &errs.Detail{
-				Err:    ErrInvalidBackendConfigValue,
-				Detail: fmt.Sprintf("azurekv: allow_local_vault_url must be a bool, got %T", v),
-			}
-		}
-		azConfig.AllowLocalVaultURL = allowLocal
-	}
-
 	return azConfig, nil
 }

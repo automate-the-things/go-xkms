@@ -137,10 +137,11 @@ func (c *evidenceWaiverChange) permitStored(ctx context.Context) error {
 	return c.permit(ctx, c.old)
 }
 
-// record permits the change from the value it was judged against and puts it
-// in the audit trail, on disk, before anything is stored. A change that cannot
-// be audited is not made.
-func (c *evidenceWaiverChange) record(ctx context.Context) error {
+// record permits the change from old, the value the request is judged against,
+// and puts it in the audit trail, on disk, before anything is stored. A change
+// that cannot be audited is not made.
+func (c *evidenceWaiverChange) record(ctx context.Context, old bool) error {
+	c.old = old
 	if err := c.permit(ctx, c.old); err != nil {
 		return err
 	}
