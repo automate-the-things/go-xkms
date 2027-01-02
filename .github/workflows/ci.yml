@@ -15,6 +15,11 @@
 # overflow, and every job waits for preflight.
 # The two suites that import PyYAML, which the queue runners do not have, run
 # in the always-hosted job template-harness.
+# ci-template v1.90.0, taken ahead of the full catch-up: for the runs that still
+# choose, pull requests and pushes to main, `balanced` measures the queues: own
+# runners while no job waits there, then hosted while none waits there, then the
+# shorter wait. Its rule for the small jobs is not taken: v1.94.0 and v1.95.0
+# below place them. runner-select-tests.py part R.
 # ci-template v1.94.0, taken ahead of the full catch-up: every merge_group job is
 # hosted, whatever CI_RUNNER_POOL holds, so `balanced` and `self-hosted` steer
 # only pull requests and pushes to main. CI_QUEUE_RUNNER_LABEL is no longer read
@@ -909,10 +914,9 @@ jobs:
   # xkmsctl depends only on sdk/go) are further steps in this job.
   # A source check with grep, not a stage: it runs on the runner's shell.
   # v1.23: a lint-class check, so it stays on the PR tier.
-  # Routing (m2475): a push to main and a pull_request from this repository
-  # run on the bigdisk pool; fork PRs, dispatch and the schedule stay on
-  # ubuntu-latest. The job needs git, curl, jq, grep and sed only, and its
-  # checkout keeps no token.
+  # Routing: the v1.95.0 comment below. The job needs bash, git, curl, jq,
+  # make, python3 (the standard library only) and the coreutils, grep and sed;
+  # its checkout keeps no token.
   preflight:
     name: Preflight [changed files, schedule guard, architecture gates]
     # v1.48 (ruling 1024): a standard GitHub-hosted image, as in the template;
@@ -1235,39 +1239,37 @@ jobs:
       # preflight under `balanced`, v1.86.1), C1 =
       # vars.CI_SELF_HOSTED_BIGDISK and C2 = vars.CI_SELF_HOSTED_BIGDISK_DOCKER
       # (the units of each label; either unset, 0 or not a whole number
-      # fails preflight under `balanced`). Hosted use is H/HS; self-hosted use
-      # is the larger of S1/C1 and S2/C2. Then:
-      #   - both below their limit: hosted (v1.85.2; the v1.54 comparison of
-      #     use, a tie self-hosted, is gone);
-      #   - one pool full (H >= HS; or S1 >= C1 or S2 >= C2): the other pool;
-      #   - both full: the pool with fewer queued jobs (bigdisk and
-      #     bigdisk-docker together for the Dells); a tie goes self-hosted.
-      # The units are shared across repositories, so C1 and C2 can overstate
-      # this repository's free room: when they are busy elsewhere its jobs
-      # queue, S1 or S2 rises, and its runs go hosted.
-      # v1.85.2 (ruling 1914: hosted runners kept saturated first; the Dells
-      # take the overflow and the jobs that need a host): with both pools
-      # below their limit the run goes hosted; the Dells count as full when
-      # S2 plus this run's RUN_D bigdisk-docker jobs passes C2, or when any
-      # self-hosted job of this repository is queued (the shared units are
-      # busy); a hosted backlog counts only at the hosted share (H >= HS), so
-      # matrix legs held by max-parallel are no backlog. merge_group jobs
-      # keep their queue label (ruling 1910).
-      # v1.86.0 (owner, 12-10): a hosted backlog (a hosted job of this
-      # repository queued past OW at its share) with no self-hosted backlog
-      # keeps the run hosted: GitHub raises the hosted limit only while
-      # hosted jobs wait (v1.86.1 replaces this: under `balanced` a backlog
-      # moves a run both ways). Every self-hosted pool carries the
+      # fails preflight under `balanced`). v1.90.0 replaces the choice those
+      # limits made (the pool less used, later hosted first with overflows).
+      # The step measures instead: a queued job shows a full pool.
+      #   - no job of this repository waits for the units this run would use
+      #     (the pool label plus the event's extra label): self-hosted;
+      #   - one waits there and no hosted job is queued: hosted;
+      #   - both have queued jobs: the pool whose oldest job waited less, a
+      #     tie self-hosted.
+      # A listing short of its total_count is read once more. If it stays
+      # short, a queue in which a queued job was seen is a queue, and one in
+      # which none was seen is unknown, not empty. A queued job whose
+      # created_at is missing or malformed has an unknown age: the ages of
+      # the other jobs in its queue are a lower bound of the longest wait,
+      # and the two waits are compared only when that age cannot change the
+      # result. Where the queues cannot be compared for one of these, the run
+      # falls back to the share: hosted below HS, self-hosted otherwise, and
+      # the ::notice says so and why.
+      # C1 and C2 no longer decide, and for a public repository HS decides
+      # in that fallback only: they are checked and printed. A repository
+      # that is not public goes hosted only below HS, because its hosted
+      # minutes are paid. A merge_group run never reaches this choice: it is
+      # hosted (v1.94.0). The step sees this repository's jobs only, so runs that start together can make the same
+      # choice; the next run sees their queue.
+      # v1.86.0 (owner, 12-10): every self-hosted pool carries the
       # merge-queue label (the Infra Department's runners), so the queue
       # label appended below always names a pair some runner has.
       # v1.86.1 (owner order 12-11, ruling 1959): the repository variable
       # CI_RUNNER_POOL picks the pool with no workflow change: `hosted`
       # (every job that can run hosted runs hosted, no count), `self-hosted`
       # (every job that can run self-hosted runs there, no count, the caps
-      # unread) or `balanced` (overflow both ways: a hosted backlog at the
-      # share with the self-hosted pools under their caps goes self-hosted,
-      # a self-hosted backlog goes hosted, both pools full takes the shorter
-      # queue of this repository, otherwise hosted first). Any other value,
+      # unread) or `balanced` (the v1.90.0 choice above). Any other value,
       # unset included, fails preflight with an ::error::; under `balanced`
       # so does a cap or share that is unset, 0 or not a whole number. A
       # fork's pull request and an event the self-hosted runners refuse run
@@ -1275,9 +1277,8 @@ jobs:
       # It outputs `runner` and `runner_docker` as runs-on JSON:
       # `"ubuntu-latest"`, or `["self-hosted","linux","x64","bigdisk"]` and
       # `["self-hosted","linux","x64","bigdisk-docker"]`. A count it cannot
-      # read (a reply that is not 200, a list short of its total_count, a
-      # field missing) picks nothing silently: a ::warning names why and the
-      # run takes the hosted default. One decision per run: every job of the
+      # read (a reply that is not 200, no total_count, no list) picks nothing
+      # silently: a ::warning names why and the run takes the hosted default. One decision per run: every job of the
       # run takes it, in every workflow that reads these outputs. Off
       # github.com it makes no call, and each job's runs-on keeps its forge
       # label (bigdisk, ci-gate). It runs before the checkout, beside no
@@ -1315,10 +1316,8 @@ jobs:
       # v1.86.1 (owner order 12-11, ruling 1959; handbook ci-template
       # v1.86.1): CI_RUNNER_POOL is `hosted` (every movable job hosted, no
       # count), `self-hosted` (every movable job on bigdisk / bigdisk-docker,
-      # no count, the caps unread) or `balanced` (hosted first; overflow both
-      # ways: a hosted backlog at the share with the pools under their caps
-      # goes self-hosted, a self-hosted backlog hosted; both full the shorter
-      # queue). Any other value, unset included, fails preflight with an
+      # no count, the caps unread) or `balanced` (v1.90.0:
+      # by the measured queues, above). Any other value, unset included, fails preflight with an
       # ::error::; under `balanced` so does a cap or share that is unset, 0
       # or not a whole number. Integration (runner_integration) stays on
       # bigdisk-docker under all three. The v1.62 WAIT_LIMIT overflow and
@@ -1337,8 +1336,7 @@ jobs:
           JOB_TOKEN: ${{ github.token }}
           HS: ${{ vars.CI_HOSTED_SHARE }}
           PRIVATE: ${{ github.event.repository.private }}
-          OW: 90                                              # v1.79 two-way overflow
-          RUN_D: 9   # v1.85.2 CUSTOMIZE (go-xkms): the runner_docker legs of a pull request run: eight coverage parts, lint-gates (Integration's legs take bigdisk-docker whatever the pick)
+          OW: 90                                              # merge queue overflow (v1.89.0)
           C1: ${{ vars.CI_SELF_HOSTED_BIGDISK }}
           C2: ${{ vars.CI_SELF_HOSTED_BIGDISK_DOCKER }}
           POOL: ${{ vars.CI_RUNNER_POOL }}                    # v1.64
@@ -1521,21 +1519,28 @@ jobs:
           # one JSON object per line in <out>. 1, with WHY set, when a reply is
           # not 200, has no total_count or list, or passes 1000 entries. A list
           # short of its total_count (runs change state while it is read) is
-          # kept as a lower bound and named in SHORT (v1.59).
+          # read once more from its first page, and the second read stands. If
+          # that is short too, it is kept as a lower bound and named in SHORT
+          # (v1.59).
           pages() {
-            local p=1 got=0 total n
-            : > "$3"
-            while :; do
-              get "$1&per_page=100&page=$p" "$RUNNER_TEMP/sel-page.json" || { WHY="$1: $CODE"; return 1; }
-              total=$(jq -er '.total_count | numbers' "$RUNNER_TEMP/sel-page.json") || { WHY="$1: 200 with no total_count"; return 1; }
-              n=$(jq -er --arg k "$2" '.[$k] | arrays | length' "$RUNNER_TEMP/sel-page.json") || { WHY="$1: 200 with no $2 list"; return 1; }
-              jq -c --arg k "$2" '.[$k][]' "$RUNNER_TEMP/sel-page.json" >> "$3"
-              got=$((got + n))
-              { [ "$got" -lt "$total" ] && [ "$n" -gt 0 ]; } || break
-              [ "$p" -lt 10 ] || { WHY="$1: more than 1000 entries"; return 1; }
-              p=$((p + 1))
+            local p got total n try
+            for try in first second; do
+              p=1 got=0
+              : > "$3"
+              while :; do
+                get "$1&per_page=100&page=$p" "$RUNNER_TEMP/sel-page.json" || { WHY="$1: $CODE"; return 1; }
+                total=$(jq -er '.total_count | numbers' "$RUNNER_TEMP/sel-page.json") || { WHY="$1: 200 with no total_count"; return 1; }
+                n=$(jq -er --arg k "$2" '.[$k] | arrays | length' "$RUNNER_TEMP/sel-page.json") || { WHY="$1: 200 with no $2 list"; return 1; }
+                jq -c --arg k "$2" '.[$k][]' "$RUNNER_TEMP/sel-page.json" >> "$3"
+                got=$((got + n))
+                { [ "$got" -lt "$total" ] && [ "$n" -gt 0 ]; } || break
+                [ "$p" -lt 10 ] || { WHY="$1: more than 1000 entries"; return 1; }
+                p=$((p + 1))
+              done
+              [ "$got" -lt "$total" ] || return 0
+              [ "$try" = second ] || echo "runner selection: ${1#"$API"/}: $got of $total entries; reading the listing once more"
             done
-            [ "$got" -ge "$total" ] || SHORT="${SHORT:+$SHORT; }${1#"$API"/}: $got of $total entries"
+            SHORT="${SHORT:+$SHORT; }${1#"$API"/}: $got of $total entries"
             return 0
           }
           SHORT=
@@ -1557,13 +1562,19 @@ jobs:
           # v1.62). A job of this run is not counted.
           # v1.79: HW, the seconds the oldest queued hosted job has waited.
           # v1.89.0: QW, the same for a job that asks for the queue label.
-          read -r H S1 S2 HQ SQ W1 W2 HW QW < <(jq -rs --arg ql "$QEXTRA" --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
+          # v1.90.0: SQ, W1 and W2 count only the jobs that ask for the label
+          # this run would ask for (QEXTRA): the others wait for other units.
+          # SU, HU: of the jobs in SQ and HQ, those with no readable
+          # created_at. Their age is null, never 0: where one is counted, W1
+          # and W2, or HW, hold the longest known wait, a lower bound.
+          read -r H S1 S2 HQ SQ W1 W2 HW QW SU HU < <(jq -rs --arg ql "$QEXTRA" --argjson run "$RUN_ID" --argjson now "$(date -u +%s)" '
               [.[] | select(.run_id != $run and (.status == "queued" or .status == "in_progress"))
                    | (.labels // []) as $l
                    | {q: (.status == "queued"),
-                      w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch $now) as $c
-                          | if $now > $c then ($now - $c | floor) else 0 end),
+                      w: ((try (.created_at | sub("\\.[0-9]+"; "") | fromdateiso8601) catch null) as $c
+                          | if $c == null then null elif $now > $c then ($now - $c | floor) else 0 end),
                       m: ($ql != "" and ($l | any(. == "self-hosted")) and ($l | any(. == $ql))),
+                      a: ($ql == "" or ($l | any(. == $ql))),
                       p: (if ($l | any(. == "self-hosted")) then
                             (if ($l | any(. == "bigdisk-docker")) then "s2"
                              elif ($l | any(. == "bigdisk")) then "s1" else "x" end)
@@ -1571,26 +1582,39 @@ jobs:
                           else "x" end)}] as $j
               | def n(f): $j | map(select(f)) | length;
               [n(.p == "h"), n(.p == "s1"), n(.p == "s2"), n(.p == "h" and .q),
-               n((.p == "s1" or .p == "s2") and .q),
-               ([$j[] | select(.p == "s1" and .q) | .w] | max // 0),
-               ([$j[] | select(.p == "s2" and .q) | .w] | max // 0),
+               n((.p == "s1" or .p == "s2") and .q and .a),
+               ([$j[] | select(.p == "s1" and .q and .a) | .w] | max // 0),
+               ([$j[] | select(.p == "s2" and .q and .a) | .w] | max // 0),
                ([$j[] | select(.p == "h" and .q) | .w] | max // 0),
-               ([$j[] | select(.m and .q) | .w] | max // 0)]
+               ([$j[] | select(.m and .q) | .w] | max // 0),
+               n((.p == "s1" or .p == "s2") and .q and .a and .w == null),
+               n(.p == "h" and .q and .w == null)]
               | map(tostring) | join(" ")' "$RUNNER_TEMP/sel-jobs.jsonl") || hosted "the job list could not be counted"
-          [ -n "${QW:-}" ] || hosted "the job list could not be counted"
+          [ -n "${HU:-}" ] || hosted "the job list could not be counted"
           echo "this repository: hosted $H of CI_HOSTED_SHARE=$HS ($HQ queued); bigdisk $S1 of CI_SELF_HOSTED_BIGDISK=$C1, bigdisk-docker $S2 of CI_SELF_HOSTED_BIGDISK_DOCKER=$C2 ($SQ self-hosted queued); oldest queued bigdisk ${W1}s, bigdisk-docker ${W2}s"
-          # v1.59: a short listing is a lower bound; still choose.
-          [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound and the choice below uses them (ci-template v1.59)"
-          pick=hosted hfull=0 sfull=0
-          [ "$H" -lt "$HS" ] || hfull=1
-          [[ "${RUN_D:-}" =~ ^[0-9]{1,3}$ ]] || RUN_D=1
-          { [ "$S1" -lt "$C1" ] && [ $((S2 + 10#$RUN_D)) -le "$C2" ] && [ "$SQ" -eq 0 ]; } || sfull=1
-          # v1.79 two-way overflow: a backlog is a queued job of this
-          # repository older than OW seconds. Public repositories only.
+          [ "$SU" -eq 0 ] && [ "$HU" -eq 0 ] || echo "no readable created_at: $SU of the self-hosted and $HU of the hosted queued jobs; the longest wait of such a queue is a lower bound"
+          # v1.59: a listing that is short on both reads is a lower bound;
+          # still choose. UNSEEN names the queues in which it shows no queued
+          # job: each is unknown, not empty.
+          UNSEEN=
+          if [ -n "$SHORT" ]; then
+            [ "$SQ" -gt 0 ] || UNSEEN="self-hosted"
+            [ "$HQ" -gt 0 ] || UNSEEN="${UNSEEN:+$UNSEEN or }hosted"
+          fi
+          [ -z "$SHORT" ] || echo "::notice::runner selection: the listing returned fewer entries than its total ($SHORT); the counts are a lower bound, and a queue in which no queued job was seen is unknown, not empty (ci-template v1.59)"
+          pick=hosted
+          # byshare <why the queues cannot be compared>: the one fallback, by
+          # the share: hosted while H is below HS, self-hosted otherwise.
+          byshare() {
+            [ "$H" -lt "$HS" ] || pick=self
+            why="fallback to the hosted share, the queues cannot be compared: $1 (hosted $H of CI_HOSTED_SHARE=$HS)"
+          }
           [[ "${OW:-}" =~ ^[0-9]{1,6}$ ]] || OW=90
-          hback=0 sback=0
-          [ "$HW" -gt "$OW" ] && [ "$hfull" = 1 ] && hback=1
-          { [ "$W1" -gt "$OW" ] || [ "$W2" -gt "$OW" ]; } && sback=1
+          # OQ: the longest wait on the self-hosted units this run would use.
+          OQ=$W1; [ "$W2" -le "$OQ" ] || OQ=$W2
+          # OT, HT: the two longest waits as the notices name them.
+          OT="${OQ}s"; [ "$SU" -eq 0 ] || OT="at least $OT"
+          HT="${HW}s"; [ "$HU" -eq 0 ] || HT="at least $HT"
           # v1.89.0: a merge_group run with the queue label: the queue units
           # first, whatever the counts of the other events' jobs say.
           mqover=0
@@ -1602,24 +1626,26 @@ jobs:
               pick=self
               why="merge queue units first (v1.89.0): the oldest queued job that asks for $QEXTRA waited ${QW}s (overflow past ${OW}s when hosted waits less), the oldest queued hosted job ${HW}s"
             fi
-          elif [ "${PRIVATE:-}" = false ] && [ "$sback" = 1 ] && [ "$hback" = 0 ]; then
-            why="two-way overflow (v1.79), self-hosted backlogged: the oldest queued self-hosted job waited past ${OW}s (bigdisk ${W1}s, bigdisk-docker ${W2}s) and no hosted job waits past it (oldest ${HW}s; hosted $H, CI_HOSTED_SHARE $HS)"
-          elif [ "${PRIVATE:-}" = false ] && [ "$hback" = 1 ] && [ "$sback" = 0 ] && [ "$sfull" = 0 ]; then
-            # v1.86.1 (owner order 12-11): overflow both ways. A hosted
-            # backlog at this repository's share, with the self-hosted pools
-            # under their caps and nothing of this repository queued there,
-            # sends the run self-hosted (v1.86.0 kept it hosted).
+          elif [ -n "$UNSEEN" ]; then
+            byshare "the listing is short and shows no queued $UNSEEN job"
+          # v1.90.0: measured, not a fixed share. A queued job is the measure
+          # of a full pool.
+          elif [ "$SQ" -eq 0 ]; then
             pick=self
-            why="hosted backlogged (v1.86.1): the oldest queued hosted job waited ${HW}s, past ${OW}s, at the hosted share (hosted $H of $HS), and the self-hosted pools are under their caps (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, none queued)"
-          elif [ "$hfull" = 1 ] && [ "$sfull" = 1 ]; then
-            [ "$SQ" -le "$HQ" ] && pick=self
-            why="both pools full: hosted $HQ queued, self-hosted $SQ queued"
-          elif [ "$hfull" = 1 ]; then
-            pick=self; why="the hosted pool is full ($H of $HS)"
-          elif [ "$sfull" = 1 ]; then
-            why="the self-hosted pool is full (bigdisk $S1 of $C1, bigdisk-docker $S2 and this run's $RUN_D of $C2, $SQ self-hosted queued)"
+            why="own runners free (v1.90.0): no self-hosted job of this repository waits for the units this run would use (hosted: $H of $HS, $HQ queued)"
+          elif [ "$HQ" -eq 0 ] && { [ "${PRIVATE:-}" = false ] || [ "$H" -lt "$HS" ]; }; then
+            why="hosted free (v1.90.0): $SQ self-hosted queued, the oldest for $OT, and no hosted job is queued"
+          elif [ "${PRIVATE:-}" != false ] && [ "$H" -ge "$HS" ]; then
+            pick=self
+            why="hosted share used (v1.90.0): not a public repository, hosted $H of $HS, so the run waits for its own runners ($SQ queued)"
+          # An unknown age can only lengthen its queue's wait. It cannot
+          # change the result when that queue already waited longer: the
+          # self-hosted one by more than HW, the hosted one by at least OQ.
+          elif { [ "$SU" -gt 0 ] && { [ "$HU" -gt 0 ] || [ "$OQ" -le "$HW" ]; }; } || { [ "$HU" -gt 0 ] && [ "$OQ" -gt "$HW" ]; }; then
+            byshare "a queued job has no readable created_at, so the longer wait is not known: self-hosted $OT ($SQ queued), hosted $HT ($HQ queued)"
           else
-            why="hosted first (ruling 1914): hosted $H/$HS, bigdisk $S1/$C1, bigdisk-docker $S2/$C2"
+            [ "$OQ" -gt "$HW" ] || pick=self
+            why="both pools wait (v1.90.0), the shorter wait: self-hosted $OT ($SQ queued), hosted $HT ($HQ queued)"
           fi
           if [ "$pick" = self ]; then
             echo "::notice::runner selection: $why; this run's jobs run on the Dells (bigdisk, bigdisk-docker) (ci-template v1.54, ruling 1137)"
@@ -2124,9 +2150,9 @@ jobs:
       # (toolchain-image.yml); no job of this workflow does. A hit hands the
       # digest reference to every job that pulls the image and the toolchain
       # job skips; a miss runs the toolchain job, which builds the image once.
-      # Ruling 887: the LAN mask before the first step that runs make (the
-      # job is GitHub-hosted and receives no registry secret; the step keeps
-      # the rule every job that runs make follows).
+      # Ruling 887: the LAN mask before the first step that runs make. On a
+      # hosted runner the job receives no registry secret; on an own unit
+      # (CI_LIGHT_RUNNER) the step masks that registry's address too.
       - name: Mask the LAN addresses
         if: ${{ steps.guard.outputs.verdict != 'held' && steps.guard.outputs.verdict == 'run' && github.server_url == 'https://github.com' }}   # v1.85.0
         env:
@@ -7012,7 +7038,7 @@ jobs:
   ci-gate:
     name: CI Gate
     # v1.48 (ruling 1024): the gate needs no Docker and reads `runner`:
-    # ubuntu-latest, or the bigdisk pool when the hosted pool is full. The
+    # ubuntu-latest, or the bigdisk pool when the selector picks it. The
     # guard keeps ubuntu-latest when preflight was skipped or failed, and the
     # gate then fails on its own. Replaces CA m2475 (2h)'s bigdisk routing.
     runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(needs.preflight.outputs.runner || '"ubuntu-latest"') || 'ci-gate' }}   # v1.48
