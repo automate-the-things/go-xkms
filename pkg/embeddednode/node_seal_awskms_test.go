@@ -50,7 +50,7 @@ func init() {
 			}
 		},
 		source: func(t *testing.T, cfg *config.Config) (cloudidentity.Source, error) {
-			got, err := awsKMSNodeSealConfig(cfg, storage.NewMemory(), testLogger())
+			got, err := awsKMSNodeSealConfig(cfg, storage.NewMemory(), ownPresealRead(cfg, testLogger()))
 			if err != nil {
 				return nil, err
 			}
@@ -102,7 +102,7 @@ func awsNodeSealThrough(t *testing.T, cfg *config.Config, client awskms.KMSClien
 	t.Helper()
 	metadata, err := storage.NewFile(filepath.Join(cfg.Datastore.Path, CloudNodeSealSubdir, string(seal.StrategyAWSKMS)))
 	require.NoError(t, err)
-	backendCfg, err := awsKMSNodeSealConfig(cfg, metadata, testLogger())
+	backendCfg, err := awsKMSNodeSealConfig(cfg, metadata, ownPresealRead(cfg, testLogger()))
 	require.NoError(t, err)
 	provider, err := awskms.NewBackendWithClient(backendCfg, client)
 	require.NoError(t, err)
@@ -162,7 +162,7 @@ func TestAWSKMSNodeSealConfig_MapsBackendsAWSKMS(t *testing.T) {
 		CredentialSource: "instance",
 	}}}
 
-	got, err := awsKMSNodeSealConfig(cfg, metadata, testLogger())
+	got, err := awsKMSNodeSealConfig(cfg, metadata, ownPresealRead(cfg, testLogger()))
 	require.NoError(t, err)
 	require.NotNil(t, got.Credentials)
 	require.Equal(t, &awskms.Config{
@@ -176,7 +176,7 @@ func TestAWSKMSNodeSealConfig_MapsBackendsAWSKMS(t *testing.T) {
 }
 
 func TestBuildAWSKMSNodeSealBackend_RequiresBackendsAWSKMS(t *testing.T) {
-	provider, err := buildAWSKMSNodeSealBackend(context.Background(), &config.Config{}, storage.NewMemory(), testLogger())
+	provider, err := buildAWSKMSNodeSealBackend(context.Background(), &config.Config{}, storage.NewMemory(), testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.Nil(t, provider)
@@ -198,7 +198,7 @@ func TestBuildAWSKMSNodeSealBackend_RefusesAnInvalidBackendsAWSKMS(t *testing.T)
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := &config.Config{Backends: config.BackendsConfig{AWSKMS: tt.awsCfg}}
 
-			provider, err := buildAWSKMSNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger())
+			provider, err := buildAWSKMSNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger(), ownPresealRead(cfg, testLogger()))
 			require.ErrorIs(t, err, tt.want)
 			require.Nil(t, provider)
 		})
@@ -226,12 +226,12 @@ func TestCloudNodeSeal_AWSKMSSignsWithThePresealedKey(t *testing.T) {
 	}
 
 	withPresealed(t, nil)
-	_, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger())
+	_, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger(), ownPresealRead(cfg, testLogger()))
 	require.ErrorContains(t, err, "platform/awskms-credential")
 	require.Empty(t, signed)
 
 	withPresealed(t, presealedCredentials(t))
-	_, err = resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger())
+	_, err = resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger(), ownPresealRead(cfg, testLogger()))
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.NotEmpty(t, signed)

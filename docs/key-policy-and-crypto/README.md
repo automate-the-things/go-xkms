@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `key-policy-and-crypto` · Repo: `go-xkms` · Last verified: 2026-12-27
 
-Status: shipped ([#1681](../../../../issues/1681)): the key management RPCs
+Status: shipped ([#1733](../../../../issues/1733)): the key management RPCs
 and the crypto utilities are served. SPEC row:
 [key-policy-and-crypto](../SPEC.md#features). Key states, scheduled deletion,
 the key quota and deletion protection: [engineering.md](engineering.md).

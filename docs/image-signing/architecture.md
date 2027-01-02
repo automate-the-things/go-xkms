@@ -20,14 +20,19 @@ the certificate's first OU (`RequestCodeSigningCertificate`,
 
 1. Resolves the reference to its manifest digest (`pkg/image/registry.go:262`).
 2. Writes an in-toto statement with that digest as its subject
-   (`pkg/image/dsse.go:253`).
+   (`pkg/image/dsse.go:177`).
 3. Wraps the statement in a DSSE envelope signed over the PAE
-   (`pkg/image/dsse.go:115`, `:161`). RSA, P-224 and P-256 keys sign
+   (`newEnvelopeSigner`, `pkg/image/dsse.go`). P-224 and P-256 keys sign
    SHA-256(PAE), P-384 and P-521 keys sign SHA-384(PAE) and SHA-512(PAE), and
-   other curves are refused; Ed25519 signs the PAE itself (`pkg/image/dsse.go:134`).
+   other curves are refused; Ed25519 signs the PAE itself. An RSA key signs
+   PKCS#1 v1.5 over SHA-256(PAE), which cosign verifies, unless its backend
+   fixes another padding or hash or a crypto policy does not permit it: then
+   the first of SHA-384, SHA-512 and RSA-PSS that both allow. An RSA envelope
+   whose statement names no algorithm is verified as PKCS#1 v1.5 over SHA-256.
+   The signature's `keyid` is the fingerprint of the signer's public key.
    Verification of a P-384 or P-521 envelope also accepts a SHA-256(PAE)
    signature, so envelopes signed before the per-curve digest still verify
-   (`pkg/image/dsse.go:195`).
+   (`pkg/image/dsse.go:162`).
 4. Optionally gets an RFC 3161 timestamp over the envelope bytes
    (`pkg/image/timestamp.go:303`).
 5. Pushes the attestation twice (`pkg/image/registry.go:318`):
@@ -61,7 +66,7 @@ signature the build supports is accepted.
 | Push only the OCI 1.1 referrer | cosign and registries without the referrers API read the tag. |
 | Trust the certificate chain stored in the attestation | Anyone who can push can write the annotation. The chain is used only as intermediates; trust comes from the root store alone (`pkg/image/verifier.go:349`, `:296`). |
 | Verify the certificate at the current time when a timestamp is present | A signing certificate expires long before the image stops running. A verified timestamp's `genTime` is used instead (`pkg/image/verifier.go:296`). |
-| A new RSA verify in `pkg/signing` | `types.SimpleVerifier` is the one RSA verify. Both `pkg/signing.Verify` (`pkg/signing/verify.go:42`) and the DSSE check (`pkg/image/dsse.go:195`) call it. |
+| A new RSA verify in `pkg/signing` | `types.SimpleVerifier` is the one RSA verify. Both `pkg/signing.Verify` (`pkg/signing/verify.go:42`) and the DSSE check (`pkg/image/dsse.go:162`) call it. |
 
 ## Component boundaries
 
