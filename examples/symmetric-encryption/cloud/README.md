@@ -328,4 +328,4 @@ resp, err := http.Post(url, "application/octet-stream",
 ## License
 
 Copyright (c) 2025 Jeremy Hahn
-SPDX-License-Identifier: AGPL-3.0
+SPDX-License-Identifier: AGPL-3.0-only

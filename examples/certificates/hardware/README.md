@@ -309,4 +309,4 @@ tpm2_nvundefine 0x01812345
 
 Copyright 2025 Jeremy Hahn
 
-AGPL-3.0 License - See LICENSE file for details
+`AGPL-3.0-only` (version 3 only) or a commercial licence. See the LICENSE and LICENSE-COMMERCIAL.md files at the root of the repository.

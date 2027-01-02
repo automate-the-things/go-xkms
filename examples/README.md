@@ -749,4 +749,4 @@ Found an issue or want to add an example? Please open an issue or pull request o
 
 ## License
 
-AGPL-3.0 License - See [LICENSE](../LICENSE) for details.
+`AGPL-3.0-only` (version 3 only) or a commercial licence. See [LICENSE](../LICENSE) and [LICENSE-COMMERCIAL.md](../LICENSE-COMMERCIAL.md).

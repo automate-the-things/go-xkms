@@ -472,4 +472,6 @@ development conventions are in [Development Documentation](development/README.md
 
 ## License
 
-Copyright (c) 2025 Jeremy Hahn. Licensed under the AGPL-3.0 License.
+Copyright (c) 2025 Jeremy Hahn. Licensed under the GNU Affero General Public
+License, version 3 only (`AGPL-3.0-only`), or a commercial licence; see the
+[License section of the root README](../README.md#license).
