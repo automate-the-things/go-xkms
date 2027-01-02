@@ -121,7 +121,7 @@ exactly as the key lifecycle RPCs do (go-xkms#1218).
   key ID is unique only within its tenant. The tenant is also stamped in the
   key's metadata (`KeyMetadata.TenantID`,
   `pkg/keyprovider/frost/storage.go:38`) and reported by `ListKeys`
-  (`pkg/keyprovider/frost/backend.go:303`), so the generic tenant-scoped
+  (`pkg/keyprovider/frost/backend.go:304`), so the generic tenant-scoped
   backend view (`TenantScopedBackend.ListKeys`) sees a tenant's FROST keys
   too.
 - **Every key-naming operation resolves inside the caller's tenant.** Get,
@@ -132,7 +132,7 @@ exactly as the key lifecycle RPCs do (go-xkms#1218).
   no tenant holds gets, on every transport.
 - **Import writes only into the caller's tenant.** `FrostImportKey` stamps the
   caller's tenant (`FrostBackend.ImportKeyPackage`,
-  `pkg/keyprovider/frost/backend.go:467`), so importing a package under
+  `pkg/keyprovider/frost/backend.go:474`), so importing a package under
   another tenant's key ID creates the caller's own key rather than replacing
   the other tenant's share.
 - **Listing is the caller's tenant only.** A platform-scoped caller — no
@@ -225,7 +225,7 @@ and the operator must confirm each public key's `recipient_id` out of band.
 1. **Orchestrated** (`FrostBackend.Signer`) — returns a `crypto.Signer`.
    Works only for a key with one required signer; a key whose `MinSigners`
    is above 1 is refused with `*frost.ThresholdSigningNotSupportedError`
-   (`pkg/keyprovider/frost/backend.go:361-362`), because a synchronous
+   (`pkg/keyprovider/frost/backend.go:362-363`), because a synchronous
    `Sign` call cannot coordinate a multi-party protocol.
 2. **Explicit round API** — `GenerateNonces` → (exchange commitments
    out-of-band) → `SignRound` → (collect ≥ threshold shares) → `Aggregate` →

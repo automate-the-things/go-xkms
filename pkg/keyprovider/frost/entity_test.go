@@ -49,6 +49,8 @@ type failingKV struct {
 	*qrdbsdk.MemoryKVStore
 	op     string
 	target string
+	// onFail, when set, runs each time an operation is made to fail.
+	onFail func()
 }
 
 // newFailingDAOs returns a store that fails nothing until failOn is called,
@@ -65,7 +67,13 @@ func (f *failingKV) failOn(op, target string) {
 }
 
 func (f *failingKV) fails(op, key string) bool {
-	return f.op == op && strings.Contains(key, f.target)
+	if f.op != op || !strings.Contains(key, f.target) {
+		return false
+	}
+	if f.onFail != nil {
+		f.onFail()
+	}
+	return true
 }
 
 func (f *failingKV) Put(ctx context.Context, key string, value []byte) error {

@@ -431,6 +431,310 @@ func TestFrostBackend_RotateKey(t *testing.T) {
 	assert.NotEqual(t, oldPubKey, newPubKey)
 }
 
+// TestFrostBackend_RotateKey_FailureKeepsOldKey proves that whichever step of
+// a rotation fails, the old key package still loads unchanged.
+func TestFrostBackend_RotateKey_FailureKeepsOldKey(t *testing.T) {
+	tests := []struct {
+		name string
+		// edit changes the imported 2-of-2 package.
+		edit func(pkg *KeyPackage)
+		// arrange makes the rotation of the imported key fail.
+		arrange func(kv *failingKV, secrets *mockSecretBackend, cancel context.CancelFunc)
+		// wantErr is the cause RotateKey reports, wantText part of its text.
+		wantErr  error
+		wantText string
+	}{
+		{
+			name:     "imported package with threshold 1",
+			edit:     func(pkg *KeyPackage) { pkg.MinSigners = 1 },
+			wantText: "threshold must be at least 2",
+		},
+		{
+			name:     "imported package with a participant ID above the total",
+			edit:     func(pkg *KeyPackage) { pkg.ParticipantID = 3 },
+			wantText: "invalid participant ID: 3",
+		},
+		{
+			name:     "imported package without a participant ID",
+			edit:     func(pkg *KeyPackage) { pkg.ParticipantID = 0 },
+			wantText: "invalid participant ID: 0",
+		},
+		{
+			name: "secret backend cannot seal the new share",
+			arrange: func(_ *failingKV, secrets *mockSecretBackend, _ context.CancelFunc) {
+				secrets.sealErr = errMockSealed
+			},
+			wantErr:  errMockSealed,
+			wantText: "failed to seal secret share",
+		},
+		{
+			name: "secret backend can no longer seal",
+			arrange: func(_ *failingKV, secrets *mockSecretBackend, _ context.CancelFunc) {
+				secrets.canSeal = false
+			},
+			wantText: "must be configured and support sealing",
+		},
+		{
+			name: "storage fails while saving the key record",
+			arrange: func(kv *failingKV, _ *mockSecretBackend, _ context.CancelFunc) {
+				kv.failOn(failPut, keyEntityType)
+			},
+			wantErr:  errInjected,
+			wantText: "save key",
+		},
+		{
+			name: "storage fails while saving the verification shares",
+			arrange: func(kv *failingKV, _ *mockSecretBackend, _ context.CancelFunc) {
+				kv.failOn(failPut, shareEntityType)
+			},
+			wantErr:  errInjected,
+			wantText: "save verification share",
+		},
+		{
+			name: "storage fails while saving the secret share",
+			arrange: func(kv *failingKV, _ *mockSecretBackend, _ context.CancelFunc) {
+				kv.failOn(failPut, secretShareEntityType)
+			},
+			wantErr:  errInjected,
+			wantText: "save secret share",
+		},
+		{
+			name: "context ends while saving the secret share",
+			arrange: func(kv *failingKV, _ *mockSecretBackend, cancel context.CancelFunc) {
+				kv.failOn(failPut, secretShareEntityType)
+				kv.onFail = cancel
+			},
+			wantErr:  errInjected,
+			wantText: "save secret share",
+		},
+		{
+			name: "storage fails while reading the old secret share",
+			arrange: func(kv *failingKV, _ *mockSecretBackend, _ context.CancelFunc) {
+				kv.failOn(failGet, secretShareEntityType)
+			},
+			wantErr:  errInjected,
+			wantText: "load secret share",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			kv, daos := newFailingDAOs()
+			secrets := newMockSecretBackend()
+			backend, err := NewBackend(&Config{DAOs: daos, SecretBackend: secrets})
+			require.NoError(t, err)
+
+			attrs := &types.KeyAttributes{CN: "test-key", StoreType: types.StoreFrost}
+			pkg, _ := testKeyPackage(attrs.CN)
+			if tt.edit != nil {
+				tt.edit(pkg)
+			}
+			require.NoError(t, backend.ImportKeyPackage(context.Background(), attrs, pkg))
+			keyID, err := storageKeyIDOf(attrs)
+			require.NoError(t, err)
+			oldPkg, oldMetadata, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tt.arrange != nil {
+				tt.arrange(kv, secrets, cancel)
+			}
+
+			err = backend.RotateKey(ctx, attrs)
+			require.Error(t, err)
+			assert.ErrorContains(t, err, tt.wantText)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+			}
+
+			kv.failOn("", "")
+			secrets.canSeal = true
+			gotPkg, gotMetadata, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+			require.NoError(t, err, "a failed rotation must keep the old key")
+			assert.Equal(t, pkg.GroupPublicKey, gotPkg.GroupPublicKey)
+			assert.Equal(t, oldPkg, gotPkg)
+			assert.Equal(t, oldMetadata, gotMetadata)
+		})
+	}
+}
+
+// TestFrostBackend_RotateKey_GeneratorErrorKeepsOldKey proves a rotation
+// whose key generation fails reports the cause and keeps the old key.
+func TestFrostBackend_RotateKey_GeneratorErrorKeepsOldKey(t *testing.T) {
+	backend, err := NewBackend(&Config{
+		DAOs:          testutil.NewMemoryDAOFactory(),
+		SecretBackend: newMockSecretBackend(),
+	})
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{CN: "test-key", StoreType: types.StoreFrost}
+	oldPkg, _ := testKeyPackage(attrs.CN)
+	require.NoError(t, backend.ImportKeyPackage(context.Background(), attrs, oldPkg))
+	backend.keyGenerator = errKeyGenerator{errInjected}
+
+	err = backend.RotateKey(context.Background(), attrs)
+	require.ErrorIs(t, err, errInjected)
+	assert.ErrorContains(t, err, "key generation failed")
+
+	keyID, err := storageKeyIDOf(attrs)
+	require.NoError(t, err)
+	got, _, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+	require.NoError(t, err, "a failed rotation must keep the old key")
+	assert.Equal(t, oldPkg, got)
+}
+
+// TestFrostBackend_RotateKey_FailureRestoresMissingShares proves that putting
+// the old records back also removes the shares only the new package had.
+func TestFrostBackend_RotateKey_FailureRestoresMissingShares(t *testing.T) {
+	kv, daos := newFailingDAOs()
+	backend, err := NewBackend(&Config{DAOs: daos, SecretBackend: newMockSecretBackend()})
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{CN: "test-key", StoreType: types.StoreFrost}
+	pkg, _ := testKeyPackage(attrs.CN)
+	pkg.MaxSigners = 3
+	pkg.VerificationShares = map[uint32][]byte{2: {200}, 3: {30}}
+	require.NoError(t, backend.ImportKeyPackage(context.Background(), attrs, pkg))
+	keyID, err := storageKeyIDOf(attrs)
+	require.NoError(t, err)
+	require.NoError(t, deleteByName(context.Background(), backend.keystore.secrets, shareName(keyID, 1)))
+
+	kv.failOn(failPut, secretShareEntityType)
+	require.ErrorIs(t, backend.RotateKey(context.Background(), attrs), errInjected)
+
+	public, _, err := backend.keystore.LoadPublicKeyPackage(context.Background(), keyID)
+	require.NoError(t, err)
+	assert.Equal(t, pkg.GroupPublicKey, public.GroupPublicKey)
+	assert.Equal(t, pkg.VerificationShares, public.VerificationShares)
+}
+
+// TestFrostBackend_RotateKey_RemovesStaleShares proves that a successful
+// rotation leaves only the new package's verification shares.
+func TestFrostBackend_RotateKey_RemovesStaleShares(t *testing.T) {
+	newPkg, _ := testKeyPackage("test-key")
+	newPkg.MaxSigners = 3
+	newPkg.GroupPublicKey = []byte{1}
+	newPkg.SecretShare = &SecretKeyShare{Value: []byte{9, 9}}
+	backend, err := NewBackend(&Config{
+		DAOs:          testutil.NewMemoryDAOFactory(),
+		SecretBackend: newMockSecretBackend(),
+	})
+	require.NoError(t, err)
+	backend.keyGenerator = fixedKeyGenerator{newPkg}
+
+	attrs := &types.KeyAttributes{CN: "test-key", StoreType: types.StoreFrost}
+	oldPkg, _ := testKeyPackage(attrs.CN)
+	oldPkg.MaxSigners = 3
+	oldPkg.VerificationShares = map[uint32][]byte{1: {10}, 2: {20}, 3: {30}}
+	require.NoError(t, backend.ImportKeyPackage(context.Background(), attrs, oldPkg))
+
+	require.NoError(t, backend.RotateKey(context.Background(), attrs))
+
+	keyID, err := storageKeyIDOf(attrs)
+	require.NoError(t, err)
+	got, _, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, newPkg, got)
+}
+
+// TestFrostBackend_RotateKey_StaleShareDeleteFailureKeepsOldKey proves a
+// rotation that cannot delete a share the new package lacks fails and keeps
+// the old key.
+func TestFrostBackend_RotateKey_StaleShareDeleteFailureKeepsOldKey(t *testing.T) {
+	kv, daos := newFailingDAOs()
+	backend, err := NewBackend(&Config{DAOs: daos, SecretBackend: newMockSecretBackend()})
+	require.NoError(t, err)
+	newPkg, _ := testKeyPackage("test-key")
+	newPkg.MaxSigners = 3
+	newPkg.GroupPublicKey = []byte{1}
+	backend.keyGenerator = fixedKeyGenerator{newPkg}
+
+	attrs := &types.KeyAttributes{CN: "test-key", StoreType: types.StoreFrost}
+	oldPkg, _ := testKeyPackage(attrs.CN)
+	oldPkg.MaxSigners = 3
+	oldPkg.VerificationShares = map[uint32][]byte{1: {10}, 2: {20}, 3: {30}}
+	require.NoError(t, backend.ImportKeyPackage(context.Background(), attrs, oldPkg))
+
+	kv.failOn(failDelete, shareEntityType)
+	err = backend.RotateKey(context.Background(), attrs)
+	require.ErrorIs(t, err, errInjected)
+	assert.ErrorContains(t, err, "delete verification share")
+
+	kv.failOn("", "")
+	keyID, err := storageKeyIDOf(attrs)
+	require.NoError(t, err)
+	got, _, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, oldPkg, got)
+}
+
+// TestFrostBackend_RotateKey_ReportsFailedRestore proves a rotation whose
+// restore also fails reports both failures, and that the record it cannot
+// write does not keep the others from being restored.
+func TestFrostBackend_RotateKey_ReportsFailedRestore(t *testing.T) {
+	kv, daos := newFailingDAOs()
+	backend, err := NewBackend(&Config{DAOs: daos, SecretBackend: newMockSecretBackend()})
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{CN: "test-key", StoreType: types.StoreFrost}
+	pkg, _ := testKeyPackage(attrs.CN)
+	require.NoError(t, backend.ImportKeyPackage(context.Background(), attrs, pkg))
+
+	// The secret share is saved last and restored first, and both fail.
+	kv.failOn(failPut, secretShareEntityType)
+	err = backend.RotateKey(context.Background(), attrs)
+	require.ErrorIs(t, err, errInjected)
+	assert.ErrorContains(t, err, "save secret share")
+	assert.ErrorContains(t, err, "restore secret share")
+
+	keyID, err := storageKeyIDOf(attrs)
+	require.NoError(t, err)
+	public, _, err := backend.keystore.LoadPublicKeyPackage(context.Background(), keyID)
+	require.NoError(t, err)
+	assert.Equal(t, pkg.GroupPublicKey, public.GroupPublicKey)
+	assert.Equal(t, pkg.VerificationShares, public.VerificationShares)
+}
+
+// TestKeyStore_ReplaceKeyPackage_ShareReadFailureKeepsOldKey proves a
+// replacement that cannot read an old verification share, and so could not
+// restore it, fails before any record changes.
+func TestKeyStore_ReplaceKeyPackage_ShareReadFailureKeepsOldKey(t *testing.T) {
+	kv, daos := newFailingDAOs()
+	backend, err := NewBackend(&Config{DAOs: daos, SecretBackend: newMockSecretBackend()})
+	require.NoError(t, err)
+	attrs := &types.KeyAttributes{CN: "test-key", StoreType: types.StoreFrost}
+	oldPkg, _ := testKeyPackage(attrs.CN)
+	require.NoError(t, backend.ImportKeyPackage(context.Background(), attrs, oldPkg))
+	keyID, err := storageKeyIDOf(attrs)
+	require.NoError(t, err)
+	_, metadata, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+	require.NoError(t, err)
+	newPkg, _ := testKeyPackage(attrs.CN)
+	newPkg.GroupPublicKey = []byte{1}
+
+	kv.failOn(failGet, shareEntityType)
+	err = backend.keystore.replaceKeyPackage(context.Background(), keyID, newPkg, metadata)
+	require.ErrorIs(t, err, errInjected)
+	assert.ErrorContains(t, err, "load verification share")
+
+	kv.failOn("", "")
+	got, _, err := backend.keystore.LoadKeyPackage(context.Background(), keyID, 0)
+	require.NoError(t, err)
+	assert.Equal(t, oldPkg, got)
+}
+
+// fixedKeyGenerator is a KeyGenerator that always returns its packages.
+type fixedKeyGenerator []*KeyPackage
+
+func (g fixedKeyGenerator) Generate(FrostConfig) ([]*KeyPackage, *PublicKeyPackage, error) {
+	return g, nil, nil
+}
+
+// errKeyGenerator is a KeyGenerator that always fails with err.
+type errKeyGenerator struct{ err error }
+
+func (g errKeyGenerator) Generate(FrostConfig) ([]*KeyPackage, *PublicKeyPackage, error) {
+	return nil, nil, g.err
+}
+
 func TestFrostBackend_RotateKey_NotFound(t *testing.T) {
 	backend := createTestBackend(t)
 
