@@ -83,21 +83,22 @@ or [With Docker Compose](#with-docker-compose).
    ```bash
    D=/var/lib/xkms
    printf '{"secret":"%s"}' "$(printf %s "$XKMS_SO_PIN" | base64 -w0)" |
-     curl --cacert $D/metadata/unified-tls/cert.pem \
+     curl -fsS -w '%{http_code}\n' --cacert $D/metadata/unified-tls/cert.pem \
        --cert $D/admin-cert.pem --key $D/admin-key.pem \
        -H 'Content-Type: application/json' -d @- \
        https://localhost:8443/v1/barrier/unseal
    ```
 
-5. **Check its health.** The node now serves the certificate its own CA issued,
-   so clients trust `ca-bundle.pem` in the same directory. Give the node a few
-   seconds to finish its first start.
+5. **Check that it is ready.** The node now serves the certificate its own CA issued,
+   so clients trust `ca-bundle.pem` in the same directory. The command lists the
+   key backends; repeat it for a few seconds while the node finishes its start.
+   `/health` answers earlier than the XKMS API does.
 
    ```bash
    D=/var/lib/xkms
-   curl --cacert $D/metadata/unified-tls/ca-bundle.pem \
+   curl -fsS --cacert $D/metadata/unified-tls/ca-bundle.pem \
      --cert $D/admin-cert.pem --key $D/admin-key.pem \
-     https://localhost:8443/health
+     https://localhost:8443/api/v1/backends
    ```
 
    Before step 4 the same address answers `503` with `"code":"SEALED"`.
@@ -211,22 +212,38 @@ management network, or set `server.host: 127.0.0.1` and remove the line.
    ```
 
 4. Unseal it from the same shell, with the client files of the container. The
+   block waits up to 60 tries for the sealed node, and it succeeds only when the
    answer is `204`:
 
    ```bash
-   D=$(mktemp -d)
-   docker cp xkms-server:/var/lib/xkms/admin-cert.pem "$D"
-   docker cp xkms-server:/var/lib/xkms/admin-key.pem "$D"
-   docker cp xkms-server:/var/lib/xkms/metadata/unified-tls/cert.pem "$D"
-   printf '{"secret":"%s"}' "$(printf %s "$XKMS_SO_PIN" | base64 -w0)" |
-     curl --cacert "$D/cert.pem" \
-       --cert "$D/admin-cert.pem" --key "$D/admin-key.pem" \
-       -H 'Content-Type: application/json' -d @- \
-       https://localhost:8443/v1/barrier/unseal
-   rm -rf "${D:?}"
+   (
+     set -eu
+     D=$(mktemp -d)
+     trap 'rm -rf "${D:?}"' EXIT
+     docker cp xkms-server:/var/lib/xkms/admin-cert.pem "$D"
+     docker cp xkms-server:/var/lib/xkms/admin-key.pem "$D"
+     call() {
+       curl -sS --max-time 60 --cacert "$D/cert.pem" \
+         --cert "$D/admin-cert.pem" --key "$D/admin-key.pem" \
+         -o /dev/null -w '%{http_code}' "$@" || true
+     }
+     tries=0
+     until docker cp xkms-server:/var/lib/xkms/metadata/unified-tls/cert.pem "$D" 2>/dev/null &&
+       [ "$(call --max-time 2 https://localhost:8443/v1/barrier/status 2>/dev/null)" = 200 ]; do
+       tries=$((tries + 1))
+       [ "$tries" -lt 60 ] || { echo 'the sealed node does not answer: see docker logs xkms-server' >&2; exit 1; }
+       sleep 1
+     done
+     answer=$(printf '{"secret":"%s"}' "$(printf %s "$XKMS_SO_PIN" | base64 -w0)" |
+       call -H 'Content-Type: application/json' -d @- \
+         https://localhost:8443/v1/barrier/unseal)
+     echo "unseal answered $answer"
+     [ "$answer" = 204 ]
+   )
    ```
 
-   The last command deletes the copy of the administrator's private key.
+   The block deletes the copy of the administrator's private key when it ends,
+   also after a failure, and keeps the result of the unseal.
 
 5. Check that it is ready, after a few seconds, with the
    [readiness command](#container-health).
@@ -264,18 +281,33 @@ the configuration file decides what is opened.
    ```
 
 4. Unseal it from the same shell, with the client files of the container. The
+   block waits up to 60 tries for the sealed node, and it succeeds only when the
    answer is `204`:
    ```bash
-   D=$(mktemp -d)
-   docker cp xkms-server:/var/lib/xkms/admin-cert.pem "$D"
-   docker cp xkms-server:/var/lib/xkms/admin-key.pem "$D"
-   docker cp xkms-server:/var/lib/xkms/metadata/unified-tls/cert.pem "$D"
-   printf '{"secret":"%s"}' "$(printf %s "$XKMS_SO_PIN" | base64 -w0)" |
-     curl --cacert "$D/cert.pem" \
-       --cert "$D/admin-cert.pem" --key "$D/admin-key.pem" \
-       -H 'Content-Type: application/json' -d @- \
-       https://localhost:8443/v1/barrier/unseal
-   rm -rf "${D:?}"
+   (
+     set -eu
+     D=$(mktemp -d)
+     trap 'rm -rf "${D:?}"' EXIT
+     docker cp xkms-server:/var/lib/xkms/admin-cert.pem "$D"
+     docker cp xkms-server:/var/lib/xkms/admin-key.pem "$D"
+     call() {
+       curl -sS --max-time 60 --cacert "$D/cert.pem" \
+         --cert "$D/admin-cert.pem" --key "$D/admin-key.pem" \
+         -o /dev/null -w '%{http_code}' "$@" || true
+     }
+     tries=0
+     until docker cp xkms-server:/var/lib/xkms/metadata/unified-tls/cert.pem "$D" 2>/dev/null &&
+       [ "$(call --max-time 2 https://localhost:8443/v1/barrier/status 2>/dev/null)" = 200 ]; do
+       tries=$((tries + 1))
+       [ "$tries" -lt 60 ] || { echo 'the sealed node does not answer: see docker logs xkms-server' >&2; exit 1; }
+       sleep 1
+     done
+     answer=$(printf '{"secret":"%s"}' "$(printf %s "$XKMS_SO_PIN" | base64 -w0)" |
+       call -H 'Content-Type: application/json' -d @- \
+         https://localhost:8443/v1/barrier/unseal)
+     echo "unseal answered $answer"
+     [ "$answer" = 204 ]
+   )
    ```
 
 5. Check that it is ready, after a few seconds, with the
@@ -296,11 +328,14 @@ and uses the administrator certificate that `init` wrote to the data volume:
 docker exec xkms-server curl -fsS \
   --cacert /var/lib/xkms/metadata/unified-tls/ca-bundle.pem \
   --cert /var/lib/xkms/admin-cert.pem --key /var/lib/xkms/admin-key.pem \
-  https://localhost:8443/health
+  https://localhost:8443/api/v1/backends
 ```
 
-It fails while the node is sealed: `ca-bundle.pem` in that directory exists only
-after the first unseal, and a sealed node answers `503`.
+It lists the key backends when the XKMS API answers. It fails while the node is
+sealed: `ca-bundle.pem` in that directory exists only after the first unseal, and
+a sealed node answers `503`. It also fails for a short time after the unseal,
+when `/health` answers already and the XKMS service still starts: repeat it. The
+log line `All servers started successfully` marks the end of the start.
 
 ## Configuration Sections
 

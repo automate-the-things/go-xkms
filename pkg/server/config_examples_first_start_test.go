@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime/debug"
 	"strconv"
 	"strings"
@@ -191,6 +192,162 @@ func TestExampleConfigsReadme_BlocksSetTheirDirectory(t *testing.T) {
 
 // openedPorts lists the container ports a configuration opens beyond loopback,
 // without the metrics port, which the images deliberately leave unpublished.
+// guideSection names a part of a guide by its heading.
+type guideSection struct{ file, section string }
+
+// samplesReady are the readiness commands for a file of examples/config.
+var samplesReady = []guideSection{
+	{"examples/config/README.md", "### Container health\n"},
+	{"docs/deployment/docker.md", "### REST Health Endpoint\n"},
+}
+
+// containerGuides are the guides that unseal a node in a container, each with
+// the configuration its reader starts.
+var containerGuides = []struct {
+	name    string
+	file    string
+	section string
+	config  func(t *testing.T) string
+	ready   []guideSection // the readiness commands for this configuration
+}{
+	{"docker", "examples/config/README.md", "## With Docker\n", serverSample, samplesReady},
+	{"compose", "examples/config/README.md", "### With Docker Compose\n", func(t *testing.T) string {
+		return strings.Replace(serverSample(t), "\n  unix: true", "\n  unix: false", 1)
+	}, samplesReady},
+	{"quickstart", "docs/deployment/docker-quickstart.md", "### 4. Run and Unseal the Server\n", quickstartSample, []guideSection{
+		{"docs/deployment/docker-quickstart.md", "### 5. Test the Server\n"},
+		{"docs/deployment/docker-quickstart.md", "### Health Check Fails\n"},
+		{"docs/deployment/docker.md", "### Check Health\n"},
+	}},
+}
+
+// TestContainerGuides_UnsealAndReadiness runs the unseal block of each container
+// guide, as written, directly after the start of a node. The block must wait for
+// the sealed listener, end with an error when the copy or the unseal fails, and
+// leave no copy of the administrator's key behind. The readiness commands must
+// fail on the sealed node and then show an answer of the XKMS API.
+func TestContainerGuides_UnsealAndReadiness(t *testing.T) {
+	xkmsd := buildXkmsd(t)
+	for _, guide := range containerGuides {
+		t.Run(guide.name, func(t *testing.T) {
+			t.Parallel()
+			block := guideBlock(t, guide.file, guide.section, "/v1/barrier/unseal")
+			n := newSampleNodeFromText(t, xkmsd, guide.config(t))
+			n.init(t)
+			n.start(t)
+
+			out, err := n.runGuideBlock(t, block, "a wrong passphrase")
+			require.Error(t, err, "a refused passphrase must fail the block:\n%s", out)
+			assert.Contains(t, out, "unseal answered 4", "the block reached the sealed node")
+			for _, at := range guide.ready {
+				out, err = n.runGuideBlock(t, readinessCommand(t, at), samplePassphrase)
+				require.Error(t, err, "%v: a sealed node is not ready:\n%s", at, out)
+			}
+
+			out, err = n.runGuideBlock(t, block, samplePassphrase, "FAIL_COPY=cert.pem")
+			require.Error(t, err, "a failed copy must fail the block:\n%s", out)
+
+			out, err = n.runGuideBlock(t, block, samplePassphrase)
+			require.NoError(t, err, "the block must unseal the node:\n%s", out)
+			for _, at := range guide.ready {
+				command := readinessCommand(t, at)
+				n.eventually(t, fmt.Sprintf("readiness command of %v", at), func(context.Context) error {
+					out, err := n.runGuideBlock(t, command, samplePassphrase)
+					if err != nil {
+						return fmt.Errorf("%w: %s", err, out)
+					}
+					if !strings.Contains(out, `"backends"`) {
+						return fmt.Errorf("no answer of the XKMS API: %s", out)
+					}
+					return nil
+				})
+			}
+			n.requireStarted(t)
+			n.stop(t)
+		})
+	}
+}
+
+func serverSample(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(repoPath("examples/config/config-server.yaml"))
+	require.NoError(t, err)
+	return string(raw)
+}
+
+// quickstartSample is the configuration docker-quickstart.md has its reader
+// write.
+func quickstartSample(t *testing.T) string {
+	t.Helper()
+	block := guideBlock(t, "docs/deployment/docker-quickstart.md", "### 2. Create a Config\n", "<<'EOF'")
+	_, rest, _ := strings.Cut(block, "<<'EOF'\n")
+	sample, _, found := strings.Cut(rest, "\nEOF\n")
+	require.True(t, found, "the sample has no end")
+	return sample + "\n"
+}
+
+// guideBlock returns the first bash block after the heading section of a guide
+// that contains part.
+func guideBlock(t *testing.T, file, section, part string) string {
+	t.Helper()
+	raw, err := os.ReadFile(repoPath(file))
+	require.NoError(t, err)
+	_, text, found := strings.Cut(string(raw), "\n"+section)
+	require.True(t, found, "%s has no section %q", file, section)
+	for i, block := range strings.Split(text, "```") {
+		if code, ok := strings.CutPrefix(block, "bash\n"); ok && i%2 == 1 && strings.Contains(code, part) {
+			return code
+		}
+	}
+	require.FailNow(t, "block not found", "%s: no bash block with %q after %q", file, part, section)
+	return ""
+}
+
+// readinessCommand returns the curl command a section of a guide runs in the
+// container.
+func readinessCommand(t *testing.T, at guideSection) string {
+	t.Helper()
+	const start = "docker exec xkms"
+	command := regexp.MustCompile(start + `\S* curl (?:[^\n]*\\\n)*[^\n]*`).FindString(guideBlock(t, at.file, at.section, " curl "))
+	require.NotEmpty(t, command, "%v has no readiness command", at)
+	return command
+}
+
+// dockerStandIn takes the place of docker: the node of the test runs on this
+// host, so a copy out of the container is a copy, and a command in it a command.
+const dockerStandIn = `#!/bin/sh
+case "$1" in
+cp)
+	if [ "${2##*/}" = "${FAIL_COPY:-}" ]; then exit 1; fi
+	exec cp "${2#*:}" "$3" ;;
+exec) shift 2; exec "$@" ;;
+*) echo "unexpected docker $1" >&2; exit 2 ;;
+esac
+`
+
+// runGuideBlock runs a block of a guide with the port and the data directory of
+// this node in place of those of the container, and requires that it leaves no
+// temporary file.
+func (n *sampleNode) runGuideBlock(t *testing.T, block, passphrase string, env ...string) (string, error) {
+	t.Helper()
+	dir, tmp := t.TempDir(), t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "docker"), []byte(dockerStandIn), 0o700))
+	if len(env) > 0 { // a copy that fails for ever: use up the tries without the pauses
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "sleep"), []byte("#!/bin/sh\n"), 0o700))
+	}
+	block = strings.NewReplacer("8443", strconv.Itoa(n.cfg.Server.RESTPort), "/var/lib/xkms", n.dataDir).Replace(block)
+	ctx, cancel := context.WithTimeout(t.Context(), 2*sampleStepTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "bash", "-c", block)
+	cmd.Env = append(n.env("XKMS_SO_PIN="+passphrase, "TMPDIR="+tmp,
+		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH")), env...)
+	out, err := cmd.CombinedOutput()
+	left, readErr := os.ReadDir(tmp)
+	require.NoError(t, readErr)
+	assert.Empty(t, left, "the block left a copy of the client files")
+	return string(out), err
+}
+
 func openedPorts(cfg *config.Config) []string {
 	var ports []string
 	if cfg.Protocols.REST {
@@ -270,6 +427,14 @@ type sampleNode struct {
 
 func newSampleNode(t *testing.T, xkmsd, file string) *sampleNode {
 	t.Helper()
+	raw, err := os.ReadFile(repoPath(file))
+	require.NoError(t, err)
+	return newSampleNodeFromText(t, xkmsd, string(raw))
+}
+
+// newSampleNodeFromText prepares a daemon for the text of a configuration.
+func newSampleNodeFromText(t *testing.T, xkmsd, sample string) *sampleNode {
+	t.Helper()
 	dir := t.TempDir()
 	n := &sampleNode{
 		xkmsd:   xkmsd,
@@ -281,8 +446,6 @@ func newSampleNode(t *testing.T, xkmsd, file string) *sampleNode {
 	require.NoError(t, os.Mkdir(n.dataDir, 0o700))
 	require.NoError(t, os.Mkdir(runDir, 0o700))
 
-	raw, err := os.ReadFile(repoPath(file))
-	require.NoError(t, err)
 	text := strings.NewReplacer(
 		"rest_port: 8443", fmt.Sprintf("rest_port: %d", freeLoopbackPortTCPAndUDP(t)),
 		"grpc_port: 9443", fmt.Sprintf("grpc_port: %d", freeLoopbackPort(t)),
@@ -290,9 +453,10 @@ func newSampleNode(t *testing.T, xkmsd, file string) *sampleNode {
 		"port: 9090", fmt.Sprintf("port: %d", freeLoopbackPort(t)),
 		"/var/lib/xkms", n.dataDir,
 		"/var/run/xkms", runDir,
-	).Replace(string(raw))
+	).Replace(sample)
 	require.NoError(t, os.WriteFile(n.path, []byte(text), 0o600))
 
+	var err error
 	n.cfg, err = config.Load(n.path)
 	require.NoError(t, err)
 	if n.cfg.Protocols.Unix {

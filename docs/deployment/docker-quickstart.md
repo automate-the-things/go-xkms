@@ -133,25 +133,45 @@ docker run -d --name xkms \
 
 The node starts sealed and answers `/health` with 503. While it is sealed,
 its unseal routes take no login, so the port is published on loopback only.
-Unseal it, trusting the certificate the node wrote to its volume:
+Unseal it, trusting the certificate the node wrote to its volume. The block waits
+up to 60 tries for the sealed node:
 
 ```bash
-docker cp xkms:/var/lib/xkms/unified-tls/cert.pem bootstrap.pem
-
-printf '{"secret":"%s"}' "$(printf '%s' "$XKMS_SO_PIN" | base64 -w0)" |
-  curl --cacert bootstrap.pem -H 'Content-Type: application/json' \
-    --data-binary @- https://localhost:8443/v1/barrier/unseal
+(
+  set -eu
+  D=$(mktemp -d)
+  trap 'rm -rf "${D:?}"' EXIT
+  call() {
+    curl -sS --max-time 60 --cacert "$D/cert.pem" \
+      -o /dev/null -w '%{http_code}' "$@" || true
+  }
+  tries=0
+  until docker cp xkms:/var/lib/xkms/unified-tls/cert.pem "$D" 2>/dev/null &&
+    [ "$(call --max-time 2 https://localhost:8443/v1/barrier/status 2>/dev/null)" = 200 ]; do
+    tries=$((tries + 1))
+    [ "$tries" -lt 60 ] || { echo 'the sealed node does not answer: see docker logs xkms' >&2; exit 1; }
+    sleep 1
+  done
+  answer=$(printf '{"secret":"%s"}' "$(printf %s "$XKMS_SO_PIN" | base64 -w0)" |
+    call -H 'Content-Type: application/json' -d @- \
+      https://localhost:8443/v1/barrier/unseal)
+  echo "unseal answered $answer"
+  [ "$answer" = 204 ]
+)
 ```
 
-Success is HTTP 204 with no body. Repeat this after each restart. The hardware
+The block succeeds only when the answer is 204. Repeat this after each restart. The hardware
 strategies (`barrier.strategy: tpm2` or `pkcs11`) unseal unattended.
 
 ### 5. Test the Server
 
 ```bash
-# The CA bundle is written moments after the unseal
-docker cp xkms:/var/lib/xkms/unified-tls/ca-bundle.pem server-ca.pem
-curl --cacert server-ca.pem https://localhost:8443/health
+# Lists the key backends when the XKMS API answers, a few seconds after the
+# unseal: repeat it until then
+docker exec xkms curl -fsS \
+  --cacert /var/lib/xkms/unified-tls/ca-bundle.pem \
+  --cert /var/lib/xkms/admin-cert.pem --key /var/lib/xkms/admin-key.pem \
+  https://localhost:8443/api/v1/backends
 
 # View logs
 docker logs xkms
@@ -329,15 +349,14 @@ docker inspect --format='{{.State.Health.Status}}' xkms
 # Run the same check inside the container
 docker exec xkms bash -c '</dev/tcp/localhost/8443'
 
-# Readiness: succeeds only when the node is unsealed
+# Readiness: succeeds only when the node is unsealed and the XKMS API answers
 docker exec xkms curl -fsS \
   --cacert /var/lib/xkms/unified-tls/ca-bundle.pem \
   --cert /var/lib/xkms/admin-cert.pem --key /var/lib/xkms/admin-key.pem \
-  https://localhost:8443/health
+  https://localhost:8443/api/v1/backends
 ```
 
-The client certificate is needed with `client_auth: require_and_verify`; the
-configuration above, with `verify`, answers without one too.
+The request needs the client certificate: it is how the administrator logs in.
 
 ## Configuration File
 
