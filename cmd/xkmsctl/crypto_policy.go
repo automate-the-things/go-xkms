@@ -38,9 +38,10 @@ const (
 var cryptoPolicyCmd = &cobra.Command{
 	Use:   "crypto-policy",
 	Short: "Manage the crypto policy",
-	Long: `Read and replace a crypto policy: per use, the algorithms allowed, the
-minimum strength, the required class and the retired names. The operator
-policy (--scope operator) bounds every tenant; a tenant policy (--scope tenant,
+	Long: `Read and replace a crypto policy: the default class (classical, post-quantum
+or hybrid) and, per use, the algorithms allowed, the minimum strength, the
+required class, the class and default set apart for that use, and the retired
+names. The operator policy (--scope operator) bounds every tenant; a tenant policy (--scope tenant,
 the default) can only narrow it.`,
 }
 
@@ -79,7 +80,8 @@ var cryptoPolicySetCmd = &cobra.Command{
 	Long: `Replace the operator policy or a tenant's policy with the JSON policy
 document in --file. --revision is the revision the write replaces (0 when none
 is stored); a stale revision is refused, and so is a tenant policy wider than
-the operator's.
+the operator's or naming a class against one the operator requires. A file with
+an unknown field is refused and nothing is sent; {} is a policy with no limits.
 
 Example:
   xkmsctl crypto-policy set --scope tenant --revision 2 --file policy.json`,
@@ -160,6 +162,9 @@ func printCryptoPolicy(p *Printer, result any) {
 		header += " of tenant " + escapeControl(resp.Tenant)
 	}
 	lines := []string{fmt.Sprintf("%s, revision %d", header, resp.Revision)}
+	if resp.Policy != nil && resp.Policy.DefaultClass != "" {
+		lines = append(lines, "  default class "+escapeControl(resp.Policy.DefaultClass))
+	}
 	if resp.Policy == nil || len(resp.Policy.Uses) == 0 {
 		lines = append(lines, "  no limits")
 	} else {
@@ -185,7 +190,13 @@ func cryptoPolicyUseLine(u client.CryptoPolicyUse) string {
 		parts = append(parts, fmt.Sprintf("min strength %d", u.MinStrength))
 	}
 	if u.RequiredClass != "" {
-		parts = append(parts, "class "+escapeControl(u.RequiredClass))
+		parts = append(parts, "required class "+escapeControl(u.RequiredClass))
+	}
+	if u.Class != "" {
+		parts = append(parts, "class "+escapeControl(u.Class))
+	}
+	if u.Default != "" {
+		parts = append(parts, "default "+escapeControl(u.Default))
 	}
 	for _, r := range u.Retired {
 		retired := "retired " + escapeControl(r.Name)

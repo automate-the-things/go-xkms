@@ -4752,15 +4752,20 @@ message CryptoPolicy {
   CryptoPolicyDocument policy = 4;
 }
 
-// CryptoPolicyDocument is a policy's uses.
+// CryptoPolicyDocument is a policy's uses and its default class, the class a
+// use takes its default from: "classical", "post-quantum" or "hybrid", empty
+// when the policy sets none.
 message CryptoPolicyDocument {
   repeated CryptoPolicyUse uses = 1;
+  string default_class = 2;
 }
 
 // CryptoPolicyUse is what one use allows: names, a minimum strength in
 // security bits, a minimum RSA modulus and a minimum hash output in bits, a
 // required class, and retired names. Each minimum ranges from 0 to 65536;
-// a value outside that is refused.
+// a value outside that is refused. class sets the class of this use apart
+// from the default class, and default is the name the use takes by default
+// within the class that applies; each is empty when the policy sets none.
 message CryptoPolicyUse {
   string use = 1;
   repeated string allowed = 2;
@@ -4769,6 +4774,8 @@ message CryptoPolicyUse {
   repeated CryptoPolicyRetirement retired = 5;
   int32 min_rsa_modulus = 6;
   int32 min_hash_output = 7;
+  string class = 8;
+  string default = 9;
 }
 
 // CryptoPolicyRetirement retires a name for new use; it still verifies

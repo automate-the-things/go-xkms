@@ -24127,10 +24127,13 @@ func (x *CryptoPolicy) GetPolicy() *CryptoPolicyDocument {
 	return nil
 }
 
-// CryptoPolicyDocument is a policy's uses.
+// CryptoPolicyDocument is a policy's uses and its default class, the class a
+// use takes its default from: "classical", "post-quantum" or "hybrid", empty
+// when the policy sets none.
 type CryptoPolicyDocument struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Uses          []*CryptoPolicyUse     `protobuf:"bytes,1,rep,name=uses,proto3" json:"uses,omitempty"`
+	DefaultClass  string                 `protobuf:"bytes,2,opt,name=default_class,json=defaultClass,proto3" json:"default_class,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -24172,10 +24175,19 @@ func (x *CryptoPolicyDocument) GetUses() []*CryptoPolicyUse {
 	return nil
 }
 
+func (x *CryptoPolicyDocument) GetDefaultClass() string {
+	if x != nil {
+		return x.DefaultClass
+	}
+	return ""
+}
+
 // CryptoPolicyUse is what one use allows: names, a minimum strength in
 // security bits, a minimum RSA modulus and a minimum hash output in bits, a
 // required class, and retired names. Each minimum ranges from 0 to 65536;
-// a value outside that is refused.
+// a value outside that is refused. class sets the class of this use apart
+// from the default class, and default is the name the use takes by default
+// within the class that applies; each is empty when the policy sets none.
 type CryptoPolicyUse struct {
 	state         protoimpl.MessageState    `protogen:"open.v1"`
 	Use           string                    `protobuf:"bytes,1,opt,name=use,proto3" json:"use,omitempty"`
@@ -24185,6 +24197,8 @@ type CryptoPolicyUse struct {
 	Retired       []*CryptoPolicyRetirement `protobuf:"bytes,5,rep,name=retired,proto3" json:"retired,omitempty"`
 	MinRsaModulus int32                     `protobuf:"varint,6,opt,name=min_rsa_modulus,json=minRsaModulus,proto3" json:"min_rsa_modulus,omitempty"`
 	MinHashOutput int32                     `protobuf:"varint,7,opt,name=min_hash_output,json=minHashOutput,proto3" json:"min_hash_output,omitempty"`
+	Class         string                    `protobuf:"bytes,8,opt,name=class,proto3" json:"class,omitempty"`
+	Default       string                    `protobuf:"bytes,9,opt,name=default,proto3" json:"default,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -24266,6 +24280,20 @@ func (x *CryptoPolicyUse) GetMinHashOutput() int32 {
 		return x.MinHashOutput
 	}
 	return 0
+}
+
+func (x *CryptoPolicyUse) GetClass() string {
+	if x != nil {
+		return x.Class
+	}
+	return ""
+}
+
+func (x *CryptoPolicyUse) GetDefault() string {
+	if x != nil {
+		return x.Default
+	}
+	return ""
 }
 
 // CryptoPolicyRetirement retires a name for new use; it still verifies
@@ -33086,9 +33114,10 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x05scope\x18\x01 \x01(\tR\x05scope\x12\x16\n" +
 	"\x06tenant\x18\x02 \x01(\tR\x06tenant\x12\x1a\n" +
 	"\brevision\x18\x03 \x01(\x04R\brevision\x125\n" +
-	"\x06policy\x18\x04 \x01(\v2\x1d.xkms.v1.CryptoPolicyDocumentR\x06policy\"D\n" +
+	"\x06policy\x18\x04 \x01(\v2\x1d.xkms.v1.CryptoPolicyDocumentR\x06policy\"i\n" +
 	"\x14CryptoPolicyDocument\x12,\n" +
-	"\x04uses\x18\x01 \x03(\v2\x18.xkms.v1.CryptoPolicyUseR\x04uses\"\x92\x02\n" +
+	"\x04uses\x18\x01 \x03(\v2\x18.xkms.v1.CryptoPolicyUseR\x04uses\x12#\n" +
+	"\rdefault_class\x18\x02 \x01(\tR\fdefaultClass\"\xc2\x02\n" +
 	"\x0fCryptoPolicyUse\x12\x10\n" +
 	"\x03use\x18\x01 \x01(\tR\x03use\x12\x18\n" +
 	"\aallowed\x18\x02 \x03(\tR\aallowed\x12!\n" +
@@ -33096,7 +33125,9 @@ const file_pkg_api_grpc_proto_xkmsv1_xkms_proto_rawDesc = "" +
 	"\x0erequired_class\x18\x04 \x01(\tR\rrequiredClass\x129\n" +
 	"\aretired\x18\x05 \x03(\v2\x1f.xkms.v1.CryptoPolicyRetirementR\aretired\x12&\n" +
 	"\x0fmin_rsa_modulus\x18\x06 \x01(\x05R\rminRsaModulus\x12&\n" +
-	"\x0fmin_hash_output\x18\a \x01(\x05R\rminHashOutput\"k\n" +
+	"\x0fmin_hash_output\x18\a \x01(\x05R\rminHashOutput\x12\x14\n" +
+	"\x05class\x18\b \x01(\tR\x05class\x12\x18\n" +
+	"\adefault\x18\t \x01(\tR\adefault\"k\n" +
 	"\x16CryptoPolicyRetirement\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12=\n" +
 	"\fverify_until\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\vverifyUntil\"4\n" +

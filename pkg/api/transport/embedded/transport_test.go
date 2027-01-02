@@ -23,6 +23,8 @@ var errMock = errors.New("mock error")
 // deterministic response or errMock based on the shouldFail field.
 type mockService struct {
 	shouldFail bool
+	// cryptoPolicy is the policy the last CryptoPolicySet stored.
+	cryptoPolicy *transport.CryptoPolicy
 }
 
 func (m *mockService) Health(_ context.Context) (string, string, error) {

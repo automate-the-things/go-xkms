@@ -98,7 +98,7 @@ func cryptoPolicyDocumentToProto(d *transport.CryptoPolicyDocument) (*pb.CryptoP
 	if d == nil {
 		return nil, nil
 	}
-	out := &pb.CryptoPolicyDocument{}
+	out := &pb.CryptoPolicyDocument{DefaultClass: d.DefaultClass}
 	for _, u := range d.Uses {
 		strength, err := bitsToProto(u.Use, "strength", u.MinStrength)
 		if err != nil {
@@ -119,6 +119,8 @@ func cryptoPolicyDocumentToProto(d *transport.CryptoPolicyDocument) (*pb.CryptoP
 			MinRsaModulus: modulus,
 			MinHashOutput: hash,
 			RequiredClass: u.RequiredClass,
+			Class:         u.Class,
+			Default:       u.Default,
 		}
 		for _, r := range u.Retired {
 			ret := &pb.CryptoPolicyRetirement{Name: r.Name}
@@ -136,7 +138,7 @@ func cryptoPolicyDocumentFromProto(d *pb.CryptoPolicyDocument) *transport.Crypto
 	if d == nil {
 		return nil
 	}
-	out := &transport.CryptoPolicyDocument{}
+	out := &transport.CryptoPolicyDocument{DefaultClass: d.GetDefaultClass()}
 	for _, u := range d.GetUses() {
 		use := transport.CryptoPolicyUse{
 			Use:           u.GetUse(),
@@ -144,6 +146,8 @@ func cryptoPolicyDocumentFromProto(d *pb.CryptoPolicyDocument) *transport.Crypto
 			MinRSAModulus: int(u.GetMinRsaModulus()),
 			MinHashOutput: int(u.GetMinHashOutput()),
 			RequiredClass: u.GetRequiredClass(),
+			Class:         u.GetClass(),
+			Default:       u.GetDefault(),
 		}
 		if len(u.GetAllowed()) > 0 {
 			use.Allowed = u.GetAllowed()

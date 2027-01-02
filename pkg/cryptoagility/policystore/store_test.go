@@ -306,6 +306,68 @@ func TestWithin_VerificationOnlyRSANameAtTheAchievableStrength(t *testing.T) {
 	assert.ErrorIs(t, Within(tenant, beyond), ErrWiderThanOperator, "no supported modulus reaches 192 bits")
 }
 
+// TestWithin_ClassAgainstARequiredClass: a tenant policy that sets another
+// class for a use than the operator requires is refused, however it sets it,
+// and a default the operator does not allow is refused as a name is.
+func TestWithin_ClassAgainstARequiredClass(t *testing.T) {
+	const document, token = cryptoagility.UseSignedDocument, cryptoagility.UseAccessTokenSignature
+	operator := &cryptoagility.Policy{
+		DefaultClass: cryptoagility.ClassPostQuantum,
+		Uses: []cryptoagility.UsePolicy{
+			{Use: document, RequiredClass: cryptoagility.ClassHybrid},
+			{Use: token, Class: cryptoagility.ClassHybrid, Allowed: []cryptoagility.Name{cryptoagility.Name(types.SigEd25519)}},
+		},
+	}
+	one := func(class cryptoagility.Class, up cryptoagility.UsePolicy) *cryptoagility.Policy {
+		return &cryptoagility.Policy{DefaultClass: class, Uses: []cryptoagility.UsePolicy{up}}
+	}
+	for _, tc := range []struct {
+		desc   string
+		tenant *cryptoagility.Policy
+		wider  bool
+	}{
+		{"no class", &cryptoagility.Policy{}, false},
+		{"the required class as the default class", &cryptoagility.Policy{DefaultClass: cryptoagility.ClassHybrid}, false},
+		{"another default class", &cryptoagility.Policy{DefaultClass: cryptoagility.ClassClassical}, true},
+		{"another default class, the use set apart", one(cryptoagility.ClassClassical,
+			cryptoagility.UsePolicy{Use: document, Class: cryptoagility.ClassHybrid}), false},
+		{"another class of the use", one(cryptoagility.ClassNone,
+			cryptoagility.UsePolicy{Use: document, Class: cryptoagility.ClassClassical}), true},
+		{"another required class", one(cryptoagility.ClassNone,
+			cryptoagility.UsePolicy{Use: document, RequiredClass: cryptoagility.ClassClassical}), true},
+		{"a class the operator sets and does not require", one(cryptoagility.ClassNone,
+			cryptoagility.UsePolicy{Use: token, Class: cryptoagility.ClassClassical}), false},
+		{"an allowed default", one(cryptoagility.ClassNone,
+			cryptoagility.UsePolicy{Use: token, Default: cryptoagility.Name(types.SigEd25519)}), false},
+		{"a default the operator does not allow", one(cryptoagility.ClassNone,
+			cryptoagility.UsePolicy{Use: token, Default: cryptoagility.Name(types.SigECDSAWithSHA384)}), true},
+	} {
+		t.Run(tc.desc, func(t *testing.T) {
+			err := Within(tc.tenant, operator)
+			if tc.wider {
+				require.ErrorIs(t, err, ErrWiderThanOperator)
+				return
+			}
+			require.NoError(t, err)
+		})
+	}
+}
+
+// TestStore_RoundTripsTheClassFields: the default class, and the class and
+// default of one use, survive the store.
+func TestStore_RoundTripsTheClassFields(t *testing.T) {
+	store := newStore(t)
+	ctx := context.Background()
+	want := &cryptoagility.Policy{DefaultClass: cryptoagility.ClassClassical, Uses: []cryptoagility.UsePolicy{
+		{Use: cryptoagility.UseSignedDocument, Class: cryptoagility.ClassPostQuantum, Default: cryptoagility.Name(types.QuantumAlgorithmMLDSA65)},
+	}}
+	_, err := store.PutOperator(ctx, 0, want)
+	require.NoError(t, err)
+	got, err := store.Operator(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, *want, got.Policy)
+}
+
 func TestStore_PutTenantRefusesWider(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()

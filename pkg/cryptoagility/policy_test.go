@@ -674,9 +674,146 @@ func TestAllowed_KeyUnrated(t *testing.T) {
 }
 
 func TestChoose_DefaultWhenAllowed(t *testing.T) {
-	got, err := Choose(UseKeyReleaseWrap, mustAllowed(t, UseKeyReleaseWrap, supportedAll(), nil, nil, nil), nil, nil, nil)
+	classical := &Policy{DefaultClass: ClassClassical}
+	got, err := Choose(UseKeyReleaseWrap, mustAllowed(t, UseKeyReleaseWrap, supportedAll(), classical, nil, nil), classical, nil, nil)
 	if err != nil || got != suiteP256 {
 		t.Fatalf("Choose = %q, %v; want the default %q", got, err, suiteP256)
+	}
+	// A build with no hybrid suite keeps the default with no policy.
+	got, err = Choose(UseKeyReleaseWrap, NewSet(suiteP256, suiteP384, suiteX25519, suiteAES128), nil, nil, nil)
+	if err != nil || got != suiteP256 {
+		t.Fatalf("Choose without a hybrid suite = %q, %v; want the default %q", got, err, suiteP256)
+	}
+}
+
+// Names of the three classes a signature use can take.
+const (
+	sigClassical   = Name(types.SigECDSAWithSHA384)
+	sigClassical2  = Name(types.SigEd25519)
+	sigPostQuantum = Name(types.QuantumAlgorithmMLDSA65)
+	sigPQStrongest = Name(types.QuantumAlgorithmMLDSA87)
+)
+
+var sigEveryClass = NewSet(sigClassical, sigClassical2, sigPostQuantum, sigPQStrongest, ecdsaMLDSAPair)
+
+// chooseCase is one call of Choose for a use, whose allowed set is computed
+// under the same policies.
+type chooseCase struct {
+	desc             string
+	use              Use
+	supported        Set
+	operator, tenant *Policy
+	want             Name
+}
+
+func runChooseCases(t *testing.T, cases []chooseCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.desc, func(t *testing.T) {
+			allowed := mustAllowed(t, tc.use, tc.supported, tc.operator, tc.tenant, nil)
+			got, err := Choose(tc.use, allowed, tc.operator, tc.tenant, nil)
+			if err != nil || got != tc.want {
+				t.Fatalf("Choose = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestPolicy_UnsetDefaultClassIsHybrid: where neither policy sets a class a
+// use takes a hybrid name, and a use with none keeps the default it has.
+func TestPolicy_UnsetDefaultClassIsHybrid(t *testing.T) {
+	limits := &Policy{Uses: []UsePolicy{{Use: UseSignedDocument, MinStrength: 128}}}
+	runChooseCases(t, []chooseCase{
+		{"no policy", UseSignedDocument, sigEveryClass, nil, nil, ecdsaMLDSAPair},
+		{"empty policies", UseSignedDocument, sigEveryClass, &Policy{}, &Policy{}, ecdsaMLDSAPair},
+		{"policies that set no class", UseSignedDocument, sigEveryClass, limits, limits, ecdsaMLDSAPair},
+		{"a suite", UseKeyReleaseWrap, NewSet(suiteP256, suiteHybrid), nil, nil, suiteHybrid},
+		{"no hybrid name in the build", UseSignedDocument, NewSet(sigClassical, sigPQStrongest), nil, nil, sigClassical},
+		{"a kind with no class", UseStoredSecret, supportedAll(), nil, nil, Name(types.AEADAES256GCM)},
+	})
+}
+
+func TestChoose_DefaultClassOfTheDeployment(t *testing.T) {
+	class := func(c Class) *Policy { return &Policy{DefaultClass: c} }
+	runChooseCases(t, []chooseCase{
+		{"classical", UseSignedDocument, sigEveryClass, class(ClassClassical), nil, sigClassical},
+		{"post-quantum", UseSignedDocument, sigEveryClass, class(ClassPostQuantum), nil, sigPQStrongest},
+		{"hybrid", UseSignedDocument, sigEveryClass, class(ClassHybrid), nil, ecdsaMLDSAPair},
+		{"a tenant policy that sets no class", UseSignedDocument, sigEveryClass, class(ClassClassical), &Policy{}, sigClassical},
+		{"another class than the use's own default", UseAccessTokenSignature, sigEveryClass, class(ClassClassical), nil, sigClassical},
+		{"a use of one class keeps it", UseServiceAccountToken, NewSet(Name(types.SigECDSAWithSHA256)), class(ClassPostQuantum), nil, Name(types.SigECDSAWithSHA256)},
+		{"a use whose names have no class", UseMeasurementLogDigest, supportedAll(), class(ClassPostQuantum), nil, Name(types.HashSHA384)},
+	})
+}
+
+// TestChoose_TenantsClassWithinTheOperators: the tenant's class comes before
+// the deployment's, and never brings a name the operator does not allow,
+// also when the operator narrows after the tenant's policy was written.
+func TestChoose_TenantsClassWithinTheOperators(t *testing.T) {
+	tenant := &Policy{DefaultClass: ClassClassical}
+	runChooseCases(t, []chooseCase{
+		{"over the deployment's", UseSignedDocument, sigEveryClass, &Policy{DefaultClass: ClassPostQuantum}, tenant, sigClassical},
+		{"where the operator sets none", UseSignedDocument, sigEveryClass, nil, tenant, sigClassical},
+		{"over the class the operator sets for the use", UseSignedDocument, sigEveryClass,
+			&Policy{Uses: []UsePolicy{{Use: UseSignedDocument, Class: ClassPostQuantum}}}, tenant, sigClassical},
+		{"within the operator's allow-list", UseSignedDocument, sigEveryClass,
+			&Policy{Uses: []UsePolicy{{Use: UseSignedDocument, Allowed: []Name{sigClassical2, ecdsaMLDSAPair}}}}, tenant, sigClassical2},
+		{"a class the operator came to require", UseSignedDocument, sigEveryClass,
+			&Policy{Uses: []UsePolicy{{Use: UseSignedDocument, RequiredClass: ClassHybrid}}}, tenant, ecdsaMLDSAPair},
+	})
+}
+
+func TestChoose_ClassAndDefaultOfOneUse(t *testing.T) {
+	one := func(up UsePolicy) *Policy {
+		up.Use = UseSignedDocument
+		return &Policy{DefaultClass: ClassHybrid, Uses: []UsePolicy{up}}
+	}
+	postQuantum := one(UsePolicy{Class: ClassPostQuantum, Default: sigPostQuantum})
+	runChooseCases(t, []chooseCase{
+		{"the class of the use", UseSignedDocument, sigEveryClass, one(UsePolicy{Class: ClassClassical}), nil, sigClassical},
+		{"another use keeps the default class", UseSeedSignature, sigEveryClass, one(UsePolicy{Class: ClassClassical}), nil, ecdsaMLDSAPair},
+		{"the default within the class", UseSignedDocument, sigEveryClass, postQuantum, nil, sigPostQuantum},
+		{"the tenant's default before the operator's", UseSignedDocument, sigEveryClass, postQuantum,
+			one(UsePolicy{Class: ClassPostQuantum, Default: sigPQStrongest}), sigPQStrongest},
+		{"the operator's default within the tenant's class", UseSignedDocument, sigEveryClass,
+			one(UsePolicy{Default: sigClassical2}), &Policy{DefaultClass: ClassClassical}, sigClassical2},
+		{"a default outside the class that applies", UseSignedDocument, sigEveryClass, one(UsePolicy{Default: sigClassical2}), nil, ecdsaMLDSAPair},
+		{"a default the policy retires", UseSignedDocument, sigEveryClass,
+			one(UsePolicy{Class: ClassPostQuantum, Default: sigPostQuantum, Retired: []Retirement{{Name: sigPostQuantum}}}), nil, sigPQStrongest},
+		{"a default of a use with no class", UseStoredSecret, supportedAll(),
+			&Policy{Uses: []UsePolicy{{Use: UseStoredSecret, Default: Name(types.AEADChaCha20Poly1305)}}}, nil, Name(types.AEADChaCha20Poly1305)},
+		{"a default before the format's own", UseLUKS2KeySize, NewSet("256", "512"),
+			&Policy{Uses: []UsePolicy{{Use: UseLUKS2KeySize, Default: "256"}}}, nil, "256"},
+	})
+	format := &Policy{Uses: []UsePolicy{{Use: UseLUKS2KeySize, Default: "512"}}}
+	if _, err := Choose(UseLUKS2KeySize, NewSet("256", "512"), format, nil, nil); !errors.Is(err, ErrFormatDefault) {
+		t.Fatalf("the format's own value set as the default: err = %v, want ErrFormatDefault", err)
+	}
+}
+
+func TestPolicyValidate_ClassAndDefault(t *testing.T) {
+	use := func(up UsePolicy) *Policy {
+		up.Use = UseSignedDocument
+		return &Policy{Uses: []UsePolicy{up}}
+	}
+	for _, tc := range []struct {
+		desc   string
+		policy *Policy
+		want   error
+	}{
+		{"every field", &Policy{DefaultClass: ClassClassical, Uses: use(UsePolicy{
+			RequiredClass: ClassHybrid, Class: ClassHybrid, Default: ecdsaMLDSAPair}).Uses}, nil},
+		{"default class below the range", &Policy{DefaultClass: -1}, ErrInvalidPolicy},
+		{"default class above the range", &Policy{DefaultClass: ClassHybrid + 1}, ErrInvalidPolicy},
+		{"class out of range", use(UsePolicy{Class: ClassHybrid + 1}), ErrInvalidPolicy},
+		{"class against the required one", use(UsePolicy{Class: ClassClassical, RequiredClass: ClassHybrid}), ErrInvalidPolicy},
+		{"default of another class", use(UsePolicy{Class: ClassHybrid, Default: sigClassical}), ErrInvalidPolicy},
+		{"default against the required class", use(UsePolicy{RequiredClass: ClassHybrid, Default: sigClassical}), ErrInvalidPolicy},
+		{"default of another kind", use(UsePolicy{Default: Name(types.HashSHA256)}), ErrUnknownAlgorithm},
+	} {
+		if err := tc.policy.Validate(); !errors.Is(err, tc.want) {
+			t.Errorf("%s: Validate = %v, want %v", tc.desc, err, tc.want)
+		}
 	}
 }
 

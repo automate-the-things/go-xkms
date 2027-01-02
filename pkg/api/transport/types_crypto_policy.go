@@ -62,9 +62,14 @@ type CryptoPolicy struct {
 	Policy   *CryptoPolicyDocument `json:"policy"`
 }
 
-// CryptoPolicyDocument is a policy: per use, what is allowed.
+// CryptoPolicyDocument is a policy: a default class and, per use, what is
+// allowed.
 type CryptoPolicyDocument struct {
-	Uses []CryptoPolicyUse `json:"uses,omitempty"`
+	// DefaultClass is the class a use takes its default from: "classical",
+	// "post-quantum" or "hybrid". The tenant's comes before the operator's;
+	// empty sets none, and with neither set the class is hybrid.
+	DefaultClass string            `json:"default_class,omitempty"`
+	Uses         []CryptoPolicyUse `json:"uses,omitempty"`
 }
 
 // CryptoPolicyUse limits one use (pkg/cryptoagility.UsePolicy).
@@ -87,6 +92,12 @@ type CryptoPolicyUse struct {
 	// RequiredClass is "classical", "post-quantum" or "hybrid"; empty
 	// means any class.
 	RequiredClass string `json:"required_class,omitempty"`
+	// Class is the class of this one use, set apart from the default class
+	// (the same names); empty leaves the use to the default class.
+	Class string `json:"class,omitempty"`
+	// Default is the name that is the use's default within the class that
+	// applies; empty means the use's own default.
+	Default string `json:"default,omitempty"`
 	// Retired names are out of new use.
 	Retired []CryptoPolicyRetirement `json:"retired,omitempty"`
 }
