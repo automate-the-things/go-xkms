@@ -293,3 +293,39 @@ func TestBackend_DeleteKey_TwoCleanupsFinish(t *testing.T) {
 	assert.Empty(t, first.assigned())
 	assert.ErrorIs(t, first.delete(), store.ErrBlobNotFound, "nothing is left to finish")
 }
+
+// A key that got its private blob back after the deletion missed it is
+// reported as stored and keeps its blobs and its assignment. What misses
+// another key's blob, or a store that cannot remove conditionally, finishes
+// nothing.
+func TestFinishDeletion_KeepsWhatItCannotFinish(t *testing.T) {
+	attrs := ecKey("", replacedCN, "")
+	missing := func(name string) error {
+		return &store.BlobReadError{Name: name, Cause: store.ErrBlobNotFound}
+	}
+	own := missing("system/" + replacedCN + "/" + store.FSEXT_PRIVATE_BLOB)
+	unassign := func() error {
+		t.Error("the assignment was removed")
+		return nil
+	}
+	keys := tpmblobtest.New(t)
+	require.NoError(t, keys.Save(attrs, []byte("new public"), store.FSEXT_PUBLIC_BLOB, false))
+
+	finished, err := finishDeletion(struct{ store.KeyBackend }{keys}, attrs, own, unassign)
+	require.NoError(t, err)
+	assert.False(t, finished, "no conditional removal")
+
+	require.NoError(t, keys.Save(attrs, []byte("new private"), store.FSEXT_PRIVATE_BLOB, false))
+	finished, err = finishDeletion(keys, attrs, own, unassign)
+	require.ErrorIs(t, err, errBlobStillStored)
+	assert.False(t, finished)
+
+	finished, err = finishDeletion(keys, attrs, missing("system/parent/"+store.FSEXT_PRIVATE_BLOB), unassign)
+	require.NoError(t, err)
+	assert.False(t, finished, "the parent is missing")
+
+	for _, ext := range []types.FSExtension{store.FSEXT_PRIVATE_BLOB, store.FSEXT_PUBLIC_BLOB} {
+		_, err := keys.Get(attrs, ext)
+		assert.NoError(t, err)
+	}
+}
