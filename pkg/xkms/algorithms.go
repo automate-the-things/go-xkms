@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"cmp"
+	"crypto"
 	"crypto/fips140"
 	"crypto/x509"
 	"errors"
@@ -45,8 +46,9 @@ type CapabilitiesProvider func(name string) (types.Capabilities, error)
 //
 // The signatures are those the declared keys can sign with on their backend,
 // by the templates key creation is judged under (declaredSignatureNames): a
-// GCP KMS key signs with one scheme and never PSS. A backend is taken to be
-// of the type its name says.
+// GCP KMS key signs with one scheme and never PSS, and a phone's RSA key with
+// the PKCS #1 v1.5 scheme of the hash it is created with. A backend is taken
+// to be of the type its name says.
 func BuildAlgorithmsResponse(
 	backends []BackendType,
 	getCapabilities CapabilitiesProvider,
@@ -110,10 +112,13 @@ func buildAlgorithms(
 				KeySizes:  declared.RSAKeySizes,
 			}, name)
 			for _, bits := range declared.RSAKeySizes {
-				addKeySignatures(name, &types.KeyAttributes{
-					KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.RSA,
-					RSAAttributes: &types.RSAAttributes{KeySize: bits},
-				})
+				// A phone binds an RSA key to the hash its creation names.
+				for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+					addKeySignatures(name, &types.KeyAttributes{
+						KeyType: types.KeyTypeSigning, KeyAlgorithm: x509.RSA, Hash: h,
+						RSAAttributes: &types.RSAAttributes{KeySize: bits},
+					})
+				}
 			}
 		}
 		if declared.Ed25519 {
