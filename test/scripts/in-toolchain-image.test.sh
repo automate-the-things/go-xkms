@@ -89,8 +89,15 @@ case $1 in
       esac
     done
     exit 0 ;;
-  # The daemon's CPU count: FAKE_NCPU, or none reported.
-  info) printf '%s\n' "${FAKE_NCPU:-}"; exit 0 ;;
+  # The daemon's CPU count (FAKE_NCPU, or none reported) and cgroup driver
+  # (FAKE_DRIVER, systemd when unset, none reported when empty); each driver
+  # question is recorded.
+  info)
+    case "$*" in
+      *CgroupDriver*) echo asked >>"$FAKE_STATE/driver.asked"; printf '%s\n' "${FAKE_DRIVER-systemd}" ;;
+      *) printf '%s\n' "${FAKE_NCPU:-}" ;;
+    esac
+    exit 0 ;;
   cp) cat >/dev/null; exit 0 ;;
   rm) shift; printf '%s\n' "$@" >"$FAKE_STATE/rm.args"; exit 0 ;;
   create)
@@ -374,18 +381,42 @@ eq "a self-hosted runner has the same default" "--cgroup-parent ci.slice" "$(fla
 run CI_CGROUP_PARENT=
 eq "an empty CI_CGROUP_PARENT: the stage exits 0" "0" "$RC"
 eq "an empty CI_CGROUP_PARENT passes no parent" "" "$(flag --cgroup-parent)"
+eq "an empty CI_CGROUP_PARENT asks for no driver" "no" "$([ -e "$FAKE_STATE/driver.asked" ] && echo yes || echo no)"
 run RUNNER_ENVIRONMENT=github-hosted
 eq "a GitHub-hosted runner: the stage exits 0" "0" "$RC"
 eq "a GitHub-hosted runner, with no ci.slice, passes no parent" "" "$(flag --cgroup-parent)"
 run RUNNER_ENVIRONMENT=github-hosted CI_CGROUP_PARENT=own.slice
 eq "an explicit parent wins on a GitHub-hosted runner" "--cgroup-parent own.slice" "$(flag --cgroup-parent)"
-run CI_CGROUP_PARENT=/ci/builds
-eq "a cgroup path: the stage exits 0" "0" "$RC"
-eq "a cgroup path is taken" "--cgroup-parent /ci/builds" "$(flag --cgroup-parent)"
+# parent_taken <driver> <parent> -- the stage runs under this parent.
+parent_taken() {
+	run FAKE_DRIVER="$1" CI_CGROUP_PARENT="$2"
+	eq "driver '$1', parent $2: the stage exits 0" "0" "$RC"
+	eq "driver '$1', parent $2: it is taken" "--cgroup-parent $2" "$(flag --cgroup-parent)"
+}
+# parent_refused <driver> <parent> [VAR=value...] -- refused before any
+# container, a cache helper included, by a message that names the driver.
+parent_refused() {
+	run FAKE_DRIVER="$1" CI_CGROUP_PARENT="$2" "${@:3}"
+	refused "driver '$1', parent $2${3:+, $3}" \
+		"CI_CGROUP_PARENT must be a slice name such as ci.slice or ci-builds.slice with the daemon's cgroup driver (${1:-not reported}), or empty: $2"
+}
+# With no driver reported the slice rule holds: both drivers take a slice name.
+for driver in systemd ""; do
+	for good in ci.slice ci-builds.slice; do parent_taken "$driver" "$good"; done
+	for bad in /ci/builds ci .slice a/b.slice ci-.slice a--b.slice :ci.slice ci:builds.slice ci-:builds.slice; do
+		for class in pr main; do parent_refused "$driver" "$bad" CI_CACHE_CLASS="$class"; done
+		parent_refused "$driver" "$bad" CI_GO_CACHE_DIR="$WORK/go-cache"
+		parent_refused "$driver" "$bad" CI_CACHE=off
+	done
+done
+for driver in cgroupfs none; do
+	for good in /ci/builds ci ci.slice; do parent_taken "$driver" "$good"; done
+done
 for bad in -x ../x a//b "a b" /; do
-	run CI_CGROUP_PARENT="$bad"
+	run FAKE_DRIVER=cgroupfs CI_CGROUP_PARENT="$bad"
 	refused "CI_CGROUP_PARENT='$bad'" \
-		"CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $bad"
+		"CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds with the daemon's cgroup driver (cgroupfs), or empty: $bad"
+	parent_refused systemd "$bad"
 done
 
 # --- a missing scratch directory fails by name, before trivy runs ------------

@@ -1213,15 +1213,19 @@ race:
 
 .PHONY: coverage
 ## coverage: Run the unit suite and fail when total coverage is below COVERAGE_THRESHOLD (CI's test stage)
-# GOMEMLIMIT and -p=2 bound the suite's memory: under -race the Argon2-heavy
-# REST/MCP packages exhaust a runner's memory without them. Under CI the suite
+# GOMEMLIMIT and COVERAGE_GO_P bound the suite's memory: under -race the
+# Argon2-heavy REST/MCP packages exhaust a runner's memory without them. go
+# takes the last -p in GOFLAGS, so the limit of two package jobs also replaces
+# the -p a toolchain stage sets from its CPU count; the stage has that count in
+# GOMAXPROCS, and a stage of one CPU keeps one job. Under CI the suite
 # must leave the tree as it found it (#454). The per-package report is
 # advisory (#704). The suite always runs on every package and the
 # COVERAGE_THRESHOLD floor is always judged: make test runs with GO_TEST_PKGS
 # cleared, so a selection in the environment or on the command line never
 # narrows it.
+COVERAGE_GO_P := $(if $(filter 1,$(GOMAXPROCS)),1,2)
 coverage: export GOMEMLIMIT := 10GiB
-coverage: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
+coverage: export GOFLAGS := $(strip $(GOFLAGS) -p=$(COVERAGE_GO_P))
 coverage:
 	@$(MAKE) --no-print-directory test GO_TEST_PKGS=
 	@total=$$($(GO) tool cover -func=$(COVERAGE_FILE) | awk '/^total:/ {print $$3}' | tr -d %); \
@@ -1246,7 +1250,7 @@ COVERAGE_SHARD_DIR := $(COVERAGE_DIR)/shards
 
 coverage-unit-shard coverage-extras coverage-race-rest test-backend-stubs test-affected: export XKMS_DENY_HARDWARE_TPM := 1
 coverage-unit-shard coverage-extras coverage-total coverage-lanes coverage-race-rest test-backend-stubs test-affected: export GOMEMLIMIT := 10GiB
-coverage-unit-shard coverage-extras coverage-total coverage-lanes coverage-race-rest test-backend-stubs test-affected: export GOFLAGS := $(strip $(GOFLAGS) -p=2)
+coverage-unit-shard coverage-extras coverage-total coverage-lanes coverage-race-rest test-backend-stubs test-affected: export GOFLAGS := $(strip $(GOFLAGS) -p=$(COVERAGE_GO_P))
 
 .PHONY: coverage-unit-shard
 ## coverage-unit-shard: Run shard COVERAGE_SHARD of COVERAGE_SHARDS of test-go's
@@ -2056,7 +2060,7 @@ coverage-pkcs11-tagged:
 # running the two suites after the shards; coverage-lanes-given fails when
 # either profile is missing, empty or not mode: atomic. Empty (a local run)
 # runs the lanes in coverage-packages, as before. coverage-lanes takes
-# coverage-total's GOMEMLIMIT and -p=2, under which the lanes ran there.
+# coverage-total's GOMEMLIMIT and COVERAGE_GO_P, under which the lanes ran there.
 COVERAGE_LANES := coverage-tpm2-simulator coverage-pkcs11-tagged
 COVERAGE_LANE_OUTS := $(COVERAGE_DIR)/tpm2-simulator.out $(COVERAGE_DIR)/pkcs11-tagged.out
 COVERAGE_LANE_PROFILES ?=
