@@ -317,7 +317,7 @@ Tests:
 `HostEvidence.AKIntermediates` and `ContainerEvidence.AKIntermediates`
 (`pkg/attestation/appraisal/host.go:41`, `container.go:50`) carry the CA
 certificates between the AK certificate and the endorsed `ak-root`, issuer
-first, without the leaf. `akChainPEM` (`host.go:274`) forwards the leaf, then
+first, without the leaf. `akChainPEM` (`host.go:275`) forwards the leaf, then
 each intermediate, into `AppraiseQuoteRequest.AKCertificatePEM`, so an AK
 issued by an intermediate chains to a root-only endorsement. A nil entry is
 `ErrInvalidAKIntermediate` / `*AKIntermediateError` (`errors.go:91`, `:140`),
@@ -457,7 +457,7 @@ The detail behind the `attestation-verifier` row of [SPEC.md](../SPEC.md).
 
 - `VerifyAndroidDeviceKey` verifies a hardware-held Android device key: it must anchor in the trusted roots, be generated in at least a TEE with SIGN purpose, sit on a locked device with verified boot, and be held by an allow-listed application.
 - Reference-value replay applies TCG extend arithmetic in any bank (sha256, sha384): it replays an event log up to a replaced component event and extends the component digest from a signed CoRIM.
-- The appraisal library and its tenant-scoped DAO store are `pkg/attestation/appraisal` (`verifier.go:712`, `store.go:87`), served by the `XKMSService` verbs in `pkg/xkms/servicer_attestation.go` under the `attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` permissions, and re-exported by `sdk/go/attestation_appraisal.go`; the 8 verbs are served over REST (the `/attestation/endorsements`, `/attestation/reference-values` and `/attestation/appraise` routes in `pkg/api/rest/routes.go`), the embedded transport, MCP (the `attestation.endorsement.*`, `attestation.reference_values.*` and `attestation.appraise` tools in `pkg/api/mcp/server.go`), QUIC, gRPC (`AppraiseAttestationQuote` and the store methods in `pkg/api/grpc/service_attestation_appraisal.go`) and the Unix socket, and the USB transport returns `ErrNotSupported` (`pkg/api/transport/usb/transport_attestation_appraisal.go`).
+- The appraisal library and its tenant-scoped DAO store are `pkg/attestation/appraisal` (`verifier.go:714`, `store.go:87`), served by the `XKMSService` verbs in `pkg/xkms/servicer_attestation.go` under the `attestation_endorsements`, `attestation_reference_values` and `attestation_verifier` permissions, and re-exported by `sdk/go/attestation_appraisal.go`; the 8 verbs are served over REST (the `/attestation/endorsements`, `/attestation/reference-values` and `/attestation/appraise` routes in `pkg/api/rest/routes.go`), the embedded transport, MCP (the `attestation.endorsement.*`, `attestation.reference_values.*` and `attestation.appraise` tools in `pkg/api/mcp/server.go`), QUIC, gRPC (`AppraiseAttestationQuote` and the store methods in `pkg/api/grpc/service_attestation_appraisal.go`) and the Unix socket, and the USB transport returns `ErrNotSupported` (`pkg/api/transport/usb/transport_attestation_appraisal.go`).
 - `transport.Client` embeds `AttestationAppraisalService` (`pkg/api/transport/client.go`, aliased in `sdk/go/transport/client.go`), and xkmsctl carries the endorsement, reference-values and appraise verbs (`cmd/xkmsctl/attestation_endorsement.go`, `attestation_reference_values.go`, `attestationAppraiseCmd` in `attestation_appraise.go`); `NewAttestationVerifier` stays in-process (`sdk/go/attestation_verifier.go:60`), which xkey calls today (`go-xkey/cmd/xkey/cmd/device_attest.go:261`, `tpm_ek.go:402`).
 
 ## boot-evidence

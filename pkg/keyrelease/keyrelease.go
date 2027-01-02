@@ -313,11 +313,14 @@ func WithAllowed(suites, hashes cryptoagility.Set) Option {
 
 // NewReleaser returns a Releaser judging formats by registry, consuming
 // nonces from nonces, counting each release through records and recording
-// every decision to audit. The CompareAndPut of records must be an atomic
-// compare-and-swap of the whole record, as Records states: the Releaser has
-// no other guard of a key's usage limit and cannot tell a store that breaks
-// this from one that keeps it. The allowed sets default to the contract's
-// defaults for the key release wrap and the evidence binding digest.
+// every decision to audit. A key is released only on evidence of a format
+// whose entry in registry is declared a release target, and never on one of
+// the class "trustzone", so registry may be the build's one registry. The
+// CompareAndPut of records must be an atomic compare-and-swap of the whole
+// record, as Records states: the Releaser has no other guard of a key's usage
+// limit and cannot tell a store that breaks this from one that keeps it. The
+// allowed sets default to the contract's defaults for the key release wrap
+// and the evidence binding digest.
 func NewReleaser(registry *format.Registry, nonces Nonces, records Records, audit AuditSink, opts ...Option) (*Releaser, error) {
 	switch {
 	case registry == nil:
@@ -602,8 +605,9 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		return decision{}, refuse(ErrEvidenceStale, "")
 	}
 
-	// 4. The evidence format is a release-target class of this build.
-	class, ok := r.registry.Class(a.Format())
+	// 4. The evidence format is one this build verifies and declares a
+	// release target, and its class is not one the contract excludes.
+	class, ok := releaseFormatClass(r.registry, a.Format())
 	if !ok {
 		return decision{}, refuse(ErrReleaseClassUnsupported, string(a.Format()))
 	}
@@ -688,6 +692,26 @@ func (r *Releaser) judge(req Request, now time.Time) (decision, error) {
 		return decision{}, refuse(ErrPolicyExceptionPresent, "")
 	}
 	return d, nil
+}
+
+// classTrustZone is the platform class whose devices only enrol and are
+// appraised: the contract excludes it from release
+// (docs/attested-key-release/engineering.md section 2).
+const classTrustZone = "trustzone"
+
+// releaseFormatClass returns the platform class of name when the Releaser's
+// registry declares that format a release target, which its entry can only do
+// with a verifier. A format of the class "trustzone" is never one, whatever
+// its entry declares. Neither a verifier nor the class says so by itself: the
+// dice format has a verifier and only enrols devices, and a measurement log
+// format is registered under the class of the registers it replays to
+// (xkms-launch-log under "tpm"), so a log never stands in for evidence.
+func releaseFormatClass(registry *format.Registry, name EvidenceFormat) (string, bool) {
+	entry, err := registry.Lookup(name)
+	if err != nil || !entry.ReleaseTarget || entry.Class == classTrustZone {
+		return "", false
+	}
+	return entry.Class, true
 }
 
 // judgeRootClass checks the result's root class against the condition's

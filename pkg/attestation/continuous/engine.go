@@ -191,10 +191,10 @@ func NewEngine(cfg Config) (*Engine, error) {
 	return &Engine{cfg: cfg}, nil
 }
 
-// Reattest re-attests one device now under a fresh nonce, stores the
-// verdict and publishes it. Evidence that cannot be collected or appraised
-// is an unverified verdict, not an error; the error reports only unusable
-// input, a nonce failure or a store failure.
+// Reattest re-attests one device now under a fresh nonce, stores the verdict
+// and publishes it. Evidence that cannot be collected or appraised is an
+// unverified verdict, not an error; the error reports only unusable input, a
+// nonce or store failure or, beside the verdict, an unregistered format.
 func (e *Engine) Reattest(ctx context.Context, tenant, deviceID string) (Verdict, error) {
 	if _, err := devicePrefix(tenant, deviceID); err != nil {
 		return Verdict{}, err
@@ -203,12 +203,12 @@ func (e *Engine) Reattest(ctx context.Context, tenant, deviceID string) (Verdict
 	if _, err := io.ReadFull(e.cfg.Rand, nonce); err != nil {
 		return Verdict{}, &ConfigError{Field: "Rand", Reason: "cannot supply a nonce", Cause: err}
 	}
-	v := Verdict{Tenant: tenant, DeviceID: deviceID}
 	deviceCtx, cancel := ctx, context.CancelFunc(func() {})
 	if e.cfg.DeviceTimeout > 0 {
 		deviceCtx, cancel = context.WithTimeout(ctx, e.cfg.DeviceTimeout)
 	}
-	v.Result, v.Cause = e.appraise(deviceCtx, tenant, deviceID, nonce)
+	result, cause, refused := e.appraise(deviceCtx, tenant, deviceID, nonce)
+	v := Verdict{Tenant: tenant, DeviceID: deviceID, Result: result, Cause: cause}
 	// A backend that answers after the deadline answered too late: its
 	// result, even a success, is a timeout.
 	if errors.Is(deviceCtx.Err(), context.DeadlineExceeded) {
@@ -220,38 +220,38 @@ func (e *Engine) Reattest(ctx context.Context, tenant, deviceID string) (Verdict
 	err := e.cfg.Store.SaveVerdict(ctx, v)
 	var storeErr *StoreError
 	if err != nil && (!errors.As(err, &storeErr) || !storeErr.Stored) {
-		return v, err
+		return v, errors.Join(refused, err)
 	}
 	// A verdict in the history is published, even when only its head
 	// update failed, so no subscriber misses a stored verdict.
 	for _, p := range e.cfg.Publishers {
 		p.Publish(ctx, v)
 	}
-	return v, err
+	return v, errors.Join(refused, err)
 }
 
-// appraise collects and appraises evidence, returning the result and, when
-// the device is not verified, the cause.
-func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []byte) (*appraisal.AttestationResult, string) {
+// appraise collects and appraises evidence, returning the result, the cause
+// when the device is not verified, and the appraiser's formatRefusal.
+func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []byte) (*appraisal.AttestationResult, string, error) {
 	// Collect gets a copy: a fetcher reusing its input buffer must not
 	// change the challenge the quote is checked against.
 	req, err := e.cfg.Source.Collect(ctx, tenant, deviceID, append([]byte(nil), nonce...))
 	if err != nil {
 		e.logFailure(ctx, CauseCollectionFailed, tenant, deviceID, err)
-		return nil, CauseCollectionFailed
+		return nil, CauseCollectionFailed, nil
 	}
 	if req == nil {
-		return nil, CauseCollectionFailed
+		return nil, CauseCollectionFailed, nil
 	}
 	if cause := e.bindDevice(ctx, tenant, deviceID, req.AKCertificatePEM); cause != "" {
-		return nil, cause
+		return nil, cause, nil
 	}
 	// The verifier names the baseline, from the device's enrolment record;
 	// a device cannot pick another of the tenant's baselines.
 	baseline, err := e.cfg.EnrolledKeys.ReferenceValues(ctx, tenant, deviceID)
 	if err != nil {
 		e.logFailure(ctx, CauseBaselineNotFound, tenant, deviceID, err)
-		return nil, CauseBaselineNotFound
+		return nil, CauseBaselineNotFound, nil
 	}
 	// The verifier issued the nonce; the device does not get to name it.
 	issued := *req
@@ -260,18 +260,18 @@ func (e *Engine) appraise(ctx context.Context, tenant, deviceID string, nonce []
 	result, err := e.cfg.Appraiser.AppraiseQuote(ctx, tenant, &issued)
 	if err != nil {
 		e.logFailure(ctx, CauseAppraisalFailed, tenant, deviceID, err)
-		return nil, CauseAppraisalFailed
+		return nil, CauseAppraisalFailed, formatRefusal(err)
 	}
 	if result == nil {
-		return nil, CauseAppraisalFailed
+		return nil, CauseAppraisalFailed, nil
 	}
 	switch {
 	case result.Verified:
-		return result, ""
+		return result, "", nil
 	case result.CryptographicFailure:
-		return result, CauseCryptographicFailure
+		return result, CauseCryptographicFailure, nil
 	default:
-		return result, CauseEvidenceAbsent
+		return result, CauseEvidenceAbsent, nil
 	}
 }
 

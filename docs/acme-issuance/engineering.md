@@ -384,7 +384,7 @@ RenewalInfo: baseRESTURI + "/acme/renewal-info"
 ```
 
 `baseRESTURI` is configured, not derived from the request, and
-`pkg/acme/server/handlers/service.go:1331-1336` documents the trap it prevents: a
+`pkg/acme/server/handlers/service.go:1354-1359` documents the trap it prevents: a
 mis-set base produces doubled prefixes such as `https://host/api/v1/api/v1/acme/new-account`. `xkmsd` takes it
 from `acme.external_url`: set that once, to the externally visible scheme, host
 and port, without the ACME path.
@@ -612,12 +612,12 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   (go-xkms#1171).** `server.RequestBodyMiddleware`
   (`pkg/acme/server/request_body.go:142`) is the first middleware after
   metrics instrumentation on both compositions
-  (`cmd/xkmsd/acme.go:793`, `pkg/acme/client/trustedca.go:513`). It reads
+  (`cmd/xkmsd/acme.go:863`, `pkg/acme/client/trustedca.go:513`). It reads
   the body through `http.MaxBytesReader` at `server.MaxRequestBodySize`
   (256 KiB, `request_body.go:38`) and replaces `r.Body` with a buffered
   copy; every later consumer — `TenantAuthMiddleware`
   (`handlers/tenant_auth.go:102`), and `parseKID`/`parseJWS` through
-  `parseSignedRequest` (`handlers/service.go:1349`) — calls
+  `parseSignedRequest` (`handlers/service.go:1372`) — calls
   `server.RequestBody` (`request_body.go:102`) and gets those bytes without
   touching the connection. A failed read is remembered, so a second caller
   gets the same `*server.RequestBodyError` rather than reading the rest of an
@@ -661,7 +661,7 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   fail-closed policy `TenantRateLimiter` applies per tenant with
   `MaxEntriesPerTenant` (which now defaults to the same constant,
   `tenant_rate_limiter.go:145`). Of xkmsd's five category limiters
-  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:958`), new-account is a
+  (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:1028`), new-account is a
   `RateLimiter` and gets these bounds directly; tenant, new-order,
   certificate and failed-validation are `TenantRateLimiter`s, already capped
   per tenant and swept by their cleanup goroutine, and their tenants and
@@ -934,12 +934,27 @@ because draft-ietf-acme-device-attest's attestation carries no authenticator
 data. For the SHA-256 algorithms it equals `DICENonce`. An unknown `alg` is
 refused, never defaulted.
 
-**`tpm` at finalization** — `BindCSRKey` (`binding.go:148`) binds by the
-format's registry entry (`BindCSRKeyIn`, `formats.go:130`): the entry's
-verifier is the format's `CSRBinder`, and a format the registry does not hold,
-or holds without a verifier, is refused as `ErrKeyBindingUnavailable` with a
-`*format.Error` naming it. It checks the CSR
-self-signature, then `tpmCSREvidence` (`binding.go:182`) re-submits the
+**`tpm` at finalization** — `BindCSRKey` (`binding.go:149`) binds by the
+format's registry entry (`BindCSRKeyIn`, `formats.go:229`). A format the
+registry does not hold, or holds without a verifier, is refused as
+`ErrKeyBindingUnavailable` with a `*format.Error` naming it. It checks the CSR
+self-signature, for every format, and then asks the entry's verifier for its
+rule (`csrBinderIn`, `formats.go:184`), which is one of two kinds:
+
+- The `bind` function given to `CSRBindingFormatVerifier`. Its answer is the
+  whole key comparison: it returns nil only for the attested key.
+- The verifier's own `CSREvidence` (`CSRBinder`). It returns the
+  `*attestation.Evidence` for the CSR's key, and `attestation.VerifyInvariants`
+  judges it. No evidence is refused as `ErrKeyBindingUnavailable`.
+
+A verifier that embeds one `CSRBindingFormatVerifier` built does not inherit
+its rule. One with neither kind is refused as `ErrKeyBindingUnavailable`.
+
+`tpm` and `dice` are the formats whose shipped rules pass through
+`attestation.VerifyInvariants` (`bindByInvariants`). Its table has rules for
+`android-key-attestation`, `yubikey-piv`, `tpm2`, which `tpm` evidence is
+submitted as, and `dice`, and it refuses a format it does not hold: such a
+format compares the key itself in `bind`. For `tpm`, `tpmCSREvidence` (`binding.go:198`) re-submits the
 recorded `certInfo`/`sig`/`pubArea`/`x5c[0]` to the gate with the CSR's
 SubjectPublicKeyInfo. `verifyTPMCertifyBinding` (`invariants.go:304`) repeats
 every certification check and then requires `pubArea`'s key to equal the CSR's
@@ -962,9 +977,9 @@ critical `tcg-dice-UCCS-evidence` carrying the alias claims
 `{10: b, 256: ueid, 273: measurements}`; the ADR's 365-byte vector pins it
 (`possession_test.go:141`). The ACME identifier type is `permanent-identifier`
 (`possession.go:89`).
-`bindDeviceAttestationKey` runs `BindCSRKey` first, before it reads the registry,
-and then `VerifyPossessionCSR` for every `dice` record
-(`pkg/acme/server/handlers/device_attest.go:229-259`).
+`bindDeviceAttestationKey` runs `BindCSRKeyIn` first, for every format, before it
+reads the device registry, and then `VerifyPossessionCSR` for every `dice` record
+(`pkg/acme/server/handlers/device_attest.go:275-310`).
 `ParsePossessionCSR` (`possession.go:430`) refuses anything the template would
 not have written, then seven checks run in this order, each its own `badCSR`
 cause:
@@ -981,10 +996,11 @@ cause:
 
 The reference is the provisioning record's `ApplicationReference`
 (`anchors.go:120`), 32 bytes when set; a record carrying any other length is
-`ErrProvisioningRecordInvalid` (`registry.go:83`). The handler re-reads it from
-the registry before the checks (`VerifiedAttestation.ApplicationReferenceIn`,
-`registry.go:648`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
-`registry.go:258`; called at `handlers/device_attest.go:247`). The reference
+`ErrProvisioningRecordInvalid` (`registry.go:83`). The handler reads the record
+once, before the checks (`RegistrySnapshot`, `registry.go:629`), and takes the reference from it
+(`VerifiedAttestation.ApplicationReferenceIn`,
+`registry.go:652`, through `TrustAnchorVerifier.RegisteredApplicationReference`,
+`registry.go:258`; called at `handlers/device_attest.go:299`). The reference
 is mandatory: a device registered without one is refused at finalize as badCSR
 with `ErrPossessionApplicationEvidenceMismatch`, returned by
 `TrustAnchorVerifier.RegisteredApplicationReference` when the record carries no
@@ -992,16 +1008,18 @@ reference. There is no option to admit such a device. Tests:
 `TestVerifyPossessionCSRApplicationEvidence` (`possession_test.go:686`) and
 `TestApplicationReference` (`registry_test.go:75`).
 
-`BindCSRKey` (`binding.go:148`) then refuses, as `ErrKeyBindingUnavailable`
+The key binding that runs before them (`BindCSRKeyIn`, `formats.go:229`;
+`BindCSRKey`, `binding.go:149`, is the same check by the shipped formats)
+refuses, as `ErrKeyBindingUnavailable`
 ("no attested SPKI"), a record without `AttestedSPKI`, the key the device
 registry vouched for at the challenge, and as `attestation.ErrKeyNotBound` a
 request whose SubjectPublicKeyInfo is not byte-equal to it (`diceCSREvidence`,
-`binding.go:158`).
+`binding.go:174`).
 
 A request that passes is then **re-confirmed against the device registry**
 (`ConfirmRegistration`,
-`pkg/acme/challenges/device-attest-01/registry.go:576`, called from
-`bindDeviceAttestationKey`, `pkg/acme/server/handlers/device_attest.go:264`). The confirmation
+`pkg/acme/challenges/device-attest-01/registry.go:577`, called from
+`bindDeviceAttestationKey`, `pkg/acme/server/handlers/device_attest.go:316`). The confirmation
 goes through the injected verifier's `RegisteredDeviceVerifier`
 `ConfirmRegisteredDevice`, handed the provisioning record the finalization
 read once, so a verifier that overrides it to deny a device is honoured on the
@@ -1133,7 +1151,7 @@ answered as `incorrectResponse`.
 | at finalization: the record is gone, or its key is no longer `AttestedSPKI` | the resolver's error, `ErrAttestedKeyMismatch` |
 
 **`AttestedSPKI` is persisted.** `VerifiedAttestation.AttestedSPKI`
-(`binding.go:108`) is stored with the challenge as
+(`binding.go:109`) is stored with the challenge as
 `entities.DeviceAttestation.AttestedSPKI` (`persist.go`) and read back at
 finalization. A `dice` record without one was never anchored in a registry and
 is refused as `badCSR`.
@@ -1148,8 +1166,13 @@ the attested key says the certificate is for a key some genuine device holds.
 It says nothing about *which* device, and the evidence is not secret, so a
 challenge verifier that stopped there would let a genuine attestation from
 device X satisfy an order for a different identifier Y.
-`VerifiedAttestation.DeviceIdentity` (`identity.go:78`) closes that: it reads
-the RFC 4043 `permanentIdentifier` otherName from the evidence's leaf
+`VerifiedAttestation.DeviceIdentity(formats)` (`identity.go:92`) closes that: it
+reads the identity by the rule the format's entry in the format registry
+(`formats`, a `*format.Registry`) was registered with, the `identity` argument
+of `CSRBindingFormatVerifier(verify, identity, bind)` (`formats.go`). A format
+the registry does not hold, one registered without an identity rule, and a rule
+that names no device are refused with `ErrDeviceIdentityUnavailable`. The rules
+of the shipped formats read the RFC 4043 `permanentIdentifier` otherName from the evidence's leaf
 certificate — `x5c[0]` for `tpm`, the alias certificate for `dice` (read as
 the hex-encoded UEID instead, since a DICE leaf carries no otherName; read by
 `dice.DeviceUeid` from the `tcg-dice-Ueid` extension or, as the
@@ -1246,24 +1269,28 @@ into an IDevID or a cluster node certificate, and an order no attestation
 challenge validated (an `ip` identifier `http-01` validated) cannot be
 finalized with a TCG-CSR.
 
-`handlers.NewDeviceAttestVerifier` (`device_attest.go`) is the
-`device-attest-01` entry. It takes the server's trust policy
-(`deviceattest01.AttestationVerifier`) as an argument. The CA handle is not
+`handlers.NewDeviceAttestVerifier(formats, verifier)` (`device_attest.go`) is the
+`device-attest-01` entry. `formats` is the server's evidence format registry
+(`compose.BuildAttestationFormats`): a format it does not hold is refused at the
+challenge and again at finalization, and a nil registry refuses every format.
+`verifier` is the server's trust policy
+(`deviceattest01.AttestationVerifier`). The CA handle is not
 asked to be the verifier, because the shipped `*ca.CA` cannot implement an
 interface defined in a package that imports `pkg/ca`, and the roots that vouch
 for a device are not the CA's issuing configuration. It refuses any identifier
 type other than `permanent-identifier` (`handlers.ErrAttestationIdentifierType`),
-verifies the payload, and returns the evidence's `DeviceIdentity()` with
+verifies the payload, and returns the evidence's `DeviceIdentity(formats)` with
 `VerifiedAttestation.Record` (`persist.go`) as the record. With no policy it
 refuses every attestation (`ErrNoAttestationVerifier`).
 `OrderFinalizeHandler` finds the recorded evidence at finalization
 (`findDeviceAttestation`, scanning the order's authorizations for a `valid`
 `device-attest-01` challenge carrying one) and calls
 `bindDeviceAttestationKey`, which reconstructs the `VerifiedAttestation`
-(`deviceattest01.FromRecord`), re-runs `BindCSRKey` against the submitted CSR,
-and then checks a `dice` record's possession request with
-`VerifyPossessionCSR` (`device_attest.go:217-258`, called from
-`order_finalize.go:976`). A permanent-identifier order reaching this point with no record is
+(`deviceattest01.FromRecord`), binds the submitted CSR's key by the server's own format
+registry with `BindCSRKeyIn`, and then checks a `dice` record's possession request with
+`VerifyPossessionCSR` (`device_attest.go:256-310`, called from
+`order_finalize.go:976`). With no `device-attest-01` verifier registered it
+refuses the record as `unauthorized`. A permanent-identifier order reaching this point with no record is
 refused (`badCSR`) rather than signed as an ordinary certificate request — the
 order is never anything other than `device-attest-01` once `enroll-01`'s
 TCG-CSR-IDEVID path and `endorse-01`'s EK-public-key identifier have been
@@ -1381,9 +1408,9 @@ What the client guarantees:
   the challenge is not an oracle for which names resolve internally.
 
 One client is built per ACME server: `buildChallengeMap`
-(`cmd/xkmsd/acme.go:646`) for xkmsd, and a `TrustedCA` embedder builds its
+(`cmd/xkmsd/acme.go:715`) for xkmsd, and a `TrustedCA` embedder builds its
 own with `NewACMEChallengeClient` (`sdk/go/acme`) and passes it to
-`http01.Verify` / `ACMEAttestingVerifiers(client, enroll, endorse, deviceAttest)`.
+`http01.Verify` / `ACMEAttestingVerifiers(client, enroll, endorse, formats, deviceAttest)`.
 
 ## Certificate Transparency
 
@@ -1574,14 +1601,14 @@ through the device-identity issuer and are logged when CT is enabled.
 
 **Wiring.** `issuance.New` (`issuance.go:71`) refuses `Config.CT` without
 `Config.Chain` (`ErrInvalidConfig`). `newIssuer`
-(`pkg/acme/server/handlers/service.go:756`) sets both, for the default, the
-device-identity and the x509-svid issuer, only when `Params.CT.Enabled()` (`service.go:772`);
-`newCTPolicy` (`service.go:790`) submits over HTTP through
+(`pkg/acme/server/handlers/service.go:773`) sets both, for the default, the
+device-identity and the x509-svid issuer, only when `Params.CT.Enabled()` (`service.go:789`);
+`newCTPolicy` (`service.go:807`) submits over HTTP through
 `ct.NewHTTPLogSubmitter`, wrapped by `circuitbreaker.WrapLogSubmitter`
 (`pkg/acme/server/circuitbreaker/decorators.go:93`) when `Params.Breakers`
-is set, with `Params.CTBreaker` (`service.go:405`) or the `ct_submitter`
+is set, with `Params.CTBreaker` (`service.go:420`) or the `ct_submitter`
 defaults. An invalid policy fails `NewRestService`. xkmsd
-(`cmd/xkmsd/acme.go:411`) and the standalone `TrustedCA`
+(`cmd/xkmsd/acme.go:442`) and the standalone `TrustedCA`
 (`pkg/acme/client/trustedca.go:468`) both build `Params.CT` from
 `config.ACMECTConfig.PolicyConfig` (`pkg/config/acme_ct.go:121`) and the
 breaker from `acme.resilience.ct_submitter`.
@@ -1648,7 +1675,7 @@ CA against it:
 
 | Kind | Registered as | Guards | Wired by |
 |---|---|---|---|
-| Named (one breaker) | `ct_submitter` | CT log submission (`ct.LogSubmitter`), one breaker for all logs | `newCTPolicy` (`pkg/acme/server/handlers/service.go:790`) through `circuitbreaker.WrapLogSubmitter`, from `Params.CTBreaker`, when CT is enabled and `Params.Breakers` is set |
+| Named (one breaker) | `ct_submitter` | CT log submission (`ct.LogSubmitter`), one breaker for all logs | `newCTPolicy` (`pkg/acme/server/handlers/service.go:807`) through `circuitbreaker.WrapLogSubmitter`, from `Params.CTBreaker`, when CT is enabled and `Params.Breakers` is set |
 | Named (one breaker) | `kms` | `Params.KMSService` (the tenant KMS signer) and the reads of a tenant CA's key and certificate (`withKMSBreaker`, `pkg/acme/server/handlers/order_finalize.go:302`; a missing key or certificate does not count as a failure) | `handlers.NewRestService`, automatically, when both `Params.Breakers` and `Params.KMSService` are set |
 | Named (one breaker) | `storage` | CA/keystore-backed certificate storage (`CA.CABundleFiltered`, `GET /acme/ca-bundle`'s dependency) | `handlers.NewRestService`, from `Params.StorageBreaker` |
 | Per-target group | `http01` | the `http-01` challenge verifier, **one breaker per validation target (domain)** | `cmd/xkmsd/acme.go:buildChallengeMap` and `TrustedCA.Serve` (`pkg/acme/client/trustedca.go`, go-xkms#820), both via `pkg/acme/server/resilience.go`'s `WrapChallengeVerifiers` -> `circuitbreaker.WrapChallengeVerifierPerTarget` |
@@ -1911,7 +1938,7 @@ CA purposes are `general`, `server-auth`, `client-auth`, `code-signing` and
 Every non-TCG finalize (RFC 8555 §7.4) issues through
 `pkg/acme/issuance.Issuer`; the handler calls `Issue` at
 `pkg/acme/server/handlers/order_finalize.go:1327` and `NewRestService` builds
-the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:756`).
+the issuer in `newIssuer` (`pkg/acme/server/handlers/service.go:773`).
 `Issue` (`pkg/acme/issuance/issuance.go:105`) runs, in order:
 
 1. **goodkey.** The CSR's public key passes
@@ -1952,8 +1979,8 @@ reads `unauthorized` with
 `The crypto policy does not allow the issuer's signature`.
 
 The check is `handlers.Params.IssuerSignaturePolicy`
-(`pkg/acme/server/handlers/service.go:364`); nil means no check. xkmsd sets it
-(`cmd/xkmsd/acme.go:424`) to `XKMSService.PermitIssuerSignature`
+(`pkg/acme/server/handlers/service.go:379`); nil means no check. xkmsd sets it
+(`cmd/xkmsd/acme.go:456`) to `XKMSService.PermitIssuerSignature`
 (`pkg/xkms/servicer_ca.go:343`), so ACME and the XKMS issuance verbs follow one
 policy; a server without a policy store restricts nothing. The standalone
 `TrustedCA` does not set it.
@@ -1979,9 +2006,9 @@ cannot be recorded stops issuance (`ErrAudit`, `serverInternal`;
 `pkg/acme/issuance/issuance.go:266`).
 
 **Lint configuration.** `handlers.Params.Lint`
-(`pkg/acme/server/handlers/service.go:392`) selects the lints; its zero
+(`pkg/acme/server/handlers/service.go:407`) selects the lints; its zero
 value runs every lint zlint registers. The go-xkms CA is a private PKI, so
-both xkmsd (`cmd/xkmsd/acme.go:418`) and the client's `TrustedCA`
+both xkmsd (`cmd/xkmsd/acme.go:450`) and the client's `TrustedCA`
 (`pkg/acme/client/trustedca.go:471`) run `linter.PrivatePKIConfig`
 (`pkg/acme/linter/linter.go:63`). It excludes the Baseline Requirements
 lints that policy decides differently: the tenant is the subject OU with no
@@ -1990,7 +2017,7 @@ appear only when the CA identity configures them; the validity period is
 the operator's; and the signature algorithm is the CA key's, which may be
 Ed25519 (`pkg/ca/ca.go:2753`), not only RSA or ECDSA. xkmsd adds the operator's exclusions from `acme.lint`
 (`pkg/config/acme.go:225`, merged by `acmeLintConfig`,
-`cmd/xkmsd/acme.go:1145`):
+`cmd/xkmsd/acme.go:1215`):
 
 ```yaml
 acme:
@@ -2002,7 +2029,7 @@ acme:
 Finalize issues every identifier authorization accepted: when the
 identifier policy does not require a public suffix or does not reject
 reserved IP addresses, `newIssuer`
-(`pkg/acme/server/handlers/service.go:756`) also excludes the lints that
+(`pkg/acme/server/handlers/service.go:773`) also excludes the lints that
 refuse internal names or reserved IPs (`linter.Config.Admit`,
 `pkg/acme/linter/linter.go:115`).
 
@@ -2439,7 +2466,7 @@ endpoint actually uses). `cmd/xkmsd/acme.go` is the one place these are
 mapped into `handlers.Params` (`Breakers`, `StorageBreaker`, `KMSBreaker`,
 `CTBreaker`, `DegradationCacheTTL`, `DegradationStaleTTL`, `DegradationMaxCacheSize`); the
 `http01`/`dns01` sections are consumed directly by `buildChallengeMap`, and
-`ct_submitter` is passed as `CTBreaker` (`cmd/xkmsd/acme.go:412`), the breaker
+`ct_submitter` is passed as `CTBreaker` (`cmd/xkmsd/acme.go:443`), the breaker
 around CT log submission at finalize.
 
 The standalone `TrustedCA` (`pkg/acme/client/trustedca_config.go`,
@@ -2497,7 +2524,7 @@ write its event through; no event is dropped. `format` is `json`.
 Accounts, orders, authorizations, challenges and issued certificates persist
 through `pkg/acme/storage`. xkmsd builds the storage factory with
 `objstore.NewTenantAwareFactory(ds.DAOFactory())` over the server's datastore
-(`cmd/xkmsd/acme.go:293`, `startACMEServer`), so ACME entities live in the same
+(`cmd/xkmsd/acme.go:310`, `startACMEServer`), so ACME entities live in the same
 configured engine as the rest of the daemon. The factory keeps the tenant
 records and each tenant's external account bindings under that tenant. A caller holding only a bare
 go-qrdb `KVStore` (the ACME client's local state) uses
@@ -2782,10 +2809,10 @@ events it counts, not left to accumulate unread (#734):
 
 `metrics.Mount` (`pkg/acme/server/metrics/middleware.go:31`) is the single call both ACME server
 compositions use to initialize the registry and attach `Middleware`:
-`cmd/xkmsd/acme.go:785` (embedded xkmsd) and
+`cmd/xkmsd/acme.go:855` (embedded xkmsd) and
 `pkg/acme/client/trustedca.go` (standalone TrustedCA). xkmsd additionally
 calls `srv.RegisterMetricsGatherer(acmemetrics.Registry)`
-(`cmd/xkmsd/acme.go:461`), so the ACME registry - which is deliberately
+(`cmd/xkmsd/acme.go:494`), so the ACME registry - which is deliberately
 private, not `prometheus.DefaultRegisterer` - becomes part of the same
 `/metrics` response `pkg/server/server.go`'s `startMetrics` already serves,
 gathered fresh on every scrape via `serverGatherer`
@@ -2814,11 +2841,11 @@ the transport peer address, or, only when that peer is a configured trusted
 proxy, the right-most untrusted `X-Forwarded-For` hop. A package-level
 `trustedProxies` var (`pkg/acme/audit/hooks.go:107`) holds the value; `SetTrustedProxies`
 (`pkg/acme/audit/hooks.go:117`) sets it once at start-up. `startACMEServer`
-(`cmd/xkmsd/acme.go:181`) is the one place that parses
+(`cmd/xkmsd/acme.go:190`) is the one place that parses
 `server.trusted_proxies` for the embedded ACME listener — the same config key
 `pkg/server/server.go:3642` parses for REST — and hands the result to both
 `acmeserver.TrustedProxies` (the ACME rate limiter's resolver) and
-`audit.SetTrustedProxies` (`cmd/xkmsd/acme.go:205-206`), so a forwarding
+`audit.SetTrustedProxies` (`cmd/xkmsd/acme.go:214-215`), so a forwarding
 header is trusted, or not, identically for rate limiting and for the audit
 trail. Neither introduces a second `trusted_proxies`-shaped key. An untrusted
 peer's forged `X-Forwarded-For` is never recorded as the source IP; audit
@@ -2889,7 +2916,7 @@ trusted-firmware application evidence travels only inside 273, as one opaque 32-
 
 ### The registered application reference
 
-At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest.go:217`, `:247`) takes the device's registered reference from `TrustAnchorVerifier.RegisteredApplicationReference` (`pkg/acme/challenges/device-attest-01/registry.go:258`), which refuses a device registered without one (`:270`) and a `ProvisionedDevice.ApplicationReference` (`pkg/acme/challenges/device-attest-01/anchors.go:120`) that is not exactly `ApplicationReferenceSize` 32 bytes (`pkg/acme/challenges/device-attest-01/anchors.go:125`, `pkg/acme/challenges/device-attest-01/registry.go:246`), and `VerifyPossessionCSR` matches the request's 32 bytes against it in constant time (`pkg/acme/challenges/device-attest-01/possession.go:525`), refusing any other value with `ErrPossessionApplicationEvidenceMismatch` (`pkg/acme/challenges/device-attest-01/possession.go:138`); `TestBindDeviceAttestationKey_ApplicationReference` (`pkg/acme/server/handlers/device_attest_appref_test.go:43`), `TestVerifyPossessionCSRApplicationEvidence` (`pkg/acme/challenges/device-attest-01/possession_test.go:686`) and `TestApplicationReference` (`pkg/acme/challenges/device-attest-01/registry_test.go:75`) pin the match, a one-byte mismatch, a missing reference and a reference of another length.
+At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest.go:256`, `:299`) takes the device's registered reference from `TrustAnchorVerifier.RegisteredApplicationReference` (`pkg/acme/challenges/device-attest-01/registry.go:258`), which refuses a device registered without one (`:270`) and a `ProvisionedDevice.ApplicationReference` (`pkg/acme/challenges/device-attest-01/anchors.go:120`) that is not exactly `ApplicationReferenceSize` 32 bytes (`pkg/acme/challenges/device-attest-01/anchors.go:125`, `pkg/acme/challenges/device-attest-01/registry.go:246`), and `VerifyPossessionCSR` matches the request's 32 bytes against it in constant time (`pkg/acme/challenges/device-attest-01/possession.go:525`), refusing any other value with `ErrPossessionApplicationEvidenceMismatch` (`pkg/acme/challenges/device-attest-01/possession.go:138`); `TestBindDeviceAttestationKey_ApplicationReference` (`pkg/acme/server/handlers/device_attest_appref_test.go:43`), `TestVerifyPossessionCSRApplicationEvidence` (`pkg/acme/challenges/device-attest-01/possession_test.go:686`) and `TestApplicationReference` (`pkg/acme/challenges/device-attest-01/registry_test.go:75`) pin the match, a one-byte mismatch, a missing reference and a reference of another length.
 
 ### Wire contract
 

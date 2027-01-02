@@ -117,6 +117,11 @@ func newKRService(t *testing.T) *krService {
 	require.NoError(t, reg.Register(format.Entry{
 		Name: krFormat, Class: krClass,
 		Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+		// krAppraisal is already the verified result.
+		Verifier: format.VerifierFunc(func(context.Context, format.Evidence) (*format.Result, error) {
+			return nil, errors.New("the fixture appraises nothing")
+		}),
+		ReleaseTarget: true,
 	}))
 	require.NoError(t, reg.Register(format.Entry{
 		Name: krLogFormat, Class: krClass,

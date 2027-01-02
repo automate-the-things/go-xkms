@@ -115,7 +115,7 @@ func TestACMEAttestingVerifiers_Enroll01RecordsTheActivatedTPM(t *testing.T) {
 	secret := []byte("the-secret")
 	host, port := enrollDevice(t, ek.Raw, []byte("iak-public-area"), secret)
 	client := NewACMEChallengeClient(ACMEChallengeClientConfig{AllowPrivateTargets: true})
-	verifier := ACMEAttestingVerifiers(client, true, false, nil)[ACMEChallengeTypeEnroll01]
+	verifier := ACMEAttestingVerifiers(client, true, false, nil, nil)[ACMEChallengeTypeEnroll01]
 
 	attested, err := verifier.VerifyAttested(nil, activatingCA{secret: secret}, ACMEAttestationChallenge{
 		IdentifierType: acmecommon.AuthzTypePermanentIdentifier, IdentifierValue: "device-1",
@@ -149,7 +149,7 @@ func TestACMEAttestingVerifiers_Enroll01RecordsTheActivatedTPM(t *testing.T) {
 // activation that cannot be read back carries no evidence.
 func TestACMEAttestingVerifiers_Enroll01RefusesWhatItCannotRecord(t *testing.T) {
 	client := NewACMEChallengeClient(ACMEChallengeClientConfig{AllowPrivateTargets: true})
-	verifier := ACMEAttestingVerifiers(client, true, false, nil)[ACMEChallengeTypeEnroll01]
+	verifier := ACMEAttestingVerifiers(client, true, false, nil, nil)[ACMEChallengeTypeEnroll01]
 	challengeFor := func(host, port string) ACMEAttestationChallenge {
 		return ACMEAttestationChallenge{
 			IdentifierType: acmecommon.AuthzTypePermanentIdentifier, IdentifierValue: "device-1",

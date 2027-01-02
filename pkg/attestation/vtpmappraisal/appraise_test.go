@@ -39,6 +39,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/results"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/ca"
@@ -238,6 +239,7 @@ type world struct {
 	hostEKKey, vtpmEKKey *ecdsa.PrivateKey
 	hostAK, otherHostAK  *appraisaltest.AttestationKey
 	vtpmAK               *appraisaltest.AttestationKey
+	store                *appraisal.Store
 	quotes               *appraisal.Appraiser
 
 	// The stored host result: recorded under recordTenant for the host
@@ -283,11 +285,11 @@ func newWorldIn(t *testing.T, tenant string) *world {
 	w.otherIssuer = newAuthority(t, "other EK issuer", nil)
 	rvCA := newAuthority(t, "reference value CA", nil)
 
-	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
-	if err != nil {
+	var err error
+	if w.store, err = appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()}); err != nil {
 		t.Fatalf("store: %v", err)
 	}
-	if w.quotes, err = appraisal.NewAppraiser(store); err != nil {
+	if w.quotes, err = appraisal.NewAppraiser(w.store); err != nil {
 		t.Fatalf("appraiser: %v", err)
 	}
 	for _, e := range []appraisal.PutEndorsementRequest{
@@ -437,6 +439,72 @@ func (w *world) refused(want error) {
 	}
 	if r != nil {
 		w.t.Fatalf("refused appraisal returned a result: %+v", r)
+	}
+}
+
+// A stored endorsement anchors the host's certificates only while a format
+// registered with the quote appraiser uses its kind.
+func TestAppraise_StoredRootNeedsARegisteredFormat(t *testing.T) {
+	ek, ak := string(appraisal.EndorsementEKRoot), string(appraisal.EndorsementAKRoot)
+	for _, tt := range []struct {
+		name     string
+		purposes []string
+		want     error
+	}{
+		{name: "both kinds", purposes: []string{ak, ek}},
+		{name: "no ek-root", purposes: []string{ak}, want: ErrHostEKRefused},
+		{name: "no ak-root", purposes: []string{ek}, want: ErrHostAKRefused},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newWorld(t)
+			reg := format.NewRegistry()
+			if err := reg.Register(format.Entry{
+				Name: "test-tpm", Class: appraisal.PlatformClassTPM, RootPurposes: tt.purposes,
+				Claims: map[string]claims.Class{"key_origin": claims.ClassVerified},
+			}); err != nil {
+				t.Fatalf("register: %v", err)
+			}
+			quotes, err := appraisal.NewAppraiser(w.store, appraisal.WithFormats(reg))
+			if err != nil {
+				t.Fatalf("appraiser: %v", err)
+			}
+			w.app.Quotes = quotes
+			if tt.want != nil {
+				w.refused(tt.want)
+				return
+			}
+			if _, err := w.appraise(); err != nil {
+				t.Fatalf("appraise: %v", err)
+			}
+		})
+	}
+}
+
+// A registry without a TPM format appraises no vTPM quote, and the refusal
+// reaches the caller as the quote appraiser's own error. The registered format
+// is of another class and declares both roots, so the host steps pass.
+func TestAppraise_NoTPMFormatRefusalReachesTheCaller(t *testing.T) {
+	w := newWorld(t)
+	reg := format.NewRegistry()
+	if err := reg.Register(format.Entry{
+		Name: "tpm-like-tee", Class: "test-tee",
+		RootPurposes: []string{string(appraisal.EndorsementAKRoot), string(appraisal.EndorsementEKRoot)},
+		Claims:       map[string]claims.Class{"key_origin": claims.ClassVerified},
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	quotes, err := appraisal.NewAppraiser(w.store, appraisal.WithFormats(reg))
+	if err != nil {
+		t.Fatalf("appraiser: %v", err)
+	}
+	w.app.Quotes = quotes
+	r, err := w.appraise()
+	if r != nil || !errors.Is(err, ErrVMQuoteRefused) || !errors.Is(err, format.ErrUnknownFormat) {
+		t.Fatalf("result %+v, err = %v, want ErrVMQuoteRefused over ErrUnknownFormat", r, err)
+	}
+	var refusal *format.Error
+	if !errors.As(err, &refusal) || refusal.Format != appraisal.PlatformClassTPM {
+		t.Fatalf("err = %v, want a *format.Error naming %q", err, appraisal.PlatformClassTPM)
 	}
 }
 

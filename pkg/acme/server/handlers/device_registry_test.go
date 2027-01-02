@@ -22,12 +22,14 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/hex"
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	deviceattest01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/device-attest-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 )
 
 // deviceRegistry is the device registry these tests provision: provisioning
@@ -85,8 +87,22 @@ func serviceRegistry(t *testing.T, service *RestService) *registeredDevices {
 	if service.attestingVerifiers == nil {
 		service.attestingVerifiers = make(map[string]common.AttestingVerifier)
 	}
-	service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = NewDeviceAttestVerifier(registered)
+	service.attestingVerifiers[common.ChallengeTypeDeviceAttest01] = NewDeviceAttestVerifier(deviceTestFormats(t), registered)
 	return registered
+}
+
+// deviceTestFormats is the format registry of a server with the default
+// device-attest-01 formats, narrowed to names when any are given: a server
+// whose composition leaves the others out.
+func deviceTestFormats(t *testing.T, names ...deviceattest01.AttestationFormat) *format.Registry {
+	t.Helper()
+	formats := format.NewRegistry()
+	for _, entry := range deviceattest01.FormatEntries() {
+		if len(names) == 0 || slices.Contains(names, deviceattest01.AttestationFormat(entry.Name)) {
+			require.NoError(t, formats.Register(entry))
+		}
+	}
+	return formats
 }
 
 // newTestUeid is a random-type UEID: 0x01 followed by a 16-byte DeviceID.

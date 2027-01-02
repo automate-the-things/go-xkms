@@ -14,6 +14,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -27,11 +28,21 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/acme"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/dice"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/server"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	acmesdk "github.com/jeremyhahn/go-xkms/sdk/go/acme"
 )
 
@@ -85,6 +96,58 @@ func testDeviceAttestVerifier(t *testing.T) acmesdk.ACMEDeviceAttest01Verifier {
 		t.Fatalf("buildDeviceAttestVerifier: %v", err)
 	}
 	return verifier
+}
+
+// testFormats is the evidence format registry xkmsd is composed with.
+func testFormats(t *testing.T) *format.Registry {
+	t.Helper()
+	formats, err := compose.BuildAttestationFormats()
+	if err != nil {
+		t.Fatalf("BuildAttestationFormats: %v", err)
+	}
+	return formats
+}
+
+// diceAttestPayload is a device-attest-01 response in the dice format with a
+// chain that parses as no certificate: a server that verifies dice refuses its
+// chain, and one that does not refuses its format.
+func diceAttestPayload(t *testing.T) []byte {
+	t.Helper()
+	payload, err := acmesdk.ACMEEncodeDeviceAttestRequest(&acmesdk.ACMEDeviceAttestObject{
+		Format:       string(acmesdk.ACMEDeviceAttestFormatDICE),
+		AttStatement: acmesdk.ACMEDeviceAttestStatement{X5c: []interface{}{[]byte("not a certificate")}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return payload
+}
+
+// TestBuildChallengeMap_DeviceAttestVerifiesByTheGivenFormats proves the
+// device-attest-01 verifier xkmsd registers accepts the formats of the
+// registry it is handed and no other (go-xkms#3491).
+func TestBuildChallengeMap_DeviceAttestVerifiesByTheGivenFormats(t *testing.T) {
+	payload := diceAttestPayload(t)
+	for _, tt := range []struct {
+		name    string
+		formats *format.Registry
+		unknown bool
+	}{
+		{name: "composed", formats: testFormats(t)},
+		{name: "none registered", formats: format.NewRegistry(), unknown: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, attesting := buildChallengeMap(config.ACMEChallengesConfig{DeviceAttest01: true},
+				config.ACMEResilienceConfig{}, nil, tt.formats, testDeviceAttestVerifier(t))
+			_, err := attesting[common.ChallengeTypeDeviceAttest01].VerifyAttested(nil, nil, common.AttestationChallenge{
+				IdentifierType: common.AuthzTypePermanentIdentifier, IdentifierValue: "device",
+				Token: "token", KeyAuthorization: "token.thumbprint", Payload: payload,
+			})
+			if err == nil || errors.Is(err, format.ErrUnknownFormat) != tt.unknown {
+				t.Fatalf("err = %v, want a refusal with ErrUnknownFormat: %v", err, tt.unknown)
+			}
+		})
+	}
 }
 
 func TestBuildDeviceAttestVerifier(t *testing.T) {
@@ -202,6 +265,132 @@ func TestBuildDeviceAttestVerifier_DICEFailsClosedWithoutARegistry(t *testing.T)
 	}
 }
 
+// deviceAttestConfig is an ACME section offering device-attest-01 alone,
+// anchored in a throwaway TPM root.
+func deviceAttestConfig(t *testing.T) *config.Config {
+	t.Helper()
+	root, _ := newTestRoot(t, "TPM Root")
+	cfg := &config.Config{ACME: acmeSuccessConfig(t)}
+	cfg.ACME.Challenges = config.ACMEChallengesConfig{
+		DeviceAttest01: true,
+		DeviceAttest:   config.ACMEDeviceAttestConfig{TPMRoots: []string{writeAnchorFile(t, root)}},
+	}
+	return cfg
+}
+
+// lockedLog is a log destination a test reads while the server still writes.
+type lockedLog struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+// TestStartACMEServer_DeviceAttestUsesTheAppraisersFormats proves the ACME
+// server verifies device-attest-01 by the registry the server's attestation
+// appraiser holds, and by no other: a format that registry lacks is unknown to
+// the challenge, and a server whose appraiser holds none does not start.
+func TestStartACMEServer_DeviceAttestUsesTheAppraisersFormats(t *testing.T) {
+	appraiser := func(t *testing.T, opts ...appraisal.Option) *appraisal.Appraiser {
+		t.Helper()
+		store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+		if err != nil {
+			t.Fatalf("NewStore: %v", err)
+		}
+		a, err := appraisal.NewAppraiser(store, opts...)
+		if err != nil {
+			t.Fatalf("NewAppraiser: %v", err)
+		}
+		return a
+	}
+
+	// refusal answers a device-attest-01 challenge of srv's ACME server in
+	// the dice format and returns the server's log, which alone states why it
+	// was refused: the client gets a fixed detail.
+	refusal := func(t *testing.T, srv *server.Server) string {
+		t.Helper()
+		cfg := deviceAttestConfig(t)
+		var log lockedLog
+		as, err := startACMEServer(srv, cfg, slog.New(slog.NewTextHandler(&log, nil)))
+		if err != nil {
+			t.Fatalf("startACMEServer: %v", err)
+		}
+		t.Cleanup(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = as.Shutdown(ctx)
+		})
+		client := newACMEClient(t, as, cfg.ACME)
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if _, err := client.Register(ctx, &acme.Account{}, acme.AcceptTOS); err != nil {
+			t.Fatalf("new-account: %v", err)
+		}
+		order, err := client.AuthorizeOrder(ctx, []acme.AuthzID{{Type: common.AuthzTypePermanentIdentifier, Value: "device"}})
+		if err != nil {
+			t.Fatalf("new-order: %v", err)
+		}
+		authz, err := client.GetAuthorization(ctx, order.AuthzURLs[0])
+		if err != nil {
+			t.Fatalf("authorization: %v", err)
+		}
+		if len(authz.Challenges) != 1 || authz.Challenges[0].Type != common.ChallengeTypeDeviceAttest01 {
+			t.Fatalf("challenges = %+v, want device-attest-01 alone", authz.Challenges)
+		}
+		chal := authz.Challenges[0]
+		chal.Payload = diceAttestPayload(t)
+		if _, err = client.Accept(ctx, chal); err == nil {
+			_, err = client.WaitAuthorization(ctx, authz.URI)
+		}
+		if err == nil {
+			t.Fatal("the server accepted a chain that is no certificate")
+		}
+		return log.String()
+	}
+
+	t.Run("the composed registry verifies dice", func(t *testing.T) {
+		srv, _ := newEmbeddedQRDBServerWithCA(t)
+		if got := refusal(t, srv); !strings.Contains(got, "x509: ") || strings.Contains(got, format.ErrUnknownFormat.Error()) {
+			t.Fatalf("log = %s, want the certificate chain refused", got)
+		}
+	})
+
+	t.Run("a registry without dice does not", func(t *testing.T) {
+		srv, _ := newEmbeddedQRDBServerWithCA(t)
+		srv.XKMSService().SetAttestationAppraiser(appraiser(t, appraisal.WithFormats(format.NewRegistry())))
+		if got := refusal(t, srv); !strings.Contains(got, format.ErrUnknownFormat.Error()) {
+			t.Fatalf("log = %s, want %q", got, format.ErrUnknownFormat)
+		}
+	})
+
+	for name, a := range map[string]*appraisal.Appraiser{
+		"no appraiser":                    nil,
+		"an appraiser without a registry": appraiser(t),
+	} {
+		t.Run(name+" refuses startup", func(t *testing.T) {
+			srv, _ := newEmbeddedQRDBServerWithCA(t)
+			srv.XKMSService().SetAttestationAppraiser(a)
+			as, err := startACMEServer(srv, deviceAttestConfig(t), slog.New(slog.NewTextHandler(io.Discard, nil)))
+			if as != nil {
+				t.Fatal("a server was started with device-attest-01 and no format registry")
+			}
+			if !errors.Is(err, errNoAppraiserFormats) {
+				t.Fatalf("err = %v, want %v", err, errNoAppraiserFormats)
+			}
+		})
+	}
+}
+
 // TestStartACMEServer_DeviceAttestAnchors proves the shipped daemon, on its
 // real CA, refuses to start device-attest-01 with nothing to anchor it to and
 // starts it once a root is configured: the flag is no longer unusable.
@@ -224,12 +413,7 @@ func TestStartACMEServer_DeviceAttestAnchors(t *testing.T) {
 
 	t.Run("a configured anchor starts the shipped CA", func(t *testing.T) {
 		srv, _ := newEmbeddedQRDBServerWithCA(t)
-		root, _ := newTestRoot(t, "TPM Root")
-		cfg := &config.Config{ACME: acmeSuccessConfig(t)}
-		cfg.ACME.Challenges = config.ACMEChallengesConfig{
-			DeviceAttest01: true,
-			DeviceAttest:   config.ACMEDeviceAttestConfig{TPMRoots: []string{writeAnchorFile(t, root)}},
-		}
+		cfg := deviceAttestConfig(t)
 
 		as, err := startACMEServer(srv, cfg, logger)
 		if err != nil {

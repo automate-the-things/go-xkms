@@ -120,7 +120,8 @@ func verifyDICE(t *testing.T, object *AttestationObject, keyAuth string) (*Verif
 			}
 		}
 	}
-	return verifyDICEAttestation(context.Background(), object, registryVerifier(t, TrustAnchors{Devices: registry}), keyAuth)
+	verified, _, err := verifyDICEAttestation(context.Background(), object, registryVerifier(t, TrustAnchors{Devices: registry}), keyAuth)
+	return verified, err
 }
 
 func TestFormatDICEIsRecognised(t *testing.T) {
