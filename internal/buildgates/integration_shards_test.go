@@ -56,6 +56,8 @@ var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
 // #3089 slice 2: virtual-tpm-appraisal runs in "Integration [integration image] (1)".
 var gatedSuites = map[string]string{
 	"integration-test-virtual-tpm-appraisal": "1",
+	// SPEC row vtpm-instances: the named vTPM instances, run as root (#2888).
+	"integration-test-vtpm-instances": "8",
 	// SPEC row kubernetes-kms-plugin: acceptance against an unmodified
 	// kube-apiserver of every supported minor (#3488).
 	"integration-test-kubernetes": "10",
@@ -596,10 +598,19 @@ type condParser struct {
 // evalCondition reports whether an if: condition holds in ctx. An empty
 // condition holds (the implicit success()).
 func evalCondition(cond string, ctx map[string]any) (bool, error) {
-	s := strings.TrimSpace(cond)
-	if s == "" {
+	if strings.TrimSpace(cond) == "" {
 		return true, nil
 	}
+	v, err := evalExpr(cond, ctx)
+	if err != nil {
+		return false, err
+	}
+	return shardExprTruthy(v), nil
+}
+
+// evalExpr returns the value of an expression, with or without its ${{ }}.
+func evalExpr(expr string, ctx map[string]any) (any, error) {
+	s := strings.TrimSpace(expr)
 	if strings.HasPrefix(s, "${{") && strings.HasSuffix(s, "}}") {
 		s = strings.TrimSpace(s[3 : len(s)-2])
 	}
@@ -607,7 +618,7 @@ func evalCondition(cond string, ctx map[string]any) (bool, error) {
 	for rest := s; strings.TrimSpace(rest) != ""; {
 		m := exprToken.FindStringSubmatchIndex(rest)
 		if m == nil || m[0] != 0 {
-			return false, fmt.Errorf("cannot tokenize %q at %q", s, rest)
+			return nil, fmt.Errorf("cannot tokenize %q at %q", s, rest)
 		}
 		toks = append(toks, rest[m[2]:m[3]])
 		rest = rest[m[1]:]
@@ -615,12 +626,12 @@ func evalCondition(cond string, ctx map[string]any) (bool, error) {
 	p := &condParser{toks: toks, ctx: ctx}
 	v, err := p.or()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if p.pos != len(p.toks) {
-		return false, fmt.Errorf("trailing tokens in %q: %q", s, p.toks[p.pos:])
+		return nil, fmt.Errorf("trailing tokens in %q: %q", s, p.toks[p.pos:])
 	}
-	return shardExprTruthy(v), nil
+	return v, nil
 }
 
 func shardExprTruthy(v any) bool {
@@ -755,6 +766,13 @@ func callExprFunc(name string, args []any) (any, error) {
 			return nil, fmt.Errorf("fromJSON takes one argument")
 		}
 		return args[0], nil
+	case "startsWith":
+		if len(args) != 2 {
+			return nil, fmt.Errorf("startsWith takes two arguments")
+		}
+		s, _ := args[0].(string)
+		prefix, _ := args[1].(string)
+		return strings.HasPrefix(strings.ToLower(s), strings.ToLower(prefix)), nil
 	case "contains":
 		if len(args) != 2 {
 			return nil, fmt.Errorf("contains takes two arguments")

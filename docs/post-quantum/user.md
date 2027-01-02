@@ -1,15 +1,17 @@
 # Post-Quantum Cryptography — User Guide
 
-> **Status: NORMATIVE** · Feature: `post-quantum` · Repo: `go-xkms` · Last verified: 2026-09-24
+> **Status: NORMATIVE** · Feature: `post-quantum` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What you can do today, and how
 
 | I want to... | Path |
 |---|---|
 | See which PQC algorithms a server supports | `xkmsctl algorithms` — see [`cli.md`](cli.md) |
-| Generate and use an ML-DSA or ML-KEM key from a client/server deployment | Not available yet over REST/gRPC/QUIC/MCP/`xkmsctl` — see [`api.md`](api.md) |
+| Generate an ML-DSA or ML-KEM key from a client/server deployment | Not available over REST/gRPC/QUIC/MCP/`xkmsctl` — see [`api.md`](api.md) |
 | Generate and use an ML-DSA or ML-KEM key today | Embed go-xkms as a Go library (below), or go through the PKCS#11 module — see [`../pkcs11-provider-module/user.md`](../pkcs11-provider-module/user.md) |
-| Get SLH-DSA, HSS/LMS, or XMSS | Not implemented anywhere in this repository |
+| Sign or verify with SLH-DSA today | Call the Go package `pkg/quantum/slhdsa` (below); no backend, server or PKCS#11 path reaches it yet |
+| Verify an HSS/LMS signature | Call `pkg/quantum/hsslms` from Go — see [below](#verify-an-hsslms-signature) |
+| Get XMSS, or sign with HSS/LMS | Not implemented anywhere in this repository |
 
 ## Check what a server supports
 
@@ -18,7 +20,7 @@ xkmsctl --server https://kms.example.com:8443 algorithms
 ```
 
 Entries tagged `[post-quantum]` are ML-DSA-44/65/87 (signing) and
-ML-KEM-512/768/1024 (key encapsulation), sourced from the server's compiled-in
+ML-KEM-768/1024 (key encapsulation), sourced from the server's compiled-in
 backends. This does not create a key or tell you whether the server exposes a
 way to create one — see the next section.
 
@@ -50,7 +52,9 @@ func main() {
 
 	ctx := context.Background()
 	attrs := &types.KeyAttributes{
-		CN: "signing-key",
+		CN:        "signing-key",
+		KeyType:   types.KeyTypeSigning,
+		StoreType: types.StoreQuantum,
 		QuantumAttributes: &types.QuantumAttributes{
 			Algorithm: types.QuantumAlgorithm("ML-DSA-65"),
 		},
@@ -66,35 +70,85 @@ func main() {
 }
 ```
 
-Swap `Algorithm` for `"ML-KEM-768"`, `"ML-KEM-1024"`, or `"ML-KEM-512"` (the
-last refuses to construct under `GODEBUG=fips140=only` — see
-[`architecture.md`](architecture.md) §"Why FIPS mode splits by parameter
-set") and use `*quantum.MLKEMPrivateKey.Encapsulate`/`Decapsulate` instead of
-`Sign`/`Verify`.
+Swap `Algorithm` for `"ML-KEM-768"` or `"ML-KEM-1024"`, set `KeyType` to
+`types.KeyTypeEncapsulation`, and use
+`*quantum.MLKEMPrivateKey.Encapsulate`/`Decapsulate` instead of
+`Sign`/`Verify`. The backend does not generate ML-KEM-512
+(`ErrUnsupportedAlgorithm`); that parameter set is available from
+`pkg/quantum/mlkem512` and from the PKCS#11 module.
 
 Storage above is `storage.New()` (in-memory); swap in any other
 `storage.Backend` implementation for keys that must survive a restart. The
-seed-based AEAD safety tracker `QuantumBackend` uses internally for
-`MLKEMPrivateKey.Encrypt`/`Decrypt` is in-memory only regardless — see
-[`engineering.md`](engineering.md) before relying on nonce-reuse detection
-across a restart.
+`quantum` backend that a server registers always uses in-memory storage
+(`pkg/xkms/register_quantum.go:33-39`). The default AEAD tracker, which counts
+the bytes `MLKEMPrivateKey.Encrypt` has encrypted, is in-memory only — see
+[`engineering.md`](engineering.md).
 
 ## FIPS-mode deployments
 
 Under `GODEBUG=fips140=only`:
 
 - ML-DSA-44/65/87 and ML-KEM-768/1024 keep working — they are the Go
-  Cryptographic Module's own implementation.
-- ML-KEM-512 refuses to construct at all (`quantum.mlkem512.ErrFIPSMode`),
+  Cryptographic Module's own implementation. ML-DSA needs module v1.26.0 or
+  later; module v1.0.0 refuses it.
+- ML-KEM-512 refuses to construct at all (`mlkem512.ErrFIPSMode`),
   because it depends on `cloudflare/circl`, which the FIPS module boundary
   cannot see or certify. If your deployment must run FIPS-only, do not
   select ML-KEM-512; use ML-KEM-768 or ML-KEM-1024 instead.
-- SLH-DSA/HSS/XMSS were never available in the first place, in or out of
-  FIPS mode.
+- SLH-DSA refuses as well, verification included (`slhdsa.ErrFIPSMode`), for
+  the same reason.
+- HSS/LMS verification refuses (`hsslms.ErrFIPSMode`): it is code of this
+  repository, outside the FIPS module boundary.
+- XMSS was never available in the first place, in or out of FIPS mode.
 
-## If you need SLH-DSA, HSS/LMS, or XMSS
+## If you need SLH-DSA
 
-None of these are implemented in this repository today — not in the Go
+`pkg/quantum/slhdsa` generates keys, signs and verifies with every FIPS 205
+parameter set. You store the private key yourself: the quantum backend does not
+hold SLH-DSA keys yet, and the PKCS#11 module refuses the SLH-DSA mechanisms at
+`*Init`. `ExportSecretKey` returns the private key or an error; wipe the copy
+once it is stored. `slhdsa.Create` restores the signer from it.
+
+```go
+signer, err := slhdsa.New(slhdsa.SHA2_128s)
+if err != nil {
+	return err
+}
+defer signer.Clean()
+publicKey, err := signer.GenerateKeyPair()
+if err != nil {
+	return err
+}
+signature, err := signer.Sign(message, nil)
+if err != nil {
+	return err
+}
+
+key, err := slhdsa.ParsePublicKey(slhdsa.SHA2_128s, publicKey)
+if err != nil {
+	return err
+}
+ok, err := key.Verify(message, signature, nil)
+```
+
+## Verify an HSS/LMS signature
+
+```go
+pk, err := hsslms.ParsePublicKey(encodedPublicKey) // RFC 8554 encoding
+if err != nil {
+	return err
+}
+if err := hsslms.Verify(pk, message, signature); err != nil {
+	return err // not a valid signature
+}
+```
+
+The parameter sets are those SP 800-208 approves for LMS: SHA-256 or SHAKE256
+at 32 or 24 bytes, one to eight levels.
+
+## If you need XMSS, or HSS/LMS signing
+
+Neither of these is implemented in this repository today — not in the Go
 primitives, not in the PKCS#11 module (its mechanism constants exist for
 protocol conformance and refuse at `*Init`; see
 [`architecture.md`](architecture.md)). File a gap against this project rather

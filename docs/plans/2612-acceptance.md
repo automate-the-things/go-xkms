@@ -25,14 +25,13 @@ Item 7 is the parent clause of the `authz-*` rows; it is delivered by the
 open sibling rows authz-peercred-roles (#2609), authz-permission-vocabulary
 (#2610) and authz-tenant-ou (#2613), not by a go-xkms change in this row's
 file map. `auth.AdmitTenant` guards tenant records, CAs and EABs, not users
-or roles; no row names it yet, which is the one item-7 gap no sibling row
-carries (see "auth.AdmitTenant against go-qrdb" below). Items 1-6, the
+or roles; this row carries it, as slice 1 of docs/plans/2612.md (see
+"auth.AdmitTenant against go-qrdb" below). Items 1-6, the
 row's own IAM clauses, are met: go-qrdb, since v0.58.7-alpha and at the
 v0.59.1-alpha main pins, refuses a system-tenant admin another tenant's users
 and roles at its users client (`CrossTenantDeniedError`) and store, as items 2
 and 5 show, and at v0.59.1-alpha the host's target authorizer refuses the
-create before them, as item 4 shows, so slice 3 of docs/plans/2612.md needs no further go-qrdb release for
-these clauses.
+create before them, as item 4 shows, so these clauses need no further go-qrdb release.
 
 ROW OPEN: item 7 unmet.
 
@@ -98,16 +97,19 @@ the routes make today, per scope:
   `tenants:list` is
   refused tenant-b; a tenant-a caller holding every grant is refused
   tenant-b.
-- Tenant CAs and EABs. These routes take no cross grant
-  (`tenantRoute`, pkg/acme/admin/routes.go:182-196: `ca:*`,
-  `acme_eab:*`), and no `qrdbsdk.Permission*Cross` exists for them in
-  go-qrdb v0.58.7-alpha. The check asks the target authorizer for
-  `ca:<action>` / `acme_eab:<action>` on the named tenant, and its ScopeSelf
-  rule (pkg/apimodule/module_scopes.go:63) lifts a system-tenant identity
-  across tenants. Verified separately from tenant records: a system-tenant
-  caller holding `ca:create` / `acme_eab:create` is admitted to tenant-b's
-  root CA and EAB, a system-tenant caller without it is refused, and a
-  tenant-a caller holding it is refused tenant-b's.
+- Tenant CAs, inspection authorities and EABs. They are administered by the
+  tenant's own administrator (company rulings 1347 and 1584), who alone
+  makes them (the project owner's decision, company ruling 2387). The routes take
+  no cross grant (pkg/acme/admin/routes.go: `ca:*`, `acme_eab:*`), and none is
+  added. The check asks the target authorizer for `ca:<action>` /
+  `acme_eab:<action>` on the named tenant, and the scope of both is the
+  caller's own tenant, for a caller of the system tenant as for any other.
+  Tests, for every verb and on every transport that serves it: a
+  system-tenant caller holding every permission is refused tenant-b's root
+  CA, intermediate CAs, inspection authority and EABs, and reads Tenant not
+  found; tenant-b's administrator is admitted; a tenant-a caller holding
+  every permission is refused tenant-b's. The first authority of a new
+  tenant is created by that tenant's administrator.
 
 The follow-up covers both callers of `auth.AdmitTenant`, not the ACME
 admin service alone:
@@ -135,30 +137,5 @@ admin service alone:
   identity, the system tenant's included, is always go-qrdb's decision.
 
 Both change the xkmsd and module composition. This row carries them, as
-slice 4 of docs/plans/2612.md.
-
-The SPEC row text (docs/SPEC.md:79) still names "`bindTenantIAM`'s local
-admission becomes a go-qrdb target-tenant decision" as the next slice and
-cites `tenant_binding.go:118` and `pkg/xkms/service.go:409`; that slice is
-on main. docs/SPEC.md is a protected path for a row lane, so a lane whose
-brief allows docs/SPEC.md (LANE_POLICY_ALLOW) replaces the row's "Ships:"
-and "Next slice:" sentences, in this row's PR, with:
-
-> Ships: `bindTenantIAM` (`pkg/acme/admin/tenant_binding.go:122`) only binds
-> the target tenant, and go-qrdb decides every ACME admin user and role
-> method on it; a system-tenant admin is refused another tenant's users and
-> roles, test `TestTenantBinding_SystemTenantAdminRefusedTenantIAM`
-> (`pkg/acme/admin/tenant_binding_test.go:436`). `XKMSService.CreateUser`
-> decides a named foreign tenant through go-qrdb under `users:create` on
-> that tenant (`pkg/xkms/servicer_user.go:158`, `authorizeAudited`,
-> `pkg/xkms/service.go:603`), and gRPC answers go-qrdb's refusal
-> `PermissionDenied` (`createUserErrorCode`,
-> `pkg/api/grpc/service_user.go:258`), test
-> `TestCreateUser_CrossTenantRealNodeRefused`
-> (`pkg/api/grpc/service_user_cross_tenant_test.go:94`). Open: the parent
-> clause, through authz-peercred-roles (#2609),
-> authz-permission-vocabulary (#2610) and authz-tenant-ou (#2613), and
-> `auth.AdmitTenant` (`pkg/auth/auth.go:145`) on tenant records, CAs and
-> EABs. Acceptance audit: `docs/plans/2612-acceptance.md`.
-
-The status stays `in progress` until item 7 is met.
+slice 1 of docs/plans/2612.md. The SPEC row's status stays `in progress`
+until item 7 is met.

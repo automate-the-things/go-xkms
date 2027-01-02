@@ -1,6 +1,6 @@
 # Signing Android apps with a key in go-xkms
 
-> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `pkcs11-provider-module` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 This runbook makes an RSA signing key and its certificate in go-xkms, then
 signs an App Bundle with `jarsigner` and an APK with `apksigner`. Both tools
@@ -160,7 +160,7 @@ with the one from `keytool -list`.
 ## When it fails
 
 Java reports little more than `Initialization failed` or `load failed`. The
-module writes the reason to standard error, so read the line that starts with
+module writes the reason to standard error, so read the line that contains
 `pkcs11:`.
 
 | The module says | What it means | What to do |

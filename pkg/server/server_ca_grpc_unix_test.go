@@ -73,8 +73,11 @@ func (m *mockProviderCA) CertificateTenant(context.Context, *big.Int) (string, e
 func (m *mockProviderCA) GenerateCRL(context.Context) ([]byte, error) { return nil, nil }
 func (m *mockProviderCA) CRL(context.Context) ([]byte, error)         { return nil, nil }
 func (m *mockProviderCA) IsRevoked(*big.Int) (bool, error)            { return false, nil }
-func (m *mockProviderCA) Identity() string                            { return "mock-ca" }
-func (m *mockProviderCA) IsInitialized() bool                         { return true }
+func (m *mockProviderCA) RevokedAt(context.Context, *x509.Certificate) (time.Time, bool, error) {
+	return time.Time{}, false, nil
+}
+func (m *mockProviderCA) Identity() string    { return "mock-ca" }
+func (m *mockProviderCA) IsInitialized() bool { return true }
 
 var _ provider.CA = (*mockProviderCA)(nil)
 
