@@ -1,7 +1,9 @@
 package buildgates
 
 import (
+	"encoding/json"
 	"fmt"
+	"maps"
 	"path"
 	"regexp"
 	"slices"
@@ -45,8 +47,9 @@ func installedSoftHSM(t *testing.T) string {
 
 // stackDocs parses the compose files and applies the tags !reset and !override
 // as compose does: both drop what the earlier files hold at the tagged key, and
-// a reset drops its own value too, whatever it is. What is left of the files
-// can be merged without a look at the tags.
+// a reset drops its own value too, whatever it is. A list-form environment is a
+// mapping by then, so that a tag reaches one variable of it. What is left of the
+// files can be merged without a look at the tags.
 func stackDocs(files []string, content map[string]string) ([]*yaml.Node, error) {
 	var docs []*yaml.Node
 	for _, f := range files {
@@ -57,10 +60,130 @@ func stackDocs(files []string, content map[string]string) ([]*yaml.Node, error) 
 		if doc.Kind == yaml.DocumentNode {
 			doc = doc.Content[0]
 		}
+		doc, err := resolveAliases(doc, nil)
+		if err != nil {
+			return nil, fmt.Errorf("parse %s: %w", f, err)
+		}
+		mapEnvironments(doc)
 		applyStackTags(doc, nil, docs)
 		docs = append(docs, doc)
 	}
 	return docs, nil
+}
+
+// resolveAliases returns a copy of n without aliases and merge keys. Each use
+// of an anchor gets a copy of its own, so that a tag applied to one user leaves
+// the others alone. A second merge key in a mapping is an error, as any key
+// that is there twice. within holds the anchors n is part of.
+func resolveAliases(n *yaml.Node, within []*yaml.Node) (*yaml.Node, error) {
+	if n.Kind == yaml.AliasNode {
+		if slices.Contains(within, n.Alias) {
+			return nil, fmt.Errorf("line %d: the anchor %s holds itself", n.Line, n.Value)
+		}
+		return resolveAliases(n.Alias, append(slices.Clone(within), n.Alias))
+	}
+	resolved := *n
+	resolved.Anchor = ""
+	resolved.Content = nil
+	var merges []*yaml.Node
+	mergeLine := 0 // the line of the mapping's merge key
+	for i, e := range n.Content {
+		if n.Kind == yaml.MappingNode && i%2 == 0 && e.Kind == yaml.ScalarNode && e.Value == "<<" {
+			if mergeLine != 0 {
+				return nil, fmt.Errorf("line %d: the mapping has a merge key already, on line %d", e.Line, mergeLine)
+			}
+			mergeLine = e.Line
+		}
+		merged := n.Kind == yaml.MappingNode && n.Content[i-i%2].Tag == "!!merge"
+		if merged && i%2 == 0 {
+			continue
+		}
+		e, err := resolveAliases(e, within)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !merged:
+			resolved.Content = append(resolved.Content, e)
+		case e.Kind == yaml.SequenceNode:
+			merges = append(merges, e.Content...)
+		default:
+			merges = append(merges, e)
+		}
+	}
+	for _, m := range merges {
+		if m.Kind != yaml.MappingNode {
+			return nil, fmt.Errorf("line %d: a merge key takes a mapping or a list of mappings", m.Line)
+		}
+		mergeStackKeys(&resolved, m)
+	}
+	return &resolved, nil
+}
+
+// mergeStackKeys adds the keys of from that n does not have: a key beside the
+// merge, and one of an earlier merge, wins.
+func mergeStackKeys(n, from *yaml.Node) {
+	for i := 0; i+1 < len(from.Content); i += 2 {
+		held := false
+		for j := 0; j+1 < len(n.Content); j += 2 {
+			held = held || n.Content[j].Value == from.Content[i].Value
+		}
+		if !held {
+			n.Content = append(n.Content, from.Content[i], from.Content[i+1])
+		}
+	}
+}
+
+// mapEnvironments turns the list-form environments of the services of a file
+// without aliases into mappings.
+func mapEnvironments(doc *yaml.Node) {
+	services := stackValue(doc, "services")
+	if services == nil || services.Kind != yaml.MappingNode {
+		return
+	}
+	for i := 1; i < len(services.Content); i += 2 {
+		if env := stackValue(services.Content[i], "environment"); env != nil && env.Kind == yaml.SequenceNode {
+			mapEnvironment(env)
+		}
+	}
+}
+
+// stackValue returns the value of a key of n, or nil when n has none.
+func stackValue(n *yaml.Node, key string) *yaml.Node {
+	if n.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if n.Content[i].Value == key {
+			return n.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// mapEnvironment turns a list of variables into a mapping and keeps the tag of
+// the list. The last entry of a variable wins, and one without = has no value. A
+// reset entry drops only itself, so it is left out here.
+func mapEnvironment(env *yaml.Node) {
+	entries := env.Content
+	env.Kind, env.Content = yaml.MappingNode, nil
+	if env.Tag == "!!seq" {
+		env.Tag = "!!map"
+	}
+	for _, e := range entries {
+		if e.Tag == "!reset" {
+			continue
+		}
+		name, value, found := strings.Cut(e.Value, "=")
+		tag := "!!str"
+		if !found {
+			tag = "!!null"
+		}
+		dropStackKey(env, []string{name})
+		env.Content = append(env.Content,
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: name, Line: e.Line},
+			&yaml.Node{Kind: yaml.ScalarNode, Tag: tag, Value: value, Line: e.Line})
+	}
 }
 
 // applyStackTags applies the tags below n, whose keys from the root of its file
@@ -80,9 +203,6 @@ func applyStackTags(n *yaml.Node, at []string, earlier []*yaml.Node) {
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		key, value := n.Content[i], n.Content[i+1]
 		tag := value.Tag
-		if value.Kind == yaml.AliasNode {
-			tag = value.Alias.Tag
-		}
 		below := append(slices.Clone(at), key.Value)
 		if tag == "!reset" || tag == "!override" {
 			for _, doc := range earlier {
@@ -370,20 +490,39 @@ func suiteCommandProblem(files []string, content map[string]string, service stri
 	return "", nil
 }
 
+var (
+	// redirection is an operator of /bin/sh that takes the next word as its
+	// file. For this shell &> is an & that ends the command and a > that opens a
+	// file for the next one.
+	redirection = regexp.MustCompile(`^(<<[<-]?|<[>&]?|>[>&|]?)`)
+	// bashRedirection is redirection for a shell that has &> and &>> too.
+	bashRedirection = regexp.MustCompile(`^(&>>?|<<[<-]?|<[>&]?|>[>&|]?)`)
+	// descriptor is the number that can stand right before a redirection.
+	descriptor = regexp.MustCompile(`^[0-9]+$`)
+)
+
 // shellCommands splits a shell line into its simple commands and those into
-// words. A quoted separator is text, and a comment ends the line.
-func shellCommands(script string) [][]string {
+// words. A quoted separator is text, and a comment ends the line. A redirection
+// and its file are left out: they are no arguments and do not end the command.
+// operators matches a redirection of the shell that runs the line.
+func shellCommands(script string, operators *regexp.Regexp) [][]string {
 	var commands [][]string
 	var words []string
 	var word strings.Builder
+	file := false // the next word is the file of a redirection
 	endWord := func() {
-		if word.Len() > 0 {
-			words = append(words, word.String())
-			word.Reset()
+		if word.Len() == 0 {
+			return
 		}
+		if !file {
+			words = append(words, word.String())
+		}
+		file = false
+		word.Reset()
 	}
 	endCommand := func() {
 		endWord()
+		file = false
 		if len(words) > 0 {
 			commands = append(commands, words)
 			words = nil
@@ -391,9 +530,11 @@ func shellCommands(script string) [][]string {
 	}
 	var quote rune
 	escaped := false
+	next := 0 // the end of the last redirection operator
 scan:
-	for _, r := range script {
+	for i, r := range script {
 		switch {
+		case i < next:
 		case escaped:
 			word.WriteRune(r)
 			escaped = false
@@ -409,6 +550,13 @@ scan:
 			break scan
 		case unicode.IsSpace(r):
 			endWord()
+		case operators.MatchString(script[i:]):
+			if r != '&' && descriptor.MatchString(word.String()) {
+				word.Reset()
+			}
+			endWord()
+			file = true
+			next = i + len(operators.FindString(script[i:]))
 		case strings.ContainsRune(";&|()", r):
 			endCommand()
 		default:
@@ -426,11 +574,30 @@ var (
 	// aptValueOptions take the next word as their value.
 	aptValueOptions = []string{"-o", "--option", "-c", "--config-file", "-t", "--target-release", "--default-release", "-a", "--host-architecture"}
 	// aptDryOptions make an install that leaves the package out of the image.
-	aptDryOptions = []string{"-d", "--download-only", "-s", "--simulate", "--dry-run"}
+	aptDryOptions = []string{"-d", "--download-only", "-s", "--simulate", "--just-print", "--dry-run", "--recon", "--no-act"}
 	// commandPrefix is a word that can stand before the program of a command: a
 	// flag of RUN, an assignment, a shell keyword or a wrapper.
 	commandPrefix = regexp.MustCompile(`^(--.*|\w+=.*|[{!]|if|then|elif|else|do|while|until|env|exec|sudo)$`)
 )
+
+// aptOption reads an option word of apt: whether it leaves the package out of
+// the image, and whether it takes the next word as its value. Short options can
+// share a word. One that takes a value ends them: what follows it is the value.
+func aptOption(w string) (dry, value bool) {
+	if strings.HasPrefix(w, "--") {
+		return slices.Contains(aptDryOptions, w), slices.Contains(aptValueOptions, w)
+	}
+	for i, r := range w[1:] {
+		option := "-" + string(r)
+		switch {
+		case slices.Contains(aptDryOptions, option):
+			return true, false
+		case slices.Contains(aptValueOptions, option):
+			return false, i+2 == len(w)
+		}
+	}
+	return false, false
+}
 
 // aptInstalls reports whether a command is an apt install with the package
 // among its package arguments.
@@ -449,11 +616,11 @@ func aptInstalls(command []string, pkg string) bool {
 		switch {
 		case value:
 			value = false
-		case slices.Contains(aptValueOptions, w), strings.HasSuffix(w, ">"), strings.HasSuffix(w, "<"):
-			value = true
-		case slices.Contains(aptDryOptions, w):
-			return false
 		case strings.HasPrefix(w, "-"):
+			var dry bool
+			if dry, value = aptOption(w); dry {
+				return false
+			}
 		case install:
 			named = named || w == pkg
 		case strings.HasPrefix(w, "$"): // options in a variable
@@ -466,10 +633,24 @@ func aptInstalls(command []string, pkg string) bool {
 	return named
 }
 
+// shellRedirection returns the redirections of the shell that a SHELL
+// instruction with these arguments selects.
+func shellRedirection(args string) *regexp.Regexp {
+	var shell []string
+	if json.Unmarshal([]byte(args), &shell) == nil && len(shell) > 0 && slices.Contains([]string{"bash", "zsh"}, path.Base(shell[0])) {
+		return bashRedirection
+	}
+	return redirection
+}
+
 // finalStageInstalls reports whether a command in the last stage of a
 // Dockerfile, the one its image is made of, installs the package with apt.
+// A RUN line is read as the shell in force there reads it: /bin/sh, or the one of
+// the last SHELL before it in its stage or in the stage it is built from.
 func finalStageInstalls(dockerfile, pkg string) bool {
 	installs := false
+	stage, operators := "", redirection
+	stages := map[string]*regexp.Regexp{} // the redirections at the end of a named stage
 	instruction := ""
 	for line := range strings.Lines(dockerfile) {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {
@@ -481,16 +662,28 @@ func finalStageInstalls(dockerfile, pkg string) bool {
 			continue
 		}
 		words := strings.Fields(instruction)
-		script := strings.TrimPrefix(strings.TrimSpace(instruction), "RUN")
+		args := strings.TrimSpace(instruction)
 		instruction = ""
 		if len(words) == 0 {
 			continue
 		}
+		args = strings.TrimPrefix(args, words[0])
 		switch words[0] {
 		case "FROM":
 			installs = false
+			stages[stage] = operators
+			stage, operators = "", redirection
+			from := slices.DeleteFunc(words[1:], func(w string) bool { return strings.HasPrefix(w, "--") })
+			if len(from) > 0 && stages[strings.ToLower(from[0])] != nil {
+				operators = stages[strings.ToLower(from[0])]
+			}
+			if len(from) == 3 && strings.EqualFold(from[1], "AS") {
+				stage = strings.ToLower(from[2])
+			}
+		case "SHELL":
+			operators = shellRedirection(args)
 		case "RUN":
-			for _, command := range shellCommands(script) {
+			for _, command := range shellCommands(args, operators) {
 				installs = installs || aptInstalls(command, pkg)
 			}
 		}
@@ -554,6 +747,7 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 		{"a library that is not installed", "{build: ., environment: {PKCS11_LIBRARY: " + other + "}}", "{}", 1},
 		{"an overlay that resets the library", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{environment: !reset []}", 0},
 		{"an overlay that resets one variable", "{build: ., environment: {PKCS11_LIBRARY: " + other + "}}", "{environment: {PKCS11_LIBRARY: !reset null}}", 0},
+		{"an overlay that resets one variable of a list", "{build: ., environment: [X=y, PKCS11_LIBRARY=" + other + "]}", "{environment: {PKCS11_LIBRARY: !reset null}}", 0},
 		{"an overlay that overrides the variables", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{environment: !override [X=y]}", 0},
 		{"an overlay that resets the build", "{build: ., environment: [PKCS11_LIBRARY=" + other + "]}", "{image: x, build: !reset {context: .}}", 0},
 		{"an overlay that resets mounts above the root", "{volumes: ['..:/workspace']}", "{volumes: !reset ['../x:/x']}", 0},
@@ -572,8 +766,92 @@ func TestComposeTestStackCheckCatchesARegression(t *testing.T) {
 	}
 }
 
+// TestComposeListFormEnvironmentBecomesAMapping: an entry without = has no
+// value, the last entry of a variable wins, and an entry that is reset is gone.
+func TestComposeListFormEnvironmentBecomesAMapping(t *testing.T) {
+	docs, err := stackDocs([]string{"base"}, map[string]string{"base": "services: {s: {environment: [A=1, B, C=, D=x=y, A=2, !reset E=3]}}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Services map[string]struct {
+			Environment map[string]*string `yaml:"environment"`
+		} `yaml:"services"`
+	}
+	if err := docs[0].Decode(&doc); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for k, v := range doc.Services["s"].Environment {
+		got[k] = "no value"
+		if v != nil {
+			got[k] = "=" + *v
+		}
+	}
+	want := map[string]string{"A": "=2", "B": "no value", "C": "=", "D": "=x=y"}
+	if !maps.Equal(got, want) {
+		t.Errorf("got %q; want %q", got, want)
+	}
+}
+
 // TestComposeCheckoutMountCheckCatchesARegression: only a bind mount of the
 // checkout root at /workspace passes, read after the overlay is merged.
+// TestComposeStackTagBelowAnAlias: a tag of the overlay reaches a service that
+// is built from an anchor, and only that service: u, the second user of the
+// anchor, keeps the library that is not installed.
+func TestComposeStackTagBelowAnAlias(t *testing.T) {
+	const lib = "/usr/lib/softhsm/libsofthsm2.so"
+	const other = "/usr/local/lib/softhsm/libsofthsm2.so"
+	const common = "x-common: &common {build: ., environment: {PKCS11_LIBRARY: " + other + "}}\n"
+	const reset = "services: {s: {environment: !reset {}}}"
+	for _, c := range []struct {
+		name, base, overlay string
+	}{
+		{"an alias", common + "services: {s: *common, u: *common}", reset},
+		{"an alias of the first service", "services: {u: &u {build: ., environment: [PKCS11_LIBRARY=" + other + "]}, s: *u}", reset},
+		{"an alias of a later user", "services: {s: &s {build: ., environment: [PKCS11_LIBRARY=" + other + "]}, u: *s}", reset},
+		{"a merge", common + "services: {s: {<<: *common, restart: 'no'}, u: {<<: *common}}", reset},
+		{"a merge of a list", "x-image: &image {build: .}\n" + common + "services: {s: {<<: [*image, *common]}, u: {<<: [*image, *common]}}", reset},
+		{"a merge of a merge", common + "x-more: &more {<<: *common, restart: 'no'}\nservices: {s: {<<: *more}, u: {<<: *more}}", reset},
+		{"an alias below the service", "x-env: &env {PKCS11_LIBRARY: " + other + "}\nservices: {s: {build: ., environment: *env}, u: {build: ., environment: *env}}", "services: {s: {environment: {PKCS11_LIBRARY: !reset null}}}"},
+		{"an alias of a list below the service", "x-env: &env [PKCS11_LIBRARY=" + other + "]\nservices: {s: {build: ., environment: *env}, u: {build: ., environment: *env}}", "services: {s: {environment: {PKCS11_LIBRARY: !reset null}}}"},
+		{"a merge with a list", "x-list: &list {build: ., environment: [PKCS11_LIBRARY=" + other + "]}\nservices: {s: {<<: *list}, u: {<<: *list}}", "services: {s: {environment: {PKCS11_LIBRARY: !reset null}}}"},
+		{"an override", common + "services: {s: *common, u: *common}", "services: {s: {environment: !override {X: y}}}"},
+		{"a tag in the overlay's own anchor", common + "services: {s: *common, u: *common}", "x-none: &none {environment: !reset {}}\nservices: {s: *none}"},
+		{"a tag in the overlay's own merge", common + "services: {s: *common, u: *common}", "x-none: &none {environment: !reset {}}\nservices: {s: {<<: *none}}"},
+		{"a key beside the merge", common + "services: {s: {<<: *common, environment: {PKCS11_LIBRARY: " + lib + "}}, u: *common}", "services: {}"},
+		{"a key of the first merge in a list", "x-lib: &lib {environment: {PKCS11_LIBRARY: " + lib + "}}\n" + common + "services: {s: {<<: [*lib, *common]}, u: *common}", "services: {}"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			content := map[string]string{"base": c.base, "overlay": c.overlay}
+			problems, _, err := testStackProblems([]string{"base", "overlay"}, content, lib)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(problems) != 1 || !strings.HasPrefix(problems[0], "service u sets PKCS11_LIBRARY=") {
+				t.Errorf("got problems %q; want one, the library of service u", problems)
+			}
+		})
+	}
+	for _, c := range []struct {
+		name, base, line string
+	}{
+		{"an anchor that holds itself", "services: {s: &s {build: ., environment: *s}}", "line 1:"},
+		{"an anchor that merges itself", "services: {s: &s {<<: *s}}", "line 1:"},
+		{"a merge of a word", "services: {s: {<<: x}}", "line 1:"},
+		{"two merge keys", common + "services:\n  s:\n    <<: *common\n    <<: {restart: 'no'}\n", "line 5:"},
+		{"two merge keys in an anchor", common + "x-more: &more\n  <<: *common\n  <<: {restart: 'no'}\nservices: {s: *more}", "line 4:"},
+		{"a merge key and the same key in quotes", common + "services:\n  s:\n    <<: *common\n    '<<': {restart: 'no'}\n", "line 5:"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			_, _, err := testStackProblems([]string{"base"}, map[string]string{"base": c.base}, lib)
+			if err == nil || !strings.Contains(err.Error(), c.line) {
+				t.Errorf("got error %v; want one that names %q", err, c.line)
+			}
+		})
+	}
+}
+
 func TestComposeCheckoutMountCheckCatchesARegression(t *testing.T) {
 	for _, c := range []struct {
 		name, base, overlay string
@@ -661,7 +939,73 @@ func TestComposeSuiteCommandCheckCatchesARegression(t *testing.T) {
 
 // TestComposeRunnerImageCheckCatchesARegression: only a package argument of an
 // apt install in the last stage counts.
+// TestComposeShellCommandsLeaveOutRedirections: a redirection and its file are
+// no words of a command and do not end it; a plain & and && do, and so does the
+// & of &> in a shell that has no such operator.
+func TestComposeShellCommandsLeaveOutRedirections(t *testing.T) {
+	joined := [][]string{{"a", "b"}}
+	split := [][]string{{"a"}, {"b"}}
+	// What bash reads otherwise than /bin/sh.
+	inBash := map[string][][]string{
+		"a &>file b":  joined,
+		"a &> file b": joined,
+		"a &>>file b": joined,
+		"a 2&>file b": {{"a", "2", "b"}},
+	}
+	for _, c := range []struct {
+		script string
+		want   [][]string
+	}{
+		{"a 2>&1 b", joined},
+		{"a 2>& 1 b", joined},
+		{"a >&2 b", joined},
+		{"a >& 2 b", joined},
+		{"a &>file b", split},
+		{"a &> file b", split},
+		{"a &>>file b", split},
+		{"a 2>file b", joined},
+		{"a 2> file b", joined},
+		{"a 2>>file b", joined},
+		{"a >|file b", joined},
+		{"a>file b", joined},
+		{"a <file b", joined},
+		{"a < 'file name' b", joined},
+		{">file a b", joined},
+		{"a b 2>&1", joined},
+		{"a >file 2>&1 b", joined},
+		{"a 2&>file b", [][]string{{"a", "2"}, {"b"}}},
+		{"a & >file b", split},
+		{"a & b", split},
+		{"a&b", split},
+		{"a && b", split},
+		{"a&&b", split},
+		{"a 2>&1 & b", split},
+		{"a 2>&1 && b", split},
+		{"a >file&b", split},
+		{"a &>file && b", split},
+		{"a > ; b", split},
+		{"a2>file b", [][]string{{"a2", "b"}}},
+		{"a 2 >file b", [][]string{{"a", "2", "b"}}},
+		{"a '2>&1' b", [][]string{{"a", "2>&1", "b"}}},
+		{"a \\> b", [][]string{{"a", ">", "b"}}},
+	} {
+		t.Run(c.script, func(t *testing.T) {
+			if got := shellCommands(c.script, redirection); !slices.EqualFunc(got, c.want, slices.Equal[[]string]) {
+				t.Errorf("sh: got %q; want %q", got, c.want)
+			}
+			want, ok := inBash[c.script]
+			if !ok {
+				want = c.want
+			}
+			if got := shellCommands(c.script, bashRedirection); !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+				t.Errorf("bash: got %q; want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
+	const bash = "SHELL [\"/bin/bash\", \"-o\", \"pipefail\", \"-c\"]\n"
 	for _, c := range []struct {
 		name, dockerfile string
 		want             bool
@@ -684,6 +1028,37 @@ func TestComposeRunnerImageCheckCatchesARegression(t *testing.T) {
 		{"a comment after the install", "FROM a\nRUN apt install -y x # jq\n", false},
 		{"an option's value", "FROM a\nRUN apt install -y -t jq x\n", false},
 		{"a download only", "FROM a\nRUN apt-get install -d jq\n", false},
+		{"a simulation as --just-print", "FROM a\nRUN apt-get --just-print install -y jq\n", false},
+		{"a simulation as --recon", "FROM a\nRUN apt-get install --recon -y jq\n", false},
+		{"a simulation as --no-act", "FROM a\nRUN apt-get install -y --no-act jq\n", false},
+		{"a simulation with a package after 2>&1", "FROM a\nRUN apt-get --just-print install -y 2>&1 jq\n", false},
+		{"a download only in combined options", "FROM a\nRUN apt-get install -yd jq\n", false},
+		{"a simulation in combined options", "FROM a\nRUN apt-get install -ys jq\n", false},
+		{"combined options before the install", "FROM a\nRUN apt-get -qqd install jq\n", false},
+		{"combined options that install", "FROM a\nRUN apt-get install -yqq jq\n", true},
+		{"a release with an s in its option", "FROM a\nRUN apt-get install -y -tstable jq\n", true},
+		{"a setting with a d in combined options", "FROM a\nRUN apt-get install -yodir::x=/d jq\n", true},
+		{"a value after combined options", "FROM a\nRUN apt-get install -yt jq x\n", false},
+		{"a package after 2>&1", "FROM a\nRUN apt-get install -y 2>&1 jq\n", true},
+		{"a package after >&2", "FROM a\nRUN apt-get install -y >&2 jq\n", true},
+		{"a package after &>file", "FROM a\nRUN apt-get install -y &>/x jq\n", false},
+		{"a package after &> file", "FROM a\nRUN apt-get install -y &> /x jq\n", false},
+		{"a package after &>>file", "FROM a\nRUN apt-get install -y &>>/x jq\n", false},
+		{"a package after &>file in bash", "FROM a\n" + bash + "RUN apt-get install -y &>/x jq\n", true},
+		{"a package after &>> file in bash", "FROM a\n" + bash + "RUN apt-get install -y &>> /x jq\n", true},
+		{"a package after &>file before bash", "FROM a\nRUN apt-get install -y &>/x jq\n" + bash, false},
+		{"a package after &>file when sh is back", "FROM a\n" + bash + "SHELL [\"/bin/sh\", \"-c\"]\nRUN apt-get install -y &>/x jq\n", false},
+		{"a package after &>file with bash in another stage", "FROM a AS b\n" + bash + "FROM c\nRUN apt-get install -y &>/x jq\n", false},
+		{"a package after &>file with bash in the base stage", "FROM a AS b\n" + bash + "FROM --platform=x B AS c\nRUN echo\nFROM c\nRUN apt-get install -y &>/x jq\n", true},
+		{"a package after 2>file", "FROM a\nRUN apt-get install -y 2>/x jq\n", true},
+		{"a package after 2> file", "FROM a\nRUN apt-get install -y 2> /x jq\n", true},
+		{"a file after &>", "FROM a\nRUN apt-get install -y x &>jq\n", false},
+		{"a file after &> and a space", "FROM a\nRUN apt-get install -y x &> jq\n", false},
+		{"a file after 2>", "FROM a\nRUN apt-get install -y x 2>jq\n", false},
+		{"a file after 2> and a space", "FROM a\nRUN apt-get install -y x 2> jq\n", false},
+		{"a word after 2>&1 and &&", "FROM a\nRUN apt-get install -y x 2>&1 && echo jq\n", false},
+		{"a word after &", "FROM a\nRUN apt-get install -y x & echo jq\n", false},
+		{"an install after &", "FROM a\nRUN sleep 1 & apt-get install -y jq\n", true},
 		{"another apt command", "FROM a\nRUN apt-get remove install jq\n", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
