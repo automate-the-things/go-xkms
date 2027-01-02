@@ -17,6 +17,7 @@ package admin
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -342,7 +343,11 @@ func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *e
 		return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to store the certificate of the %s: %s", authority.CommonName, err)
 	}
 	authority.SerialNumber = cert.SerialNumber.String()
-	authority.KeyAlgorithm = keyAlgorithmName(cert)
+	// Named as the key service names a key: an ECDSA key with its curve.
+	authority.KeyAlgorithm = cert.PublicKeyAlgorithm.String()
+	if pub, ok := cert.PublicKey.(*ecdsa.PublicKey); ok {
+		authority.KeyAlgorithm += "-" + pub.Curve.Params().Name
+	}
 	authority.NotBefore = cert.NotBefore
 	authority.NotAfter = cert.NotAfter
 	authority.CertificatePEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
