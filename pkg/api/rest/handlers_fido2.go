@@ -99,6 +99,9 @@ func (s *Server) handleSDKFinishRegistration(w http.ResponseWriter, r *http.Requ
 
 	resp, err := svc.FinishRegistration(r.Context(), &req)
 	if err != nil {
+		if refuseSpentRegistration(w, err) {
+			return
+		}
 		writeError(w, err, http.StatusBadRequest)
 		return
 	}
