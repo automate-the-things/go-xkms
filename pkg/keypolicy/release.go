@@ -214,20 +214,22 @@ func uncheckedMembers(data []byte) (unknown map[string]json.RawMessage, repeated
 
 // wholeCondition returns the condition document of a record that names
 // release once for each of occurrences, nil when none states a condition. A
-// single one is the document itself. More are ambiguous: the last one may
+// single one is the document itself, unless the policy holding it is named
+// more than once (ambiguous). More are ambiguous too: the last one may
 // state less than an earlier one, and even members that do not overlap can
 // widen each other, as a root class does the default of an occurrence without
 // one. The document then holds the members of all of them, the first one
 // twice, so it always reads as a condition with a repeated member: it
 // releases nothing, and no restriction is lost when it is stored.
-func wholeCondition(occurrences []json.RawMessage) (json.RawMessage, error) {
+func wholeCondition(occurrences []json.RawMessage, ambiguous bool) (json.RawMessage, error) {
+	ambiguous = ambiguous || len(occurrences) > 1
 	var members []member
 	stated := false
 	for _, o := range occurrences {
 		if string(o) == "null" {
 			continue
 		}
-		if len(occurrences) == 1 {
+		if !ambiguous {
 			return o, nil
 		}
 		stated = true

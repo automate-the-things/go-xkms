@@ -211,6 +211,70 @@ func TestStoreRefusesAConditionThatNamesAMemberTwice(t *testing.T) {
 
 // Decoding into a variable that already holds a record or a condition leaves
 // nothing of the old one behind.
+// repeatedPolicy are the ways a record can name its policy more than once
+// with only one occurrence, FIRST, that states a release condition.
+var repeatedPolicy = map[string]string{
+	"null last":                  `"policy":RESTRICTED,"policy":null`,
+	"null last in another case":  `"policy":RESTRICTED,"POLICY":null`,
+	"null last, escaped":         `"policy":RESTRICTED,"\u0070olicy":null`,
+	"null first":                 `"policy":null,"policy":RESTRICTED`,
+	"null first in another case": `"Policy":null,"policy":RESTRICTED`,
+	"one without a release":      `"policy":RESTRICTED,"policy":{"version":2}`,
+	"one without a release before it in another case": `"PoLiCy":{"version":2,"denied_principals":["mallory"]},"policy":RESTRICTED`,
+}
+
+// A record that names its policy twice may have lost the restrictions of one
+// occurrence, so its one valid condition releases nothing, and no later write
+// makes it a condition that does. Its owner can still retire and delete it.
+func TestStoreReleasesNothingUnderAPolicyNamedTwice(t *testing.T) {
+	valid, err := json.Marshal(validCondition())
+	require.NoError(t, err)
+	restricted := `{"version":1,"denied_principals":["alice"],"expires_at":1,"max_usage_count":5,"release":FIRST}`
+	for name, policy := range repeatedPolicy {
+		policy = strings.Replace(policy, "RESTRICTED", restricted, 1)
+		for _, how := range []string{"put", "compare and put"} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				s := newRepeatedStore(t, policy, string(valid), "")
+				check := func() *Record {
+					t.Helper()
+					rec := loadKey(t, s)
+					require.NotNil(t, rec.Policy)
+					requireInvalidCondition(t, rec.Policy.Release)
+					assert.Equal(t, validCondition().LaunchMeasurements, rec.Policy.Release.LaunchMeasurements)
+					return rec
+				}
+				for _, change := range []func(*Record){
+					func(r *Record) { r.Use(OpSign, 0, time.Unix(1_700_000_000, 0)) },
+					func(r *Record) { r.Status = StatusDisabled },
+					func(r *Record) { r.Status = StatusRevoked },
+				} {
+					read := check()
+					next := read.Clone()
+					change(next)
+					if how == "put" {
+						require.NoError(t, s.Put(ctx, "acme", next))
+					} else {
+						swapped, err := s.CompareAndPut(ctx, "acme", read, next)
+						require.NoError(t, err)
+						require.True(t, swapped)
+					}
+					assert.Equal(t, next, check())
+				}
+
+				enabled := check()
+				enabled.Status = StatusEnabled
+				requireInvalidWrite(t, s.Put(ctx, "acme", enabled))
+				listed, err := s.List(ctx, "acme")
+				require.NoError(t, err)
+				assert.Len(t, listed, 2)
+				require.NoError(t, s.Delete(ctx, "acme", "software", "k"))
+			})
+		}
+	}
+}
+
 func TestDecodingReplacesWhatTheVariableHeld(t *testing.T) {
 	const last = `{"platform_classes":["tpm"],"reference_values":["golden"]}`
 	const full = `{"platform_classes":["sev"],"reference_values":["old"],"max_evidence_age_seconds":60,` +
