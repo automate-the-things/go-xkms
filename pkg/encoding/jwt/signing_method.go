@@ -26,6 +26,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"reflect"
 	"strings"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
@@ -144,12 +145,12 @@ func (sm *SigningMethodSigner) CheckKey(pub crypto.PublicKey) error {
 }
 
 // Sign signs the signing string using the provided crypto.Signer key.
-// A key that does not fit the algorithm (CheckKey) is refused with
+// A nil key, or one that does not fit the algorithm (CheckKey), is refused with
 // ErrInvalidKey and is not asked to sign. A crypto.MessageSigner is given the
 // signing string itself, any other signer its digest.
 func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]byte, error) {
 	signer, ok := key.(crypto.Signer)
-	if !ok {
+	if !ok || isNilSigner(signer) {
 		return nil, ErrInvalidKey
 	}
 	public := signer.Public()
@@ -185,6 +186,16 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 		return ECDSASignatureForDigest(sig, public, digest)
 	}
 	return sig, nil
+}
+
+// isNilSigner reports whether signer holds no key: (*ecdsa.PrivateKey)(nil) is a
+// crypto.Signer that is not nil itself, and its Public method panics.
+func isNilSigner(signer crypto.Signer) bool {
+	switch v := reflect.ValueOf(signer); v.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	}
+	return false
 }
 
 // Verify verifies the signature of the signing string using the provided public key.

@@ -1052,6 +1052,39 @@ func (s *publicOnlySigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, e
 	return []byte("signature"), nil
 }
 
+// TestSignWithSigner_NilSigner gives both entry points a signer that holds
+// nothing: it is refused before its public key is read.
+func TestSignWithSigner_NilSigner(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		signer  crypto.Signer
+		sigAlgo x509.SignatureAlgorithm
+	}{
+		{"no signer", nil, x509.ECDSAWithSHA256},
+		{"nil ECDSA key", (*ecdsa.PrivateKey)(nil), x509.ECDSAWithSHA256},
+		{"nil RSA key", (*rsa.PrivateKey)(nil), x509.SHA256WithRSA},
+		{"nil Ed25519 key", ed25519.PrivateKey(nil), x509.PureEd25519},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := &types.KeyAttributes{SignatureAlgorithm: tc.sigAlgo}
+			for entry, sign := range map[string]func() (string, error){
+				"SignWithSigner": func() (string, error) {
+					return NewSigner().SignWithSigner(tc.signer, jwt.MapClaims{"sub": "alice"}, attrs)
+				},
+				"SignWithSignerAndKID": func() (string, error) {
+					return NewSigner().SignWithSignerAndKID(tc.signer, jwt.MapClaims{"sub": "alice"}, attrs, "kid")
+				},
+			} {
+				require.NotPanics(t, func() {
+					signed, err := sign()
+					require.ErrorIs(t, err, ErrInvalidKey, entry)
+					assert.Empty(t, signed, entry)
+				}, entry)
+			}
+		})
+	}
+}
+
 // TestSignWithSigner_KeyDoesNotFit pins that a key of another family, curve or
 // size than the algorithm asks for is refused and never asked to sign.
 func TestSignWithSigner_KeyDoesNotFit(t *testing.T) {
