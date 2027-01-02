@@ -15,6 +15,7 @@ package xkms_test
 import (
 	"context"
 	"crypto"
+	"crypto/rand"
 	"fmt"
 	"io"
 	"testing"
@@ -177,6 +178,28 @@ func TestPhoneKey_VerifyJudgesTheFixedScheme(t *testing.T) {
 
 			allowSignatures(t, svc, types.SigSHA384WithRSAPSS)
 			requireOneUseLeft(t, svc, transport.SignRequest{Backend: "phone", KeyID: "PS384", Data: []byte("message"), Padding: "pss"})
+		})
+	}
+}
+
+// TestPhoneKey_VerifyTriesNoOtherHash checks that a request that names no hash
+// is not tried under SHA-256 for a PS384 key: a PS256 signature by the same
+// RSA key does not verify, with no policy and with one that allows both names.
+func TestPhoneKey_VerifyTriesNoOtherHash(t *testing.T) {
+	for _, governed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("governed %t", governed), func(t *testing.T) {
+			svc, device := setupPhoneService(t)
+			if governed {
+				allowSignatures(t, svc, types.SigSHA256WithRSAPSS, types.SigSHA384WithRSAPSS)
+			}
+			message := []byte("message")
+			for algorithm, valid := range map[string]bool{"PS256": false, "PS384": true} {
+				sig, err := device.keys["PS384"].Sign(rand.Reader, phoneDigest(algorithm, message), phoneSignerOpts(algorithm))
+				require.NoError(t, err)
+				resp, err := svc.Verify(context.Background(), &transport.VerifyRequest{Backend: "phone", KeyID: "PS384", Data: message, Signature: sig, Padding: "pss"})
+				require.NoError(t, err)
+				assert.Equal(t, valid, resp.Valid, "a %s signature", algorithm)
+			}
 		})
 	}
 }
