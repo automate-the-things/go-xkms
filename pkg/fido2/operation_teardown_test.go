@@ -213,6 +213,99 @@ func TestClose_RepeatedIsOneClose(t *testing.T) {
 	})
 }
 
+// TestClose_KeepsItsDeadline proves the bound covers the close of the device
+// itself, not only the wait for a stalled writer, and that a later Close waits
+// for the same close and returns its result.
+func TestClose_KeepsItsDeadline(t *testing.T) {
+	ignoreCancel := func(k *scriptedHID, packet []byte) {
+		if packet[4] != fido2.CTAPHID_CANCEL {
+			cancelAnswering(k, packet)
+		}
+	}
+	const closeEndsAfter = cancelBound / 4 // from the start of the later Close
+	cases := map[string]struct {
+		script       func(k *scriptedHID, packet []byte)
+		stallAt      int32
+		releaseAfter time.Duration // from the start of the command
+		cmd          byte
+		idle         time.Duration // between the command and Close
+		closeTakes   time.Duration // the most Close may take
+	}{
+		"the write ends before the deadline": {script: cancelAnswering, stallAt: 2,
+			releaseAfter: exchangeTimeout + cancelBound/2, cmd: fido2.CmdMakeCredential, closeTakes: cancelBound / 2},
+		"the read timed out": {script: cancelAnswering, cmd: fido2.CmdMakeCredential, closeTakes: cancelBound},
+		"the read timed out long ago": {script: cancelAnswering, cmd: fido2.CmdMakeCredential,
+			idle: time.Minute, closeTakes: cancelBound},
+		"the key ignored the cancel": {script: ignoreCancel, cmd: fido2.CmdMakeCredential, closeTakes: cancelBound},
+		"no command timed out":       {script: cancelAnswering, cmd: fido2.CmdGetInfo, closeTakes: cancelBound},
+		"the last command is long over": {script: cancelAnswering, cmd: fido2.CmdGetInfo,
+			idle: exchangeTimeout + cancelBound - time.Millisecond, closeTakes: cancelBound},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				key := newScriptedHID(tc.script)
+				key.stallAt, key.closing, key.closeErr = tc.stallAt, make(chan struct{}), errors.New("raw close failed")
+				cfg := fido2.DefaultConfig
+				cfg.Timeout = exchangeTimeout
+				device, err := fido2.NewCTAPHIDDevice(key, &cfg)
+				require.NoError(t, err)
+				if tc.stallAt > 0 {
+					time.AfterFunc(tc.releaseAfter, func() { close(key.release) })
+				}
+				_, err = device.SendCBOR(tc.cmd, nil)
+				if tc.cmd == fido2.CmdMakeCredential {
+					require.ErrorIs(t, err, fido2.ErrOperationTimeout)
+				} else {
+					require.NoError(t, err)
+				}
+				time.Sleep(tc.idle)
+
+				start := time.Now()
+				blocked := time.AfterFunc(time.Hour, func() { close(key.closing) }) // so that a lost bound fails, not hangs
+				err = device.Close()
+				require.ErrorIs(t, err, fido2.ErrOperationTimeout)
+				assert.NotContains(t, err.Error(), "stalled write", "no write is stalled any more")
+				assert.Equal(t, tc.closeTakes, time.Since(start))
+
+				blocked.Reset(closeEndsAfter)
+				start = time.Now()
+				require.ErrorIs(t, device.Close(), key.closeErr)
+				assert.Equal(t, closeEndsAfter, time.Since(start))
+				assert.Equal(t, int32(1), key.closes.Load())
+			})
+		})
+	}
+}
+
+// TestClose_HealthyKeyIsGivenTime proves a deadline that has passed is not held
+// against a key that closes without delay, whatever its last command came to.
+func TestClose_HealthyKeyIsGivenTime(t *testing.T) {
+	const closeTakes = cancelBound / 10
+	for name, cmd := range map[string]byte{
+		"timed-out command": fido2.CmdMakeCredential,
+		"answered command":  fido2.CmdGetInfo,
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				key := newScriptedHID(cancelAnswering)
+				key.closing = make(chan struct{})
+				device := key.open(t)
+				_, err := device.SendCBOR(cmd, nil)
+				if cmd == fido2.CmdMakeCredential {
+					require.ErrorIs(t, err, fido2.ErrOperationTimeout)
+				} else {
+					require.NoError(t, err)
+				}
+
+				time.Sleep(time.Minute)
+				time.AfterFunc(closeTakes, func() { close(key.closing) })
+				require.NoError(t, device.Close())
+			})
+		})
+	}
+}
+
 // TestSendCBOR_LastWriteReturnsLate proves the caller gets the answer of a key
 // that completed the command although the write of its last packet had not
 // returned at the timeout, and that one deadline bounds the wait for it.

@@ -167,7 +167,16 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
   (`ClusterConfig.RaftTLS` doc comment).
 - **Exactly one redirect hop.** The SDK client follows a not-leader response
   that carries the leader's API address once; a second one is returned to the caller rather than chased, so a
-  leadership flap cannot loop.
+  leadership flap cannot loop. The REST, SSH and login clients check the
+  address with the same code (`internal/leaderaddr`), which accepts only a bare
+  host and port. The SSH and login clients take it from the configured server
+  only.
+- **A used-up one-time input is never sent on.** A REST handler that consumed
+  one before the write was refused answers `409` through `refuseSpent` or a
+  variant of it (`pkg/api/rest/leader_redirect.go`), not with the leader's
+  address. The browser registration route (`pkg/webauthn/http/handler.go`) and
+  the SDK route take their answers from `internal/passkeyreg`, which tells a
+  passkey that was saved from one that was not.
 - **The Unix socket transport never follows redirects** — a local socket
   client has no network credentials to re-present to a remote leader, so it
   surfaces the typed not-leader error instead.
@@ -191,6 +200,7 @@ control plane (`pkg/permission/constants.go` in go-qrdb: `AdminStatus`,
 | operator Raft TLS PEM file unreadable at boot | `*ErrRaftTLSRead{Field, Path, Err}` (`pkg/server/qrdb_node_cluster.go`) | files are read at boot, not at `Validate` time |
 | no leader elected within 30s of boot | `*QRDBNodeError{Stage: "await cluster leader", ...}` (`pkg/server/qrdb_node.go`) | 250ms poll interval |
 | write reaches a follower | `xkms.ErrNotLeader` / `AsNotLeader` (`pkg/xkms/errors.go`) | translated per transport, see api.md |
+| write reaches a follower after a one-time input was used up | HTTP 409 (`refuseSpent`, `pkg/api/rest/leader_redirect.go`) | REST and QUIC; a used-up refresh token is HTTP 401 |
 | membership mutation on a standalone node | HTTP 409 Conflict / gRPC `FailedPrecondition` (per the control-plane RPC, transport-native — not an xkms typed error) | no Raft group to reconfigure |
 | leader endpoint lookup fails on a clustered node | `*xkms.ClusterLeaderEndpointError` (`pkg/xkms/errors.go`), carrying `ShardID` and `Protocol` and implementing `Unwrap() error` | the redirect omits the leader API address rather than failing |
 
@@ -260,6 +270,13 @@ Raft mTLS provisioning precedence, highest first (`Server.resolveRaftMTLS`,
    `*clusterca.ErrNoTPM`); nothing falls back to software. A restart reloads
    the same named key; only an ACME joiner signs with its TPM IDevID.
 
+With `key_backend: pkcs11` the token is opened and logged in to before the
+node, and the node signs with it for as long as it runs. A start that fails or
+is cancelled, at any step, and a normal shutdown therefore close the node first
+and the token after it, once (`Server.closeFailedStart`,
+`pkg/server/server.go`). After a boot-completion
+failure both stay open for the failed-boot listener and close with it.
+
 ### Node identity from enroll-01
 
 A joiner's transport leaf carries `spiffe://<trust_domain>/node/<raft_address>`
@@ -318,9 +335,9 @@ identity it compares and records stays the full `host:port`.
 
 The joiner takes intermediates from the bootstrapped anchor and from the
 delivered chain (`adoptEnrollment`), and caches and presents its leaf with the
-ones on a path that verified (`verifyLeafAgainstAnchor`). An expired
-intermediate in the anchor bundle therefore does not hide its renewal in the
-delivered chain. A start from the cache and the first node's own certificate
+ones on a path that verified for both TLS client and TLS server authentication
+(`verifyLeafAgainstAnchor`). An expired or one-sided intermediate in the anchor
+bundle therefore does not hide its renewal in the delivered chain. A start from the cache and the first node's own certificate
 follow the same rule. The roots of the bootstrapped anchor stay the only trust
 anchors: a chain that ends at another root fails with
 `*clusterca.ErrAnchorMismatch`, whatever root was delivered with it.
