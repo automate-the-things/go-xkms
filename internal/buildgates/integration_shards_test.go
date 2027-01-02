@@ -61,6 +61,8 @@ var gatedSuites = map[string]string{
 	// SPEC row kubernetes-kms-plugin: acceptance against an unmodified
 	// kube-apiserver of every supported minor (#3488).
 	"integration-test-kubernetes": "10",
+	// The refusal of a mismatched PCR and of a changed CSR signature (#3821).
+	"integration-test-acme-tpm-simulator": "2",
 }
 
 // integrationSuites returns the integration-test-* prerequisites of target.

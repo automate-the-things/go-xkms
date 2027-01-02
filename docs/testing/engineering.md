@@ -285,7 +285,8 @@ make integration-test
 ```
 
 This runs the aggregate (`Makefile:2139`): bootstrap and the backends below
-except acme-tpm, plus pkcs8, the PKCS#11 barrier and module suites, storage,
+except acme-tpm (of which it runs the two refusal checks that need only swtpm,
+`make integration-test-acme-tpm-simulator`), plus pkcs8, the PKCS#11 barrier and module suites, storage,
 utils, quantum, FROST, WebAuthn, FIDO2, the CLI, SDK, sshagent, init-ceremony,
 virtual-TPM appraisal and Kubernetes suites.
 
@@ -320,6 +321,9 @@ make integration-test-challenges
 # standalone only -- see "ACME + TPM Integration Tests" below for why it is
 # not part of the `make integration-test` aggregate yet
 make integration-test-acme-tpm
+
+# Its refusal checks that need only swtpm (PCR mismatch, CSR signature)
+make integration-test-acme-tpm-simulator
 ```
 
 Manual Compose runs below assume `make stage-gomodauth` has staged the
