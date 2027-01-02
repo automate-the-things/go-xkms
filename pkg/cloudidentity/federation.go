@@ -213,10 +213,11 @@ func (s unscopedSource) Credential(ctx context.Context, _ string) (*Credential, 
 }
 
 // notRefused reports whether err is a failure other than a refusal by the
-// provider: the held credential may still be good.
+// provider: the held credential may still be good. The cache reports an answer
+// that has already expired as an *AuthError too, with the cause errExpired.
 func notRefused(err error) bool {
 	var refused *AuthError
-	return !errors.As(err, &refused)
+	return !errors.As(err, &refused) || errors.Is(err, errExpired)
 }
 
 func newFederationSource(cfg FederationConfig) (*federationSource, error) {
