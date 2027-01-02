@@ -79,8 +79,10 @@ func TestEnsureTLSServerCert_FailedLoadWithoutAdoption(t *testing.T) {
 			s, issuer := newRemoteKeyServer(t)
 			s.config.CA.Identity[0].Keys[0].Custody = tc.custody
 			stored := storedCert3061(t, s, issuer.backend.key)
-			issuer.stored = stored
-			issuer.loadErr = unreachable
+			issuer.stored, issuer.backend.cert = stored, stored
+			if tc.want != nil {
+				issuer.loadErr = unreachable
+			}
 			issuer.backend.record = true
 			issuer.backend.adoptErr = tc.adoptErr
 			issuer.backend.getErr, issuer.backend.signErr = tc.getErr, tc.signErr
@@ -153,7 +155,12 @@ func TestEnsureTLSServerCert_RecordMiss(t *testing.T) {
 				}
 				var op *ErrTLSCertOp
 				require.ErrorAs(t, err, &op)
-				require.ErrorIs(t, err, tc.want)
+				if tc.signErr == nil && s.takesOverKeys() {
+					require.ErrorIs(t, err, backendpkg.ErrKeyAlreadyExists, "the key is found before anything is issued")
+					require.NotContains(t, err.Error(), "custody: external", "it is set")
+				} else {
+					require.ErrorIs(t, err, tc.want)
+				}
 				if tc.signErr == nil {
 					require.ErrorContains(t, err, "no record of it")
 				}

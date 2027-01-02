@@ -1041,12 +1041,17 @@ type staleSANCA struct {
 	store  *recordingCertStore
 	issued *x509.Certificate
 	calls  int
-	caErr  error
+	caErr  error // what CACertificate fails with once a certificate is issued
 }
 
 func (m *staleSANCA) CertStore() certstore.CertStore { return m.store }
 
-func (m *staleSANCA) CACertificate() (*x509.Certificate, error) { return m.caCert, m.caErr }
+func (m *staleSANCA) CACertificate() (*x509.Certificate, error) {
+	if m.calls == 0 {
+		return m.caCert, nil
+	}
+	return m.caCert, m.caErr
+}
 
 func (m *staleSANCA) IssueCertificateWithProfile(_ context.Context, req *ca.CertificateRequest, _ string) (*ca.IssuedCertificate, error) {
 	m.calls++
