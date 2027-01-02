@@ -21,6 +21,10 @@ const CategoryTransparencyLog CommandCategory = "transparency-log"
 // log, so every transparency-log verb returns ErrNotConfigured there.
 const ReasonEmbeddedNoTransparencyLog = "embedded service opens no transparency log (sdk/go/embedded.go)"
 
+// EmbeddedNoTransparencyLogError is the refusal every embedded
+// transparency-log verb prints (pkg/xkms.ErrNotConfigured).
+const EmbeddedNoTransparencyLogError = "keystore: subsystem not configured"
+
 // The digests of the two entries the family appends (SHA-256 of "a" and "b").
 const (
 	tlogDigestA = "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
