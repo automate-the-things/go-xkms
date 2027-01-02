@@ -397,13 +397,32 @@ func TestClusterCA_Rotate(t *testing.T) {
 	require.ErrorIs(t, err, ErrKubernetesClusterNotFound)
 }
 
+// faultyStore also fails the storing of a CA's certificate.
+type faultyStore struct {
+	faultyKeys
+	// storeErr is returned in place of storing the certificate.
+	storeErr error
+	// beforeStore runs right before the certificate is stored.
+	beforeStore func()
+}
+
+func (k *faultyStore) StoreCACertificate(ctx context.Context, tenantID, caID string, cert *x509.Certificate) error {
+	if k.beforeStore != nil {
+		k.beforeStore()
+	}
+	if k.storeErr != nil {
+		return k.storeErr
+	}
+	return k.Service.StoreCACertificate(ctx, tenantID, caID, cert)
+}
+
 func TestClusterCA_FailureLeavesNothing(t *testing.T) {
 	ctx := context.Background()
 	f := newInspectionFixture(t)
 	svc := f.replica(t)
 	kubeRoot(t, svc, kubeTenant)
 	keysBefore := f.keyCount(t)
-	keys := &faultyKeys{TenantCAKeys: f.keys, storeErr: errCertStoreDown}
+	keys := &faultyStore{faultyKeys: faultyKeys{Service: f.keys}, storeErr: errCertStoreDown}
 	svc.SetTenantCAKeys(keys)
 
 	// The request is cancelled too: the clean-up still runs.
@@ -444,7 +463,7 @@ func TestClusterCA_FailedRotationKeepsTheOldCAs(t *testing.T) {
 	made, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
 	require.NoError(t, err)
 	count := f.keyCount(t)
-	keys := &faultyKeys{TenantCAKeys: f.keys, storeErr: errCertStoreDown}
+	keys := &faultyStore{faultyKeys: faultyKeys{Service: f.keys}, storeErr: errCertStoreDown}
 	svc.SetTenantCAKeys(keys)
 	_, err = svc.RotateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
 	require.ErrorIs(t, err, errCertStoreDown)
@@ -477,7 +496,7 @@ func TestClusterCA_DeletedWhileCreated(t *testing.T) {
 	kubeRoot(t, svc, kubeTenant)
 	keysBefore := f.keyCount(t)
 	var once sync.Once
-	svc.SetTenantCAKeys(&faultyKeys{TenantCAKeys: f.keys, beforeStore: func() {
+	svc.SetTenantCAKeys(&faultyStore{faultyKeys: faultyKeys{Service: f.keys}, beforeStore: func() {
 		once.Do(func() { require.NoError(t, other.DeleteKubernetesClusterCAs(ctx, kubeTenant, "prod")) })
 	}})
 	_, err := svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
