@@ -479,6 +479,17 @@ func publicKeyAlgorithm(key crypto.PublicKey) x509.PublicKeyAlgorithm {
 	return x509.Ed25519
 }
 
+// keyAlgorithmName names the algorithm of cert's key with its curve or size.
+func keyAlgorithmName(cert *x509.Certificate) string {
+	switch pub := cert.PublicKey.(type) {
+	case *ecdsa.PublicKey:
+		return cert.PublicKeyAlgorithm.String() + "-" + pub.Params().Name
+	case *rsa.PublicKey:
+		return fmt.Sprintf("RSA-%d", pub.N.BitLen())
+	}
+	return cert.PublicKeyAlgorithm.String()
+}
+
 // abandonKubernetesCAs removes the keys and reservations of a creation or
 // rotation that failed. While a key cannot be deleted the record keeps naming
 // it, so that a deletion can finish. When the record holds exactly the made
