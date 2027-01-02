@@ -630,7 +630,7 @@ func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripl
 		if err == nil {
 			return nil
 		}
-		if refusal == nil || snpRefusalRank(err) < snpRefusalRank(refusal) {
+		if refusal == nil || refusalRank(snpTripleRefusals[:], err) < refusalRank(snpTripleRefusals[:], refusal) {
 			refusal = err
 		}
 	}
@@ -651,14 +651,14 @@ func matchSNPTriples(name string, triples []refvalue.ReferenceValue, ev snpTripl
 // is refused for anything else.
 var snpTripleRefusals = [...]error{ErrTCBBelowFloor, ErrHostData, ErrReference, ErrInstance}
 
-// snpRefusalRank is the place of err's reason in snpTripleRefusals.
-func snpRefusalRank(err error) int {
-	for i, reason := range snpTripleRefusals {
+// refusalRank is the place of err's reason in reasons, or after them all.
+func refusalRank(reasons []error, err error) int {
+	for i, reason := range reasons {
 		if errors.Is(err, reason) {
 			return i
 		}
 	}
-	return len(snpTripleRefusals)
+	return len(reasons)
 }
 
 // checkSNPTriple checks the rest of a triple whose launch measurement ev
