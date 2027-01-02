@@ -16,9 +16,11 @@ package commands
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -88,14 +90,39 @@ func TestRunCommand_ReturnsWhenAnExitedCommandLeavesStdoutOpen(t *testing.T) {
 	}
 }
 
+// TestRunCommand_TimeoutErrorMasksCredentials passes every flag whose value
+// is a secret in both forms. The flags are written out here, so one taken
+// from secretFlags fails the test, as does one added there only.
 func TestRunCommand_TimeoutErrorMasksCredentials(t *testing.T) {
-	const token, pin = "SENTINEL-TOKEN-91", "SENTINEL-PIN-92"
+	flags := []string{
+		"--token", "--password", "--pin", "--so-pin", "--secret",
+		"--new-pin", "--current-pin", "--passphrase", "--recovery-code",
+		"--credential-hex", "--access-token", "--value",
+		"--refresh-token", "--id-token", "--client-secret",
+		"--pkcs11-pin", "--user-pin", "--key-hex", "--owner-auth",
+	}
+	if !slices.Equal(flags, secretFlags) {
+		t.Errorf("secretFlags %v, want the flags this test passes %v", secretFlags, flags)
+	}
+
+	args := []string{"pin", "set"}
+	names := []string{"pin set"}
+	sentinels := map[string]string{}
+	for i, flag := range flags {
+		spaced, joined := fmt.Sprintf("SENTINEL-SPACED-%d-", i), fmt.Sprintf("SENTINEL-JOINED-%d-", i)
+		args = append(args, flag, spaced, flag+"="+joined)
+		names = append(names, flag+" [REDACTED]", flag+"=[REDACTED]")
+		sentinels[spaced], sentinels[joined] = flag+" value", flag+"=value"
+	}
+
 	r := &TestRunner{CLIBinPath: standInCLI(t, "exec sleep "+standInSleep), Timeout: time.Second}
 	start := time.Now()
-	_, _, err := r.RunCommand(t, "--token", token, "pin", "set", "--new-pin="+pin)
-	requireEndedAtLimit(t, err, start, "--token", "--new-pin", "pin set")
-	if strings.Contains(err.Error(), token) || strings.Contains(err.Error(), pin) {
-		t.Errorf("error carries a credential: %v", err)
+	_, _, err := r.RunCommand(t, args...)
+	requireEndedAtLimit(t, err, start, names...)
+	for sentinel, form := range sentinels {
+		if strings.Contains(err.Error(), sentinel) {
+			t.Errorf("error carries the credential of %q: %v", form, err)
+		}
 	}
 }
 

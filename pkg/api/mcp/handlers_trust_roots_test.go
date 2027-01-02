@@ -28,6 +28,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/internal/daotestutil"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 	sdkssh "github.com/jeremyhahn/go-xkms/sdk/go/client/ssh"
 )
@@ -132,13 +133,13 @@ func applyTrustRootList(t *testing.T, s *Server) string {
 		Roots:    [][]byte{root.Cert.Raw},
 	})
 	require.NoError(t, err)
-	digest := sha256.Sum256(truststore.RootListPAE(payload))
+	digest := sha256.Sum256(dsse.PAE(truststore.RootListPayloadType, payload))
 	sig, err := ecdsa.SignASN1(rand.Reader, authority.Key, digest[:])
 	require.NoError(t, err)
-	signed, err := json.Marshal(truststore.RootListEnvelope{
+	signed, err := json.Marshal(dsse.Envelope{
 		PayloadType: truststore.RootListPayloadType,
 		Payload:     payload,
-		Signatures:  []truststore.RootListSignatureItem{{KeyID: truststore.Fingerprint(authority.Cert), Sig: sig}},
+		Signatures:  []dsse.Signature{{KeyID: truststore.Fingerprint(authority.Cert), Sig: sig}},
 	})
 	require.NoError(t, err)
 	_, err = s.xkmsService.TrustRootStore().ApplyRootList(t.Context(),

@@ -24,6 +24,10 @@
 // round-trips without being declared. KeyAlgorithms.HMAC is not driven,
 // because the backend contract has no MAC operation.
 //
+// Under GODEBUG=fips140=only a declared shape the Go Cryptographic Module does
+// not approve must be refused by a backend that computes in this process, and
+// its case then runs in a child process outside that mode.
+//
 // The package is exported so a backend registered from another module runs
 // the same suite unchanged:
 //
@@ -285,7 +289,7 @@ func (s *suite) ed25519KeyShape() shape {
 // type is always the encryption one.
 func (s *suite) x25519KeyShape() shape {
 	return shape{
-		name: "X25519",
+		name: x25519Name,
 		attrs: func(cn string, _ types.KeyType) (*types.KeyAttributes, error) {
 			return &types.KeyAttributes{
 				CN:               cn,
@@ -452,11 +456,25 @@ func (s *suite) keys(t *testing.T) {
 
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
+			// A symmetric key runs its algorithm here only when it is opaque,
+			// or when the backend sets up the cipher as it creates the key.
+			if sh.symmetric == "" && !s.runsHere(t, sh) {
+				return
+			}
 			get := sh.op("GetKey")
-			attrs, id := s.generate(t, sh, "keys", backend.KEY_TYPE_TLS)
+			attrs, _, id, err := s.tryGenerate(t, sh, "keys", backend.KEY_TYPE_TLS)
+			if err != nil && governed(sh) {
+				s.checkAnswer(t, sh, err)
+				return
+			}
+			if err != nil {
+				t.Fatalf("conformance: %v", err)
+			}
 			var generated types.SymmetricEncrypter
 			if isOpaque(id) {
-				var err error
+				if !s.runsHere(t, sh) {
+					return
+				}
 				if generated, err = s.encrypter(t, attrs); err != nil {
 					t.Fatalf("conformance: after %s: %v", sh.op("GenerateKey"), err)
 				}
@@ -785,6 +803,9 @@ func (s *suite) symmetricEncryption(t *testing.T) {
 	}
 	for _, alg := range s.caps.KeyAlgorithms.Symmetric {
 		t.Run(string(alg), func(t *testing.T) {
+			if !s.runsHere(t, s.symmetricShape(alg)) {
+				return
+			}
 			if err := s.symmetricRoundTrip(t, alg); err != nil {
 				t.Fatalf("conformance: %v", err)
 			}
@@ -1176,7 +1197,8 @@ var (
 
 // keyAlgorithms proves Capabilities().KeyAlgorithms field by field: every
 // declared shape round-trips and no shape of the fixed list round-trips
-// undeclared.
+// undeclared. An undeclared shape is attempted as it is in FIPS mode too: any
+// refusal is right for it.
 func (s *suite) keyAlgorithms(t *testing.T) {
 	algs := s.caps.KeyAlgorithms
 	t.Run("RSAKeySizes", func(t *testing.T) {
@@ -1205,10 +1227,16 @@ func (s *suite) keyAlgorithms(t *testing.T) {
 		})
 	})
 	t.Run("X25519", func(t *testing.T) {
+		if algs.X25519 && !s.runsHere(t, s.x25519KeyShape()) {
+			return
+		}
 		checkFlag(t, "X25519", algs.X25519, s.x25519RoundTrip)
 	})
 	t.Run("Symmetric", func(t *testing.T) {
 		checkField(t, "Symmetric", symmetricShapes, algs.Symmetric, func(t *testing.T, alg types.SymmetricAlgorithm) (string, error) {
+			if slices.Contains(algs.Symmetric, alg) && !s.runsHere(t, s.symmetricShape(alg)) {
+				return string(alg), nil
+			}
 			return string(alg), s.symmetricRoundTrip(t, alg)
 		})
 	})
@@ -1275,42 +1303,20 @@ func (s *suite) signRoundTrip(t *testing.T, sh shape, keyType types.KeyType) err
 	return signAndVerify(sh, signer, id)
 }
 
-// x25519RoundTrip generates two X25519 keys and derives the same shared
-// secret in both directions through types.KeyAgreement, then derives with a
-// key made outside the backend the secret crypto/ecdh computes for that
-// peer, so an answer that is only consistent with itself fails.
+// x25519RoundTrip runs x25519BothWays, then derives with a key made outside
+// the backend the secret crypto/ecdh computes for that peer, so an answer
+// that is only consistent with itself fails.
 func (s *suite) x25519RoundTrip(t *testing.T) error {
 	t.Helper()
-	agreement, ok := s.kp.(types.KeyAgreement)
-	if !ok {
-		return fmt.Errorf("%T does not implement types.KeyAgreement", s.kp)
-	}
-	var attrs [2]*types.KeyAttributes
-	var pubs [2]crypto.PublicKey
-	for i := range attrs {
-		a, _, pub, err := s.tryGenerate(t, s.x25519KeyShape(), "x25519", backend.KEY_TYPE_ENCRYPTION)
-		if err != nil {
-			return err
-		}
-		attrs[i], pubs[i] = a, pub
-	}
-	first, err := agreement.DeriveSharedSecret(s.ctx(t), attrs[0], pubs[1])
-	if err != nil {
-		return fmt.Errorf("DeriveSharedSecret X25519: %w", err)
-	}
-	second, err := agreement.DeriveSharedSecret(s.ctx(t), attrs[1], pubs[0])
-	if err != nil {
-		return fmt.Errorf("DeriveSharedSecret X25519 in the other direction: %w", err)
-	}
-	if !bytes.Equal(first, second) {
-		return errors.New("DeriveSharedSecret X25519 derives different secrets in the two directions")
-	}
-
-	peerPub, want, err := x25519Peer(pubs[0])
+	agreement, attrs, pub, err := s.x25519BothWays(t)
 	if err != nil {
 		return err
 	}
-	got, err := agreement.DeriveSharedSecret(s.ctx(t), attrs[0], peerPub)
+	peerPub, want, err := x25519Peer(pub)
+	if err != nil {
+		return err
+	}
+	got, err := agreement.DeriveSharedSecret(s.ctx(t), attrs, peerPub)
 	if err != nil {
 		return fmt.Errorf("DeriveSharedSecret X25519 with an outside peer: %w", err)
 	}
@@ -1318,6 +1324,39 @@ func (s *suite) x25519RoundTrip(t *testing.T) error {
 		return errors.New("DeriveSharedSecret X25519 derives a secret other than the outside peer's")
 	}
 	return nil
+}
+
+// x25519BothWays generates two X25519 keys and derives the same shared secret
+// in both directions through types.KeyAgreement. It computes nothing on X25519
+// itself. It returns the backend's key agreement, and the attributes and the
+// public half of the first key.
+func (s *suite) x25519BothWays(t *testing.T) (types.KeyAgreement, *types.KeyAttributes, crypto.PublicKey, error) {
+	t.Helper()
+	agreement, ok := s.kp.(types.KeyAgreement)
+	if !ok {
+		return nil, nil, nil, fmt.Errorf("%T does not implement types.KeyAgreement", s.kp)
+	}
+	var attrs [2]*types.KeyAttributes
+	var pubs [2]crypto.PublicKey
+	for i := range attrs {
+		a, _, pub, err := s.tryGenerate(t, s.x25519KeyShape(), "x25519", backend.KEY_TYPE_ENCRYPTION)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		attrs[i], pubs[i] = a, pub
+	}
+	first, err := agreement.DeriveSharedSecret(s.ctx(t), attrs[0], pubs[1])
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("DeriveSharedSecret X25519: %w", err)
+	}
+	second, err := agreement.DeriveSharedSecret(s.ctx(t), attrs[1], pubs[0])
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("DeriveSharedSecret X25519 in the other direction: %w", err)
+	}
+	if !bytes.Equal(first, second) {
+		return nil, nil, nil, errors.New("DeriveSharedSecret X25519 derives different secrets in the two directions")
+	}
+	return agreement, attrs[0], pubs[0], nil
 }
 
 // x25519Peer makes an X25519 key outside the backend. It returns the key's
