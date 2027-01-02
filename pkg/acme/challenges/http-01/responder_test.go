@@ -359,9 +359,162 @@ func TestResponder_CloseStopsTheResponder(t *testing.T) {
 	}
 }
 
+// TestResponder_CloseFreesTheAddress: the address binds again right after
+// Close, also when Close comes before the serve goroutine has started, and
+// when a Shutdown came first.
+func TestResponder_CloseFreesTheAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		stop func(*Responder) error
+	}{
+		{"Close", (*Responder).Close},
+		{"Shutdown and Close", func(r *Responder) error {
+			return errors.Join(r.Shutdown(context.Background()), r.Close())
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Which goroutine runs first is up to the scheduler, so try often.
+			for i := range 200 {
+				r, err := NewResponder(ResponderConfig{Addr: "127.0.0.1:0", KeyAuth: "token.thumbprint"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				addr := r.Addr().String()
+				if err := tc.stop(r); err != nil {
+					t.Fatalf("round %d: %v", i, err)
+				}
+				listener, err := net.Listen("tcp", addr)
+				if err != nil {
+					t.Fatalf("round %d: the address is still taken: %v", i, err)
+				}
+				if err := listener.Close(); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// TestResponder_CloseIsBounded: a Close whose serve goroutine does not end
+// gives up after ShutdownTimeout, and can be called again.
+func TestResponder_CloseIsBounded(t *testing.T) {
+	r := &Responder{server: &http.Server{}, shutdownTimeout: time.Millisecond, done: make(chan struct{})}
+	var shutdownErr ResponderShutdownError
+	if err := r.Close(); !errors.As(err, &shutdownErr) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Close = %v, want a ResponderShutdownError for the deadline", err)
+	}
+	close(r.done)
+	if err := r.Close(); err != nil {
+		t.Errorf("second Close: %v", err)
+	}
+}
+
 // TestResponder_ShutdownContextExpired holds a request open across the
 // shutdown so the graceful path cannot complete, and asserts the deadline is
 // reported as a typed error rather than swallowed.
+// holdResponse requests the challenge of responder and reads only the status
+// line. If the key authorization is larger than the socket buffers, the
+// response stays in flight until the connection is read or closed.
+func holdResponse(t *testing.T, responder *Responder) net.Conn {
+	t.Helper()
+	conn, err := net.DialTimeout("tcp", responder.Addr().String(), 5*time.Second)
+	if err != nil {
+		t.Fatalf("dial responder: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	request := fmt.Sprintf("GET %stoken-expired HTTP/1.1\r\nHost: acme\r\n\r\n", wellKnownChallengePath)
+	if _, err := io.WriteString(conn, request); err != nil {
+		t.Fatalf("write challenge request: %v", err)
+	}
+
+	// Reading the status line proves the server accepted the connection and
+	// entered the handler; the remaining megabytes stay unread.
+	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
+		t.Fatalf("set read deadline: %v", err)
+	}
+	statusLine, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil {
+		t.Fatalf("read status line: %v", err)
+	}
+	if !strings.Contains(statusLine, "200") {
+		t.Fatalf("status line = %q, want a 200", statusLine)
+	}
+	return conn
+}
+
+// waitContext reports on waiting that somebody asked for its Done channel. A
+// Shutdown that gets a context with a deadline does so once it has found a
+// request in flight and starts to wait for it.
+type waitContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func (c *waitContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
+// TestResponder_CloseInterruptsShutdown: a Close that comes while a graceful
+// Shutdown waits for a response does not wait for the Shutdown's deadline.
+// Both report that the responder has stopped, and its address is free.
+func TestResponder_CloseInterruptsShutdown(t *testing.T) {
+	responder, err := NewResponder(ResponderConfig{
+		Addr:         "127.0.0.1:0",
+		KeyAuth:      strings.Repeat("k", 32<<20),
+		WriteTimeout: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	holdResponse(t, responder)
+
+	// The deadline is far beyond the time this test waits for anything.
+	deadline, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	ctx := &waitContext{Context: deadline, waiting: make(chan struct{})}
+	shutdown, closed := make(chan error, 1), make(chan error, 1)
+	const limit = 30 * time.Second
+
+	go func() { shutdown <- responder.Shutdown(ctx) }()
+	select {
+	case <-ctx.waiting:
+	case err := <-shutdown:
+		t.Fatalf("Shutdown = %v while a response was in flight", err)
+	case <-time.After(limit):
+		t.Fatal("Shutdown did not start to wait")
+	}
+
+	go func() { closed <- responder.Close() }()
+	select {
+	case err := <-closed:
+		if err != nil {
+			t.Fatalf("Close: %v", err)
+		}
+	case <-time.After(limit):
+		t.Fatal("Close waits for the running Shutdown")
+	}
+	listener, err := net.Listen("tcp", responder.Addr().String())
+	if err != nil {
+		t.Fatalf("the address is still taken after Close: %v", err)
+	}
+	defer func() { _ = listener.Close() }()
+
+	select {
+	case err := <-shutdown:
+		if err != nil {
+			t.Errorf("Shutdown: %v", err)
+		}
+	case <-time.After(limit):
+		t.Fatal("Shutdown still waits after Close")
+	}
+	if err := errors.Join(responder.Shutdown(context.Background()), responder.Close()); err != nil {
+		t.Errorf("stopping again: %v", err)
+	}
+}
+
 func TestResponder_ShutdownContextExpired(t *testing.T) {
 	// A body far larger than any socket buffer keeps the server blocked in
 	// its response write while the test refuses to read, so the connection is
@@ -381,29 +534,7 @@ func TestResponder_ShutdownContextExpired(t *testing.T) {
 	}
 	defer func() { _ = responder.Close() }()
 
-	conn, err := net.DialTimeout("tcp", responder.Addr().String(), 5*time.Second)
-	if err != nil {
-		t.Fatalf("dial responder: %v", err)
-	}
-	defer func() { _ = conn.Close() }()
-
-	request := fmt.Sprintf("GET %stoken-expired HTTP/1.1\r\nHost: acme\r\n\r\n", wellKnownChallengePath)
-	if _, err := io.WriteString(conn, request); err != nil {
-		t.Fatalf("write challenge request: %v", err)
-	}
-
-	// Reading the status line proves the server accepted the connection and
-	// entered the handler; the remaining megabytes stay unread.
-	if err := conn.SetReadDeadline(time.Now().Add(10 * time.Second)); err != nil {
-		t.Fatalf("set read deadline: %v", err)
-	}
-	statusLine, err := bufio.NewReader(conn).ReadString('\n')
-	if err != nil {
-		t.Fatalf("read status line: %v", err)
-	}
-	if !strings.Contains(statusLine, "200") {
-		t.Fatalf("status line = %q, want a 200", statusLine)
-	}
+	conn := holdResponse(t, responder)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()

@@ -148,6 +148,7 @@ when the file pins a host.
 - `XKMS_SERVER_HOST` - Server host address
 - `XKMS_SERVER_REST_PORT` - REST API port
 - `XKMS_SERVER_GRPC_PORT` - gRPC server port
+- `XKMS_SERVER_QUIC_PORT` - checked when `protocols.quic` is true; no listener uses it, HTTP/3 is on the REST port
 - `XKMS_SERVER_MCP_PORT` - MCP server port
 - `XKMS_REST_HTTP3` - HTTP/3 on the REST port (`true`/`false`, default `true`); `false` binds no UDP socket and sends no `Alt-Svc`
 
@@ -197,6 +198,7 @@ Enable/disable different communication protocols:
 - `unix` - Unix domain socket (recommended for local access)
 - `rest` - REST API over HTTPS, with HTTP/3 on the same port number unless `rest.http3` is `false`
 - `grpc` - gRPC over TLS
+- `quic` - opens no listener; HTTP/3 comes with `rest` (`rest.http3`)
 - `mcp` - Model Context Protocol (JSON-RPC)
 
 ### Unix Socket Protocol

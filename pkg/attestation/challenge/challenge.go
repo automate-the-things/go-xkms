@@ -212,11 +212,13 @@ func (i *Issuer) Issue(ctx context.Context, tenant string, binding Binding) (*No
 }
 
 // put stores a new nonce record under key and returns it once a write took
-// no more than its share of the lifetime. Nobody knows the nonce yet, so
-// writing the record again changes nothing a caller has seen.
+// no more than its share of the lifetime, by the monotonic clock of the process
+// and by the Issuer's clock. Nobody knows the nonce yet, so writing the record
+// again changes nothing a caller has seen.
 func (i *Issuer) put(ctx context.Context, key string, binding Binding) (*record, error) {
 	var stored []byte
 	for range storeAttempts {
+		began := time.Now()
 		start := i.now()
 		issued := start.UTC()
 		rec := record{Binding: binding, IssuedAt: issued, ExpiresAt: issued.Add(i.lifetime)}
@@ -227,13 +229,15 @@ func (i *Issuer) put(ctx context.Context, key string, binding Binding) (*record,
 		if err := i.write(ctx, key, stored, data); err != nil {
 			return nil, err
 		}
-		// Two intervals, because the wall clock may be set during the write.
-		// The first, by the monotonic reading where the clock has one, says
-		// how long the store took. The second, by the wall clock alone, says
-		// how much of the lifetime is gone for whoever judges the stored
-		// expiry: more than one lifetime is left when it is negative.
+		// Three intervals, because the wall clock may be set during the write.
+		// The first two say how long the store took: by the process's
+		// monotonic clock, whatever clock is configured, and by the
+		// configured one, with its monotonic reading where it has one. The
+		// third, by the wall clock alone, says how much of the lifetime is
+		// gone for whoever judges the stored expiry: more than one lifetime
+		// is left when it is negative.
 		done := i.now()
-		if i.inShare(done.Sub(start)) && i.inShare(done.Round(0).Sub(start.Round(0))) {
+		if i.inShare(time.Since(began)) && i.inShare(done.Sub(start)) && i.inShare(done.Round(0).Sub(start.Round(0))) {
 			return &rec, nil
 		}
 		stored = data

@@ -95,6 +95,7 @@ func unusableState(t *testing.T) StorageConfig {
 type watchedState struct {
 	opened, open     atomic.Int64
 	noDelete, noSwap atomic.Bool
+	afterClaim       atomic.Pointer[func()]
 }
 
 // errRefusedWrite is the answer to a write watchedState refuses.
@@ -133,6 +134,17 @@ type watchedBackend struct {
 	deleter xkmsstorage.CompareAndDeleter
 	state   *watchedState
 	closed  sync.Once
+}
+
+// Get reads key and then calls afterClaim, once, when it was a claim.
+func (b *watchedBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := b.Backend.Get(ctx, key)
+	if err == nil && strings.Contains(key, "deployment-claims") {
+		if do := b.state.afterClaim.Swap(nil); do != nil {
+			(*do)()
+		}
+	}
+	return value, err
 }
 
 func (b *watchedBackend) CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, []byte, error) {
@@ -731,6 +743,7 @@ func TestCertificateManager_RevokeRetriesTheCleanup(t *testing.T) {
 	assert.ErrorContains(t, err, `certificate "web" with serial number a1 is revoked, but its record was not deleted`)
 
 	cfg.Storage = usable
+	leaseEnds(t, cfg) // the broken store kept the claim from being given up
 	refusal = "unauthorized"
 	err = cm.Revoke(ctx, "web", 0)
 	require.Error(t, err)
@@ -819,11 +832,10 @@ func TestCertificateManager_RevokeDeletesOnlyTheRevokedCertificate(t *testing.T)
 		cm := newCertTestManager(t, cfg)
 		revoked, err := cm.Request(ctx, "web")
 		require.NoError(t, err)
-		var replacement *CertResult
+		// A writer that takes no claim, as an older version is.
+		replacement := &CertResult{Certificate: certWithSerial(t, "web.example", 0xb1), KeyPEM: otherKeyPEM(t)}
 		a.onRevocation(func() {
-			var err error
-			replacement, err = cm.Request(ctx, "web")
-			assert.NoError(t, err)
+			seedIssued(t, cm.(*certificateManager), "web", replacement.KeyPEM, replacement.Certificate)
 		})
 
 		require.NoError(t, cm.Revoke(ctx, "web", 0))
@@ -879,7 +891,8 @@ func TestRenewalOrchestrator_DoesNotDeployARevokedCertificate(t *testing.T) {
 			deployedInto(cfg, out, "")
 
 			state.noDelete.Store(true)
-			state.noSwap.Store(tt.unmarked)
+			var first sync.Once
+			a.onRevocation(func() { first.Do(func() { state.noSwap.Store(tt.unmarked) }) })
 			err = cm.Revoke(ctx, "web", 0)
 			require.ErrorIs(t, err, errRefusedWrite)
 			assert.ErrorContains(t, err, "serial number a1 is revoked, but its record was not deleted")
@@ -892,8 +905,14 @@ func TestRenewalOrchestrator_DoesNotDeployARevokedCertificate(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, revoked.Certificate.Raw, info.Certificate.Raw, "the record is still there")
 			assert.Empty(t, info.KeyPEM, "its key is dropped")
-			var refused revokedCertificateError
-			require.ErrorAs(t, cm.Deploy(ctx, "web"), &refused)
+			err = cm.Deploy(ctx, "web")
+			if tt.unmarked {
+				var pending pendingRevocationError
+				require.ErrorAs(t, err, &pending)
+			} else {
+				var refused revokedCertificateError
+				require.ErrorAs(t, err, &refused)
+			}
 			entries, err := os.ReadDir(out)
 			require.NoError(t, err)
 			require.Empty(t, entries)
