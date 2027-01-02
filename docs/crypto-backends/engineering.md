@@ -182,9 +182,24 @@ A request the phone would sign as something else is refused with
   phone's salt, not the largest that fits; a verifier that detects the length,
   or expects the hash's, accepts the signature.
 
-The phone's PS256, PS384 and PS512 keys list as RSA. The listing does not say
-that they sign with PSS only; a PKCS#1 v1.5 request, the default padding, is
-refused.
+- **PSS options for a key that is no PS key.** An RS, ES or Ed25519 key refuses
+  them, whatever salt length they name.
+
+The Sign servicer answers `backend.ErrInvalidAlgorithm`, from this backend or
+another, as a validation error with the reason: REST 400, gRPC
+`InvalidArgument`, MCP invalid params. The phone's own refusal of an algorithm
+is answered the same way. A failure of the phone or of the connection, or a
+reply signed with another algorithm, stays an internal error.
+
+The phone's PS256, PS384 and PS512 keys list as RSA. The attributes of a listed
+RSA key carry its hash and its signature algorithm, so they say which keys sign
+with PSS only; a PKCS#1 v1.5 request for one, the default padding, is refused.
+
+A phone key signs under one name. The Sign servicer gives a request that names
+no hash the hash of the key's algorithm (SHA-384 for PS384 and for a P-384
+key), and Verify tries it too. The `key-service-signature` policy judges that name: a
+policy that forbids it refuses the key, whatever else it allows. A new phone
+RSA key is judged as the RS256, RS384 or RS512 key it becomes.
 
 These paths hand the message on, so they sign with a phone key: `crypto/x509`
 certificates and requests, `xkms.Sign`, the Sign servicer, the `xkms.Signer`
@@ -442,8 +457,9 @@ signals each backend maps are listed in
 §"Sealed-data authentication". Two new backend sentinels carry the AES-GCM
 refusal on the backends where it is not a provider exception:
 `azurekv.ErrCiphertextRejected` and `pkcs11.ErrCiphertextRejected` (the
-latter only for `CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE`
-and `CKR_AEAD_DECRYPT_FAILED`; `CKR_GENERAL_ERROR`, which SoftHSM before
+latter only for `CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE`,
+`CKR_AEAD_DECRYPT_FAILED` and `CKR_SIGNATURE_INVALID` from `C_Decrypt`;
+`CKR_GENERAL_ERROR`, which SoftHSM before
 2.7.0 also returns for a GCM tag mismatch, is never classified, and a
 `C_DecryptInit` failure is `pkcs11.ErrDecryptInit`).
 
