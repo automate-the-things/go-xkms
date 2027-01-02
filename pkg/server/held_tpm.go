@@ -196,6 +196,24 @@ type presealTPM struct {
 	keys store.KeyBackend
 }
 
+// PlatformSRKAttributes implements preseal.TPM. It returns a copy without the
+// PIN a user verified on the connection: a parent with a PIN is authorized with
+// a policy record of the connection's own key store, one without with the
+// platform measurements, as when the secret was sealed.
+func (t *presealTPM) PlatformSRKAttributes() (*types.KeyAttributes, error) {
+	attrs, err := t.TPM.PlatformSRKAttributes()
+	if err != nil || attrs == nil || attrs.TPMPolicy != types.TPMPolicyPlatform {
+		return attrs, err
+	}
+	srk := *attrs
+	srk.Password = nil
+	if attrs.TPMAttributes != nil {
+		own := *attrs.TPMAttributes
+		srk.TPMAttributes = &own
+	}
+	return &srk, nil
+}
+
 // Unseal implements types.Sealer.
 func (t *presealTPM) Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error) {
 	var own types.UnsealOptions
