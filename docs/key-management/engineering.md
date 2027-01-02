@@ -325,7 +325,7 @@ the RPC service is not the only caller of any of these:
   `GetImportParameters` and `UnwrapKeyByID`, line 1928) both call it as the
   last step before returning attributes.
 - **PKCS#11.** `Backend.GenerateRSAWithSize`
-  (`pkg/backend/pkcs11/pkcs11.go:1456`) resolves a zero size to
+  (`pkg/backend/pkcs11/pkcs11.go:1562`) resolves a zero size to
   `types.RSAKeySize2048` and then calls `types.ValidateRSAKeySize` before
   touching `b.pool`, so the refusal is reachable — and unit-testable —
   without a live HSM session. A size between 1 and 511 bits is refused like any other undersized

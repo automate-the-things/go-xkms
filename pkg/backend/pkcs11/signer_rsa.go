@@ -402,8 +402,10 @@ func buildYubiKeyRSATemplates(id []byte, keySize int) (pub, priv []*pkcs11.Attri
 //
 // The generic private key template names every operation the key is allowed to
 // perform, because PKCS#11 3.2 §4.9 defaults the usage flags it omits to
-// CK_FALSE: CKA_SIGN and CKA_DECRYPT for the signer and decrypter this returns,
-// and CKA_UNWRAP so an imported key can be delivered under this one.
+// CK_FALSE: CKA_SIGN and CKA_DECRYPT for the signer and decrypter this returns.
+// CKA_WRAP and CKA_UNWRAP are written as false, because a token may set what a
+// template leaves out: the key is for data, imported keys are delivered under
+// the backend's own wrapping key, and a token may refuse a key made for both.
 // CKA_DERIVE is deliberately absent — it is the flag C_DeriveKey checks on its
 // base key, and no derive mechanism in this backend takes an RSA base key, so
 // the §4.9 default of CK_FALSE is the correct value and granting it would widen
@@ -423,7 +425,7 @@ func generateRSAKeyPair(pool *SessionPool, id, label []byte, keySize int, isYubi
 			pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
 			pkcs11.NewAttribute(pkcs11.CKA_VERIFY, true),
 			pkcs11.NewAttribute(pkcs11.CKA_ENCRYPT, true),
-			pkcs11.NewAttribute(pkcs11.CKA_WRAP, true),
+			pkcs11.NewAttribute(pkcs11.CKA_WRAP, false),
 			pkcs11.NewAttribute(pkcs11.CKA_MODULUS_BITS, keySize),
 			pkcs11.NewAttribute(pkcs11.CKA_PUBLIC_EXPONENT, rsaPublicExponent65537),
 			pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
@@ -438,7 +440,7 @@ func generateRSAKeyPair(pool *SessionPool, id, label []byte, keySize int, isYubi
 			pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, generatedKeyExtractable),
 			pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
 			pkcs11.NewAttribute(pkcs11.CKA_DECRYPT, true),
-			pkcs11.NewAttribute(pkcs11.CKA_UNWRAP, true),
+			pkcs11.NewAttribute(pkcs11.CKA_UNWRAP, false),
 			pkcs11.NewAttribute(pkcs11.CKA_LABEL, label),
 			pkcs11.NewAttribute(pkcs11.CKA_ID, id),
 		}
@@ -482,17 +484,20 @@ func generateRSAKeyPair(pool *SessionPool, id, label []byte, keySize int, isYubi
 }
 
 // generateRSAWrappingKeyPair generates an RSA wrapping key pair with wrap/unwrap capabilities.
-// This is used for key import/export operations.
-func generateRSAWrappingKeyPair(pool *SessionPool, keyID []byte, keySize int) (*pkcs11RSASigner, error) {
+// This is used for key import/export operations. With keysOnly the pair wraps
+// and unwraps and does nothing else, which is all a token that unwraps in one
+// step needs; without it the pair also decrypts, for the two-step import, and
+// carries the other uses of data.
+func generateRSAWrappingKeyPair(pool *SessionPool, keyID []byte, keySize int, keysOnly bool) (*pkcs11RSASigner, error) {
 	pubTemplate := []*pkcs11.Attribute{
 		pkcs11.NewAttribute(pkcs11.CKA_CLASS, pkcs11.CKO_PUBLIC_KEY),
 		pkcs11.NewAttribute(pkcs11.CKA_KEY_TYPE, pkcs11.CKK_RSA),
 		pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
 		pkcs11.NewAttribute(pkcs11.CKA_ID, keyID),
 		pkcs11.NewAttribute(pkcs11.CKA_LABEL, keyID),
-		pkcs11.NewAttribute(pkcs11.CKA_ENCRYPT, true),
+		pkcs11.NewAttribute(pkcs11.CKA_ENCRYPT, !keysOnly),
 		pkcs11.NewAttribute(pkcs11.CKA_WRAP, true),
-		pkcs11.NewAttribute(pkcs11.CKA_VERIFY, true),
+		pkcs11.NewAttribute(pkcs11.CKA_VERIFY, !keysOnly),
 		pkcs11.NewAttribute(pkcs11.CKA_MODULUS_BITS, keySize),
 		pkcs11.NewAttribute(pkcs11.CKA_PUBLIC_EXPONENT, rsaPublicExponent65537),
 	}
@@ -506,9 +511,9 @@ func generateRSAWrappingKeyPair(pool *SessionPool, keyID []byte, keySize int) (*
 		pkcs11.NewAttribute(pkcs11.CKA_PRIVATE, true),
 		pkcs11.NewAttribute(pkcs11.CKA_SENSITIVE, true),
 		pkcs11.NewAttribute(pkcs11.CKA_EXTRACTABLE, false),
-		pkcs11.NewAttribute(pkcs11.CKA_DECRYPT, true),
+		pkcs11.NewAttribute(pkcs11.CKA_DECRYPT, !keysOnly),
 		pkcs11.NewAttribute(pkcs11.CKA_UNWRAP, true),
-		pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
+		pkcs11.NewAttribute(pkcs11.CKA_SIGN, !keysOnly),
 	}
 
 	var pubHandle, privHandle pkcs11.ObjectHandle
@@ -593,4 +598,26 @@ func findRSASigner(pool *SessionPool, id []byte) (*pkcs11RSASigner, error) {
 		publicKey:     pub,
 		label:         string(id),
 	}, nil
+}
+
+// exportImportedRSAPublicKey reads the public key of an imported RSA key from
+// its private object, the only one an import creates. A key the token made
+// itself had a public object: without it the pair is damaged, and is refused.
+func exportImportedRSAPublicKey(pool *SessionPool, privHandle pkcs11.ObjectHandle) (*rsa.PublicKey, error) {
+	err := pool.WithSession(func(session pkcs11.SessionHandle) error {
+		attrs, err := pool.Ctx().GetAttributeValue(session, privHandle, []*pkcs11.Attribute{
+			pkcs11.NewAttribute(pkcs11.CKA_LOCAL, nil),
+		})
+		if err != nil {
+			return &errs.Wrapped{Msg: "pkcs11: get the origin of an RSA key without a public key object", Err: err}
+		}
+		if len(attrs) == 0 || len(attrs[0].Value) != 1 || attrs[0].Value[0] != 0 {
+			return &errs.Detail{Err: ErrInvalidKeyAttributes, Detail: "a generated RSA key has no public key object"}
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return exportRSAPublicKey(pool, privHandle)
 }

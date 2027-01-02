@@ -119,3 +119,25 @@ func TestMapKeyOpError_WrapTargetNotSymmetric(t *testing.T) {
 		})
 	}
 }
+
+// TestMapKeyOpError_ImportNotSupportedByToken proves the refusal of an import
+// by the PKCS#11 backend, which matches two sentinels, maps to 501, reported
+// directly and behind the service's wrapper.
+func TestMapKeyOpError_ImportNotSupportedByToken(t *testing.T) {
+	refusal := &errs.Detail{
+		Err:    &errs.Joined{Lead: backend.ErrOperationNotSupported, Cause: backend.ErrImportNotSupported},
+		Detail: "this token unwraps only RSA private keys and secret keys",
+	}
+	for name, err := range map[string]error{
+		"direct":  refusal,
+		"wrapped": &xkms.ErrOperationWrap{Sentinel: xkms.ErrOperationFailed, Err: refusal},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			mapKeyOpError(w, err)
+			if w.Code != http.StatusNotImplemented {
+				t.Errorf("status = %d, want %d", w.Code, http.StatusNotImplemented)
+			}
+		})
+	}
+}
