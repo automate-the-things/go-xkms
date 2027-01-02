@@ -278,11 +278,13 @@ func TestCInitialize_OfflineLogHandlerMayRetry(t *testing.T) {
 			t.Setenv(unusable, filepath.Join(blocker, "below"))
 
 			captureLog(t) // puts the default logger back at the end
+			var calls int
 			var retried module.CK_RV
 			slog.SetDefault(slog.New(&retryingHandler{Handler: slog.DiscardHandler, retry: func() {
 				if err := os.Setenv(unusable, usable); err != nil {
 					t.Error(err)
 				}
+				calls++
 				retried, _ = callC(t, C_Initialize, cNull())
 			}}))
 			// A failure on this goroutine would run the cleanup of offlineEnv,
@@ -293,6 +295,9 @@ func TestCInitialize_OfflineLogHandlerMayRetry(t *testing.T) {
 			defer deadline.Stop()
 			if rv, _ := callC(t, C_Initialize, cNull()); rv != module.CKR_DEVICE_ERROR {
 				t.Errorf("C_Initialize = %s, want CKR_DEVICE_ERROR", rv)
+			}
+			if calls != 1 {
+				t.Fatalf("the log handler retried %d times, want once", calls)
 			}
 			if retried != module.CKR_OK {
 				t.Errorf("C_Initialize of the log handler = %s, want CKR_OK", retried)
