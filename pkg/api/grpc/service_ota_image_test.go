@@ -27,8 +27,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
@@ -212,4 +214,81 @@ func TestOTAImageKeyRPCs_NotInitialized(t *testing.T) {
 	assert.Equal(t, codes.Unavailable, status.Code(err))
 	_, err = s.SignOTAImage(ctx, &pb.SignOTAImageRequest{BoardId: otaTestBoard, Backend: crossTenantSource})
 	assert.Equal(t, codes.Unavailable, status.Code(err))
+}
+
+// TestOTAImageKeyRPCs_PairFields checks that each field of a key pair goes
+// from the message to the service and from the service's answer to the message,
+// and that a request that sets one is refused.
+func TestOTAImageKeyRPCs_PairFields(t *testing.T) {
+	pqBackend, levels, lmsType, lmotsType := "pq-store", uint32(3), "LMS_SHA256_M32_H10", "LMOTS_SHA256_N32_W4"
+	emptyText, zeroLevels := "", uint32(0)
+	assert.Equal(t, &transport.OTAImageKeyRequest{
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumBackend: &pqBackend, HSSLevels: &levels,
+		LMSType: &lmsType, LMOTSType: &lmotsType,
+	}, otaImageKeyRequest(&pb.OTAImageKeyRequest{
+		Backend: "software", BoardId: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumBackend: &pqBackend, HssLevels: &levels,
+		LmsType: &lmsType, LmotsType: &lmotsType,
+	}))
+	assert.Equal(t, &transport.OTAImageSignRequest{
+		Backend: "software", BoardID: "cm4", Data: []byte("classical-digest"),
+		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+	}, otaImageSignRequest(&pb.SignOTAImageRequest{
+		Backend: "software", BoardId: "cm4", Data: []byte("classical-digest"),
+		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+	}))
+
+	gotPublicKey := otaImagePublicKeyResponse(&transport.OTAImagePublicKeyResponse{
+		KeyID: "ota-image-cm4", BoardID: "cm4", Version: 7,
+		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCOSEKey: []byte("post-quantum-cose-key"),
+	})
+	assert.True(t, proto.Equal(&pb.OTAImagePublicKeyResponse{
+		KeyId: "ota-image-cm4", BoardId: "cm4", Version: 7,
+		Raw: []byte("raw"), CoseKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCoseKey: []byte("post-quantum-cose-key"),
+	}, gotPublicKey), "got %v", gotPublicKey)
+	gotSignature := otaImageSignResponse(&transport.OTAImageSignResponse{
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
+		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
+	})
+	assert.True(t, proto.Equal(&pb.OTAImageSignResponse{
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
+		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
+	}, gotSignature), "got %v", gotSignature)
+
+	s, _ := crossTenantService(t)
+	ctx := tenantCtx(crossTenantA)
+	_, err := s.CreateOTAImageKey(ctx, &pb.OTAImageKeyRequest{BoardId: otaTestBoard, Backend: crossTenantSource})
+	require.NoError(t, err)
+	for name, req := range map[string]*pb.OTAImageKeyRequest{
+		"algorithm":            {Algorithm: "ECDSA-SHA256+HSS-LMS"},
+		"post_quantum_backend": {PostQuantumBackend: &pqBackend},
+		"hss_levels":           {HssLevels: &levels},
+		"lms_type":             {LmsType: &lmsType},
+		"lmots_type":           {LmotsType: &lmotsType},
+
+		"empty post_quantum_backend": {PostQuantumBackend: &emptyText},
+		"zero hss_levels":            {HssLevels: &zeroLevels},
+		"empty lms_type":             {LmsType: &emptyText},
+		"empty lmots_type":           {LmotsType: &emptyText},
+	} {
+		t.Run(name, func(t *testing.T) {
+			req.Backend, req.BoardId = crossTenantSource, "new-board"
+			_, err := s.CreateOTAImageKey(ctx, req)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "create: %v", err)
+			req.BoardId = otaTestBoard
+			_, err = s.RotateOTAImageKey(ctx, req)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "rotate: %v", err)
+			_, err = s.ExportOTAImagePublicKey(ctx, req)
+			assert.Equal(t, codes.InvalidArgument, status.Code(err), "export: %v", err)
+		})
+	}
+	for _, data := range [][]byte{[]byte("image"), {}} {
+		_, err = s.SignOTAImage(ctx, &pb.SignOTAImageRequest{
+			BoardId: otaTestBoard, Backend: crossTenantSource, Data: []byte("image"), PostQuantumData: data,
+		})
+		assert.Equal(t, codes.InvalidArgument, status.Code(err), "sign: %v", err)
+	}
 }

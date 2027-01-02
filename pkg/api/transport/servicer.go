@@ -155,7 +155,7 @@ type KeyServicer interface {
 	// ExportOTAImagePublicKey returns a board's OTA image public key as raw
 	// X||Y and as a COSE_Key.
 	ExportOTAImagePublicKey(ctx context.Context, req *OTAImageKeyRequest) (*OTAImagePublicKeyResponse, error)
-	SignOTAImage(ctx context.Context, req *OTAImageSignRequest) (*SignResponse, error)
+	SignOTAImage(ctx context.Context, req *OTAImageSignRequest) (*OTAImageSignResponse, error)
 	GetImportParameters(ctx context.Context, req *GetImportParametersRequest) (*GetImportParametersResponse, error)
 	CopyKey(ctx context.Context, req *CopyKeyRequest) (*CopyKeyResponse, error)
 	ExportKeyMaterial(ctx context.Context, req *ExportKeyMaterialRequest) (*ExportKeyMaterialResponse, error)

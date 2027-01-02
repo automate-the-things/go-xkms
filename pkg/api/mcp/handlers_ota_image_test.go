@@ -19,6 +19,7 @@ import (
 	"crypto/elliptic"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -27,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -112,12 +114,10 @@ func TestOTAImageKeyMethods_CreateRotateSign(t *testing.T) {
 	result, err = callOTA(t, server, "xkms.signOTAImage",
 		OTAImageSignParams{BoardID: otaTestBoard, Backend: otaTestBackend, Data: digest[:], DataIsDigest: true})
 	require.NoError(t, err)
-	signed, ok := result.(SignResult)
+	signed, ok := result.(*transport.OTAImageSignResponse)
 	require.True(t, ok, "result is %T", result)
 	assert.Equal(t, uint32(2), signed.KeyVersion, "signs with the current version")
-	signature, ok := signed.Signature.([]byte)
-	require.True(t, ok, "signature is %T", signed.Signature)
-	assert.True(t, verifyOTASignature(t, otaPublicKey(t, rotated.PublicKeyPEM), digest[:], signature),
+	assert.True(t, verifyOTASignature(t, otaPublicKey(t, rotated.PublicKeyPEM), digest[:], signed.Signature),
 		"signature does not verify under the rotated key")
 }
 
@@ -212,4 +212,98 @@ func TestOTAImageKeyMethods_ExportPublicKey(t *testing.T) {
 	var opErr *KeyOpError
 	require.True(t, errors.As(err, &opErr), "error %v is not a KeyOpError", err)
 	assert.NotEqual(t, ErrCodeInvalidParams, opErr.Code, "a missing board key is not malformed input")
+}
+
+// TestOTAImageKeyMethods_PairFields checks that each field of a key pair goes
+// from the params to the service and from the service's answer to the result,
+// and that a request that sets one is refused.
+func TestOTAImageKeyMethods_PairFields(t *testing.T) {
+	pqBackend, levels, lmsType, lmotsType := "pq-store", uint32(3), "LMS_SHA256_M32_H10", "LMOTS_SHA256_N32_W4"
+	emptyText, zeroLevels := "", uint32(0)
+	var keyParams OTAImageKeyParams
+	require.NoError(t, json.Unmarshal([]byte(`{
+		"backend": "software", "board_id": "cm4", "algorithm": "ECDSA-SHA256+HSS-LMS",
+		"post_quantum_backend": "pq-store", "hss_levels": 3,
+		"lms_type": "LMS_SHA256_M32_H10", "lmots_type": "LMOTS_SHA256_N32_W4"}`), &keyParams))
+	assert.Equal(t, &transport.OTAImageKeyRequest{
+		Backend: "software", BoardID: "cm4", Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumBackend: &pqBackend, HSSLevels: &levels,
+		LMSType: &lmsType, LMOTSType: &lmotsType,
+	}, keyParams.serviceRequest())
+
+	rawSign, err := json.Marshal(map[string]any{
+		"backend": "software", "board_id": "cm4", "data": []byte("classical-digest"),
+		"data_is_digest": true, "post_quantum_data": []byte("post-quantum-data"),
+	})
+	require.NoError(t, err)
+	var signParams OTAImageSignParams
+	require.NoError(t, json.Unmarshal(rawSign, &signParams))
+	assert.Equal(t, &transport.OTAImageSignRequest{
+		Backend: "software", BoardID: "cm4", Data: []byte("classical-digest"),
+		DataIsDigest: true, PostQuantumData: []byte("post-quantum-data"),
+	}, signParams.serviceRequest())
+
+	gotPublicKey, err := json.Marshal(otaImagePublicKeyResult(&transport.OTAImagePublicKeyResponse{
+		KeyID: "ota-image-cm4", BoardID: "cm4", Version: 7,
+		Raw: []byte("raw"), COSEKey: []byte("cose-key"), Algorithm: "ECDSA-SHA256+HSS-LMS",
+		PostQuantumRaw: []byte("post-quantum-raw"), PostQuantumCOSEKey: []byte("post-quantum-cose-key"),
+	}))
+	require.NoError(t, err)
+	wantPublicKey, err := json.Marshal(map[string]any{
+		"key_id": "ota-image-cm4", "board_id": "cm4", "version": 7,
+		"raw": []byte("raw"), "cose_key": []byte("cose-key"), "algorithm": "ECDSA-SHA256+HSS-LMS",
+		"post_quantum_raw":      []byte("post-quantum-raw"),
+		"post_quantum_cose_key": []byte("post-quantum-cose-key"),
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(wantPublicKey), string(gotPublicKey))
+
+	// xkms.signOTAImage returns the service's answer as it is.
+	gotSignature, err := json.Marshal(&transport.OTAImageSignResponse{
+		Signature: []byte("signature"), Algorithm: "ECDSA-SHA256+HSS-LMS", KeyVersion: 7,
+		Hash: "SHA-256", PostQuantumSignature: []byte("post-quantum-signature"),
+	})
+	require.NoError(t, err)
+	wantSignature, err := json.Marshal(map[string]any{
+		"signature": []byte("signature"), "algorithm": "ECDSA-SHA256+HSS-LMS", "key_version": 7,
+		"hash": "SHA-256", "post_quantum_signature": []byte("post-quantum-signature"),
+	})
+	require.NoError(t, err)
+	assert.JSONEq(t, string(wantSignature), string(gotSignature))
+
+	server, _ := newOTAImageServer(t)
+	_, err = callOTA(t, server, "xkms.createOTAImageKey", OTAImageKeyParams{BoardID: otaTestBoard, Backend: otaTestBackend})
+	require.NoError(t, err)
+	refused := func(t *testing.T, method string, params any) {
+		t.Helper()
+		_, err := callOTA(t, server, method, params)
+		var opErr *KeyOpError
+		require.True(t, errors.As(err, &opErr), "%s: error %v is not a KeyOpError", method, err)
+		assert.Equal(t, ErrCodeInvalidParams, opErr.Code, method)
+	}
+	for name, params := range map[string]OTAImageKeyParams{
+		"algorithm":            {Algorithm: "ECDSA-SHA256+HSS-LMS"},
+		"post_quantum_backend": {PostQuantumBackend: &pqBackend},
+		"hss_levels":           {HSSLevels: &levels},
+		"lms_type":             {LMSType: &lmsType},
+		"lmots_type":           {LMOTSType: &lmotsType},
+
+		"empty post_quantum_backend": {PostQuantumBackend: &emptyText},
+		"zero hss_levels":            {HSSLevels: &zeroLevels},
+		"empty lms_type":             {LMSType: &emptyText},
+		"empty lmots_type":           {LMOTSType: &emptyText},
+	} {
+		t.Run(name, func(t *testing.T) {
+			params.Backend, params.BoardID = otaTestBackend, "new-board"
+			refused(t, "xkms.createOTAImageKey", params)
+			params.BoardID = otaTestBoard
+			refused(t, "xkms.rotateOTAImageKey", params)
+			refused(t, "xkms.exportOTAImagePublicKey", params)
+		})
+	}
+	for _, data := range [][]byte{[]byte("image"), {}} {
+		refused(t, "xkms.signOTAImage", OTAImageSignParams{
+			BoardID: otaTestBoard, Backend: otaTestBackend, Data: []byte("image"), PostQuantumData: data,
+		})
+	}
 }

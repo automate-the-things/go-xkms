@@ -47,6 +47,55 @@ func (s *Service) requireXKMSService() error {
 	return nil
 }
 
+// otaImageKeyRequest returns the service's form of req.
+func otaImageKeyRequest(req *pb.OTAImageKeyRequest) *transport.OTAImageKeyRequest {
+	return &transport.OTAImageKeyRequest{
+		Backend:            req.Backend,
+		BoardID:            req.BoardId,
+		Algorithm:          req.Algorithm,
+		PostQuantumBackend: req.PostQuantumBackend,
+		HSSLevels:          req.HssLevels,
+		LMSType:            req.LmsType,
+		LMOTSType:          req.LmotsType,
+	}
+}
+
+// otaImagePublicKeyResponse returns the wire form of resp.
+func otaImagePublicKeyResponse(resp *transport.OTAImagePublicKeyResponse) *pb.OTAImagePublicKeyResponse {
+	return &pb.OTAImagePublicKeyResponse{
+		KeyId:              resp.KeyID,
+		BoardId:            resp.BoardID,
+		Version:            resp.Version,
+		Raw:                resp.Raw,
+		CoseKey:            resp.COSEKey,
+		Algorithm:          resp.Algorithm,
+		PostQuantumRaw:     resp.PostQuantumRaw,
+		PostQuantumCoseKey: resp.PostQuantumCOSEKey,
+	}
+}
+
+// otaImageSignRequest returns the service's form of req.
+func otaImageSignRequest(req *pb.SignOTAImageRequest) *transport.OTAImageSignRequest {
+	return &transport.OTAImageSignRequest{
+		Backend:         req.Backend,
+		BoardID:         req.BoardId,
+		Data:            req.Data,
+		DataIsDigest:    req.DataIsDigest,
+		PostQuantumData: req.PostQuantumData,
+	}
+}
+
+// otaImageSignResponse returns the wire form of resp.
+func otaImageSignResponse(resp *transport.OTAImageSignResponse) *pb.OTAImageSignResponse {
+	return &pb.OTAImageSignResponse{
+		Signature:            resp.Signature,
+		KeyVersion:           resp.KeyVersion,
+		Hash:                 resp.Hash,
+		Algorithm:            resp.Algorithm,
+		PostQuantumSignature: resp.PostQuantumSignature,
+	}
+}
+
 // CreateOTAImageKey creates the ES256 OTA image-signing key of one
 // trusted-firmware board.
 func (s *Service) CreateOTAImageKey(ctx context.Context, req *pb.OTAImageKeyRequest) (*pb.GenerateKeyResponse, error) {
@@ -61,11 +110,7 @@ func (s *Service) CreateOTAImageKey(ctx context.Context, req *pb.OTAImageKeyRequ
 		return nil, err
 	}
 
-	resp, err := s.xkmsService.CreateOTAImageKey(ctx, &transport.OTAImageKeyRequest{
-		Backend:   req.Backend,
-		BoardID:   req.BoardId,
-		Algorithm: req.Algorithm,
-	})
+	resp, err := s.xkmsService.CreateOTAImageKey(ctx, otaImageKeyRequest(req))
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
@@ -93,11 +138,7 @@ func (s *Service) RotateOTAImageKey(ctx context.Context, req *pb.OTAImageKeyRequ
 		return nil, err
 	}
 
-	resp, err := s.xkmsService.RotateOTAImageKey(ctx, &transport.OTAImageKeyRequest{
-		Backend:   req.Backend,
-		BoardID:   req.BoardId,
-		Algorithm: req.Algorithm,
-	})
+	resp, err := s.xkmsService.RotateOTAImageKey(ctx, otaImageKeyRequest(req))
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
@@ -127,27 +168,17 @@ func (s *Service) ExportOTAImagePublicKey(ctx context.Context, req *pb.OTAImageK
 		return nil, err
 	}
 
-	resp, err := s.xkmsService.ExportOTAImagePublicKey(ctx, &transport.OTAImageKeyRequest{
-		Backend:   req.Backend,
-		BoardID:   req.BoardId,
-		Algorithm: req.Algorithm,
-	})
+	resp, err := s.xkmsService.ExportOTAImagePublicKey(ctx, otaImageKeyRequest(req))
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
 
-	return &pb.OTAImagePublicKeyResponse{
-		KeyId:   resp.KeyID,
-		BoardId: resp.BoardID,
-		Version: resp.Version,
-		Raw:     resp.Raw,
-		CoseKey: resp.COSEKey,
-	}, nil
+	return otaImagePublicKeyResponse(resp), nil
 }
 
 // SignOTAImage signs an OTA image with the current version of its board's
 // key, which the response's key_version names.
-func (s *Service) SignOTAImage(ctx context.Context, req *pb.SignOTAImageRequest) (*pb.SignResponse, error) {
+func (s *Service) SignOTAImage(ctx context.Context, req *pb.SignOTAImageRequest) (*pb.OTAImageSignResponse, error) {
 	keyID, err := s.otaImageKeyID(ctx, req.BoardId, req.Backend)
 	if err != nil {
 		return nil, err
@@ -159,15 +190,10 @@ func (s *Service) SignOTAImage(ctx context.Context, req *pb.SignOTAImageRequest)
 		return nil, err
 	}
 
-	resp, err := s.xkmsService.SignOTAImage(ctx, &transport.OTAImageSignRequest{
-		Backend:      req.Backend,
-		BoardID:      req.BoardId,
-		Data:         req.Data,
-		DataIsDigest: req.DataIsDigest,
-	})
+	resp, err := s.xkmsService.SignOTAImage(ctx, otaImageSignRequest(req))
 	if err != nil {
 		return nil, mapKeyOpError(ctx, s.xkmsService, err)
 	}
 
-	return &pb.SignResponse{Signature: resp.Signature, KeyVersion: resp.KeyVersion, Hash: resp.Hash}, nil
+	return otaImageSignResponse(resp), nil
 }

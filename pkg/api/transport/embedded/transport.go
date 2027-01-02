@@ -350,7 +350,7 @@ func (t *Transport) ExportOTAImagePublicKey(ctx context.Context, req *transport.
 
 // SignOTAImage signs an OTA image with the current version of its board's
 // key, which the response's KeyVersion names.
-func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.SignResponse, error) {
+func (t *Transport) SignOTAImage(ctx context.Context, req *transport.OTAImageSignRequest) (*transport.OTAImageSignResponse, error) {
 	if !t.connected {
 		return nil, ErrNotConnected
 	}

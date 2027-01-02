@@ -916,11 +916,23 @@ field xkms.v1.OIDCDeviceLogin 5 expires_at json=expiresAt singular google.protob
 field xkms.v1.OTAImageKeyRequest 1 board_id json=boardId singular string
 field xkms.v1.OTAImageKeyRequest 2 backend json=backend singular string
 field xkms.v1.OTAImageKeyRequest 3 algorithm json=algorithm singular string
+field xkms.v1.OTAImageKeyRequest 4 post_quantum_backend json=postQuantumBackend optional string
+field xkms.v1.OTAImageKeyRequest 5 hss_levels json=hssLevels optional uint32
+field xkms.v1.OTAImageKeyRequest 6 lms_type json=lmsType optional string
+field xkms.v1.OTAImageKeyRequest 7 lmots_type json=lmotsType optional string
 field xkms.v1.OTAImagePublicKeyResponse 1 key_id json=keyId singular string
 field xkms.v1.OTAImagePublicKeyResponse 2 board_id json=boardId singular string
 field xkms.v1.OTAImagePublicKeyResponse 3 version json=version singular uint32
 field xkms.v1.OTAImagePublicKeyResponse 4 raw json=raw singular bytes
 field xkms.v1.OTAImagePublicKeyResponse 5 cose_key json=coseKey singular bytes
+field xkms.v1.OTAImagePublicKeyResponse 6 algorithm json=algorithm singular string
+field xkms.v1.OTAImagePublicKeyResponse 7 post_quantum_raw json=postQuantumRaw singular bytes
+field xkms.v1.OTAImagePublicKeyResponse 8 post_quantum_cose_key json=postQuantumCoseKey singular bytes
+field xkms.v1.OTAImageSignResponse 1 signature json=signature singular bytes
+field xkms.v1.OTAImageSignResponse 2 key_version json=keyVersion singular uint32
+field xkms.v1.OTAImageSignResponse 3 hash json=hash singular string
+field xkms.v1.OTAImageSignResponse 4 algorithm json=algorithm singular string
+field xkms.v1.OTAImageSignResponse 5 post_quantum_signature json=postQuantumSignature singular bytes
 field xkms.v1.OfflineSigningRequest 1 common_name json=commonName singular string
 field xkms.v1.OfflineSigningRequest 2 csr_pem json=csrPem singular bytes
 field xkms.v1.OfflineSigningRequestsResponse 1 requests json=requests repeated xkms.v1.OfflineSigningRequest
@@ -1315,6 +1327,7 @@ field xkms.v1.SignOTAImageRequest 1 board_id json=boardId singular string
 field xkms.v1.SignOTAImageRequest 2 backend json=backend singular string
 field xkms.v1.SignOTAImageRequest 3 data json=data singular bytes
 field xkms.v1.SignOTAImageRequest 4 data_is_digest json=dataIsDigest singular bool
+field xkms.v1.SignOTAImageRequest 5 post_quantum_data json=postQuantumData optional bytes
 field xkms.v1.SignReleaseCoRIMRequest 1 repository json=repository singular string
 field xkms.v1.SignReleaseCoRIMRequest 2 corim json=corim singular bytes
 field xkms.v1.SignReleaseCoRIMResponse 1 signed_corim json=signedCorim singular bytes
@@ -1878,6 +1891,7 @@ message xkms.v1.OIDCCredentialTokens
 message xkms.v1.OIDCDeviceLogin
 message xkms.v1.OTAImageKeyRequest
 message xkms.v1.OTAImagePublicKeyResponse
+message xkms.v1.OTAImageSignResponse
 message xkms.v1.OfflineSigningRequest
 message xkms.v1.OfflineSigningRequestsRequest
 message xkms.v1.OfflineSigningRequestsResponse
@@ -2324,7 +2338,7 @@ rpc xkms.v1.KeystoreService.SetUserPIN(xkms.v1.SetUserPINRequest) returns (googl
 rpc xkms.v1.KeystoreService.ShareDevice(xkms.v1.ShareDeviceRequest) returns (xkms.v1.ShareDeviceResponse)
 rpc xkms.v1.KeystoreService.Sign(xkms.v1.SignRequest) returns (xkms.v1.SignResponse)
 rpc xkms.v1.KeystoreService.SignCSR(xkms.v1.SignCSRRequest) returns (xkms.v1.SignCSRResponse)
-rpc xkms.v1.KeystoreService.SignOTAImage(xkms.v1.SignOTAImageRequest) returns (xkms.v1.SignResponse)
+rpc xkms.v1.KeystoreService.SignOTAImage(xkms.v1.SignOTAImageRequest) returns (xkms.v1.OTAImageSignResponse)
 rpc xkms.v1.KeystoreService.SignReleaseCoRIM(xkms.v1.SignReleaseCoRIMRequest) returns (xkms.v1.SignReleaseCoRIMResponse)
 rpc xkms.v1.KeystoreService.SignTCGCSR(xkms.v1.SignTCGCSRRequest) returns (xkms.v1.SignTCGCSRResponse)
 rpc xkms.v1.KeystoreService.StorePIVCertificate(xkms.v1.StorePIVCertificateRequest) returns (google.protobuf.Empty)

@@ -26,6 +26,7 @@ import (
 	"io"
 	"math/big"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/fxamacker/cbor/v2"
@@ -146,7 +147,7 @@ func TestRotateOTAImageKey_OldVersionStillVerifies(t *testing.T) {
 
 	keyID, err := OTAImageKeyID("cm4")
 	require.NoError(t, err)
-	for _, sig := range []*transport.SignResponse{v1, v2} {
+	for _, sig := range []*transport.OTAImageSignResponse{v1, v2} {
 		// The generic Verify takes DER; the OTA signature is r || s.
 		resp, err := svc.Verify(ctx, &transport.VerifyRequest{
 			Backend: "software", KeyID: keyID, Data: image, Signature: otaSignatureToDER(t, sig.Signature),
@@ -563,4 +564,100 @@ func TestOTAImageKeys_ExportPublicKey(t *testing.T) {
 	verifier, err := cose.NewVerifier(cose.AlgorithmES256, pub)
 	require.NoError(t, err)
 	assert.NoError(t, verifier.Verify(image, sig.Signature), "the exported key verifies the new version's signature")
+}
+
+// TestCreateOTAImageKey_PairAlgorithmRefused checks that a request for a key
+// pair, by its algorithm or by any one of a pair's fields, is refused before a
+// key is made, rotated or used.
+func TestCreateOTAImageKey_PairAlgorithmRefused(t *testing.T) {
+	ctx := context.Background()
+	pqBackend, levels, lmsType, lmotsType := "pq-store", uint32(1), "LMS_SHA256_M32_H10", "LMOTS_SHA256_N32_W4"
+	emptyText, zeroLevels := "", uint32(0)
+	requests := map[string]*transport.OTAImageKeyRequest{
+		"algorithm":            {Algorithm: "ECDSA-SHA256+HSS-LMS"},
+		"post_quantum_backend": {Algorithm: OTAImageAlgorithmES256, PostQuantumBackend: &pqBackend},
+		"hss_levels":           {Algorithm: OTAImageAlgorithmES256, HSSLevels: &levels},
+		"lms_type":             {Algorithm: OTAImageAlgorithmES256, LMSType: &lmsType},
+		"lmots_type":           {LMOTSType: &lmotsType},
+
+		"empty post_quantum_backend": {PostQuantumBackend: &emptyText},
+		"zero hss_levels":            {HSSLevels: &zeroLevels},
+		"empty lms_type":             {LMSType: &emptyText},
+		"empty lmots_type":           {LMOTSType: &emptyText},
+	}
+	for name, req := range requests {
+		t.Run(name, func(t *testing.T) {
+			svc := setupDeriveService(t)
+			req.Backend, req.BoardID = "software", "cm4"
+
+			_, err := svc.CreateOTAImageKey(ctx, req)
+			require.ErrorIs(t, err, ErrOTAImageAlgorithm)
+			_, err = svc.ExportOTAImagePublicKey(ctx, otaKey("software", "cm4"))
+			require.ErrorIs(t, err, ErrKeyNotFound, "a refused create makes no key")
+
+			_, err = svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
+			require.NoError(t, err)
+			_, err = svc.RotateOTAImageKey(ctx, req)
+			assert.ErrorIs(t, err, ErrOTAImageAlgorithm)
+			_, err = svc.ExportOTAImagePublicKey(ctx, req)
+			assert.ErrorIs(t, err, ErrOTAImageAlgorithm)
+
+			exported, err := svc.ExportOTAImagePublicKey(ctx, otaKey("software", "cm4"))
+			require.NoError(t, err)
+			assert.Equal(t, uint32(1), exported.Version, "a refused rotate makes no version")
+			assert.Equal(t, OTAImageAlgorithmES256, exported.Algorithm)
+			assert.Empty(t, exported.PostQuantumRaw)
+			assert.Empty(t, exported.PostQuantumCOSEKey)
+		})
+	}
+
+	t.Run("post_quantum_data", func(t *testing.T) {
+		var signatures atomic.Int32
+		svc := setupWrappedProviderService(t, func(p types.KeyProvider) types.KeyProvider {
+			return countingSignatureProvider{p, &signatures}
+		})
+		_, err := svc.CreateOTAImageKey(ctx, otaKey("software", "cm4"))
+		require.NoError(t, err)
+		req := &transport.OTAImageSignRequest{
+			Backend: "software", BoardID: "cm4", Data: []byte("image"),
+		}
+		for _, data := range [][]byte{[]byte("image"), {}} {
+			req.PostQuantumData = data
+			signed, err := svc.SignOTAImage(ctx, req)
+			assert.ErrorIs(t, err, ErrOTAImageAlgorithm)
+			assert.Nil(t, signed, "a pair is never answered with one signature")
+			assert.Zero(t, signatures.Load(), "a refused request does not use the key")
+		}
+
+		req.PostQuantumData = nil
+		signed, err := svc.SignOTAImage(ctx, req)
+		require.NoError(t, err)
+		assert.Len(t, signed.Signature, 64)
+		assert.Empty(t, signed.PostQuantumSignature)
+		assert.Equal(t, int32(1), signatures.Load(), "the counter sees the signature of a request that is not refused")
+	})
+}
+
+// countingSignatureProvider hands out signers that count their signatures.
+type countingSignatureProvider struct {
+	types.KeyProvider
+	signatures *atomic.Int32
+}
+
+func (p countingSignatureProvider) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypto.Signer, error) {
+	signer, err := p.KeyProvider.Signer(ctx, attrs)
+	if err != nil {
+		return nil, err
+	}
+	return countingSigner{signer, p.signatures}, nil
+}
+
+type countingSigner struct {
+	crypto.Signer
+	signatures *atomic.Int32
+}
+
+func (s countingSigner) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	s.signatures.Add(1)
+	return s.Signer.Sign(rand, digest, opts)
 }
