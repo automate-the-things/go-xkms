@@ -249,6 +249,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **phone-key-stores** — the key stores of a paired phone as backends, with proof of where a key is — [#4649](../../issues/4649) — [plan](docs/plans/4649.md) — open
 - **pq-envelopes** — JOSE, COSE, DSSE, attestation results and manifest heads in ML-DSA and hybrid, as a composite where the envelope has one signature — [#3512](../../issues/3512) — open
 - **cose-sign-envelopes** — COSE_Sign messages with one signature for each signer, hybrid by default, and one typed refusal of an algorithm — [#3778](../../issues/3778), [docs/plans/3778.md](docs/plans/3778.md) — open; its last slice waits for go-qrdb `module-mcp-derivation`
+- **policy-document-signature** — one signed form for a policy document, JWS, and COSE on a microcontroller; a host supplies the documents a client asks for — [#4794](../../issues/4794), [docs/plans/4794.md](docs/plans/4794.md) — open
 - **pq-kem-wrap** — ML-KEM and hybrid HPKE suites for key release and key wrapping — [#3513](../../issues/3513) — open
 - **pq-hash-based** — SLH-DSA and HSS/LMS, with stateful signing only where the state is safe — [#3514](../../issues/3514) — open
 - **authz-key-backend** — roles and policies decide which backends a caller sees and uses — [#4650](../../issues/4650) — [plan](docs/plans/4650.md) — open
@@ -287,6 +288,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **manifest-session-binding** — fresh evidence bound to the serving key and the TLS session — [#3504](../../issues/3504) — open
 - **device-evidence** — one format and one check for the signed firmware statement of a device — [#4507](../../issues/4507), [docs/plans/4507.md](docs/plans/4507.md) — open
 - **manifest-policy** — one filter for release conditions, placement and call policy — [#3505](../../issues/3505) — open
+- **standing-conditions** — the Verifier judges the conditions its owner hands it for a device; the answer is part of the standing — [#4795](../../issues/4795), [docs/plans/4795.md](docs/plans/4795.md) — open
 - **manifest-bundle-verifier** — the bundle and its offline verifier — [#3506](../../issues/3506) — open
 - **provider-identity** — one credential source by workload identity federation for every cloud backend — [#3495](../../issues/3495) — open
 - **provider-placement-claims** — provider-signed placement claims from the instance identity document — [#3497](../../issues/3497) — open
