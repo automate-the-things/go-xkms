@@ -14,8 +14,17 @@
 package cloudidentity
 
 import (
+	"bytes"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/sha256"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/binary"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -23,9 +32,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/chacha20poly1305"
 )
 
 // connectProxy is a CONNECT proxy on a loopback address, the host name of the
@@ -213,5 +226,209 @@ func TestFederation_ProviderBehindProxyRefusesCertificate_AuthError(t *testing.T
 		if proxy.presented.Load() != 0 {
 			t.Errorf("%s: the proxy got a client certificate", scheme)
 		}
+	}
+}
+
+// alertingProxy is a connectProxy for one connection, over TLS 1.3, that can
+// end that connection with an alert of its choice while the tunnel is open.
+// crypto/tls cannot, so the record is made here.
+type alertingProxy struct {
+	*connectProxy
+	conn *recordConn
+
+	mu     sync.Mutex
+	suite  uint16
+	secret []byte // the proxy's application traffic secret
+}
+
+// recordConn counts the TLS records written to it, one in each Write.
+type recordConn struct {
+	net.Conn
+	mu      sync.Mutex
+	written uint64
+}
+
+func (c *recordConn) Write(b []byte) (int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.written++
+	return c.Conn.Write(b)
+}
+
+type recordListener struct {
+	net.Listener
+	conn *recordConn
+}
+
+func (l recordListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	l.conn.Conn = conn
+	return l.conn, nil
+}
+
+func startAlertingProxy(t *testing.T) *alertingProxy {
+	t.Helper()
+	p := &alertingProxy{connectProxy: new(connectProxy), conn: new(recordConn)}
+	var keyLog bytes.Buffer // written in the handshake, before the request is served
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The records of the handshake had other keys, and numbers of their own.
+		p.conn.mu.Lock()
+		p.conn.written = 0
+		p.conn.mu.Unlock()
+		p.mu.Lock()
+		p.suite = r.TLS.CipherSuite
+		for line := range strings.Lines(keyLog.String()) {
+			if fields := strings.Fields(line); len(fields) == 3 && fields[0] == "SERVER_TRAFFIC_SECRET_0" {
+				p.secret, _ = hex.DecodeString(fields[2])
+			}
+		}
+		p.mu.Unlock()
+		p.serve(w, r)
+	}))
+	srv.Listener = recordListener{Listener: srv.Listener, conn: p.conn}
+	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, SessionTicketsDisabled: true, KeyLogWriter: &keyLog}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.url = u
+	return p
+}
+
+// alert sends a fatal alert on the connection with the client, as RFC 9846,
+// sections 5.2 and 7.3, protects it.
+func (p *alertingProxy) alert(code byte) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	expand := func(label string, n int) ([]byte, error) {
+		info := append([]byte{0, byte(n), byte(len("tls13 ") + len(label))}, "tls13 "+label...)
+		return hkdf.Expand(sha256.New, p.secret, string(append(info, 0)), n)
+	}
+	var (
+		keyLen  int
+		newAEAD func(key []byte) (cipher.AEAD, error)
+	)
+	switch p.suite {
+	case tls.TLS_AES_128_GCM_SHA256:
+		keyLen, newAEAD = 16, func(key []byte) (cipher.AEAD, error) {
+			block, err := aes.NewCipher(key)
+			if err != nil {
+				return nil, err
+			}
+			return cipher.NewGCM(block)
+		}
+	case tls.TLS_CHACHA20_POLY1305_SHA256:
+		keyLen, newAEAD = chacha20poly1305.KeySize, chacha20poly1305.New
+	default:
+		return fmt.Errorf("the proxy's connection has the cipher suite %s", tls.CipherSuiteName(p.suite))
+	}
+	key, err := expand("key", keyLen)
+	if err != nil {
+		return err
+	}
+	nonce, err := expand("iv", 12)
+	if err != nil {
+		return err
+	}
+	aead, err := newAEAD(key)
+	if err != nil {
+		return err
+	}
+
+	p.conn.mu.Lock()
+	number := binary.BigEndian.AppendUint64(make([]byte, 4, 12), p.conn.written)
+	p.conn.mu.Unlock()
+	for i := range nonce {
+		nonce[i] ^= number[i]
+	}
+	plain := []byte{2, code, 21} // fatal, the alert, the content type
+	header := []byte{23, 3, 3, 0, byte(len(plain) + aead.Overhead())}
+	_, err = p.conn.Write(append(header, aead.Seal(nil, nonce, plain, header)...))
+	return err
+}
+
+// The provider has asked for the certificate, and then an alert that speaks
+// about a certificate ends the exchange. Only the provider's is a refusal.
+func TestFederation_AlertBehindHTTPSProxy_OnlyTheProvidersRefuses(t *testing.T) {
+	const badCertificate = 42
+	ca := newTenantCA(t)
+	cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), accountID(t, "acme", testAccount))
+	for name, version := range tlsVersions {
+		for sender, refused := range map[string]bool{"the provider": true, "the proxy": false} {
+			t.Run(name+"/"+sender, func(t *testing.T) {
+				proxy := startAlertingProxy(t)
+				over := make(chan struct{}) // closed once the client has its error
+				srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+				srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+				srv.TLS = &tls.Config{
+					MinVersion: version, MaxVersion: version, ClientAuth: tls.RequireAnyClientCert,
+					VerifyPeerCertificate: func([][]byte, [][]*x509.Certificate) error {
+						if refused {
+							return errors.New("refused") // crypto/tls sends bad_certificate
+						}
+						if err := proxy.alert(badCertificate); err != nil {
+							t.Errorf("the proxy's alert: %v", err)
+						}
+						<-over
+						return nil
+					},
+				}
+				srv.StartTLS()
+				t.Cleanup(srv.Close)
+
+				cred, err := proxiedSource(t, federationConfig(t, ProviderGCP, srv, cert), proxy.connectProxy).
+					Credential(t.Context(), testScope)
+				close(over)
+				if cred != nil || err == nil {
+					t.Fatalf("Credential = %v, %v; want an error", cred, err)
+				}
+				var op *net.OpError
+				if cause := errors.Unwrap(err); !errors.As(err, &op) || !strings.Contains(cause.Error(), "remote error: tls: bad certificate") {
+					t.Errorf("cause = %v, want the alert", cause)
+				}
+				if got := errors.Is(err, ErrAuthentication); got != refused {
+					t.Errorf("error = %v, an AuthError: %v, want %v", err, got, refused)
+				}
+				if proxy.tunnels.Load() != 1 {
+					t.Errorf("%d tunnels, want 1", proxy.tunnels.Load())
+				}
+			})
+		}
+	}
+}
+
+// net/http is told of a plain proxy in the place of an https one. The address
+// keeps the port of https and the proxy's login.
+func TestFederation_ProxyAddress(t *testing.T) {
+	for given, want := range map[string]string{
+		"https://user:pass@proxy.example": "http://user:pass@proxy.example:443",
+		"https://proxy.example:8443":      "http://proxy.example:8443",
+		"https://[2001:db8::1]":           "http://[2001:db8::1]:443",
+		"http://proxy.example":            "http://proxy.example",
+		"socks5://proxy.example":          "socks5://proxy.example",
+	} {
+		t.Run(given, func(t *testing.T) {
+			proxy, err := url.Parse(given)
+			if err != nil {
+				t.Fatal(err)
+			}
+			src := &federationSource{proxy: func(*http.Request) (*url.URL, error) { return proxy, nil }}
+			transport, ok := src.client(nil, new(atomic.Bool)).Transport.(*http.Transport)
+			if !ok {
+				t.Fatal("the client has no http.Transport")
+			}
+			got, err := transport.Proxy(httptest.NewRequest(http.MethodPost, "https://provider.example/", nil))
+			if err != nil || got.String() != want {
+				t.Errorf("proxy = %v, %v; want %s", got, err, want)
+			}
+			if proxy.String() != given {
+				t.Errorf("the configured address became %s", proxy)
+			}
+		})
 	}
 }
