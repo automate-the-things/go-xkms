@@ -515,6 +515,28 @@ var secretsAfter = map[string]func(ctx context.Context, c secretsBothClients, na
 	},
 }
 
+// secretsRefusal is a call of the callers without a verb's permission that
+// differs from the authorized one, and the check that it changed nothing.
+type secretsRefusal struct {
+	call func(ctx context.Context, c secretsBothClients, name string) error
+	kept func(ctx context.Context, c secretsBothClients, name string) error
+}
+
+// secretsRefusals has the verbs whose refused call carries a value of its own,
+// so that the authorized call cannot hide what a refused one wrote. c of kept
+// may use every verb.
+var secretsRefusals = map[string]secretsRefusal{
+	"submit": {
+		call: func(ctx context.Context, c secretsBothClients, name string) error {
+			return c.CredentialSubmit(ctx, &xkmssdk.SecretsSubmitRequest{Name: name, Value: []byte("refused")})
+		},
+		kept: func(ctx context.Context, c secretsBothClients, name string) error {
+			value, err := c.CredentialRetrieveBuffer(ctx, name)
+			return secretIs(value, err, "four")
+		},
+	},
+}
+
 // runVerbs runs the table on one client, a subtest per verb.
 func (n *secretsTransportNode) runVerbs(ctx context.Context, t *testing.T, c secretsBothClients, name string) {
 	t.Helper()
@@ -623,16 +645,23 @@ func TestSecretsOnEveryTransport_RefusedWithoutThePermission(t *testing.T) {
 				if before := secretsBefore[verb.name]; before != nil {
 					require.NoError(t, before(adminCtx, n, admin, name), "prepare %s", verb.name)
 				}
+				refusal, own := secretsRefusals[verb.name]
+				if !own {
+					refusal.call = verb.call
+				}
 				holder := -1
 				for i, held := range secretsPermissions {
 					if held == verb.permission {
 						holder = i
 						continue
 					}
-					err := verb.call(contexts[i], clients[i], name)
+					err := refusal.call(contexts[i], clients[i], name)
 					assert.True(t, secretsDenied(protocol, err), "%s with only %s: %v", verb.name, held, err)
 				}
 				require.NotEqual(t, -1, holder, "%s: no caller holds %s", verb.name, verb.permission)
+				if refusal.kept != nil {
+					require.NoError(t, refusal.kept(adminCtx, admin, name), "after the refused calls of %s", verb.name)
+				}
 				require.NoError(t, verb.call(contexts[holder], clients[holder], name), "%s with only %s", verb.name, verb.permission)
 				if after := secretsAfter[verb.name]; after != nil {
 					require.NoError(t, after(adminCtx, admin, name), "after %s", verb.name)
