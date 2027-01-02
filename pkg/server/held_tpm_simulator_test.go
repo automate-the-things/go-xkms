@@ -260,3 +260,60 @@ func TestHeldTPM_StaysOpenUntilTheNodeDrained(t *testing.T) {
 		})
 	}
 }
+
+// probedProvider is a PKCS#11 provider that runs probe as it closes.
+type probedProvider struct {
+	types.KeyProvider
+	probe func()
+}
+
+func (p *probedProvider) Close() error {
+	p.probe()
+	return nil
+}
+
+// providerKeystore is a keystore that closes the key provider under it.
+type providerKeystore struct {
+	xkms.Backend
+	provider types.KeyProvider
+}
+
+func (k *providerKeystore) Close() error { return k.provider.Close() }
+
+// TestHeldTPM_ClosesAfterTheNodeAndThePKCS11Provider proves the order of a
+// shutdown and of a failed start: the node, the PKCS#11 provider, the held TPM,
+// each closed once.
+func TestHeldTPM_ClosesAfterTheNodeAndThePKCS11Provider(t *testing.T) {
+	for name, teardown := range map[string]func(*Server) error{
+		"shutdown":     (*Server).Shutdown,
+		"failed start": func(s *Server) error { s.closeBackends(); return nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, _, _ := newHeldTPMServer(t)
+			reader := s.presealReader()
+			order := &closeOrder{}
+			closes := func(event string) func() {
+				return func() {
+					order.add(event)
+					_, err := reader.read(context.Background(), awsSealSecret)
+					assert.NoError(t, err, "the TPM must be open as the %s closes", event)
+				}
+			}
+			s.setSharedStorage(&drainingStorage{Backend: s.sharedStorage(), drain: closes(closedNode)})
+			provider := &probedProvider{probe: closes(closedProvider)}
+			s.keyProviders[string(xkms.BackendPKCS11)] = provider
+			s.backends[string(xkms.BackendPKCS11)] = &providerKeystore{provider: provider}
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				assert.NoError(t, teardown(s))
+			}()
+			within(t, "the teardown", done)
+
+			assert.Equal(t, []string{closedNode, closedProvider}, order.list())
+			_, err := reader.read(context.Background(), awsSealSecret)
+			require.ErrorIs(t, err, errHeldTPMClosed)
+		})
+	}
+}
