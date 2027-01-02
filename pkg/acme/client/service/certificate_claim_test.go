@@ -19,6 +19,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -26,6 +27,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -35,6 +38,7 @@ import (
 	"golang.org/x/crypto/acme"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/client"
+	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 )
 
 // claimsOf runs use on the claims of cfg, through a store handle of its own.
@@ -340,8 +344,240 @@ func TestCertificateManager_LostClaimIsNotARevocation(t *testing.T) {
 	}
 }
 
+// TestCertificateManager_DeployReportsTheRevocationFirst: a certificate that is
+// revoked or may be is reported as that, also when its specification has no
+// deploy section or is gone.
+func TestCertificateManager_DeployReportsTheRevocationFirst(t *testing.T) {
+	ctx := context.Background()
+	for _, removed := range []bool{false, true} {
+		t.Run("specification removed "+strconv.FormatBool(removed), func(t *testing.T) {
+			a := newTestAuthority(t, 24*time.Hour)
+			cm := managerOf(t, commandConfig(a, t.TempDir()))
+			_, err := cm.Request(ctx, "web")
+			require.NoError(t, err)
+			if removed {
+				delete(cm.config.Certificates, "web")
+			}
+			var nothing ErrNothingToDeploy
+			require.ErrorAs(t, cm.Deploy(ctx, "web"), &nothing)
+
+			revocationPending(t, cm, 1)
+			var pending pendingRevocationError
+			require.ErrorAs(t, cm.Deploy(ctx, "web"), &pending)
+
+			records, err := openIssuedCertificates(cm.config)
+			require.NoError(t, err)
+			stored, err := records.load(ctx, "web")
+			require.NoError(t, err)
+			require.NoError(t, records.markRevoked(ctx, stored, time.Now()))
+			require.NoError(t, records.close())
+			var revoked revokedCertificateError
+			require.ErrorAs(t, cm.Deploy(ctx, "web"), &revoked)
+		})
+	}
+}
+
+// failRevocations makes a answer each request to revoke with an error of the
+// server, after it has run before.
+func failRevocations(a *testAuthority, before func()) {
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/revoke-cert" {
+			serve.ServeHTTP(w, r)
+			return
+		}
+		before()
+		http.Error(w, "refused", http.StatusForbidden)
+	})
+}
+
+// TestCertificateManager_LostClaimIsSeenWhenARevocationFails: another process
+// takes over while the server fails the revocation. The error says that the claim
+// is lost, and the pending revocation is left to the other process.
+func TestCertificateManager_LostClaimIsSeenWhenARevocationFails(t *testing.T) {
+	ctx := context.Background()
+	for name, use := range map[string]func(*certificateManager) error{
+		"revoke": func(cm *certificateManager) error { return cm.Revoke(ctx, "web", 1) },
+		"request": func(cm *certificateManager) error {
+			revocationPending(t, cm, 1)
+			_, err := cm.Request(ctx, "web")
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAuthority(t, 24*time.Hour)
+			dir := t.TempDir()
+			late, other := managerOf(t, commandConfig(a, dir)), managerOf(t, commandConfig(a, dir))
+			_, err := late.Request(ctx, "web")
+			require.NoError(t, err)
+			failRevocations(a, func() {
+				leaseEnds(t, other.config)
+				_, release, err := other.claimDeployment(ctx, "web")
+				if assert.NoError(t, err) {
+					t.Cleanup(release)
+				}
+			})
+
+			err = use(late)
+			var lost deploymentClaimLostError
+			require.ErrorAs(t, err, &lost)
+			var pending pendingRevocationError
+			assert.NotErrorAs(t, err, &pending)
+			assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+			info, err := other.Show(ctx, "web")
+			require.NoError(t, err)
+			assert.True(t, info.revoked)
+		})
+	}
+}
+
 // TestCertificateManager_RetriesWithTheRecordedReason: the request that finishes
 // a pending revocation gives the server the reason of the first one.
+// TestCertificateManager_FailedDiscoveryIsNoRefusal: the server refuses to give a
+// new client its directory. That says nothing about the certificate, so the
+// revocation stays pending and nothing is ordered.
+func TestCertificateManager_FailedDiscoveryIsNoRefusal(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 24*time.Hour)
+	dir := t.TempDir()
+	_, err := managerOf(t, commandConfig(a, dir)).Request(ctx, "web")
+	require.NoError(t, err)
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/directory" {
+			serve.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/problem+json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"type":"urn:ietf:params:acme:error:unauthorized","detail":"refused"}`))
+	})
+
+	revoking := managerOf(t, commandConfig(a, dir))
+	err = revoking.Revoke(ctx, "web", 1)
+	require.Error(t, err)
+	assert.True(t, isRefusal(err), "the answer has the problem type of a refusal")
+	var refused refusedRevocationError
+	require.NotErrorAs(t, err, &refused)
+	info, err := revoking.Show(ctx, "web")
+	require.NoError(t, err)
+	assert.True(t, info.revoked, "the revocation is still pending")
+
+	_, err = managerOf(t, commandConfig(a, dir)).Request(ctx, "web")
+	var pending pendingRevocationError
+	require.ErrorAs(t, err, &pending)
+	assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+}
+
+// TestCertificateManager_LostClaimIsSeenBeforeTheOrder: another process takes over
+// while the server registers the account. No order is sent.
+func TestCertificateManager_LostClaimIsSeenBeforeTheOrder(t *testing.T) {
+	ctx := context.Background()
+	for name, status := range map[string]int{"registered": 0, "refused": http.StatusForbidden} {
+		t.Run(name, func(t *testing.T) {
+			a := newTestAuthority(t, 24*time.Hour)
+			dir := t.TempDir()
+			late, other := managerOf(t, commandConfig(a, dir)), managerOf(t, commandConfig(a, dir))
+			var orders atomic.Int64
+			var takeOver sync.Once
+			serve := a.Config.Handler
+			a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/new-order":
+					orders.Add(1)
+				case "/new-account":
+					takeOver.Do(func() {
+						leaseEnds(t, other.config)
+						_, release, err := other.claimDeployment(ctx, "web")
+						if assert.NoError(t, err) {
+							t.Cleanup(release)
+						}
+					})
+					if status != 0 {
+						http.Error(w, "refused", status)
+						return
+					}
+				}
+				serve.ServeHTTP(w, r)
+			})
+
+			_, err := late.Request(ctx, "web")
+			var lost deploymentClaimLostError
+			require.ErrorAs(t, err, &lost)
+			assert.Zero(t, orders.Load(), "no order is sent")
+		})
+	}
+}
+
+// TestCertificateManager_RegistrationOutlivesItsCaller: a request that is given up
+// while the server registers the account returns at once, and the next one uses
+// the same registration. One that failed is tried again.
+func TestCertificateManager_RegistrationOutlivesItsCaller(t *testing.T) {
+	a := newTestAuthority(t, 24*time.Hour)
+	entered, answer := make(chan struct{}), make(chan struct{})
+	var registrations atomic.Int64
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/new-account" {
+			switch registrations.Add(1) {
+			case 1:
+				http.Error(w, "refused", http.StatusForbidden)
+				return
+			case 2:
+				close(entered)
+				<-answer
+			}
+		}
+		serve.ServeHTTP(w, r)
+	})
+	cm := managerOf(t, commandConfig(a, t.TempDir()))
+	_, err := cm.Request(context.Background(), "web")
+	require.Error(t, err)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() {
+		<-entered
+		cancel()
+	}()
+	_, err = cm.Request(ctx, "web")
+	require.ErrorIs(t, err, context.Canceled)
+
+	close(answer)
+	_, err = cm.Request(context.Background(), "web")
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), registrations.Load())
+}
+
+// TestCertificateManager_UnfinishedDeploymentChecksItsPaths: the certificate of a
+// deployment that did not finish is due for renewal, and one of its paths is not
+// safe to deploy to. Nothing is ordered.
+func TestCertificateManager_UnfinishedDeploymentChecksItsPaths(t *testing.T) {
+	for name, target := range map[string]func(*DeployConfig) string{
+		"certificate": func(d *DeployConfig) string { return d.CertPath },
+		"key":         func(d *DeployConfig) string { return d.KeyPath },
+	} {
+		t.Run(name, func(t *testing.T) {
+			// The certificate is valid for less than the 30 days before its end
+			// from which on it is renewed.
+			a := newTestAuthority(t, 24*time.Hour)
+			next, _, repaired := failedHook(t, a)
+			require.NoError(t, os.WriteFile(repaired, nil, 0o600))
+			ro := orchestratorOf(t, next())
+			path := target(ro.config.Certificates["web"].Deploy)
+			require.NoError(t, os.Rename(path, path+".kept"))
+			require.NoError(t, os.Symlink(path+".kept", path))
+
+			results := ro.CheckAndRenew(context.Background())
+			require.Len(t, results, 1)
+			var failed ErrDeployFailed
+			require.ErrorAs(t, results[0].Error, &failed)
+			var unsafe unsafeDeployedFileError
+			require.ErrorAs(t, results[0].Error, &unsafe)
+			assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
+		})
+	}
+}
+
 func TestCertificateManager_RetriesWithTheRecordedReason(t *testing.T) {
 	ctx := context.Background()
 	a := newTestAuthority(t, 24*time.Hour)
@@ -730,6 +966,116 @@ func TestRenewClaim_WritesOnlyOverWhatItRead(t *testing.T) {
 	}
 }
 
+// cloudBackend is a handle on a store in a cloud. Its CompareAndSwap reads and
+// then writes, and only the callers of the same handle wait for each other.
+// beforeWrite runs between the two.
+type cloudBackend struct {
+	xkmsstorage.Backend
+	xkmsstorage.CompareAndDeleter
+	beforeWrite func()
+}
+
+func (b *cloudBackend) CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, []byte, error) {
+	current, err := b.Get(ctx, key)
+	if err != nil || !bytes.Equal(current, expected) {
+		return false, current, err
+	}
+	b.beforeWrite()
+	return true, nil, b.Put(ctx, key, value)
+}
+
+// inCloud moves the records and the claims of cm to a store in a cloud that dir
+// stands for. beforeWrite runs in each guarded write, between its read and its
+// write.
+func inCloud(t *testing.T, cm *certificateManager, dir string, beforeWrite func()) {
+	t.Helper()
+	open := openStateBackend
+	openStateBackend = func(cfg StorageConfig) (xkmsstorage.Backend, error) {
+		if cfg.Backend != "s3" {
+			return open(cfg)
+		}
+		backend, err := open(localState(dir))
+		if err != nil {
+			return nil, err
+		}
+		deleter, ok := backend.(xkmsstorage.CompareAndDeleter)
+		if !assert.True(t, ok) {
+			return nil, errors.Join(errRefusedWrite, backend.Close())
+		}
+		return &cloudBackend{Backend: backend, CompareAndDeleter: deleter, beforeWrite: beforeWrite}, nil
+	}
+	t.Cleanup(func() { openStateBackend = open })
+	cfg := *cm.config
+	cfg.Storage = StorageConfig{Backend: "s3"}
+	cm.config = &cfg
+}
+
+// TestCertificateManager_CloudClaimIsNotRenewed: a claim in a cloud that another
+// process deletes, through a handle of its own, while its holder would renew it
+// stays deleted. The holder's work ends within the first lease and says why.
+func TestCertificateManager_CloudClaimIsNotRenewed(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	cm := claimingManager(t, dir, 3*time.Second)
+	var once sync.Once
+	var writes atomic.Int64
+	other := claimingManager(t, dir, time.Second).config
+	deleteClaim := func() { once.Do(func() { leaseEnds(t, other) }) }
+	inCloud(t, cm, dir, func() {
+		writes.Add(1)
+		deleteClaim()
+	})
+
+	work, release, err := cm.claimDeployment(ctx, "web")
+	require.NoError(t, err)
+	t.Cleanup(release)
+	require.NoError(t, cm.checkClaim(work, "web"))
+	select {
+	case <-work.Done():
+	case <-time.After(20 * time.Second):
+		t.Fatal("the work goes on without a claim")
+	}
+	assert.Zero(t, writes.Load(), "renewals written")
+	deleteClaim()
+	claimsOf(t, cm.config, func(claims qrdbsdk.GenericDAO[*deploymentClaim]) {
+		all, err := allClaims(ctx, claims)
+		require.NoError(t, err)
+		assert.Empty(t, all, "the deleted claim is back")
+	})
+	require.ErrorIs(t, context.Cause(work), errClaimNotRenewable)
+	var lost deploymentClaimLostError
+	require.ErrorAs(t, cm.checkClaim(work, "web"), &lost)
+}
+
+// TestCertificateManager_OrderOutlastsItsCloudClaim: an order that takes longer
+// than its claim lasts fails with the reason and records nothing.
+func TestCertificateManager_OrderOutlastsItsCloudClaim(t *testing.T) {
+	ctx := context.Background()
+	a := newTestAuthority(t, 24*time.Hour)
+	serve := a.Config.Handler
+	a.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/new-order" {
+			// The server sees that the client is gone only once it read the body.
+			_, _ = io.Copy(io.Discard, r.Body)
+			<-r.Context().Done()
+			return
+		}
+		serve.ServeHTTP(w, r)
+	})
+	cm := managerOf(t, commandConfig(a, t.TempDir()))
+	cm.lease = 6 * time.Second
+	inCloud(t, cm, t.TempDir(), func() {})
+
+	_, err := cm.Request(ctx, "web")
+	require.ErrorIs(t, err, errClaimNotRenewable)
+	var lost deploymentClaimLostError
+	require.ErrorAs(t, err, &lost)
+	assert.Zero(t, a.issued.Load())
+	record, err := cm.readRecord(ctx, "web")
+	require.NoError(t, err)
+	assert.Nil(t, record)
+}
+
 // pausingManager runs afterShow once, after the first read of a record.
 type pausingManager struct {
 	*certificateManager
@@ -777,11 +1123,13 @@ func TestRenewalOrchestrator_LeavesVerifiedFilesAlone(t *testing.T) {
 	require.NoError(t, os.WriteFile(repaired, nil, 0o600))
 	ro := orchestratorOf(t, next())
 	deploy := ro.config.Certificates["web"].Deploy
-	before := make(map[string]os.FileInfo)
+	before, contents := make(map[string]os.FileInfo), make(map[string][]byte)
 	for _, path := range []string{deploy.CertPath, deploy.KeyPath} {
 		info, err := os.Stat(path)
 		require.NoError(t, err)
 		before[path] = info
+		contents[path], err = os.ReadFile(path)
+		require.NoError(t, err)
 	}
 
 	results := ro.CheckAndRenew(context.Background())
@@ -794,12 +1142,17 @@ func TestRenewalOrchestrator_LeavesVerifiedFilesAlone(t *testing.T) {
 		assert.Equal(t, int64(1), a.issued.Load(), "nothing is ordered")
 	}
 	for path, was := range before {
-		is, err := os.Stat(path)
+		now, err := os.ReadFile(path)
 		require.NoError(t, err)
 		if runtime.GOOS == "windows" {
-			assert.False(t, os.SameFile(was, is), "%s was not replaced", path)
+			// The identity of a file is read there only when it is compared, and
+			// would be that of the new file on both sides.
+			assert.False(t, bytes.Equal(contents[path], now), "%s was not replaced", path)
 			continue
 		}
+		assert.True(t, bytes.Equal(contents[path], now), "%s was replaced", path)
+		is, err := os.Stat(path)
+		require.NoError(t, err)
 		assert.True(t, os.SameFile(was, is), "%s was replaced", path)
 		assert.Equal(t, was.ModTime(), is.ModTime())
 	}
