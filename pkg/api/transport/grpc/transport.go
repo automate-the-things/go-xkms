@@ -195,11 +195,11 @@ func (t *Transport) Connect(ctx context.Context) error {
 	t.client = pb.NewKeystoreServiceClient(conn)
 
 	// Test connection with health check
-	_, err = t.Health(ctx)
-	if err != nil {
+	if _, err = t.Health(ctx); err != nil {
 		if closeErr := t.conn.Close(); closeErr != nil {
 			log.Printf("failed to close gRPC connection after health check failure: %v", closeErr)
 		}
+		t.conn, t.client = nil, nil
 		return fmt.Errorf("%w: %w", ErrConnectionFailed, err)
 	}
 
@@ -1611,11 +1611,16 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 		return nil, &errs.Wrapped{Msg: "is revoked check failed", Err: err}
 	}
 
-	return &transport.IsRevokedResponse{
+	status := &transport.IsRevokedResponse{
 		Revoked: resp.GetRevoked(),
 		Reason:  int(resp.GetReason()),
 		Message: resp.GetMessage(),
-	}, nil
+	}
+	if resp.GetRevokedAt() != nil {
+		revokedAt := resp.GetRevokedAt().AsTime()
+		status.RevokedAt = &revokedAt
+	}
+	return status, nil
 }
 
 // ==================== TCG CA Operations ====================

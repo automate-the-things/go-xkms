@@ -20,6 +20,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -165,6 +166,55 @@ func TestPeerAttestationREST_ChallengeThenEvidence(t *testing.T) {
 
 	resp = postJSON(t, client, srv.URL+"/api/v1/peer-attestation/evidence", evidence)
 	assert.Equal(t, http.StatusConflict, resp.StatusCode, "a challenge answers once")
+}
+
+// followerEvidence is a peer evidence store on a node that is not the leader.
+type followerEvidence struct {
+	*peerEvidenceRecorder
+}
+
+func (followerEvidence) Put(context.Context, peergate.Record) error {
+	return errNotLeaderTest()
+}
+
+// TestPeerAttestationREST_UsedUpChallengeNamesNoLeader proves evidence a
+// follower cannot store is refused without the leader's address: the challenge
+// it answers is used up, and was issued to the connection the caller holds.
+func TestPeerAttestationREST_UsedUpChallengeNamesNoLeader(t *testing.T) {
+	collector, err := peergate.NewCollector(peergate.CollectorConfig{Store: followerEvidence{}})
+	require.NoError(t, err)
+	svc := &xkms.XKMSService{}
+	svc.SetPeerEvidenceCollector(collector)
+	router := peerAttestationRouter(svc)
+	srv, client := newMutualTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		router.ServeHTTP(&errorLogWriter{
+			ResponseWriter: w,
+			logger:         slog.New(slog.DiscardHandler),
+			request:        r,
+			leader:         &scriptedLeader{addr: "10.0.0.2:8443"},
+		}, r)
+	}))
+
+	resp := postJSON(t, client, srv.URL+"/api/v1/peer-attestation/challenge", nil)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	var challenge transport.PeerAttestationChallenge
+	require.NoError(t, json.NewDecoder(resp.Body).Decode(&challenge))
+
+	evidence, err := json.Marshal(transport.SubmitPeerAttestationRequest{
+		Quote:            []byte("quote"),
+		Signature:        []byte("signature"),
+		Nonce:            challenge.Nonce,
+		PCRs:             map[int][]byte{7: make([]byte, 32)},
+		AKCertificatePEM: []byte("ak"),
+	})
+	require.NoError(t, err)
+	resp = postJSON(t, client, srv.URL+"/api/v1/peer-attestation/evidence", evidence)
+	body, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusConflict, resp.StatusCode)
+	assert.Contains(t, string(body), "start again")
+	assert.NotContains(t, string(body), "10.0.0.2")
+	assert.Empty(t, resp.Header.Get("X-XKMS-Leader-API-Address"))
 }
 
 // TestPeerAttestationREST_MapsErrors proves each refusal reaches the wire
