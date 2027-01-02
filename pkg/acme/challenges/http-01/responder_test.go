@@ -502,6 +502,46 @@ func TestResponder_CloseIsBoundedDuringTeardown(t *testing.T) {
 	}
 }
 
+// TestResponder_CloseErrorOutlivesShutdown: a Shutdown that succeeds after a
+// Close that failed does not turn the result of a later Close into a success.
+func TestResponder_CloseErrorOutlivesShutdown(t *testing.T) {
+	inner, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeErr := errors.New("close failed")
+	listener := &heldListener{
+		Listener: inner, accepting: make(chan struct{}), release: make(chan struct{}), err: closeErr,
+	}
+	close(listener.release)
+	r := &Responder{
+		server: &http.Server{ReadHeaderTimeout: time.Second}, listener: listener,
+		shutdownTimeout: 30 * time.Second, done: make(chan struct{}),
+	}
+	go func() {
+		defer close(r.done)
+		_ = r.server.Serve(listener)
+	}()
+	<-listener.accepting
+
+	if err := r.Close(); !errors.Is(err, closeErr) {
+		t.Fatalf("first Close = %v, want %v", err, closeErr)
+	}
+	// Until the serve loop has ended, the server still knows the listener.
+	<-r.done
+	if err := r.Shutdown(context.Background()); err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	for i := range 2 {
+		if err := r.Close(); !errors.Is(err, closeErr) {
+			t.Errorf("Close %d after the Shutdown = %v, want %v", i+1, err, closeErr)
+		}
+	}
+	if n := listener.closes.Load(); n != 1 {
+		t.Errorf("the listener was closed %d times, want once", n)
+	}
+}
+
 // TestResponder_ShutdownContextExpired holds a request open across the
 // shutdown so the graceful path cannot complete, and asserts the deadline is
 // reported as a typed error rather than swallowed.
