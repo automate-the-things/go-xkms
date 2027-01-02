@@ -88,9 +88,10 @@ for the per-strategy sealer resolution:
   naming `PlatformKeyStore.EnrollPlatformSRK` when the Platform SRK is not
   yet enrolled — enrollment is a deliberate, separate operator/ceremony
   step this call never performs implicitly.
-- **`awskms`/`gcpkms`/`azurekv`** authenticate with each cloud SDK's ambient
-  credential chain (IAM role, Application Default Credentials,
-  `DefaultAzureCredential`) and resolve their symmetric wrapping key through
+- **`awskms`/`gcpkms`/`azurekv`** authenticate with the source that
+  `backends.<strategy>.credential_source` names, the machine's own identity
+  (`instance`) or a credential in the pre-barrier store (`preseal`), and with
+  no other; without that setting the server does not start. They resolve their symmetric wrapping key through
   `seal_strategies.go` (`sealKeyAttributesFor`, `ensureSealKey`), over the
   same `seal.EnsureSealKey` the node seal's cloud-KMS strategy provisions
   through — the same fixed key name, not a second scheme.
@@ -158,6 +159,32 @@ reseal: PlatformStore.Reseal(name)
 - **`SealedPlatformStore` is concurrency-safe** — all operations take a
   read-write mutex — but concurrency safety is not access control. That is the
   `keys:*` permission on each route and the service's platform-scope check.
+
+## How a program reaches the secrets service
+
+The secrets service of [`api.md`](api.md#connecting-to-the-secrets-service) is
+go-qrdb's credential store, which runs inside xkmsd. It is a second store
+beside the platform store above: it keeps versions, and each tenant has its
+own records.
+
+```
+program ── OpenSecrets ── REST, gRPC, Unix or MCP ──┐
+                                                    ├─ go-qrdb: authenticate → permission → the tenant's records
+host    ── HostNode.Secrets ── in process ──────────┘
+```
+
+- **One listener serves both.** xkmsd serves go-qrdb's methods beside its own
+  on the same address, so a program needs no second address or certificate.
+  HTTP/3 and USB are not among the transports of `OpenSecrets`.
+- **The check is in the store, not in the client.** go-qrdb checks the
+  `credentials:*` permission before it reads a record, on each transport and in
+  process.
+- **The tenant comes from the caller's identity.** No request names it. Two
+  tenants can use the same name for a secret, and neither sees the other's.
+- **A token never leaves in the clear.** `OpenSecrets` presents the token on
+  each call, and refuses it before the dial when the connection has no TLS or
+  its client cannot carry it. Rejected alternative: to dial without the token.
+  The calls would then run as another caller, or as none.
 
 ## What this feature deliberately does not do
 

@@ -16,6 +16,7 @@ package appraisal_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"flag"
 	"os"
 	"path/filepath"
@@ -89,6 +90,7 @@ func storedResultFixture() *appraisal.AttestationResult {
 		PolicyExceptions: []appraisal.PolicyException{
 			{Kind: "allow-unsigned", Grant: "golden-grant", ImageDigest: "sha256:01"},
 		},
+		LaunchCoverage: appraisal.LaunchCoverageSinceBoot,
 		IMAMeasurements: &appraisal.IMAMeasurements{
 			Class: "measured", Unanchored: true, Entries: 9, Proven: 8, Unjudged: 1, OtherRegister: 1,
 			Matched: 2, Excused: 1, BootAggregate: "matched",
@@ -252,6 +254,13 @@ func TestStoredResultGolden_RenamedFieldIsCaught(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, found, err := results.Get(ctx, storedResultTenant, storedResultFixture().ID)
+		if field == `"format_version"` {
+			// Without its version the record is refused, not read.
+			if !errors.Is(err, appraisal.ErrUnsupportedResultFormat) || found || got != nil {
+				t.Errorf("Get of the golden with %s renamed = %+v, %v, %v; want ErrUnsupportedResultFormat", field, got, found, err)
+			}
+			continue
+		}
 		if err != nil || !found {
 			t.Fatalf("Get: found=%v err=%v", found, err)
 		}
