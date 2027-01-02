@@ -1173,6 +1173,16 @@ func TestDecide_LateAnswerIsNotUsed(t *testing.T) {
 	}
 }
 
+// lateEnd is a context that ends at once by its Err and its cause, and whose Done
+// channel, through which a context derived from it learns of the end, is closed
+// later.
+type lateEnd struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c lateEnd) Done() <-chan struct{} { return c.done }
+
 // The caller's own context ends while a store is asked: the answer is not used,
 // and the refusal carries the caller's cause.
 func TestDecide_CallersContextEndsDuringACall(t *testing.T) {
@@ -1186,6 +1196,14 @@ func TestDecide_CallersContextEndsDuringACall(t *testing.T) {
 		"past its deadline": func() (context.Context, func(), func()) {
 			ctx, cancel := context.WithTimeoutCause(context.Background(), limit, gone)
 			return ctx, func() { time.Sleep(limit + time.Nanosecond) }, cancel
+		},
+		"cancelled, passed on late": func() (context.Context, func(), func()) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			late := lateEnd{ctx, make(chan struct{})}
+			return late, func() {
+				cancel(gone)
+				time.AfterFunc(time.Second, func() { close(late.done) })
+			}, func() { cancel(nil) }
 		},
 	} {
 		for _, store := range []string{"result", "signed set"} {
