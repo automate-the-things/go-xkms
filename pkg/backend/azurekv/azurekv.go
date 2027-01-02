@@ -36,6 +36,7 @@ import (
 	"sync"
 
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
@@ -175,10 +176,17 @@ type Backend struct {
 	tracker      types.AEADSafetyTracker
 	mu           sync.RWMutex // guards client/secretsClient initialization
 
+	// locks holds a key's rotation lock; nil is rotationLocks. Only a test
+	// sets it, to stand for another process.
+	locks *leaselock.Locker
+
 	// transport carries the requests of both clients; nil is the SDK's own.
 	// Only a test sets it.
 	transport policy.Transporter
 }
+
+// rotationLocks is the rotation lock every Backend of the process shares.
+var rotationLocks = leaselock.New(nil, "azurekv/rotation/", 0)
 
 // NewBackend creates a new Azure Key Vault backend instance.
 // It initializes the Azure Key Vault client with the provided configuration.
@@ -1159,12 +1167,19 @@ func isNotFound(err error) bool {
 // another deployment's. A record of a TLS key that names no version is
 // refused, as nothing tells which one is meant.
 func (b *Backend) recordedVersion(ctx context.Context, attrs *types.KeyAttributes) (string, error) {
+	version, _, err := b.readRecordedVersion(ctx, attrs)
+	return version, err
+}
+
+// readRecordedVersion is recordedVersion that also returns the record as it
+// was read.
+func (b *Backend) readRecordedVersion(ctx context.Context, attrs *types.KeyAttributes) (string, []byte, error) {
 	data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
 	if errors.Is(err, storage.ErrNotFound) {
-		return "", nil
+		return "", nil, nil
 	}
 	if err != nil {
-		return "", &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
+		return "", nil, &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
 	}
 	var record struct {
 		KeyID   string `json:"key_id"`
@@ -1173,28 +1188,40 @@ func (b *Backend) recordedVersion(ctx context.Context, attrs *types.KeyAttribute
 	// What cannot be read as a record names no key type and no version.
 	_ = json.Unmarshal(data, &record)
 	if record.KeyType != types.KeyTypeTLS.String() && attrs.KeyType != types.KeyTypeTLS {
-		return "", nil
+		return "", data, nil
 	}
 	version, err := parseKeyVersion(azkeys.ID(record.KeyID))
 	if err != nil {
-		return "", &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: "record of TLS key " + attrs.CN, Cause: err}
+		return "", nil, &errs.Joined{Lead: ErrKeyRetrievalFailed, Detail: "record of TLS key " + attrs.CN, Cause: err}
 	}
-	return version, nil
+	return version, data, nil
 }
 
-// recordVersion makes the record of attrs name kid.
-func (b *Backend) recordVersion(ctx context.Context, attrs *types.KeyAttributes, kid azkeys.ID) error {
-	data, err := storage.GetKey(ctx, b.config.KeyStorage, attrs.CN)
-	if err != nil {
-		return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
-	}
+// recordVersion makes the record of attrs name kid if it still is observed,
+// the record the rotation that made kid started from. Another process may have
+// rotated the key in between, and its version is not replaced by this one: the
+// record stays as that rotation wrote it and this one fails. A storage without
+// guarded writes cannot tell, so there only the rotation lock of this process
+// keeps the order.
+func (b *Backend) recordVersion(ctx context.Context, attrs *types.KeyAttributes, observed []byte, kid azkeys.ID) error {
 	var metadata map[string]any
-	if err := json.Unmarshal(data, &metadata); err != nil {
+	if err := json.Unmarshal(observed, &metadata); err != nil {
 		return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
 	}
 	metadata["key_id"] = kid
-	if data, err = json.Marshal(metadata); err != nil {
+	data, err := json.Marshal(metadata)
+	if err != nil {
 		return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
+	}
+	if swapper, ok := b.config.KeyStorage.(storage.CompareAndSwapper); ok && storage.GuardedWritesUsable(b.config.KeyStorage) {
+		swapped, _, err := swapper.CompareAndSwap(ctx, storage.KeyPath(attrs.CN), observed, data)
+		if err != nil {
+			return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
+		}
+		if !swapped {
+			return &errs.Detail{Err: ErrMetadataStorage, Detail: fmt.Sprintf("the record of %s changed during its rotation and does not name the new version %s", attrs.CN, kid)}
+		}
+		return nil
 	}
 	if err := storage.SaveKey(ctx, b.config.KeyStorage, attrs.CN, data); err != nil {
 		return &errs.Joined{Lead: ErrMetadataStorage, Detail: attrs.CN, Cause: err}
@@ -1308,7 +1335,19 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		return err
 	}
 
-	bound, err := b.recordedVersion(ctx, attrs)
+	// One rotation of a key at a time in this process, up to the write of its
+	// record: of two, the one that rotates last also writes last.
+	locks := b.locks
+	if locks == nil {
+		locks = rotationLocks
+	}
+	held, err := locks.Lock(ctx, b.config.VaultURL+"\x00"+attrs.CN)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to lock the rotation of " + attrs.CN, Err: err}
+	}
+	defer func() { _ = held.Unlock(ctx) }()
+
+	bound, observed, err := b.readRecordedVersion(ctx, attrs)
 	if err != nil {
 		return err
 	}
@@ -1324,7 +1363,7 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	if resp.Key == nil || resp.Key.KID == nil {
 		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: "the rotation of " + attrs.CN + " names no new version"}
 	}
-	return b.recordVersion(ctx, attrs, *resp.Key.KID)
+	return b.recordVersion(ctx, attrs, observed, *resp.Key.KID)
 }
 
 // Public returns the public key corresponding to the Azure Key Vault signing key.
