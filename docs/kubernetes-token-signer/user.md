@@ -1,6 +1,6 @@
 # Kubernetes token signer — User Guide
 
-> **Status: NORMATIVE** · Feature: `kubernetes-token-signer` · Repo: `go-xkms` · Last verified: 2026-12-24
+> **Status: NORMATIVE** · Feature: `kubernetes-token-signer` · Repo: `go-xkms` · Last verified: 2027-01-02
 
 `xkms-kubernetes-signer` serves the Kubernetes external service-account signer interface (`ExternalJWTSigner`) on a Unix socket. The API server sends it the claims of each service-account token; go-xkms signs them with a tenant key that never leaves go-xkms, and the API server publishes the public keys. No private signing key is on the node.
 
@@ -78,7 +78,7 @@ socket: "/var/run/xkms-signer/signer.sock"
 xkms-kubernetes-signer -config /etc/xkms-signer/config.yaml
 ```
 
-The file holds one YAML document. An unknown setting or a second document stops the signer.
+Put every setting in the file's first YAML document: the signer reads no other. An unknown setting, or a missing required one, stops it; only `backend` and the two policies are optional.
 
 `operator_policy` and `tenant_policy` are optional. Each names a JSON file with one cryptographic agility policy ([crypto-agility/engineering.md](../crypto-agility/engineering.md)), and a token is signed only under an algorithm both allow for the use `service-account-token`:
 
