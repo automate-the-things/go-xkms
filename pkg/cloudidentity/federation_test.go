@@ -636,6 +636,47 @@ func TestFederation_RefreshRefused_DropsHeldCredential(t *testing.T) {
 	}
 }
 
+// AWS has no scope, so the callers of every scope share one session and its
+// end.
+func TestFederation_AWS_ScopesShareOneSession(t *testing.T) {
+	const otherScope = "https://other.example/.default"
+
+	t.Run("lookup", func(t *testing.T) {
+		ca := newTenantCA(t)
+		cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), accountID(t, "acme", testAccount))
+		var exchanges atomic.Int32
+		srv := startProvider(t, ca, func(w http.ResponseWriter, _ *http.Request) {
+			exchanges.Add(1)
+			answer(w, http.StatusCreated, awsAnswer(time.Now().Add(time.Hour)))
+		})
+		src := mustSource(t, federationConfig(t, ProviderAWS, srv, cert))
+		for _, scope := range []string{testScope, otherScope, ""} {
+			cred, err := src.Credential(t.Context(), scope)
+			if err != nil {
+				t.Fatalf("scope %q: %v", scope, err)
+			}
+			cred.Zero()
+		}
+		if n := exchanges.Load(); n != 1 {
+			t.Errorf("%d exchanges, want 1", n)
+		}
+	})
+
+	t.Run("refusal", func(t *testing.T) {
+		src, _, status, _ := heldSource(t, ProviderAWS) // held for testScope
+		status.Store(http.StatusForbidden)
+		if cred, err := src.Credential(t.Context(), otherScope); cred != nil || !errors.Is(err, ErrAuthentication) {
+			t.Fatalf("Credential = %v, %v; want an AuthError alone", cred, err)
+		}
+
+		// An outage would bring a session that is still held to light.
+		status.Store(http.StatusServiceUnavailable)
+		if cred, err := src.Credential(t.Context(), testScope); cred != nil || err == nil {
+			t.Errorf("Credential after the refusal for another scope = %v, %v; want an error", cred, err)
+		}
+	})
+}
+
 func TestFederation_RefreshOutage_ServesHeldCredential(t *testing.T) {
 	for _, p := range federated {
 		t.Run(string(p), func(t *testing.T) {

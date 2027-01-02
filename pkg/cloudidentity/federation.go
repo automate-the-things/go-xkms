@@ -195,7 +195,21 @@ func NewFederationSource(cfg FederationConfig) (Source, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newCachingSource(src, federationMargin, notRefused), nil
+	held := newCachingSource(src, federationMargin, notRefused)
+	if cfg.Provider == ProviderAWS {
+		return unscopedSource{held}, nil
+	}
+	return held, nil
+}
+
+// unscopedSource asks source for the same credential whatever the scope. It
+// stands before the cache of a provider that has no scope, so that one
+// credential is held, and dropped, for the callers of every scope.
+type unscopedSource struct{ source Source }
+
+// Credential implements Source.
+func (s unscopedSource) Credential(ctx context.Context, _ string) (*Credential, error) {
+	return s.source.Credential(ctx, "")
 }
 
 // notRefused reports whether err is a failure other than a refusal by the
