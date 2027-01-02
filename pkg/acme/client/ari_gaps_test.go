@@ -26,8 +26,8 @@ import (
 // newARISupportedServer builds a self-contained httptest ACME server whose
 // directory advertises RFC 9773 "renewalInfo" support and whose new-order
 // endpoint succeeds, so CreateOrderWithReplaces can be driven through its
-// full success path (SupportsARI -> true, createOrderWithReplacesInternal ->
-// AuthorizeOrder succeeds) rather than only the validation/error branches
+// full success path (SupportsARI -> true, the signed
+// newOrder succeeds) rather than only the validation/error branches
 // already covered by TestARICreateOrderWithReplaces.
 func newARISupportedServer(t *testing.T, failNewOrder bool) *httptest.Server {
 	t.Helper()
@@ -109,7 +109,7 @@ func TestARICreateOrderWithReplaces_SupportsARICheckFails(t *testing.T) {
 
 func TestARICreateOrderWithReplaces_OrderCreationFails(t *testing.T) {
 	// ARI is supported, but the new-order request itself is rejected by the
-	// server, exercising the createOrderWithReplacesInternal error-wrapping
+	// server, exercising CreateOrderWithReplaces's error-wrapping
 	// branch that TestARICreateOrderWithReplaces's validation-only subtests
 	// never reach.
 	server := newARISupportedServer(t, true)

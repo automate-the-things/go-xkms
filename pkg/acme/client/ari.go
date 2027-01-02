@@ -44,6 +44,10 @@ var (
 	// ErrRenewalInfoFetchFailed indicates failure to fetch renewal information
 	ErrRenewalInfoFetchFailed = errors.New("acme-client: failed to fetch renewal info")
 
+	// ErrAlreadyReplaced indicates another order already replaces the
+	// certificate a renewal names (RFC 9773 §7.4)
+	ErrAlreadyReplaced = errors.New("acme-client: certificate is already replaced by another order")
+
 	// ErrInvalidDomains indicates no domains were provided for order creation
 	ErrInvalidDomains = errors.New("acme-client: no domains provided")
 )
@@ -183,15 +187,15 @@ func (c *Client) GetRenewalInfo(ctx context.Context, certID string) (*RenewalInf
 	return renewalInfo, nil
 }
 
-// CreateOrderWithReplaces creates a new order with the "replaces" field set.
-// Per RFC 9773 Section 5, this allows the server to know that this order is
-// intended to replace an existing certificate.
+// CreateOrderWithReplaces creates an order for domains whose newOrder names,
+// in its "replaces" field, the certificate the order replaces (RFC 9773 §5).
 //
-// The replacesCertID should be the ARI certificate ID of the certificate being
+// The replacesCertID is the ARI certificate ID of the certificate being
 // replaced, computed using GetCertificateID.
 //
-// This method creates an order for the specified domains and includes the
-// replaces field in the order request to indicate certificate replacement.
+// A server whose directory lists no renewalInfo does not know the field: it
+// gets an ordinary order for the domains. When another order already replaces
+// the certificate the error wraps ErrAlreadyReplaced.
 func (c *Client) CreateOrderWithReplaces(ctx context.Context, domains []string, replacesCertID string) (*acme.Order, error) {
 	if len(domains) == 0 {
 		return nil, ErrInvalidDomains
@@ -205,15 +209,6 @@ func (c *Client) CreateOrderWithReplaces(ctx context.Context, domains []string, 
 		slog.Any("domains", domains),
 		slog.String("replacesCertID", replacesCertID))
 
-	// Check if server supports ARI
-	supported, err := c.SupportsARI(ctx)
-	if err != nil {
-		return nil, caerrors.InternalServerError("failed to check ARI support: %v", err)
-	}
-	if !supported {
-		return nil, ErrARINotSupported
-	}
-
 	// Build authorization identifiers
 	authzIDs := make([]acme.AuthzID, len(domains))
 	for i, domain := range domains {
@@ -223,65 +218,16 @@ func (c *Client) CreateOrderWithReplaces(ctx context.Context, domains []string, 
 		}
 	}
 
-	// Create the order with replaces field
-	// Note: The standard golang.org/x/crypto/acme library may not support
-	// the replaces field directly. We use AuthorizeOrder which handles
-	// the standard case, but for full ARI support with replaces, a custom
-	// POST request would be needed.
-	//
-	// The golang.org/x/crypto/acme.Client.AuthorizeOrder does not support
-	// the replaces field, so we need to make a custom request.
-	order, err := c.createOrderWithReplacesInternal(ctx, authzIDs, replacesCertID)
+	order, err := c.openOrder(ctx, authzIDs, replacesCertID)
 	if err != nil {
 		c.logger.Error("failed to create order with replaces",
 			slog.String("error", err.Error()))
-		return nil, caerrors.InternalServerError("order creation failed: %v", err)
+		return nil, caerrors.Wrap(caerrors.InternalServer, err, "order creation failed: %v", err)
 	}
 
 	c.logger.Info("created order with replaces",
 		slog.String("orderURL", order.URI),
 		slog.String("status", order.Status))
-
-	return order, nil
-}
-
-// orderRequest represents the JSON body for creating an order with replaces.
-// Used by createOrderWithReplacesInternal for ARI certificate replacement.
-var _ = orderRequest{}
-
-type orderRequest struct {
-	Identifiers []acme.AuthzID `json:"identifiers"`
-	Replaces    string         `json:"replaces,omitempty"`
-}
-
-// createOrderWithReplacesInternal creates an order with the replaces field.
-// This is an internal method that handles the custom POST request required
-// for ARI order creation.
-func (c *Client) createOrderWithReplacesInternal(ctx context.Context, authzIDs []acme.AuthzID, replacesCertID string) (*acme.Order, error) {
-	// For the initial implementation, we fall back to the standard order
-	// creation if the underlying ACME client doesn't support replaces.
-	// A complete implementation would require custom JWS signing.
-	//
-	// The standard acme.Client.AuthorizeOrder creates orders without the
-	// replaces field. For full RFC 9773 compliance, we would need to:
-	// 1. Get a fresh nonce
-	// 2. Create the order request body with replaces field
-	// 3. Sign it with JWS using the account key
-	// 4. POST to newOrder endpoint
-	//
-	// For now, we create a standard order and log a warning that replaces
-	// is not being sent (the server will still process it as a new order).
-
-	c.logger.Warn("creating order without replaces field - full ARI order creation requires custom JWS implementation",
-		slog.String("replacesCertID", replacesCertID))
-
-	// Use the standard authorize order method. authorizeOrder registers the
-	// account on first use, so this request is signed with the
-	// server-issued KID rather than a bare JWK.
-	order, err := c.authorizeOrder(ctx, authzIDs)
-	if err != nil {
-		return nil, err
-	}
 
 	return order, nil
 }

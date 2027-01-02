@@ -781,50 +781,17 @@ type ordersListResponse struct {
 }
 
 // fetchOrdersList fetches the list of order URLs from the given orders URL.
-// This makes an authenticated POST-as-GET request to retrieve the orders.
+// The request is a POST-as-GET signed by the account key (RFC 8555 §6.3).
 func (c *Client) fetchOrdersList(ctx context.Context, ordersURL string) ([]string, error) {
-	// The golang.org/x/crypto/acme package doesn't expose a method to fetch
-	// the orders list directly, so we need to make an authenticated request
-	// using the underlying HTTP client. However, ACME requires JWS-signed
-	// POST-as-GET requests, which the acme.Client handles internally.
-	//
-	// We use a workaround by making a direct HTTP GET request. Note that
-	// per RFC 8555, the orders endpoint may require authentication via
-	// POST-as-GET. Some ACME servers may accept unauthenticated GET requests
-	// for this endpoint, but this is not guaranteed.
-	//
-	// For a more robust implementation, we would need to use the acme.Client's
-	// internal post method, but it's not exported. The golang.org/x/crypto/acme
-	// package doesn't provide a public method for fetching the orders list.
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, ordersURL, nil)
+	resp, err := c.signedRequest(ctx, ordersURL, nil, http.StatusOK)
 	if err != nil {
-		return nil, caerrors.ConnectionFailureError("failed to create orders list request: %v", err)
-	}
-
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return nil, caerrors.ConnectionFailureError("failed to fetch orders list: %v", err)
-	}
-	defer func() {
-		if closeErr := resp.Body.Close(); closeErr != nil {
-			c.logger.Debug("failed to close response body", slog.String("error", closeErr.Error()))
-		}
-	}()
-
-	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(resp.Body)
-		attrs := []any{slog.Int("status", resp.StatusCode), slog.String("body", string(body))}
-		if readErr != nil {
-			attrs = append(attrs, slog.String("bodyReadError", readErr.Error()))
-		}
-		c.logger.Error("orders list request failed", attrs...)
-		return nil, caerrors.ConnectionFailureError("orders list server returned status %d", resp.StatusCode)
+		c.logger.Error("orders list request failed", slog.String("error", err.Error()))
+		return nil, caerrors.Wrap(caerrors.ConnectionFailure, err, "failed to fetch orders list: %v", err)
 	}
 
 	var ordersList ordersListResponse
-	if err := json.NewDecoder(resp.Body).Decode(&ordersList); err != nil {
-		return nil, caerrors.SerializationFailureError("failed to decode orders list response: %v", err)
+	if err := json.Unmarshal(resp.body, &ordersList); err != nil {
+		return nil, caerrors.Wrap(caerrors.SerializationFailure, err, "failed to decode orders list response: %v", err)
 	}
 
 	return ordersList.Orders, nil
@@ -928,7 +895,7 @@ func (c *Client) GetAuthorization(ctx context.Context, authzURL string) (*acme.A
 // RequestCertificate requests a new certificate from the ACME server and
 // returns the leaf of the chain it issues.
 func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest) (*x509.Certificate, error) {
-	chain, err := c.requestCertificateChain(ctx, req)
+	chain, err := c.requestCertificateChain(ctx, req, "")
 	if err != nil {
 		return nil, err
 	}
@@ -940,14 +907,16 @@ func (c *Client) RequestCertificate(ctx context.Context, req *CertificateRequest
 // API keeps RequestCertificate only.
 func init() {
 	chainreq.Register(func(ctx context.Context, c *Client, req *CertificateRequest) ([]*x509.Certificate, error) {
-		return c.requestCertificateChain(ctx, req)
+		return c.requestCertificateChain(ctx, req, "")
 	})
 }
 
 // requestCertificateChain requests a new certificate from the ACME server
 // and returns every certificate the server sent, leaf first, followed by
 // the intermediates that chain it to the issuing root (RFC 8555 §7.4.2).
-func (c *Client) requestCertificateChain(ctx context.Context, req *CertificateRequest) ([]*x509.Certificate, error) {
+// replaces is the ARI certificate ID of the certificate it replaces, empty
+// for none.
+func (c *Client) requestCertificateChain(ctx context.Context, req *CertificateRequest, replaces string) ([]*x509.Certificate, error) {
 	if err := req.Validate(); err != nil {
 		return nil, caerrors.MalformedError("invalid certificate request: %v", err)
 	}
@@ -956,14 +925,14 @@ func (c *Client) requestCertificateChain(ctx context.Context, req *CertificateRe
 	}
 
 	// Create an order for the certificate
-	order, err := c.authorizeOrder(ctx, []acme.AuthzID{
+	order, err := c.openOrder(ctx, []acme.AuthzID{
 		{
 			Type:  req.AuthzType,
 			Value: req.AuthzValue,
 		},
-	})
+	}, replaces)
 	if err != nil {
-		return nil, caerrors.InternalServerError("failed to authorize order: %v", err)
+		return nil, caerrors.Wrap(caerrors.InternalServer, err, "failed to authorize order: %v", err)
 	}
 
 	// Process each authorization
@@ -1125,7 +1094,10 @@ func (c *Client) setUpChallenge(req *CertificateRequest, challenge *acme.Challen
 	return func() { _ = responder.Close() }, nil
 }
 
-// RenewCertificate renews an existing certificate
+// RenewCertificate renews an existing certificate. The new order names
+// oldCert as the certificate it replaces (RFC 9773 §5) when the server lists
+// renewalInfo and oldCert has an ARI certificate ID. When another order
+// already replaces oldCert the error wraps ErrAlreadyReplaced.
 func (c *Client) RenewCertificate(ctx context.Context, oldCert *x509.Certificate, req *CertificateRequest) (*x509.Certificate, error) {
 	if err := checkRenewalBinding(oldCert, req); err != nil {
 		return nil, fmt.Errorf("failed to renew certificate: %w", err)
@@ -1133,12 +1105,12 @@ func (c *Client) RenewCertificate(ctx context.Context, oldCert *x509.Certificate
 	c.logger.Info("renewing certificate", slog.String("subject", oldCert.Subject.CommonName))
 
 	// Request a new certificate with the same parameters
-	newCert, err := c.RequestCertificate(ctx, req)
+	chain, err := c.requestCertificateChain(ctx, req, GetCertificateID(oldCert))
 	if err != nil {
-		return nil, caerrors.InternalServerError("failed to renew certificate: %v", err)
+		return nil, caerrors.Wrap(caerrors.InternalServer, err, "failed to renew certificate: %v", err)
 	}
 
-	return newCert, nil
+	return chain[0], nil
 }
 
 // checkRenewalBinding refuses a renewal that is not for the certificate it

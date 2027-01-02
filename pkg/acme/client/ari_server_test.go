@@ -24,6 +24,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"strings"
@@ -33,15 +34,17 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	acmecommon "github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/server/handlers"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 )
 
 // storeARITestCertificate issues a leaf from a throwaway CA (so the leaf
 // carries an Authority Key Identifier) and stores it through the server's
 // certificate DAO the way finalize persists an issued certificate.
-func storeARITestCertificate(t *testing.T, factory storage.Factory, externalURL string, notBefore, notAfter time.Time) *x509.Certificate {
+func storeARITestCertificate(t *testing.T, factory storage.Factory, externalURL string, notBefore, notAfter time.Time) (*x509.Certificate, *ecdsa.PrivateKey) {
 	t.Helper()
 
 	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -86,23 +89,13 @@ func storeARITestCertificate(t *testing.T, factory storage.Factory, externalURL 
 		Status:    acmecommon.StatusValid,
 		ExpiresAt: notAfter,
 	}))
-	return leaf
+	return leaf, leafKey
 }
 
-// TestClient_GetRenewalInfo_AgainstServer drives the ACME client's RFC 9773
-// support against the in-process go-xkms server: the directory advertises
-// renewalInfo, so SupportsARI is true, and GetRenewalInfo returns the
-// window the server computes for a stored certificate.
-func TestClient_GetRenewalInfo_AgainstServer(t *testing.T) {
-	tca, factory, externalURL := startLoopbackIdentifierTrustedCA(t, false)
-	// The helper waits for the REST service only; this test dials the HTTPS
-	// listener, so wait for it to accept connections too.
-	waitForListener(t, strings.TrimPrefix(externalURL, "https://"))
-
-	notBefore := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-	notAfter := notBefore.Add(90 * 24 * time.Hour)
-	leaf := storeARITestCertificate(t, factory, externalURL, notBefore, notAfter)
-
+// newAgainstServerClient returns a client of the running server at
+// externalURL that trusts its TLS certificate, and the client's account key.
+func newAgainstServerClient(t *testing.T, tca *TrustedCA, externalURL string) (*Client, *ecdsa.PrivateKey) {
+	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	c, err := NewClient(&Params{
@@ -133,6 +126,25 @@ func TestClient_GetRenewalInfo_AgainstServer(t *testing.T) {
 			TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS13},
 		},
 	}
+	c.client.HTTPClient = c.httpClient
+	return c, key
+}
+
+// TestClient_GetRenewalInfo_AgainstServer drives the ACME client's RFC 9773
+// support against the in-process go-xkms server: the directory advertises
+// renewalInfo, so SupportsARI is true, and GetRenewalInfo returns the
+// window the server computes for a stored certificate.
+func TestClient_GetRenewalInfo_AgainstServer(t *testing.T) {
+	tca, factory, externalURL := startLoopbackIdentifierTrustedCA(t, false)
+	// The helper waits for the REST service only; this test dials the HTTPS
+	// listener, so wait for it to accept connections too.
+	waitForListener(t, strings.TrimPrefix(externalURL, "https://"))
+
+	notBefore := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	notAfter := notBefore.Add(90 * 24 * time.Hour)
+	leaf, _ := storeARITestCertificate(t, factory, externalURL, notBefore, notAfter)
+
+	c, _ := newAgainstServerClient(t, tca, externalURL)
 
 	ctx := context.Background()
 	supported, err := c.SupportsARI(ctx)
@@ -147,4 +159,66 @@ func TestClient_GetRenewalInfo_AgainstServer(t *testing.T) {
 	assert.True(t, info.SuggestedWindow.End.Equal(notBefore.Add(validity*5/6)),
 		"end %s", info.SuggestedWindow.End)
 	assert.False(t, info.ShouldRenewNow(), "a fresh certificate's window is not open yet")
+}
+
+// TestClient_RenewWithReplaces_AgainstServer renews a certificate of the
+// in-process go-xkms server: the server takes the client's signed newOrder,
+// stores which certificate it replaces, lists the order to the account's
+// signed request, and refuses another once that order is valid.
+func TestClient_RenewWithReplaces_AgainstServer(t *testing.T) {
+	tca, factory, externalURL := startLoopbackIdentifierTrustedCA(t, false)
+	waitForListener(t, strings.TrimPrefix(externalURL, "https://"))
+	ctx := context.Background()
+
+	notBefore := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	leaf, leafKey := storeARITestCertificate(t, factory, externalURL, notBefore, notBefore.Add(90*24*time.Hour))
+	c, accountKey := newAgainstServerClient(t, tca, externalURL)
+
+	// The certificate is the account's: its valid order holds the URL.
+	accountID, err := handlers.AccountIDFromPublicKey(accountKey.Public())
+	require.NoError(t, err)
+	orderDAO, err := factory.OrderDAO(accountID)
+	require.NoError(t, err)
+	predecessor := &entities.ACMEOrder{
+		ID:          1,
+		Status:      acmecommon.StatusValid,
+		Identifiers: []entities.ACMEIdentifier{{Type: acmecommon.AuthzTypePermanentIdentifier, Value: "ari.example.com"}},
+		Certificate: externalURL + "/acme/cert/" + leaf.SerialNumber.Text(16),
+		AccountID:   accountID,
+		URL:         externalURL + "/acme/order/1",
+	}
+	require.NoError(t, orderDAO.Save(ctx, predecessor))
+
+	// The renewal stops at its challenge: the order is what is tested. The
+	// server's one registered verifier is enroll-01, for a permanent identifier.
+	request := &CertificateRequest{
+		AuthzType:      acmecommon.AuthzTypePermanentIdentifier,
+		AuthzValue:     "ari.example.com",
+		ChallengeType:  "enroll-01",
+		CSR:            renewTestCSR(t, leafKey, "ari.example.com"),
+		ChallengeSetup: func(_, _, _ string) error { return errors.New("stop at the challenge") },
+	}
+	_, err = c.RenewCertificate(ctx, leaf, request)
+	require.ErrorContains(t, err, "stop at the challenge")
+
+	var renewal *entities.ACMEOrder
+	require.NoError(t, orderDAO.ForEachPage(ctx, qrdbsdk.PageQuery{PageSize: 100}, func(page qrdbsdk.PageResult[*entities.ACMEOrder]) error {
+		for _, order := range page.Entities {
+			if order.ID != predecessor.ID {
+				renewal = order
+			}
+		}
+		return nil
+	}))
+	require.NotNil(t, renewal, "the server stored no order for the renewal")
+	assert.Equal(t, GetCertificateID(leaf), renewal.Replaces)
+
+	orders, err := c.ListOrders(ctx)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{predecessor.URL, renewal.URL}, orders)
+
+	renewal.Status = acmecommon.StatusValid
+	require.NoError(t, orderDAO.Save(ctx, renewal))
+	_, err = c.RenewCertificate(ctx, leaf, request)
+	require.ErrorIs(t, err, ErrAlreadyReplaced)
 }

@@ -110,7 +110,7 @@ sets a 60 s timeout and 3 retries with 1 s → 30 s backoff. The client wraps
 | Group | Methods (`client.go`) |
 |---|---|
 | Account | `RegisterAccount` (`:495`), `Account` (`:397`), `AccountSigner` (`:390`), `UpdateAccount` (`:612`), `DeactivateAccount` (`:691`), `AccountKeyRollover` (`:1236`) |
-| Orders | `RequestCertificate` (`:925`), `RenewCertificate` (`:1120`), `ListOrders` (`:740`), `GetOrder` (`:833`) |
+| Orders | `RequestCertificate` (`:891`), `RenewCertificate` (`:1091`), `ListOrders` (`:739`, reads the orders list with a signed POST-as-GET, RFC 8555 §6.3), `GetOrder` (`:799`) |
 | Authorizations | `GetAuthorization` (`:900`), `DeactivateAuthorization` (`:873`) |
 | Certificates | `FetchCertificate` (`:1217`), `RevokeCertificate` (`:1204`) |
 | Lifecycle | `Close` (`:1255`) |
@@ -124,11 +124,11 @@ called for, also when `challengeSetup` itself, accepting the challenge or
 waiting for the authorization fails.
 
 **Renewal information (ARI, RFC 9773) — client and server.** `ari.go`:
-`SupportsARI` (`:335`, true when the directory lists `renewalInfo`), `GetRenewalInfo` (`:98`), `GetCertificateID` /
+`SupportsARI` (`:280`, true when the directory lists `renewalInfo`), `GetRenewalInfo` (`:101`), `GetCertificateID` /
 `GetCertificateIDFromHash` / `ParseCertificateID` / `ValidateCertificateID` /
-`BuildRenewalInfoURL` (`:302,315,457,472,479`), and on `RenewalInfo`
+`BuildRenewalInfoURL` (`:247,260,402,417,424`), and on `RenewalInfo`
 `ShouldRenewNow`, `ShouldRenewSoon`, `RandomRenewalTime`, `HasExplanation`
-(`:397,408,425,450`). The go-xkms server lists `renewalInfo` in its
+(`:342,353,370,395`). The go-xkms server lists `renewalInfo` in its
 directory (`pkg/acme/server/handlers/directory.go:48`) and serves
 `GET /acme/renewal-info/{certID}` (`renewal_info.go:57`), so against it
 `SupportsARI` is true. The handler parses the identifier with
@@ -156,17 +156,24 @@ re-checks under `RestService.replacesMu`. Of two ready orders replacing one
 certificate, only the first to finalize proceeds; the other gets 409 and
 stays ready. The mutex orders finalizes on one node only; two nodes
 finalizing replacements of one certificate at the same instant can both
-proceed. The client's `CreateOrderWithReplaces` (`:195`) does **not** send
-the `replaces` field yet: it logs a warning and opens an ordinary order
-(`:260-287`).
+proceed.
 
-`Client.ShouldRenewAt(ctx, cert, threshold)` (`ari.go:518`) asks the server
+The client names the replaced certificate in `RenewCertificate` and
+`CreateOrderWithReplaces` (`ari.go:198`). When the directory lists
+`renewalInfo`, `openOrder` (`signed_request.go:86`) signs the newOrder itself,
+because `golang.org/x/crypto/acme` has no `replaces` option; otherwise it opens
+an ordinary order. A server's refusal fails the renewal: no second order
+without `replaces` is tried. `errors.Is(err, ErrAlreadyReplaced)` recognises
+the 409 `alreadyReplaced`. A signed request refused with `badNonce` is sent
+again with a fresh nonce.
+
+`Client.ShouldRenewAt(ctx, cert, threshold)` (`ari.go:463`) asks the server
 first and returns a random time inside its window. When that request fails it
-falls back to `ComputeRenewalTime(cert, threshold)` (`:559`), which returns
+falls back to `ComputeRenewalTime(cert, threshold)` (`:504`), which returns
 `NotAfter − validity × threshold`: `threshold` is the fraction of validity
 left and falls back to 0.3 outside (0, 1). The other local helpers never ask
-the server: `NeedsRenewal` (`:581`), `DaysUntilExpiry` (`:591`), `IsExpired`
-(`:603`), `IsNotYetValid` (`:611`).
+the server: `NeedsRenewal` (`:526`), `DaysUntilExpiry` (`:536`), `IsExpired`
+(`:548`), `IsNotYetValid` (`:556`).
 
 **Pre-authorization** (`preauth.go`): `SupportsPreAuthorization` (`:44`)
 reports whether the directory advertises `newAuthz`; `PreAuthorize` (`:68`),

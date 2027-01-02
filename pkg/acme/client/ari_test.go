@@ -586,7 +586,7 @@ func TestARICreateOrderWithReplaces(t *testing.T) {
 		}
 	})
 
-	t.Run("server does not support ARI", func(t *testing.T) {
+	t.Run("directory with unusable URLs", func(t *testing.T) {
 		handler := func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
 			// Directory without renewalInfo
@@ -604,7 +604,7 @@ func TestARICreateOrderWithReplaces(t *testing.T) {
 
 		_, err := client.CreateOrderWithReplaces(context.Background(), []string{"example.com"}, "YWJj.MTIz")
 		if err == nil {
-			t.Error("expected error when server does not support ARI")
+			t.Error("expected error when the directory's URLs cannot be used")
 		}
 	})
 }
