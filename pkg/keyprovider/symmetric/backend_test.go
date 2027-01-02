@@ -31,6 +31,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -3696,6 +3697,10 @@ func TestImportKey_StorageSaveError(t *testing.T) {
 	err = symmetricBackend.ImportKey(context.Background(), attrs, wrapped)
 	if err == nil {
 		t.Error("Expected error from storage.Put, got nil")
+	}
+	var spent *importtoken.SpentError
+	if !errors.As(err, &spent) {
+		t.Errorf("the failed import does not report its token as spent: %v", err)
 	}
 	if !strings.Contains(err.Error(), "failed to store imported key") {
 		t.Errorf("Expected store error, got: %v", err)

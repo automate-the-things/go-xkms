@@ -176,40 +176,6 @@ func (ca *CA) GetCACertificatePEM() ([]byte, error) {
 	}), nil
 }
 
-// IssueEKCertificateRaw issues an EK certificate using primitive types.
-// ekPubDER is DER-encoded public key bytes. tenantID is the caller's tenant.
-//
-// It carries no TPM manufacturer, model, firmware version or TPM
-// specification, all of which IssueEKCertificate requires (TCG EK
-// Credential Profile v2.6 §3.2.9), so every call fails with
-// ErrTCGEKTPMIdentityRequired: an EK certificate is issued through
-// endorse-01, which reads them from the device's request. It carries no
-// credential activation either, so it is refused with
-// ErrTCGEKActivationRequired before anything else is checked: the CA never
-// signs an EK on its public key alone (#2875).
-// Thread-safe: Yes
-func (ca *CA) IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error) {
-	pubKey, err := x509.ParsePKIXPublicKey(ekPubDER)
-	if err != nil {
-		return nil, &errs.Wrapped{Msg: "parse EK public key", Err: err}
-	}
-
-	request := &CertificateRequest{
-		Subject: Subject{
-			CommonName:   commonName,
-			Organization: organization,
-		},
-		TenantID: tenantID,
-	}
-
-	cert, err := ca.IssueEKCertificate(ctx, request, pubKey, "")
-	if err != nil {
-		return nil, err
-	}
-
-	return cert.Raw, nil
-}
-
 // IssueAKCertificateRaw is the direct AK certificate route over primitive
 // types (REST, gRPC, MCP and the transports reach it). It is refused with
 // ErrTCGAKResidencyRequired, as IssueAKCertificate is: a DER public key is

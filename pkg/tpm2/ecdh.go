@@ -62,8 +62,14 @@ func (tpm *TPM2) ECDHZGen(
 		return nil, store.ErrInvalidPublicKey
 	}
 
+	keyAttrs, end, err := tpm.lockForKey(keyAttrs)
+	if err != nil {
+		return nil, err
+	}
+	defer end()
+
 	// Load the ECC key into the TPM
-	loadResponse, err := tpm.LoadKeyPair(keyAttrs, nil, backend)
+	loadResponse, err := tpm.loadKeyPairLocked(keyAttrs, nil, backend)
 	if err != nil {
 		tpm.logger.Error("failed to load ECC key for ECDH",
 			slog.String("cn", keyAttrs.CN),

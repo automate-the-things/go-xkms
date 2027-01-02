@@ -22,7 +22,7 @@
   precertificate, CT, final certificate) behind `pkg/ca`. `OrderFinalizeHandler`
   issues CSR orders through it (`pkg/acme/server/handlers/order_finalize.go:1327`);
   EK and TCG-CSR-IDEVID issuance still call `s.ca.IssueEKCertificate` /
-  `s.ca.SignTCGCSRIDevID` (`order_finalize.go:1206,2087`) directly.
+  `s.ca.SignTCGCSRIDevID` (`order_finalize.go:1206,2092`) directly.
 - `pkg/acme/storage` — persistence, through the injected go-qrdb DAO factory
   (see Persistence below).
 - `pkg/acme/policy`, `pkg/acme/server/caa.go` — issuance policy (blocklist,
@@ -118,7 +118,10 @@ sets a 60 s timeout and 3 retries with 1 s → 30 s backoff. The client wraps
 Device and cross-sign flows: `EnrollDevice` (`enrollment.go:297`),
 `RequestEndorsementKeyCertificate` (`:743`), `DeviceAttest` (`:1088`);
 `CrossSignerFromClient`, `CrossSign`, `CrossSignWithChallenge`
-(`cross_sign.go:135,197,424`).
+(`cross_sign.go:135,197,489`). `CrossSignWithChallenge` calls the
+`challengeCleanup` it was given once for every challenge `challengeSetup` was
+called for, also when `challengeSetup` itself, accepting the challenge or
+waiting for the authorization fails.
 
 **Renewal information (ARI, RFC 9773) — client and server.** `ari.go`:
 `SupportsARI` (`:335`, true when the directory lists `renewalInfo`), `GetRenewalInfo` (`:98`), `GetCertificateID` /
@@ -187,34 +190,68 @@ accepts the default chain when none matches; `DefaultChainOption`, `:55`).
 #### Challenge resolver and DNS solver
 
 `ChallengeResolver` (`pkg/acme/client/resolver.go`) maps challenge types to
-`ChallengeSolver`s (`:69-83`: `Type`, `Solve(ctx, domain, challenge,
+`ChallengeSolver`s (`:75-89`: `Type`, `Solve(ctx, domain, challenge,
 keyAuth)`, `Cleanup(ctx, domain, challenge)`). `NewChallengeResolver`
-(`:99-108`) starts with no solvers and the preference order `dns-01`,
+(`:148-158`) starts with no solvers and the preference order `dns-01`,
 `http-01`, `tls-alpn-01`.
 
-- `RegisterSolver` (`:112`) replaces an existing solver for the type;
-  `RegisterSolverStrict` (`:130`) refuses it. `UnregisterSolver`,
+- `RegisterSolver` (`:162`) replaces an existing solver for the type;
+  `RegisterSolverStrict` (`:180`) refuses it. `UnregisterSolver`,
   `GetSolver`, `HasSolver`, `ListSolvers`, `SolverCount`,
   `SetPreferences` / `GetPreferences` manage the set.
-- `SelectChallenge` (`:234`) picks the most preferred challenge in the
-  authorization that has a solver. `Solve(ctx, authz, keyAuth)` (`:276`)
+- `SelectChallenge` (`:284`) picks the most preferred challenge in the
+  authorization that has a solver. `Solve(ctx, authz, keyAuth)` (`:334`)
   selects, solves and returns the challenge for the caller to accept.
-  `SolveWithCleanup(ctx, authz, keyAuth, afterSolve)` (`:312`) runs
+  `SolveWithCleanup(ctx, authz, keyAuth, afterSolve)` (`:469`) runs
   `afterSolve` (typically accept-and-wait) and then cleans up.
-  `Cleanup` (`:356`), `Close` (`:375`), `IsClosed` (`:391`).
-- Errors are the sentinels at `:28-37` and `*ChallengeCleanupError` (`:51`).
+  `Cleanup` (`:504`), `Close` (`:536`), `IsClosed` (`:552`).
+- When solving fails, `Solve` and `SolveWithCleanup` clean up what the solver
+  had set up by then. These cleanups run even when the caller's context has
+  ended, for at most 30 s (`challengeCleanupTimeout`, `:30`). After a failed
+  solve, the rollback `DNSSolver` makes itself counts towards the same 30 s. A
+  failed cleanup is joined into the returned error. What `afterSolve` changes in
+  the authorization or the challenge does not change what is cleaned up.
+- The resolver keeps the solver of each challenge until its cleanup succeeded.
+  `Cleanup` goes to that solver even if it was replaced or unregistered since,
+  and can be called again after a failure. When a challenge was solved again
+  before its cleanup, each setup is kept: `Cleanup` asks the solver of each, also
+  when one solver made several, and a retry goes to the setups that failed. A
+  `DNSSolver` tells its setups apart, so that the cleanup of the first leaves the
+  record of the second. Each cleanup call gets its own copy of the challenge,
+  payload included. `Close` drops the registered
+  solvers but not these, so an outstanding challenge can still be cleaned up;
+  `Close` itself cleans nothing up.
+- Errors are the sentinels at `:33-44` and `*ChallengeCleanupError` (`:50`).
 
 `DNSSolver` (`dns_solver.go`) is the `dns-01` `ChallengeSolver` over a DNS
-provider: `NewDNSSolver(provider, opts...)` (`:128`), with
-`WithPropagationWait` (fixed wait after `Present`; none by default, `:72`),
-`WithPropagationCheck` (poll until the record resolves, `:81`) and
-`WithNameservers` (`:90`). `WithRecordTTL` (`:97`) is stored but has no
+provider: `NewDNSSolver(provider, opts...)` (`:158`), with
+`WithPropagationWait` (fixed wait after `Present`; none by default, `:73`),
+`WithPropagationCheck` (poll until the record resolves, `:82`) and
+`WithNameservers` (`:91`). `WithRecordTTL` (`:98`) is stored but has no
 effect: `Provider.Present` takes no TTL, so each provider applies its own.
-`ComputeDNS01ChallengeValue` (`:283`) is the RFC 8555 §8.4 TXT value.
-`WrapPreCheck` (`:348`) runs a check after the record is placed and before
+`ComputeDNS01ChallengeValue` (`:525`) is the RFC 8555 §8.4 TXT value.
+A `Solve` (`:195`) that fails, in `Present` or while it waits for propagation,
+gives the record up before it returns, also when the caller's context has ended.
+Setups that need the same record name and value share the record, and the
+provider deletes it when the last of them gives it up. A record stays tracked
+until the provider reports that it deleted it, so after a failed deletion
+`Cleanup` (`:422`) can be called for it. A `Cleanup` that does not come from a
+resolver covers every value tracked for the domain and token, except those that
+a resolver's setup owns.
+That the record is gone rests on the provider's answer: the solver does not
+query the DNS to confirm it. The provider is asked to create or delete one
+record, by its name and value, at a time; a caller that has to wait ends with
+its context, and other records do not wait.
+`WrapPreCheck` (`:592`) runs a check after the record is placed and before
 `Solve` returns; `CheckDNSFromAuthoritative`, `CheckDNSFromPublic` and
-`CheckDNSFromNameservers` (`:544,568,593`) build one. Errors: `:36-40`,
-`*DNSCleanupError` (`:52`).
+`CheckDNSFromNameservers` (`:782,806,831`) build one. A pre-check that does not
+pass in time gives the record up, also when the caller's context has ended, and
+the error names what the last check reported. When the caller's context ended
+during a wait, the error matches `context.Canceled` or
+`context.DeadlineExceeded`, and neither `AllowFailure` nor a check that succeeds
+after that turns it into a success.
+Errors: `:36-42`,
+`*DNSCleanupError` (`:47`).
 
 `NewChallengeResolver` and `DNSSolver` have no caller outside tests.
 
@@ -331,25 +368,30 @@ client service's DNS-01 setup above (`pkg/acme/client/service/dns01_provider.go:
 its own; the SDK re-exports it as `acme.NewHTTP01Responder`,
 `HTTP01Responder`, `HTTP01ResponderConfig` and the responder's typed errors (`sdk/go/acme/http01_responder.go:72-97`).
 
-- `ResponderConfig` (`:100`): `Addr`, `KeyAuth`, `ReadTimeout` (5 s),
+- `ResponderConfig` (`:99`): `Addr`, `KeyAuth`, `ReadTimeout` (5 s),
   `WriteTimeout` (10 s), `IdleTimeout` (120 s), `ShutdownTimeout` (15 s)
-  (`:44-53`).
-- `NewResponder` (`:165`) refuses an empty `Addr` or `KeyAuth`
+  (`:43-52`).
+- `NewResponder` (`:164`) refuses an empty `Addr` or `KeyAuth`
   (`ResponderConfigError`), turns a bare port into `:port`, and binds before
   returning, so a bind failure is a `ResponderBindError` at construction.
-  `Addr()` (`:223`) reports the bound address.
-- `Shutdown(ctx)` (`:252`) applies `ShutdownTimeout` when the context has no
+  `Addr()` (`:222`) reports the bound address.
+- `Shutdown(ctx)` (`:253`) applies `ShutdownTimeout` when the context has no
   deadline; after a successful stop it is a no-op returning nil. A failed
   shutdown returns `ResponderShutdownError` and does not mark the responder
   stopped, so `Shutdown` can be retried.
-  `Close()` (`:277`).
+  `Close()` (`:280`) does not wait for requests and interrupts a `Shutdown` that
+  still does. It waits, for at most `ShutdownTimeout` from the call, until the
+  address is free to be bound again.
 
 #### enroll-01 client endpoints
 
-`enroll01.Setup(listenAddr, keyAuth, tpm)` (`pkg/acme/challenges/enroll-01/enroll01.go:340`)
-is the device side of enroll-01. It answers the server's `GET` on
+`enroll01.Setup(listenAddr, keyAuth, tpm)` (`pkg/acme/challenges/enroll-01/enroll01.go:344`)
+is the device side of enroll-01. It holds its port when it returns, and returns
+the error when it cannot bind. It answers the server's `GET` on
 `/.well-known/acme-challenge/` with the packed CSR and its `POST` on
-`/.well-known/acme-activation/` (`:83`) with the credential activation. `endorse01.Setup(challengeToken,
+`/.well-known/acme-activation/` (`:83`) with the credential activation. The
+server stops after a successful activation or on SIGINT or SIGTERM, and then
+leaves no goroutine and no signal handler behind. `endorse01.Setup(challengeToken,
 certAuthority, tpm, serializer)` (`endorse01.go:169`) is the endorse-01
 counterpart.
 
@@ -704,7 +746,9 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   ACME router for exactly this reason — it trusts a client-supplied
   `X-Tenant-ID` header (or host/path) with no authentication, so using it to
   key admission control would let a client opt out of its own tenant quota,
-  or consume another tenant's, by omitting or spoofing the header.
+  or consume another tenant's, by omitting or spoofing the header. A caller
+  that mounts it gets 401 for an unknown or inactive tenant and 500 when the
+  store cannot answer, and a host that is an IP address names no tenant.
 - **The per-tenant overall quota is one bucket shared across every account
   of a tenant, keyed only on the resolved tenant.** `buildACMERouterLimiters`
   (`cmd/xkmsd/acme.go`) mounts a `server.TenantRateLimiter` (operation type
@@ -744,7 +788,59 @@ descriptions (draft-aaron-acme-profiles; `pkg/acme/server/handlers/directory.go:
   port, so `0.0.0.0:9443` advertises `https://localhost:9443` and
   `ca.example.com:8443` advertises itself. The standalone client's
   `serve.api_base_url` follows the same rule. Deriving from an address with no
-  port is an `AdvertisedURLError` (#140).
+  port is an `AdvertisedURLError` (#140). `TrustedCA.Serve` turns a service
+  name in the listen address into its port number, so `localhost:https`
+  advertises port 443, and refuses a name it cannot resolve. The URL holds a
+  scheme, a host and at most a port and a path, configured or derived:
+  `parseExternalURL` refuses a user, a query and a fragment, because every
+  resource URL is this URL with a path added. It also refuses an IPv6 zone, so
+  a listen address with one needs a configured URL (#1667).
+- **Every return of `TrustedCA.Serve` ends its run.** Whether its context
+  ended, a listener failed or the start-up did, `Serve` stops both servers and
+  the tenant rate limiter, closes the audit querier and then the audit trail,
+  and waits for its server goroutines before it returns; the `TrustedCA` can
+  then serve again. The end is bound to the generation the run recorded, so it
+  never stops a run that replaced it. It cancels the audit queries in progress
+  before it waits for the requests, so a scan of a long trail does not hold
+  it; from then on the run's querier refuses every query with
+  `audit.ErrQueryUnavailable`. An audit trail that fails to close is an error
+  of that run: `Serve` and every `Shutdown` that ended the run or waited for
+  its end return it, and a later run does not (#1667).
+- **A `TrustedCA` run lasts as long as its handlers.** The run counts the
+  requests on both listeners, also one whose client has gone. `Shutdown`
+  closes both listeners at once, so a request in progress on one does not keep
+  the other open, and reports the errors of both. A `Shutdown(ctx)` that
+  reaches its deadline with one in progress returns an error and leaves the run
+  without listeners but with its audit trail open, so that request can still
+  record its outcome.
+  `Serve` ends the run and returns once the last handler has returned, and
+  until then another `Serve` returns `ErrAlreadyStarted` (#1667).
+- **`TrustedCA`'s listeners present the certificate the CA holds for the
+  advertised host.** `Serve` asks the CA (`WithCA`) for the certificate whose
+  common name is the host of the external URL and builds the listener's key
+  attributes from it: its key algorithm, a TLS key, and the tenant, partition
+  and store under which the CA's keystore lists the key that belongs to the
+  certificate. When the keystore lists no key under that name, the store is that
+  of the CA's own identity. The attributes go to the CA's `TLSConfig`. A password-protected
+  software key is opened with the software keystore password of the CA's
+  issuing identity, so it needs a CA whose configuration carries the keystore
+  settings. A CA from `ca.New` or `ca.NewFromMultiIdentityConfig` carries none,
+  and `Serve` then returns an error that names this password. The CA must
+  therefore hold that certificate and its key before `Serve`: issue it with
+  `IssueCertificate` under that common name, with the host among its subject
+  alternative names, and store it with `ImportCertificate`. `Serve` issues
+  none itself and returns an error that names the host when there is none. A
+  store that cannot be read is a different error: `CA.Certificate` returns
+  `ErrCertificateNotFound` only when every store answered (#1667).
+- **`TrustedCA`'s admin listener verifies its clients in the handshake.** With
+  no token client (`WithAuthClient`), `Serve` requires a client certificate
+  and verifies it against the authority's own root (`TrustedRoot`), whatever
+  client authentication or CA pool the authority's `TLSConfig` holds, also for
+  a configuration its `GetConfigForClient` returns. The root is the only
+  anchor, so a client whose certificate an intermediate issued sends the
+  intermediate with it; no session is resumed; and an authority that reports
+  no root does not start. With a token client the bearer token identifies the
+  caller and the authority's TLS configuration is used as it is (#1667).
 - **A CSR's complete identity set must correspond exactly to the order's
   authorized identifiers.** For a `dns`/`ip` order, the CSR's Common Name (if
   present) and every DNS and IP Subject Alternative Name must cover the
@@ -1156,15 +1252,19 @@ TCG permanent identifier, `ca.EKCertificatePermanentIdentifier`) and the IAK's
 public area, and `bindEnrollActivation` refuses a TCG-CSR built around any other
 (`ErrEnrollActivationMismatch`).
 
-`endorse-01` attests nothing about the device: an EK is decrypt-only and no
-exchange takes place. Its only control is the External Account Binding, so the
-identity it reports is the EK that binding names, derived by
+An `endorse-01` EK is decrypt-only and signs no evidence. The identity the
+challenge reports is the EK the External Account Binding names, derived by
 `EndorseEABValidator` and handed to `handlers.NewEndorseVerifier`; EAB is
-required unless waived, and a binding that names no EK is refused. There is
-no MakeCredential proof of possession because the exchange has no carrier:
-the order's identifier is the EK, not an address, so there is nothing for the
-server to dial, and a second request on the challenge would change the ACME
-protocol.
+required unless waived, and a binding that names no EK is refused. The answer
+completes an EK credential activation
+([api.md](api.md#endorse-01-credential-activation)), and it carries evidence
+from the device's hardware root ([api.md](api.md#endorse-01-hardware-evidence)).
+`checkEndorseEvidence` (`pkg/acme/server/handlers/endorse_evidence.go`)
+verifies the evidence before the activation is spent, through the node's
+`format.Registry`, and refuses an answer without any unless the account's
+tenant set `WaiveEndorseEvidence`. The verified format is kept on the
+challenge (`DeviceAttestation.EvidenceFormat`) for the certificate's audit
+record.
 Separating the `enroll-01` order identifier from the dial address remains an
 open design question.
 
@@ -1325,33 +1425,40 @@ returns. Finalize submits every precertificate through it and embeds the
 verified SCTs in the final certificate (see [At finalize](#ct-at-finalize)).
 
 **CT is off by default and enabled per log.** A log is a `LogGroup`
-(`pkg/acme/ct/types.go:128`) with a base URL, the log's public key and an
-`Enabled` flag (`types.go:150`). `PolicyConfig.Enabled`
-(`types.go:261`) is true only when at least one log is enabled;
-`validatePolicyConfig` (`pkg/acme/ct/policy.go:45`) returns
-`ErrNoLogsConfigured` otherwise (`policy.go:68`), and `filterEligibleLogs`
-never submits to a disabled log (`policy.go:130`).
+(`pkg/acme/ct/types.go:131`) with a base URL, the log's public key and an
+`Enabled` flag (`types.go:153`). `PolicyConfig.Enabled`
+(`types.go:286`) is true only when at least one log is enabled;
+`validatePolicyConfig` (`pkg/acme/ct/policy.go:47`) returns
+`ErrNoLogsConfigured` otherwise (`policy.go:83`), and `filterEligibleLogs`
+never submits to a disabled log (`policy.go:163`). A negative
+`SubmissionTimeout`, `StaggerDelay` or `MaxParallelSubmissions` is refused
+with `ErrInvalidPolicyConfig`.
 
 **Log configuration is validated before use.** `LogGroup.validate`
-(`types.go:191`) runs for every configured log and for `AddLog`
-(`policy.go:292`). It refuses:
+(`types.go:197`) runs for every configured log and for `AddLog`
+(`policy.go:333`). It refuses:
 
 | Problem | Error |
 |---|---|
 | URL not an absolute `http`/`https` URL | `ErrLogURLInvalid` |
 | No public key | `ErrLogPublicKeyMissing` |
-| Key other than ECDSA P-256 or RSA ≥ 2048 (RFC 6962 §2.1.4), `checkLogPublicKey` (`types.go:216`) | `ErrLogPublicKeyUnsupported` |
+| Key other than ECDSA P-256 or RSA ≥ 2048 (RFC 6962 §2.1.4), `checkLogPublicKey` (`types.go:238`) | `ErrLogPublicKeyUnsupported` |
 | Configured `LogID` not the SHA-256 of the key's SPKI (§3.2) | `ErrLogIDMismatch` |
-| Same URL or log ID as another log, `checkDuplicateLog` (`policy.go:84`) | `ErrDuplicateLog` |
+| Same URL or log ID as another log, `checkDuplicateLog` (`policy.go:99`) | `ErrDuplicateLog` |
+| Negative `MaxChainLength` | `ErrInvalidLogConfig`, naming the field |
 
 Each is wrapped in `*LogConfigError` (`pkg/acme/ct/errors.go:137`), which
 matches `ErrInvalidLogConfig` under `errors.Is` and names the log. A log ID
-left zero is derived from the key with `KeyToLogID` (`types.go:313`).
+left zero is derived from the key with `KeyToLogID` (`types.go:341`).
 
 **Every SCT is verified.** `HTTPLogSubmitter.SubmitPrecert`
-(`pkg/acme/ct/submitter.go:61`) refuses a log without a usable key before
-sending anything (`submitter.go:63`). It posts to `add-pre-chain` (§4.2) and
-returns an SCT only after `VerifySCT` accepts it (`submitter.go:133`).
+(`pkg/acme/ct/submitter.go:78`) refuses a log that `LogGroup.validate`
+refuses (`submitter.go:85`), and a precertificate and chain of more
+certificates than the log's `MaxChainLength` (`checkChainLength`,
+`types.go:225`), before sending anything. A context that has already ended is
+reported before either. It posts to
+`add-pre-chain` (§4.2) and returns an SCT only after `VerifySCT` accepts it
+(`submitter.go:159`).
 `VerifySCT` (`pkg/acme/ct/verify.go:74`) rebuilds the §3.2 `digitally-signed`
 struct for a `precert_entry`, encoded per RFC 5246 §4
 ([rfc-5246.txt](../references/rfc-5246.txt)), in `sctSignedData`
@@ -1378,12 +1485,24 @@ algorithm matching the log's key (RFC 5246 §4.7). The refusals:
 | Hash other than SHA-256, or signature algorithm not the key's | `ErrUnsupportedSCTAlgorithm` |
 | Signature does not verify (including another issuer, TBS, timestamp or extensions) | `ErrInvalidSignature` |
 | Precertificate not DER | `ErrPrecertMalformed` |
-| Poison extension missing or not critical NULL | `ErrPrecertPoisonMissing` / `ErrPrecertPoisonInvalid` |
+| Poison extension missing, or present twice or not critical NULL | `ErrPrecertPoisonMissing` / `ErrPrecertPoisonInvalid` |
 | Issuer (or the final issuer after a Precertificate Signing Certificate) missing or not DER | `ErrPrecertIssuerMissing` |
 
 Transport and decoding failures stay `*caerrors.TrustedCAError`
-(connection, serialization, malformed). A submission that ran out of time is
-`ErrCTSubmissionTimeout`, joined with the context's error.
+(connection, serialization, malformed). `transportError`
+(`submitter.go:168`) reports a submission that ran out of time as
+`ErrCTSubmissionTimeout`, joined with `context.DeadlineExceeded`, and keeps
+any other cause, so a cancelled request matches `context.Canceled`. The
+status is checked before the size (`submitter.go:133`): an answer other than
+200 is reported by its status, whatever its size, with at most 512 bytes of
+its text. A 200 response of more than 256 KiB is refused with
+`ErrCTSubmissionFailed`, naming the limit.
+
+**An SCT list is read whole or refused.** `ParseSCTList` (`sct.go:254`) and
+`DeserializeSCT` (`sct.go:217`) return `ErrInvalidSCT` for a list or an SCT
+that is cut short, has bytes after its end, or holds no SCT (§3.3).
+`SerializeSCT` and `MakeSCTListExtension` refuse a field or a list longer than
+its two-byte length can state, with the same error.
 
 **Tests.** `pkg/acme/ct/ctlog_test.go` runs an httptest RFC 6962 log that
 signs real SCTs with P-256 or RSA-2048 keys over a `precert_entry` it builds
@@ -1401,28 +1520,42 @@ the precertificate before it signs the final certificate:
 1. **Submit.** `submitPrecertificate` (`issuance.go:169`) sends the
    precertificate and its issuing chain to every enabled log whose temporal
    window holds the precertificate's `notAfter`, through `CTPolicy.Submit`
-   (`pkg/acme/ct/policy.go:101`), the RFC 6962 §4.2 `add-pre-chain` call.
+   (`pkg/acme/ct/policy.go:127`), the RFC 6962 §4.2 `add-pre-chain` call.
    The chain is built by `issuingChain` (`issuance.go:211`): the order's
    tenant issuer first when the order is signed by one, then the CA bundle
    (`Config.Chain`, `issuance.go:59`; `pkg/ca` `CABundle`), with duplicates
    dropped. On the wire the precertificate leads and each certificate
-   chains to the one before it (§4.1, §4.2).
-2. **Wait for every log.** `submitToLogs` (`policy.go:147`) submits in
+   chains to the one before it (§4.1, §4.2). `Submit` reads the policy once,
+   so a log added or removed meanwhile counts from the next submission.
+   When the eligible logs have fewer than `MinOperators` operators
+   (`policy.go:142`), no log is sent anything and each one is a failure with
+   the `*PolicyViolationError`, and with the context's error if the caller's
+   context has ended.
+2. **Wait for every log.** `submitToLogs` (`policy.go:181`) submits in
    parallel (at most `MaxParallelSubmissions`), each submission bounded by
    `SubmissionTimeout`, and waits for every log to answer or time out, so each
    failure is reported. Each SCT is verified against its log's key (§3.2,
-   above) before it counts.
-3. **Apply the policy.** `collectSCTs` (`policy.go:226`) requires at least
+   above) before it counts, and an SCT that is
+   not verified within `SubmissionTimeout` does not count: its log fails with
+   `ErrCTSubmissionTimeout`. Every log gives one SCT or one failure: when the
+   caller's context ends first, each log whose SCT was not yet accepted fails
+   with the context's error, also when its SCT arrives afterwards. A log whose
+   `MaxChainLength` the precertificate and its chain exceed is not sent them
+   and fails with `ErrCTSubmissionFailed`, naming the limit (`policy.go:212`);
+   an ended context is reported first.
+3. **Apply the policy.** `collectSCTs` (`policy.go:262`) requires at least
    `MinSCTs` verified SCTs from at least `MinOperators` distinct operators,
    and one from an RFC 6962 (not tiled) log when `RequireRFC6962Log` is set.
    When the eligible logs have fewer than `MinOperators` operators, `Submit`
    refuses before it sends anything.
    A shortfall is a `*PolicyViolationError` or `ErrNoRFC6962Log`, joined with
-   each failed log's `*CTSubmissionError`. Logs that failed while the policy
-   was still met are returned in `Submission.Failures` (`types.go:297`):
+   each failed log's `*CTSubmissionError`. The `Submission` is returned with
+   that error, holding the SCTs that did arrive; `submitPrecertificate` drops
+   them and issues nothing. Logs that failed while the policy
+   was still met are returned in `Submission.Failures` (`types.go:330`):
    each is logged at warn level and named in the audit event, and issuance
    continues.
-4. **Embed.** `ct.MakeSCTListExtension` (`pkg/acme/ct/sct.go:37`) encodes the
+4. **Embed.** `ct.MakeSCTListExtension` (`pkg/acme/ct/sct.go:51`) encodes the
    verified SCTs as a `SignedCertificateTimestampList` in an OCTET STRING
    under OID 1.3.6.1.4.1.11129.2.4.2 (§3.3), and `Issue` appends it to a copy
    of `SignOptions.ExtraExtensions` (`issuance.go:146`) for the final
@@ -1440,9 +1573,9 @@ final certificate is signed, and finalize moves the order to `invalid`. Audit
 fails closed here as for the other stages.
 
 **The CT problem document.** `issuanceProblem`
-(`pkg/acme/server/handlers/order_finalize.go:2377`) maps
+(`pkg/acme/server/handlers/order_finalize.go:2395`) maps
 `ErrCertificateTransparency` to `certificateTransparencyProblem`
-(`order_finalize.go:2397`). RFC 8555 §6.7 has no CT type: the CSR is sound
+(`order_finalize.go:2415`). RFC 8555 §6.7 has no CT type: the CSR is sound
 and the CA could not obtain the SCTs it embeds, so the type is
 `serverInternal`. The detail names the unmet requirement and adds whether a
 log refused or timed out. It never includes a log's URL or error:
@@ -1482,7 +1615,7 @@ is set, with `Params.CTBreaker` (`service.go:405`) or the `ct_submitter`
 defaults. An invalid policy fails `NewRestService`. xkmsd
 (`cmd/xkmsd/acme.go:411`) and the standalone `TrustedCA`
 (`pkg/acme/client/trustedca.go:468`) both build `Params.CT` from
-`config.ACMECTConfig.PolicyConfig` (`pkg/config/acme_ct.go:115`) and the
+`config.ACMECTConfig.PolicyConfig` (`pkg/config/acme_ct.go:121`) and the
 breaker from `acme.resilience.ct_submitter`.
 
 **Configuration.** `acme.ct` (`pkg/config/acme.go:216`; `ct` under the
@@ -1495,8 +1628,8 @@ acme:
     min_operators: 2            # zero selects 1
     require_rfc6962_log: false
     submission_timeout: 10s     # zero selects 10s
-    max_parallel_submissions: 10
-    stagger_delay: 0s           # pause between the start of two submissions
+    stagger_delay: 0s           # wait between the starts of two submissions
+    max_parallel_submissions: 10   # zero selects 10
     logs:
       - name: example-log-2026
         operator: example
@@ -1506,14 +1639,17 @@ acme:
         tiled: false            # not an RFC 6962 log; see require_rfc6962_log
         start_time: "2026-01-01T00:00:00Z"   # temporal shard, RFC 3339; empty is open
         end_time: "2027-01-01T00:00:00Z"
+        max_chain_length: 0         # certificates, the precertificate included; zero is unbounded
 ```
 
-`ACMECTConfig.Validate` (`acme_ct.go:108`) runs from `ACMEConfig.Validate`
+`ACMECTConfig.Validate` (`acme_ct.go:113`) runs from `ACMEConfig.Validate`
 and refuses a key that is not a PEM or base64 DER SubjectPublicKeyInfo
-(`ErrACMECTLogPublicKey`) and a bound that is not RFC 3339
-(`ErrACMECTLogTime`). The `LogGroup` refusals above come from
-`ct.NewCTPolicy` when `NewRestService` builds the issuers, and only when a
-log is enabled.
+(`ErrACMECTLogPublicKey`), a bound that is not RFC 3339
+(`ErrACMECTLogTime`), and a negative count or duration
+(`ct.ErrInvalidPolicyConfig`, or `ct.ErrInvalidLogConfig` for a log's
+`max_chain_length`, naming the key). The other `LogGroup` refusals above come
+from `ct.NewCTPolicy` when `NewRestService` builds the issuers, and only when
+a log is enabled.
 
 **Tests.** `cttest.NewLog` (`pkg/acme/ct/cttest/log.go:56`) is an
 in-process RFC 6962 §4.2 log. It either signs real SCTs or refuses, returns a
@@ -1522,7 +1658,7 @@ CA against it:
 
 - the SCTs are embedded and verify against the final certificate's issuer;
 - a failed log is named and issuance proceeds;
-- an unmet policy and an unbuildable chain fail;
+- an unmet policy, also with some SCTs, and an unbuildable chain fail;
 - a tenant issuer is submitted first.
 
 `pkg/acme/server/handlers/order_finalize_ct_test.go` covers finalize:
@@ -1679,7 +1815,9 @@ the same breaker as CABundleHandler would let cheap, always-succeeding
 directory requests consume the breaker's half-open probe budget instead of
 CABundleHandler's real recovery test. Both endpoints share one cache entry
 each (`Resilience.Degradation.MaxCacheSize`, default 32, is generous for a
-one-entry-per-endpoint cache).
+one-entry-per-endpoint cache). A cache never holds more than that maximum: a
+new key that finds it full evicts the expired entries, and if there are none,
+the entry written longest ago.
 
 `GET /acme/health` (`RestService.HealthHandler`, `HealthStatus`) reports four
 things:
@@ -2144,7 +2282,8 @@ every `Option` and before `initialize()`; an invalid standalone `TrustedCA`
 config does not construct. A nil
 config (`WithConfig(nil)`) fails the same way rather than panicking on a nil
 receiver. `Serve` never calls `Validate` again: it reads the fields `New`
-already validated and resolved. Every rule returns a typed
+already validated and resolved, and checks only `acme.external_url` anew
+(below). Every rule returns a typed
 `*errors.TrustedCAError` (`errors.MalformedError`, `caerrors.Malformed`),
 checkable with `errors.Is`/`errors.As`.
 
@@ -2159,7 +2298,13 @@ config field unconditionally would refuse that supported,
 `TestTrustedCA_Serve_DerivesExternalURLFromListenAddress`,
 go-xkms#140/go-xkms#938). When `acme.external_url` **is** set, `Validate`
 still requires it to parse as an absolute URL with an `https` scheme and a
-host.
+host, and without a user, a query or a fragment. `New` holds the value of
+`WithExternalURL` to the same shape, and no error repeats the URL
+(`TestACMEConfigValidate_ExternalURLShape`, go-xkms#1667). The configuration
+stays the caller's (`WithConfig` keeps the pointer and `Config()` returns it),
+so `Serve` holds the URL to that shape again for each run, before it publishes
+or logs it: a changed URL reaches the next run, and an invalid one fails it
+(`TestServe_ChecksTheExternalURLOfEachRun`).
 
 **Audit log path (`TrustedCAConfig.DataDir`,
 `pkg/acme/client/trustedca_config.go`,
@@ -2427,6 +2572,82 @@ so a client that retries only on `badNonce` does not recover by itself.
 
 Migration: the ACME object model is RFC-defined on the wire and internal in
 storage. Changing the storage layout requires a data migration step.
+
+**The client keeps one record for each certificate spec.**
+`pkg/acme/client/service` writes it after each issuance, through an unexported
+DAO over the store the client's `storage` block names. Its entity type is
+`acme:issued-certificates`, or `acme/tenants/<tenant>/issued-certificates` for
+a client with a `tenant_id`. The record holds the spec's name, the name of the
+account it was issued under, the certificate, the chain as the server sent it,
+when it was issued and when it was last deployed. A field for a reference to
+the key is there and stays empty for now. The spec's name is the natural key.
+
+- The record is the truth. The certificate manager opens the store for each
+  use, reads the record and keeps no copy, so a command and the renewal service
+  each see what the other wrote. A request opens it twice, before the order and
+  for the new record, and does not hold it open while the server works.
+- The record is written before the `deploy` section runs. For a spec with that
+  section, `CheckAndRenew` takes a record with no deploy time for unfinished:
+  it deploys again while the process holds the key. When the key is gone, it
+  compares the files at the spec's paths with the record. If they are the
+  recorded certificate and its key, it leaves them as they are, runs the post
+  hook and records the deployment. Otherwise it orders a replacement, also when
+  the key file is open to group or others, and always on Windows, where the
+  access to the key file is not checked. Files that could not be inspected are
+  an error, and nothing is ordered. The same holds for a path that is not safe
+  to deploy to: a symbolic link or anything else but a regular file at either
+  path, and a certificate file that group or others can write.
+- One process at a time changes the record of a spec or deploys its certificate.
+  It holds a claim, a record under `acme:deployment-claims` or
+  `acme/tenants/<tenant>/deployment-claims`: `Request` from before the order
+  until the deployment has ended, `Deploy` and `Revoke` from the read of the
+  record to its last change. Each write of the record or of a file, the post
+  hook and the order first check that the claim is still held. `CheckAndRenew`
+  reads the certificate's record again once it holds the claim, and leaves a spec
+  that is claimed elsewhere alone.
+  Each holder writes a claim of its own and then looks for others, since the
+  store's guarded writes do not exclude another process.
+- On a store in a local directory, a lock on that directory (`internal/dirlock`)
+  makes a check of the claim and the write after it one step for other processes,
+  and so the taking and the renewal of a claim. A process waits for the lock for
+  20 seconds at most. The lock is not held while the post hook runs or a server
+  works. A store in a cloud has no such lock: a write there starts only while 20
+  seconds of the lease are left, and one that takes longer can follow a takeover.
+- The holder renews its claim every 15 seconds. A claim that was not renewed for
+  60 seconds belongs to a process that died, and the next one deletes it. A
+  holder that cannot renew its claim cancels its own work after 40 seconds. The
+  clocks of hosts that share a store must therefore agree within 20 seconds.
+- `Revoke` notes in the record that a revocation is pending before it asks the
+  server. Only the server's refusal of that request takes the note back: an answer
+  with the problem type `unauthorized` or `badRevocationReason`. Any other error,
+  also a 403 or 404 without a problem document, leaves the note. A certificate
+  with a pending revocation is not deployed: `Deploy` fails and sends the server
+  nothing. The next `Revoke` or order asks the server again, with the reason in
+  the note, and an order fails while the server does not decide.
+- `Revoke` deletes the record after the server has revoked the certificate. A
+  failed deletion is an error that says the certificate is revoked, and the
+  record is marked with the time of the revocation. `CheckAndRenew` orders a
+  replacement for a marked record, and `Deploy` refuses it. Another call of
+  `Revoke` deletes a marked record and sends no request to the server.
+- When the store refuses the mark too, the error says so. The revocation is then
+  still pending. Another call by a manager with an authorized account deletes the
+  record, since the ACME client takes the server's `alreadyRevoked` answer for
+  success.
+- A revocation by name acts on the current certificate. The mark belongs to the
+  certificate that was revoked: once a replacement was issued, there is nothing
+  left to clean up, and another `Revoke` revokes the replacement.
+- A renewal replaces the record in one write. The deploy time is set only while
+  the record is still the one that was read. The record of a revoked certificate
+  is deleted also when another process has set its deploy time meanwhile. When
+  it holds another certificate by then, that record and its key stay.
+- The record never holds a private key, since the store may be an object store
+  in a cloud. The key is not kept: it stays in the process that requested the
+  certificate, and `Deploy` in any other process fails with `ErrDeployFailed`
+  before it writes a file.
+- `CertificateManager.Show` returns `ErrNoIssuedCertificate` for a spec with no
+  record and `ErrCertSpecNotFound` for a name with neither. Any other error
+  means that the state could not be read. No caller takes it for a certificate
+  that was not issued.
 
 **The client's `cert deploy` is a filesystem write by design, not a storage
 gap.** `pkg/acme/client/service.Deployer.Deploy` writes the issued
@@ -2715,7 +2936,7 @@ At finalize, `bindDeviceAttestationKey` (`pkg/acme/server/handlers/device_attest
 
 ### Wire contract
 
-The wire contract is the pinned vector in `pkg/acme/challenges/device-attest-01/possession_test.go` (`vectorClaims` `:55`, `TestPossessionVector` `:141`); `TestPossessionTemplateAcceptsBothClaimsSetVersions`, `TestPossessionTemplateRefusesABadClaimsSetV2` and `TestVerifyPossessionCSRMatchesTheClaimsSetVersion` (`pkg/acme/challenges/device-attest-01/possession_v2_test.go:59`, `:153`, `:182`) pin the two versions. go-xkms serves no evidence endpoint; one comes only when an application needs more than the 32 bytes. csr-attestation-29's evidence attribute (§4.3) is not used. trusted-firmware's consumer row is written against `AssemblePossessionCSR`, the possession set and the 273 shape.
+The wire contract is the pinned vector in `pkg/acme/challenges/device-attest-01/possession_test.go` (`vectorClaims` `:55`, `TestPossessionVector` `:141`); `TestPossessionTemplateAcceptsBothClaimsSetVersions`, `TestPossessionTemplateRefusesABadClaimsSetV2` and `TestVerifyPossessionCSRMatchesTheClaimsSetVersion` (`pkg/acme/challenges/device-attest-01/possession_v2_test.go:59`, `:153`, `:182`) pin the two versions. go-xkms serves no evidence endpoint; one comes only when an application needs more than the 32 bytes. csr-attestation-35's attestation attribute (§4.3) is not used. trusted-firmware's consumer row is written against `AssemblePossessionCSR`, the possession set and the 273 shape.
 
 ### ACME client front ends
 
