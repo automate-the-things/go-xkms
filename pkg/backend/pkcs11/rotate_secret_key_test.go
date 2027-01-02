@@ -699,7 +699,8 @@ func TestQuantumSigner_HalvesOfTwoPairs(t *testing.T) {
 }
 
 // TestMLDSAVerifier checks a signature under its own key of each parameter
-// set, and refuses another key, another message and a value that is no key.
+// set, and refuses another key, another message, another context string and a
+// value that is no key.
 func TestMLDSAVerifier(t *testing.T) {
 	message := []byte("message")
 	for _, set := range mldsaParameterSets {
@@ -717,6 +718,12 @@ func TestMLDSAVerifier(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, verify(message, signature, ""))
 			require.Error(t, verify([]byte("another"), signature, ""))
+			require.Error(t, verify(message, signature, "xkms/test"))
+			named, err := key.Sign(nil, message, &mldsa.Options{Context: "xkms/test"})
+			require.NoError(t, err)
+			require.NoError(t, verify(message, named, "xkms/test"))
+			require.Error(t, verify(message, named, "xkms/other"))
+			require.Error(t, verify(message, named, ""))
 			verify, err = quantumVerifier(other.PublicKey().Bytes())
 			require.NoError(t, err)
 			require.Error(t, verify(message, signature, ""))
@@ -794,6 +801,7 @@ func TestMLDSAPublicKey_ConvertsTheKeyItShows(t *testing.T) {
 	attrs := standInMLDSA(t, b, func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error) {
 		return value, nil
 	})
+	quantumVerifier = mldsaVerifier // the value is an ML-DSA key; standInMLDSA restores it
 	_, err = b.GenerateKey(ctx, attrs)
 	require.NoError(t, err)
 	signer, err := b.Signer(ctx, attrs)

@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/keyprovider/quantum"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -210,6 +211,41 @@ func TestMLDSAContextParameter(t *testing.T) {
 // TestMLDSASigner_RefusesHash proves options that name a hash are refused
 // before the token is called, with the error the software signer returns for
 // the same call.
+// TestMLDSASigner_ChecksUnderItsContext proves the signature the token returns is
+// checked under the context string it was asked for, and is not returned when
+// that check fails.
+func TestMLDSASigner_ChecksUnderItsContext(t *testing.T) {
+	signer := newMLDSATestSigner(t, "mldsa-check")
+	signWithECDSA(t)
+	var checked []string
+	var refusal error
+	prev := quantumVerifier
+	quantumVerifier = func(value []byte) (func(message, signature []byte, contextString string) error, error) {
+		verify, err := prev(value)
+		return func(message, signature []byte, contextString string) error {
+			checked = append(checked, contextString)
+			if refusal != nil {
+				return refusal
+			}
+			return verify(message, signature, contextString)
+		}, err
+	}
+	t.Cleanup(func() { quantumVerifier = prev })
+
+	for _, opts := range []crypto.SignerOpts{nil, &mldsa.Options{Context: "xkms/test"}} {
+		signature, err := signer.Sign(nil, []byte("message"), opts)
+		require.NoError(t, err)
+		assert.NotEmpty(t, signature)
+	}
+	assert.Equal(t, []string{"", "xkms/test"}, checked)
+
+	refusal = errToken
+	signature, err := signer.Sign(nil, []byte("message"), &mldsa.Options{Context: "xkms/test"})
+	require.ErrorIs(t, err, backend.ErrKeyNotFound)
+	require.ErrorIs(t, err, errToken)
+	assert.Nil(t, signature)
+}
+
 func TestMLDSASigner_RefusesHash(t *testing.T) {
 	signer := newMLDSATestSigner(t, "mldsa-hash")
 	digest := make([]byte, crypto.SHA256.Size())
