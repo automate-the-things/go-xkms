@@ -46,7 +46,14 @@ func repeatedEntity(policy, first, last string) string {
 // policy members of policy, next to a record of key other.
 func newRepeatedStore(t *testing.T, policy, first, last string) *Store {
 	t.Helper()
-	s, _ := newRawRecordStore(t, func(raw string) string {
+	s, _ := newRepeatedRawStore(t, policy, first, last)
+	return s
+}
+
+// newRepeatedRawStore is newRepeatedStore with a read of the stored bytes.
+func newRepeatedRawStore(t *testing.T, policy, first, last string) (s *Store, stored func() string) {
+	t.Helper()
+	s, stored = newRawRecordStore(t, func(raw string) string {
 		var e Entity
 		require.NoError(t, json.Unmarshal([]byte(raw), &e))
 		e.Policy = nil
@@ -56,7 +63,27 @@ func newRepeatedStore(t *testing.T, policy, first, last string) *Store {
 		return strings.TrimSuffix(string(enc), "}") + "," + members + "}"
 	})
 	require.NoError(t, s.Put(context.Background(), "acme", Implicit("other", "software")))
-	return s
+	return s, stored
+}
+
+// refusedByEarlierReader reports whether a reader that takes the last of two
+// members named alike releases nothing under the record doc: it sees no
+// condition, or one with a field it does not know.
+func refusedByEarlierReader(t *testing.T, doc string) bool {
+	t.Helper()
+	var rec struct {
+		Policy struct {
+			Release json.RawMessage `json:"release"`
+		} `json:"policy"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(doc), &rec))
+	if len(rec.Policy.Release) == 0 || string(rec.Policy.Release) == "null" {
+		return true
+	}
+	type condition ReleaseCondition
+	dec := json.NewDecoder(strings.NewReader(string(rec.Policy.Release)))
+	dec.DisallowUnknownFields()
+	return dec.Decode(new(condition)) != nil
 }
 
 func loadKey(t *testing.T, s *Store) *Record {
@@ -270,6 +297,46 @@ func TestStoreReleasesNothingUnderAPolicyNamedTwice(t *testing.T) {
 				require.NoError(t, err)
 				assert.Len(t, listed, 2)
 				require.NoError(t, s.Delete(ctx, "acme", "software", "k"))
+			})
+		}
+	}
+}
+
+// A write under an ambiguous condition stores it in a form that a reader which
+// takes the last of two members refuses too: a usage count must not enable a
+// release there that the two occurrences it read before did not.
+func TestStoreWritesARepeatedConditionEveryReaderRefuses(t *testing.T) {
+	const valid = `{"platform_classes":["tpm"],"reference_values":["golden"]}`
+	require.False(t, refusedByEarlierReader(t, `{"policy":{"release":`+valid+`}}`))
+	docs := map[string]string{"valid then null": `"policy":{"version":1,"release":FIRST,"release":null}`}
+	for name, policy := range repeatedRelease {
+		docs[name] = policy
+	}
+	for name, policy := range repeatedPolicy {
+		docs["policy "+name] = strings.Replace(policy, "RESTRICTED", `{"version":1,"release":FIRST}`, 1)
+	}
+	for name, policy := range docs {
+		for _, how := range []string{"put", "compare and put"} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				s, stored := newRepeatedRawStore(t, policy, valid, valid)
+				for uses := uint64(1); uses <= 2; uses++ {
+					read := loadKey(t, s)
+					counted := read.Clone()
+					counted.Use(OpSign, 0, time.Unix(1_700_000_000, 0))
+					if how == "put" {
+						require.NoError(t, s.Put(ctx, "acme", counted))
+					} else {
+						swapped, err := s.CompareAndPut(ctx, "acme", read, counted)
+						require.NoError(t, err)
+						require.True(t, swapped)
+					}
+					assert.True(t, refusedByEarlierReader(t, stored()), stored())
+					got := loadKey(t, s)
+					assert.Equal(t, uses, got.Usage.Uses)
+					requireInvalidCondition(t, got.Policy.Release)
+				}
 			})
 		}
 	}
