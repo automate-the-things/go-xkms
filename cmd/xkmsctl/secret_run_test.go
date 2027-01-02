@@ -45,6 +45,7 @@ type fakeSecrets struct {
 	err      error // answers every verb but describe
 	value    string
 	record   *client.SecretsDescribeResponse
+	denied   error // answers describe
 	names    []string
 	dials    int // connections opened
 	calls    []string
@@ -100,6 +101,9 @@ func (f *fakeSecrets) CredentialListVersions(_ context.Context, req *client.Secr
 
 func (f *fakeSecrets) CredentialDescribe(context.Context, *client.SecretsDescribeRequest) (*client.SecretsDescribeResponse, error) {
 	f.calls = append(f.calls, "describe")
+	if f.denied != nil {
+		return nil, f.denied
+	}
 	if f.record == nil {
 		return nil, &client.SecretsKeyNotFoundError{Key: "db"}
 	}
@@ -358,11 +362,11 @@ func TestSecretGet_Version(t *testing.T) {
 	assert.Contains(t, res.stderr, "credentials:retrieve_version")
 }
 
-// The answers over the network do not name the reason; the record does.
+// The answer names a deleted secret; the record names a destroyed version.
 func TestSecretGet_SaysWhyItIsGone(t *testing.T) {
 	deleted := time.Unix(60, 0)
 	precondition := func(code int) error {
-		return &qrdbtransport.RequestError{Method: "m", Err: &qrdbtransport.RequestError{Method: "m", StatusCode: code, Err: errors.New("refused")}}
+		return &qrdbtransport.RequestError{Method: "m", Err: &qrdbtransport.RequestError{Method: "m", StatusCode: code, Err: errors.New(client.ErrSecretsDeleted.Error())}}
 	}
 	tests := []struct {
 		name   string
@@ -391,6 +395,53 @@ func TestSecretGet_SaysWhyItIsGone(t *testing.T) {
 			assert.Contains(t, res.stderr, tt.want.Error())
 			assert.Empty(t, res.stdout)
 		})
+	}
+}
+
+// A caller who may read but not describe gets the same hint, and no second call
+// is made for it.
+func TestSecret_DeletedWithoutDescribePermission(t *testing.T) {
+	answer := func(code int, text string) error {
+		return &qrdbtransport.RequestError{Method: "m", StatusCode: code, Err: errors.New(text)}
+	}
+	text := client.ErrSecretsDeleted.Error()
+	answers := []struct {
+		name    string
+		err     error
+		denied  error
+		deleted bool
+	}{
+		{name: "in process", err: client.ErrSecretsDeleted, denied: client.ErrSecretsAuthorizationDenied, deleted: true},
+		{name: "rest", err: answer(409, text), denied: answer(403, "denied"), deleted: true},
+		{name: "grpc", err: answer(9, text), denied: answer(7, "denied"), deleted: true},
+		{name: "mcp", err: &qrdbtransport.RequestError{Method: "m", Err: answer(-32009, text)}, denied: answer(-32003, "denied"), deleted: true},
+		{name: "another conflict", err: answer(409, "another reason"), denied: answer(403, "denied")},
+		{name: "missing", err: &client.SecretsKeyNotFoundError{Key: "db"}, denied: answer(403, "denied")},
+	}
+	commands := []struct {
+		call string
+		args []string
+	}{
+		{call: "retrieve", args: []string{"get", "db"}},
+		{call: "retrieve-version", args: []string{"get", "db", "--version", "1"}},
+		{call: "rotate", args: []string{"rotate", "db"}},
+	}
+	for _, tt := range answers {
+		for _, command := range commands {
+			t.Run(tt.name+" "+command.call, func(t *testing.T) {
+				f := &fakeSecrets{err: tt.err, denied: tt.denied}
+				res := secretRun{stdin: "v"}.run(t, f, command.args...)
+				assert.Equal(t, 1, res.exit)
+				assert.Empty(t, res.stdout)
+				assert.NotContains(t, res.stderr, "permission denied")
+				if !tt.deleted {
+					assert.NotContains(t, res.stderr, "deleted")
+					return
+				}
+				assert.Contains(t, res.stderr, ErrSecretDeleted.Error())
+				assert.Equal(t, []string{command.call}, f.calls)
+			})
+		}
 	}
 }
 
@@ -564,7 +615,7 @@ func TestSecretRotate_GracePeriod(t *testing.T) {
 func TestSecretRotate_DeletedSecret(t *testing.T) {
 	deleted := time.Unix(60, 0)
 	f := &fakeSecrets{
-		err:    &qrdbtransport.RequestError{Method: "m", StatusCode: 409, Err: errors.New("refused")},
+		err:    &qrdbtransport.RequestError{Method: "m", StatusCode: 409, Err: errors.New(client.ErrSecretsDeleted.Error())},
 		record: &client.SecretsDescribeResponse{DeletedAt: &deleted},
 	}
 	res := secretRun{stdin: "v"}.run(t, f, "rotate", "db")

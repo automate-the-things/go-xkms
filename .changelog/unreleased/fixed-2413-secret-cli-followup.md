@@ -1,0 +1,1 @@
+- **`xkmsctl secret` refuses an empty path and names a deleted secret to every reader.** `get --out-file ""` printed the value to standard output, and `put` and `rotate` with `--file ""` read it from standard input; each is now refused before a connection is made. The hint to `undelete` a deleted secret no longer needs the permission `credentials:list_versions` (#2413).

@@ -303,8 +303,8 @@ refuse, unless `--force` is given.
 | `--token` over `rest` or `mcp`, with TLS | names the certificate flags and the transports that take a token |
 | `--token` over `rest`, `grpc` or `mcp`, without TLS | `refusing to send a token or a header to <address> without TLS`; names no flag |
 
-To tell a deleted secret and a destroyed version from a missing one, `get` reads
-the record as `describe` does. Without `credentials:list_versions` a destroyed
+To tell a destroyed version from a missing one, `get` reads the record as
+`describe` does. Without `credentials:list_versions` a destroyed
 version is reported as missing.
 
 ## Exit codes
