@@ -77,6 +77,21 @@ var errEmptyRecord = errors.New("the record holds no certificate")
 // each of recordAttempts attempts to change it.
 var errRecordKeepsChanging = errors.New("other processes keep writing the record")
 
+// errStateLocked reports a lock on the client's state that another process did
+// not give up in time.
+var errStateLocked = errors.New("another process keeps the client state locked")
+
+// errRevocationUnsettled says how a revocation without a known outcome ends.
+var errRevocationUnsettled = errors.New("revoking the certificate again or ordering its replacement asks the server for the outcome")
+
+// localStateDir returns the directory of the store cfg names, and false for a
+// store that is in none on this host.
+func localStateDir(cfg StorageConfig) (string, bool) {
+	engine := stateEngineConfig(cfg)
+	dir := engine.Options["path"]
+	return dir, engine.Provider == "local" && dir != ""
+}
+
 // pendingRevocation is a revocation whose outcome is not recorded.
 type pendingRevocation struct {
 	Reason      int       `json:"reason"`
@@ -291,9 +306,10 @@ func (s *issuedCertificateStore) close() error {
 }
 
 // deploymentClaim says that one holder changes the record of a specification or
-// the files of its certificate: it orders, deploys or revokes. Each holder writes a record of its own: the store's guarded
-// writes exclude only the callers of one open handle, not another process, so
-// no claim may depend on them.
+// the files of its certificate: it orders, deploys or revokes. Each holder
+// writes a record of its own: the store's guarded writes exclude only the callers
+// of one open handle, not another process, so no claim may depend on them. On a local store, certificateManager.exclusively makes the taking and
+// the renewal of a claim one step for other processes.
 type deploymentClaim struct {
 	ID uint64 `json:"id"`
 
@@ -400,24 +416,30 @@ func loadClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim],
 	return claim, err
 }
 
-// renewClaim extends claim by lease and reports whether it still holds. A claim
-// that is gone or whose lease has passed may have gone to another holder, so it
-// is not written again.
-func renewClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], claim *deploymentClaim, lease time.Duration) (bool, error) {
+// renewClaim extends claim by lease. A claim that is gone, whose lease has
+// passed or that changed after it was read may have gone to another holder. It is
+// not written again, and the error is a deploymentClaimLostError.
+func renewClaim(ctx context.Context, claims qrdbsdk.GenericDAO[*deploymentClaim], claim *deploymentClaim, lease time.Duration) error {
+	lost := deploymentClaimLostError{Name: claim.Name}
 	stored, err := loadClaim(ctx, claims, claim.Holder)
 	if err != nil {
-		return false, err
+		return err
 	}
 	if stored == nil || !time.Now().Before(stored.Expires) {
-		return false, nil
+		return lost
 	}
-	claim.Expires = time.Now().Add(lease).UTC()
-	if err := claims.Save(ctx, claim); err != nil {
-		return false, err
+	next := *stored
+	next.Expires = time.Now().Add(lease).UTC()
+	swapped, err := claims.CompareAndSwap(ctx, stored, &next)
+	if err != nil {
+		return err
+	}
+	if !swapped {
+		return lost
 	}
 	if !time.Now().Before(stored.Expires) {
 		// The write came too late: another holder may have the claim already.
-		return false, claims.Delete(ctx, claim)
+		return errors.Join(lost, claims.Delete(ctx, &next))
 	}
-	return true, nil
+	return nil
 }

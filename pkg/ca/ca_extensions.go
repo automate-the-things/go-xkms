@@ -44,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // =============================================================================
@@ -169,6 +170,10 @@ func (ca *CA) Exists(ctx context.Context, cn string, algo x509.PublicKeyAlgorith
 // Certificate retrieves a certificate using KeyAttributes. It first checks
 // the cached CA certificates, then the keystore, and finally the certStore.
 //
+// ErrCertificateNotFound means that every store answered and none holds the
+// certificate. A store that could not be read does not hide a certificate the
+// other one holds; without one its error is returned, wrapped.
+//
 // Thread-safe: Yes
 func (ca *CA) Certificate(ctx context.Context, attrs *types.KeyAttributes) (*x509.Certificate, error) {
 	if attrs == nil {
@@ -187,17 +192,38 @@ func (ca *CA) Certificate(ctx context.Context, attrs *types.KeyAttributes) (*x50
 		return intermediateCert, nil
 	}
 
+	var failed error
 	if ca.keyStore != nil {
-		if cert, err := ca.keyStore.GetCert(ctx, attrs.CN); err == nil && cert != nil {
+		cert, err := ca.keyStore.GetCert(ctx, attrs.CN)
+		if err == nil && cert != nil {
 			return cert, nil
+		}
+		if err != nil && !certificateAbsent(err) {
+			failed = &errs.Wrapped{Msg: "ca: read certificate from the keystore", Err: err}
 		}
 	}
 	if ca.certStore != nil {
-		if cert, err := ca.certStore.GetCertificate(attrs.CN); err == nil && cert != nil {
+		cert, err := ca.certStore.GetCertificate(attrs.CN)
+		if err == nil && cert != nil {
 			return cert, nil
 		}
+		if err != nil && !certificateAbsent(err) {
+			failed = errors.Join(failed, &errs.Wrapped{Msg: "ca: read certificate from the certificate store", Err: err})
+		}
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	return nil, &errs.Detail{Err: ErrCertificateNotFound, Detail: attrs.CN}
+}
+
+// certificateAbsent reports whether err is how the keystore or the certStore
+// says that it holds no certificate under a name, rather than that it could
+// not look.
+func certificateAbsent(err error) bool {
+	return errors.Is(err, storage.ErrNotFound) ||
+		errors.Is(err, xkms.ErrCertNotFound) ||
+		errors.Is(err, certstore.ErrCertNotFound)
 }
 
 // CertificatePEM returns the certificate identified by cn in PEM form.
@@ -844,6 +870,49 @@ func (ca *CA) storeCertificateLocked(ctx context.Context, cert *x509.Certificate
 	}
 	defer unlock()
 	return ca.certStore.StoreCertificate(cert)
+}
+
+// storeAKCertificateLocked is storeCertificateLocked for an AK certificate of
+// tenantID. The common name the certificate is stored under does not name the
+// tenant, so a certificate of another tenant stored under it is kept and
+// cert is refused with ErrCertificateAlreadyExists. A certificate of the same
+// tenant is replaced.
+func (ca *CA) storeAKCertificateLocked(ctx context.Context, cert *x509.Certificate, tenantID string) error {
+	name := certstore.CertificateKey(cert)
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(name))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	stored, err := ca.storedCertificate(name)
+	if err != nil {
+		return err
+	}
+	if stored != nil {
+		owner, err := ca.storedCertificateOwner(ctx, stored)
+		if err != nil {
+			return err
+		}
+		if owner != tenantID {
+			// The owner is not named: the caller is another tenant.
+			return &errs.Detail{Err: ErrCertificateAlreadyExists, Detail: "the name of the ak certificate is in use"}
+		}
+	}
+	return ca.certStore.StoreCertificate(cert)
+}
+
+// storedCertificateOwner returns the tenant of a stored certificate: the one
+// recorded at its issuance or, for a certificate without a record (one signed
+// with a caller's signer), the first organizational unit of its subject.
+func (ca *CA) storedCertificateOwner(ctx context.Context, cert *x509.Certificate) (string, error) {
+	rec, err := ca.certTenantRecord(ctx, cert.SerialNumber)
+	if err != nil {
+		return "", err
+	}
+	if rec != nil {
+		return rec.TenantID, nil
+	}
+	return firstOrEmpty(cert.Subject.OrganizationalUnit), nil
 }
 
 // storedCertificate returns the certificate the certificate store holds
@@ -1995,19 +2064,30 @@ func (ca *CA) deleteCertTenant(ctx context.Context, serial *big.Int) error {
 //
 // Thread-safe: Yes
 func (ca *CA) CertificateTenant(ctx context.Context, serial *big.Int) (string, error) {
+	rec, err := ca.certTenantRecord(ctx, serial)
+	if err != nil || rec == nil {
+		return "", err
+	}
+	return rec.TenantID, nil
+}
+
+// certTenantRecord returns the issuing-tenant record of serial, or nil when
+// there is none. Unlike CertificateTenant it tells a missing record from one
+// of the system/platform scope.
+func (ca *CA) certTenantRecord(ctx context.Context, serial *big.Int) (*persistedCertTenant, error) {
 	if serial == nil {
-		return "", ErrInvalidCertificate
+		return nil, ErrInvalidCertificate
 	}
 	data, err := ca.revocationStore.Get(ctx, certTenantStorageKey(serial))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return "", nil
+			return nil, nil
 		}
-		return "", &errs.Wrapped{Msg: "ca: get cert tenant", Err: err}
+		return nil, &errs.Wrapped{Msg: "ca: get cert tenant", Err: err}
 	}
-	var rec persistedCertTenant
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return "", &errs.Wrapped{Msg: "ca: unmarshal cert tenant", Err: err}
+	rec := new(persistedCertTenant)
+	if err := json.Unmarshal(data, rec); err != nil {
+		return nil, &errs.Wrapped{Msg: "ca: unmarshal cert tenant", Err: err}
 	}
-	return rec.TenantID, nil
+	return rec, nil
 }

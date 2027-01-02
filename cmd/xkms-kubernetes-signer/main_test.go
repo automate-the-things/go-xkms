@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -45,6 +46,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility/policystore"
 	"github.com/jeremyhahn/go-xkms/pkg/keyversion"
 	"github.com/jeremyhahn/go-xkms/pkg/kubernetes/tokensigner"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -580,6 +582,10 @@ func TestRun_ConfigRefused(t *testing.T) {
 	type refusal struct{ name, body, want string }
 	cases := []refusal{
 		{"unknown key", file("") + "operater_policy: p.json\n", "operater_policy"},
+		{"policy in a second document", file("") + "---\noperator_policy: p.json\n", "more than one YAML document"},
+		{"empty second document", file("") + "---\n", "more than one YAML document"},
+		{"document after an end marker", file("") + "...\n---\noperator_policy: p.json\n", "more than one YAML document"},
+		{"malformed second document", file("") + "---\noperator_policy: [p.json\n", "after the first YAML document"},
 		{"max_token_lifetime not a duration", file("max_token_lifetime") + "max_token_lifetime: soon\n", `max_token_lifetime "soon"`},
 	}
 	for _, l := range lines {
@@ -595,6 +601,35 @@ func TestRun_ConfigRefused(t *testing.T) {
 		})
 	}
 	t.Run("no -config", func(t *testing.T) { refused(t, nil, "-config is required", sock) })
+}
+
+// TestLoadConfig_OneDocument accepts one document however it is marked: a
+// start marker, an end marker and a comment after it are not a second one.
+func TestLoadConfig_OneDocument(t *testing.T) {
+	const body = "server: \"localhost:1\"\n" +
+		"tls: {cert: c.pem, key: k.pem, ca: ca.pem}\n" +
+		"key: sa-signer\n" +
+		"max_token_lifetime: 24h\n" +
+		"socket: signer.sock\n"
+	for _, tc := range []struct{ name, body string }{
+		{"plain", body},
+		{"start marker", "---\n" + body},
+		{"end marker and a comment after it", body + "...\n# the end\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := filepath.Join(t.TempDir(), "signer.yaml")
+			if err := os.WriteFile(config, []byte(tc.body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadConfig(config)
+			if err != nil {
+				t.Fatalf("loadConfig: %v", err)
+			}
+			if cfg.Key != "sa-signer" || cfg.Socket != "signer.sock" {
+				t.Fatalf("loadConfig read key %q and socket %q", cfg.Key, cfg.Socket)
+			}
+		})
+	}
 }
 
 // refused checks that run with args fails with an error holding want and
@@ -653,6 +688,29 @@ func TestRun_PolicyFileRefused(t *testing.T) {
 			})
 		}
 	}
+
+	// Each file is a valid policy, but the tenant's allows an algorithm the
+	// operator's does not. Nothing listens at this server's address, so an
+	// error about the policies means the signer refused before connecting.
+	t.Run("tenant_policy/outside operator_policy", func(t *testing.T) {
+		operator := writePolicy(t, `{"uses":[{"use":"service-account-token","allowed":["ECDSA-SHA256"]}]}`)
+		tenant := writePolicy(t, `{"uses":[{"use":"service-account-token","allowed":["ECDSA-SHA256","ECDSA-SHA384"]}]}`)
+		unreachable := &xkmsd{addr: "localhost:1", dir: x.dir, ca: x.ca}
+		config, sock := writeConfig(t, unreachable, tenantA, "sa-signer",
+			fmt.Sprintf("operator_policy: %q", operator), fmt.Sprintf("tenant_policy: %q", tenant))
+		err := run(rpcContext(t), []string{"-config", config}, io.Discard)
+		if !errors.Is(err, policystore.ErrWiderThanOperator) {
+			t.Fatalf("run: %v, want %v", err, policystore.ErrWiderThanOperator)
+		}
+		for _, want := range []string{"tenant_policy " + tenant, "operator_policy " + operator} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not name %s", err, want)
+			}
+		}
+		if _, statErr := os.Lstat(sock); statErr == nil {
+			t.Fatal("the signer created its socket with a tenant policy outside the operator's")
+		}
+	})
 }
 
 // isNotFound reports whether msg says the key was not found.

@@ -45,12 +45,25 @@ func (res *TestResult) NoAnswer() bool {
 
 // SubcommandCompiled decides from the output and the error of
 // "<subcommand> --help" whether the CLI binary was built with the optional
-// subcommand. Only a command that ran to its end answers: exit code 0 without
-// "not compiled" in the output is compiled, a positive exit code or that text
-// is not compiled. Any other err is returned.
-func SubcommandCompiled(output string, err error) (bool, error) {
-	if err == nil {
-		return !strings.Contains(output, "not compiled"), nil
+// subcommand. Only a command that ran to its end answers, and only its text
+// says that the subcommand is absent: "not compiled", which the stub of an
+// optional family prints, or cobra's unknown command error for subcommand.
+// Without either, exit code 0 is compiled and every failure is returned.
+func SubcommandCompiled(subcommand, output string, err error) (bool, error) {
+	if err != nil {
+		if other := Refusal(err); other != nil {
+			return false, other
+		}
 	}
-	return false, Refusal(err)
+	if strings.Contains(output, "not compiled") {
+		return false, nil
+	}
+	if err == nil {
+		return true, nil
+	}
+	if strings.Contains(output, fmt.Sprintf("unknown command %q", subcommand)) {
+		return false, nil
+	}
+	return false, fmt.Errorf("%s --help failed and does not say that the command is absent: %w\noutput: %s",
+		subcommand, err, strings.TrimSpace(redactOutput(output)))
 }
