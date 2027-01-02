@@ -20,13 +20,20 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"testing"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// testKeyAttrs are key attributes that name sigAlg
+func testKeyAttrs(sigAlg x509.SignatureAlgorithm) *types.KeyAttributes {
+	return &types.KeyAttributes{SignatureAlgorithm: sigAlg}
+}
 
 // TestSign_RSA256 tests signing a JWT with RSA-256
 func TestSign_RSA256(t *testing.T) {
@@ -45,7 +52,7 @@ func TestSign_RSA256(t *testing.T) {
 	}
 
 	// Sign token
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -68,7 +75,7 @@ func TestSign_RSA384(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.SignWithAlgorithm(privateKey, claims, RS384)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA384WithRSA))
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -91,7 +98,7 @@ func TestSign_RSA512(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.SignWithAlgorithm(privateKey, claims, RS512)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA512WithRSA))
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -114,7 +121,7 @@ func TestSign_ECDSA256(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.ECDSAWithSHA256))
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -137,7 +144,7 @@ func TestSign_ECDSA384(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.ECDSAWithSHA384))
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -160,7 +167,7 @@ func TestSign_ECDSA512(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.ECDSAWithSHA512))
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -183,7 +190,7 @@ func TestSign_Ed25519(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.PureEd25519))
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -206,7 +213,7 @@ func TestSign_WithKID(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.SignWithKID(privateKey, claims, "pkcs11:test-key")
+	tokenString, err := signer.SignWithSignerAndKID(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA), "pkcs11:test-key")
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -232,7 +239,7 @@ func TestVerify_ValidToken(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify
@@ -254,7 +261,7 @@ func TestVerify_ExpiredToken(t *testing.T) {
 		"exp": time.Now().Add(-1 * time.Hour).Unix(), // Expired
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify
@@ -274,7 +281,7 @@ func TestVerify_InvalidSignature(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Create different key for verification
@@ -299,7 +306,7 @@ func TestExtractKID(t *testing.T) {
 	}
 
 	expectedKID := "tpm2:signing-key"
-	tokenString, err := signer.SignWithKID(privateKey, claims, expectedKID)
+	tokenString, err := signer.SignWithSignerAndKID(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA), expectedKID)
 	require.NoError(t, err)
 
 	// Extract kid
@@ -319,7 +326,7 @@ func TestExtractKID_NoKID(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Extract kid (should return empty)
@@ -328,7 +335,8 @@ func TestExtractKID_NoKID(t *testing.T) {
 	assert.Equal(t, "", kid)
 }
 
-// TestSign_UnsupportedKeyType tests signing with unsupported key type
+// TestSign_UnsupportedKeyType tests that what is not a key handle, and a handle
+// whose key cannot make the named signature, are refused
 func TestSign_UnsupportedKeyType(t *testing.T) {
 	signer := NewSigner()
 	claims := jwt.MapClaims{
@@ -336,10 +344,15 @@ func TestSign_UnsupportedKeyType(t *testing.T) {
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	// Try to sign with invalid key type
-	_, err := signer.Sign("not-a-key", claims)
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported key type")
+	tokenString, err := signer.SignWithSigner(nil, claims, testKeyAttrs(x509.SHA256WithRSA))
+	assert.ErrorIs(t, err, ErrInvalidKey)
+	assert.Empty(t, tokenString)
+
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	tokenString, err = signer.SignWithSigner(rsaKey, claims, testKeyAttrs(x509.ECDSAWithSHA256))
+	assert.ErrorIs(t, err, ErrInvalidKey)
+	assert.Empty(t, tokenString)
 }
 
 // TestVerify_MalformedToken tests verifying a malformed JWT
@@ -351,61 +364,45 @@ func TestVerify_MalformedToken(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// TestSigningMethodFromKey tests getting the correct signing method from a key
-func TestSigningMethodFromKey(t *testing.T) {
+// TestSignWithSigner_AlgorithmHeader tests that every algorithm the key
+// attributes can name is written to the header and verifies
+func TestSignWithSigner_AlgorithmHeader(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+	p521, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
 	tests := []struct {
-		name     string
-		keyGen   func() crypto.PrivateKey
+		key      crypto.Signer
+		sigAlg   x509.SignatureAlgorithm
 		expected Algorithm
 	}{
-		{
-			name: "RSA key",
-			keyGen: func() crypto.PrivateKey {
-				key, _ := rsa.GenerateKey(rand.Reader, 2048)
-				return key
-			},
-			expected: RS256,
-		},
-		{
-			name: "ECDSA P-256 key",
-			keyGen: func() crypto.PrivateKey {
-				key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-				return key
-			},
-			expected: ES256,
-		},
-		{
-			name: "ECDSA P-384 key",
-			keyGen: func() crypto.PrivateKey {
-				key, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
-				return key
-			},
-			expected: ES384,
-		},
-		{
-			name: "ECDSA P-521 key",
-			keyGen: func() crypto.PrivateKey {
-				key, _ := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
-				return key
-			},
-			expected: ES512,
-		},
-		{
-			name: "Ed25519 key",
-			keyGen: func() crypto.PrivateKey {
-				_, key, _ := ed25519.GenerateKey(rand.Reader)
-				return key
-			},
-			expected: EdDSA,
-		},
+		{rsaKey, x509.SHA256WithRSA, RS256},
+		{rsaKey, x509.SHA384WithRSA, RS384},
+		{rsaKey, x509.SHA512WithRSA, RS512},
+		{rsaKey, x509.SHA256WithRSAPSS, PS256},
+		{rsaKey, x509.SHA384WithRSAPSS, PS384},
+		{rsaKey, x509.SHA512WithRSAPSS, PS512},
+		{p256, x509.ECDSAWithSHA256, ES256},
+		{p384, x509.ECDSAWithSHA384, ES384},
+		{p521, x509.ECDSAWithSHA512, ES512},
+		{edKey, x509.PureEd25519, EdDSA},
 	}
 
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			key := tt.keyGen()
-			alg, err := signingMethodFromKey(key)
+		t.Run(string(tt.expected), func(t *testing.T) {
+			tokenString, err := NewSigner().SignWithSigner(tt.key, jwt.MapClaims{"sub": "test-user"}, testKeyAttrs(tt.sigAlg))
 			require.NoError(t, err)
-			assert.Equal(t, tt.expected, alg)
+			token, err := NewVerifier().Verify(tokenString, tt.key.Public())
+			require.NoError(t, err)
+			assert.Equal(t, string(tt.expected), token.Header["alg"])
+			assert.NotContains(t, token.Header, "kid")
 		})
 	}
 }
@@ -428,7 +425,7 @@ func TestRegisteredClaims(t *testing.T) {
 		ID:        "test-jti",
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -473,7 +470,7 @@ func TestCustomClaims(t *testing.T) {
 		},
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 	assert.NotEmpty(t, tokenString)
 
@@ -499,7 +496,7 @@ func TestVerifyWithOptions(t *testing.T) {
 		IssuedAt:  jwt.NewNumericDate(now),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify with options
@@ -530,7 +527,7 @@ func TestVerifyWithOptions_InvalidIssuer(t *testing.T) {
 		IssuedAt:  jwt.NewNumericDate(now),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify with options expecting different issuer
@@ -558,7 +555,7 @@ func TestVerifyWithOptions_InvalidAudience(t *testing.T) {
 		IssuedAt:  jwt.NewNumericDate(now),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify with options expecting different audience
@@ -586,7 +583,7 @@ func TestVerifyWithOptions_AudienceArray(t *testing.T) {
 		IssuedAt:  jwt.NewNumericDate(now),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify with one of the audiences
@@ -601,33 +598,35 @@ func TestVerifyWithOptions_AudienceArray(t *testing.T) {
 	assert.True(t, token.Valid)
 }
 
-// TestSignWithAlgorithm_InvalidAlgorithm tests error with invalid algorithm
-func TestSignWithAlgorithm_InvalidAlgorithm(t *testing.T) {
+// TestSignWithSigner_InvalidAlgorithm tests that an algorithm no JWT carries
+// is refused
+func TestSignWithSigner_InvalidAlgorithm(t *testing.T) {
 	privateKey, err := rsa.GenerateKey(rand.Reader, 2048)
 	require.NoError(t, err)
 
-	signer := NewSigner()
 	claims := jwt.MapClaims{
 		"sub": "test-user",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	_, err = signer.SignWithAlgorithm(privateKey, claims, Algorithm("INVALID123"))
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "unsupported algorithm")
+	for _, sigAlg := range []x509.SignatureAlgorithm{x509.UnknownSignatureAlgorithm, x509.SHA1WithRSA} {
+		tokenString, err := NewSigner().SignWithSigner(privateKey, claims, testKeyAttrs(sigAlg))
+		assert.ErrorIs(t, err, ErrInvalidSignatureAlgorithm)
+		assert.Empty(t, tokenString)
+	}
 }
 
-// TestSignWithKID_InvalidAlgorithm tests error with invalid algorithm in SignWithKID
-func TestSignWithKID_InvalidAlgorithm(t *testing.T) {
-	signer := NewSigner()
+// TestSignWithSignerAndKID_InvalidKey tests that a missing key handle is
+// refused when a Key ID is given
+func TestSignWithSignerAndKID_InvalidKey(t *testing.T) {
 	claims := jwt.MapClaims{
 		"sub": "test-user",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
 
-	// Create an unsupported key type
-	_, err := signer.SignWithKID("unsupported-key", claims, "test-kid")
-	assert.Error(t, err)
+	tokenString, err := NewSigner().SignWithSignerAndKID(nil, claims, testKeyAttrs(x509.SHA256WithRSA), "test-kid")
+	assert.ErrorIs(t, err, ErrInvalidKey)
+	assert.Empty(t, tokenString)
 }
 
 // TestVerify_InvalidClaims tests verification with invalid claims type
@@ -656,7 +655,7 @@ func TestVerify_InvalidClaims(t *testing.T) {
 	verifier := NewVerifier()
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tokenString, err := signer.Sign(privateKey, tt.claims)
+			tokenString, err := signer.SignWithSigner(privateKey, tt.claims, testKeyAttrs(x509.SHA256WithRSA))
 			require.NoError(t, err)
 
 			token, err := verifier.Verify(tokenString, &privateKey.PublicKey)
@@ -677,30 +676,25 @@ func TestExtractKID_MalformedToken(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// TestSigningMethodFromECDSA_UnsupportedCurve tests error with unsupported ECDSA curve
+// TestSigningMethodFromECDSA_UnsupportedCurve tests that a curve without a JWT
+// algorithm is refused and that the supported ones are not
 func TestSigningMethodFromECDSA_UnsupportedCurve(t *testing.T) {
-	// This is hard to test directly since we can't easily create an unsupported curve
-	// The function is tested indirectly through the main tests
-	// We can at least verify the supported curves work
-	curves := []elliptic.Curve{
-		elliptic.P256(),
-		elliptic.P384(),
-		elliptic.P521(),
-	}
-
-	for _, curve := range curves {
+	for curve, expected := range map[elliptic.Curve]Algorithm{
+		elliptic.P256(): ES256,
+		elliptic.P384(): ES384,
+		elliptic.P521(): ES512,
+	} {
 		key, err := ecdsa.GenerateKey(curve, rand.Reader)
 		require.NoError(t, err)
-
-		signer := NewSigner()
-		claims := jwt.MapClaims{
-			"sub": "test",
-			"exp": time.Now().Add(time.Hour).Unix(),
-		}
-
-		_, err = signer.Sign(key, claims)
+		alg, err := signingMethodFromPublicKey(key.Public())
 		require.NoError(t, err)
+		assert.Equal(t, expected, alg)
 	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	require.NoError(t, err)
+	_, err = signingMethodFromPublicKey(key.Public())
+	assert.ErrorContains(t, err, "unsupported ECDSA curve")
 }
 
 // TestVerifyWithOptions_MissingIssuer tests verification when issuer is missing
@@ -717,7 +711,7 @@ func TestVerifyWithOptions_MissingIssuer(t *testing.T) {
 		IssuedAt:  jwt.NewNumericDate(now),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify with options expecting issuer
@@ -810,7 +804,7 @@ func TestVerifyWithOptions_InvalidAudienceType(t *testing.T) {
 		"exp": now.Add(time.Hour).Unix(),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify with options expecting string audience
@@ -839,7 +833,7 @@ func TestVerifyWithOptions_MissingAudience(t *testing.T) {
 		IssuedAt:  jwt.NewNumericDate(now),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify with options expecting audience
@@ -867,7 +861,7 @@ func TestVerifyWithOptions_AudienceArrayNotFound(t *testing.T) {
 		IssuedAt:  jwt.NewNumericDate(now),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify with audience not in the array
