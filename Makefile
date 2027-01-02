@@ -5718,7 +5718,7 @@ integration-test-api-parity:
 ## integration-test-sdk-go: Run Go SDK embedded integration tests in devcontainer
 integration-test-sdk-go:
 	@echo "$(CYAN)$(BOLD)→ Running Go SDK embedded integration tests...$(RESET)"
-	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/sdk/go/... -run 'TestSDKMultiProtocol$$|TestMultiProtocolKeyOperationsConcurrent|TestMultiProtocolDataIntegrity' -timeout 15m,integration-test-sdk-go)
+	$(call run_in_devcontainer,$(GO) test -v -tags='$(call go_tags,integration codec_cbor codec_json codec_msgpack)' ./test/integration/sdk/go/... -run 'TestSDKMultiProtocol$$|TestMultiProtocolKeyOperationsConcurrent|TestMultiProtocolDataIntegrity|TestSDK_Embedded_ExportOTAImagePublicKey' -timeout 15m,integration-test-sdk-go)
 	@echo "$(GREEN)✓ Go SDK embedded integration tests complete$(RESET)"
 
 .PHONY: integration-test-sshagent
