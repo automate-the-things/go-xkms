@@ -208,9 +208,6 @@ func TestMLDSAContextParameter(t *testing.T) {
 	})
 }
 
-// TestMLDSASigner_RefusesHash proves options that name a hash are refused
-// before the token is called, with the error the software signer returns for
-// the same call.
 // TestMLDSASigner_ChecksUnderItsContext proves the signature the token returns is
 // checked under the context string it was asked for, and is not returned when
 // that check fails.
@@ -246,6 +243,9 @@ func TestMLDSASigner_ChecksUnderItsContext(t *testing.T) {
 	assert.Nil(t, signature)
 }
 
+// TestMLDSASigner_RefusesHash proves options that name a hash are refused
+// before the token is called, with the error the software signer returns for
+// the same call.
 func TestMLDSASigner_RefusesHash(t *testing.T) {
 	signer := newMLDSATestSigner(t, "mldsa-hash")
 	digest := make([]byte, crypto.SHA256.Size())
