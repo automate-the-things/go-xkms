@@ -121,7 +121,7 @@ func (r *Registry) Decide(ctx context.Context, trail audit.AuditLogger, req Requ
 		// refused before the first hook is asked.
 		own, err := req.clone()
 		if err != nil {
-			return Outcome{}, fmt.Errorf("admission: order %d refused at %s: %w", req.Order.ID, req.Point, err)
+			return Outcome{}, notCopied(req, err)
 		}
 		decision, reason, err := h.ask(ctx, own)
 		if err == nil && decision.Answer != Deny {
@@ -150,6 +150,10 @@ func (r *Registry) Decide(ctx context.Context, trail audit.AuditLogger, req Requ
 	}
 	outcome := Outcome{Answer: NoDecision}
 	if len(hooks) == 0 {
+		// A request is valid or not whether or not a hook is registered.
+		if _, err := req.clone(); err != nil {
+			return Outcome{}, notCopied(req, err)
+		}
 		return outcome, nil
 	}
 	return settle(ctx, trail, req, outcome, nil)
@@ -170,13 +174,14 @@ func (r *Registry) snapshot() []registeredHook {
 // wraps ErrHookPanicked or ErrInvalidAnswer; reason is its category for the
 // audit trail.
 func (h registeredHook) ask(ctx context.Context, req Request) (decision Decision, reason string, err error) {
+	orderID := req.Order.ID // the hook may change its copy of the order
 	defer func() {
 		if p := recover(); p != nil {
 			slog.ErrorContext(ctx, "admission hook panicked",
 				slog.String("hook", h.name),
 				slog.String("version", h.version),
 				slog.String("point", string(req.Point)),
-				slog.Uint64("order", req.Order.ID),
+				slog.Uint64("order", orderID),
 				slog.Any("panic", p),
 				slog.String("stack", string(debug.Stack())))
 			decision, reason, err = Decision{}, reasonHookPanic, fmt.Errorf("%w: %v", ErrHookPanicked, p)
@@ -198,6 +203,11 @@ func (h registeredHook) ask(ctx context.Context, req Request) (decision Decision
 // stopped is the error of a walk the context ended.
 func stopped(req Request, cause error) error {
 	return fmt.Errorf("admission: order %d not decided at %s: %w", req.Order.ID, req.Point, cause)
+}
+
+// notCopied is the error of a request that cannot be copied.
+func notCopied(req Request, cause error) error {
+	return fmt.Errorf("admission: order %d refused at %s: %w", req.Order.ID, req.Point, cause)
 }
 
 // settle records the decision and returns what Decide returns for it: outcome

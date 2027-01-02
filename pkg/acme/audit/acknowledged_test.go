@@ -231,18 +231,20 @@ func TestLogAcknowledged_RotationBoundary(t *testing.T) {
 	assert.Equal(t, string(data)+"\n", string(live))
 }
 
-// rotatingDisk keeps an acknowledged event in the live file and moves the live
-// file away for any other, as a rotation does.
-type rotatingDisk struct{ path string }
+// rotatingDisk rotates at every write: a sync reaches only the last event
+// written, and fails when that is not an acknowledged one.
+type rotatingDisk struct{ last string }
 
 func (d *rotatingDisk) Write(p []byte) (int, error) {
-	if strings.Contains(string(p), "acknowledged") {
-		return len(p), os.WriteFile(d.path, p, 0o600)
-	}
-	if err := os.Rename(d.path, d.path+".rotated"); err != nil && !errors.Is(err, os.ErrNotExist) {
-		return 0, err
-	}
+	d.last = string(p)
 	return len(p), nil
+}
+
+func (d *rotatingDisk) Sync() error {
+	if !strings.Contains(d.last, "acknowledged") {
+		return errors.New("the file holds another event")
+	}
+	return nil
 }
 
 func (*rotatingDisk) Close() error { return nil }
@@ -251,14 +253,7 @@ func (*rotatingDisk) Close() error { return nil }
 // an acknowledged event and its sync, so the sync reaches the file that holds
 // it.
 func TestLogAcknowledged_NoWriteBeforeTheSync(t *testing.T) {
-	disk := &rotatingDisk{}
-	logger, path := ackLogger(t, nil)
-	logger.mu.Lock()
-	original := logger.writer
-	disk.path = path
-	logger.writer = disk
-	logger.mu.Unlock()
-	require.NoError(t, original.Close())
+	logger, _ := ackLogger(t, &rotatingDisk{})
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -335,9 +330,6 @@ func TestLogAcknowledged_AfterATornWrite(t *testing.T) {
 			file, err := os.OpenFile(filepath.Join(t.TempDir(), "audit.log"), os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 			require.NoError(t, err)
 			logger, _ := ackLogger(t, &tearingDisk{File: file, limit: tc.limit, err: tc.err})
-			logger.mu.Lock()
-			logger.logPath = file.Name()
-			logger.mu.Unlock()
 
 			for range tc.limit {
 				err := LogAcknowledged(context.Background(), logger, ackEvent("torn"))
@@ -363,4 +355,190 @@ func TestLogAcknowledged_AfterATornFile(t *testing.T) {
 	require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("account:2")))
 
 	assert.Equal(t, []string{"account:2"}, actorsOf(t, path))
+}
+
+// replacedDisk is the writer of a log file that change puts another file in
+// place of after each write.
+type replacedDisk struct {
+	*rotatingFile
+	change func(path string) error
+}
+
+func (d *replacedDisk) Write(p []byte) (int, error) {
+	n, err := d.rotatingFile.Write(p)
+	return n, errors.Join(err, d.change(d.rotation.Filename))
+}
+
+// TestLogAcknowledged_FileReplacedBeforeTheSync: the sync is of the file that
+// took the record, not of the one that has its name by then.
+func TestLogAcknowledged_FileReplacedBeforeTheSync(t *testing.T) {
+	replaced := func(t *testing.T, change func(path string) error) (*FileAuditLogger, string) {
+		t.Helper()
+		logger, path := ackLogger(t, nil)
+		logger.mu.Lock()
+		defer logger.mu.Unlock()
+		file, ok := logger.writer.(*rotatingFile)
+		require.True(t, ok)
+		logger.writer = &replacedDisk{rotatingFile: file, change: change}
+		return logger, path
+	}
+
+	t.Run("renamed", func(t *testing.T) {
+		// A link to itself cannot be opened, so a sync by name would fail.
+		logger, path := replaced(t, func(path string) error {
+			return errors.Join(os.Rename(path, path+".1"), os.Symlink(filepath.Base(path), path))
+		})
+		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("account:1")))
+		assert.Equal(t, []string{"account:1"}, actorsOf(t, path+".1"))
+	})
+
+	t.Run("deleted", func(t *testing.T) {
+		// The file in its place can be synced and does not hold the record.
+		logger, _ := replaced(t, func(path string) error {
+			return errors.Join(os.Remove(path), os.WriteFile(path, nil, 0o600))
+		})
+		require.Error(t, LogAcknowledged(context.Background(), logger, ackEvent("account:1")))
+	})
+}
+
+// openLogger returns a logger on the file at path, with files of 1 MB, that
+// reaches the file system through writer.
+func openLogger(t *testing.T, path string, writer *rotatingFile) AuditLogger {
+	t.Helper()
+	logger, err := newFileAuditLogger(&Config{Enabled: true, LogPath: path, MaxSizeMB: 1, FlushIntervalSeconds: 3600}, writer)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, logger.Close()) })
+	return logger
+}
+
+// TestLogAcknowledged_SyncsTheDirectory: an event in a file that is new in its
+// directory is acknowledged only once the directory is synced.
+func TestLogAcknowledged_SyncsTheDirectory(t *testing.T) {
+	// refusing returns a writer that cannot sync dir while *refused is set.
+	refusing := func(dir string, refused *bool) *rotatingFile {
+		return &rotatingFile{openFile: os.OpenFile, syncDir: func(synced string) error {
+			if *refused && synced == dir {
+				return os.ErrPermission
+			}
+			return syncDir(synced)
+		}}
+	}
+	// refusedUntilSynced expects a refusal for the log at path, and none once
+	// dir can be synced.
+	refusedUntilSynced := func(t *testing.T, path, dir string) {
+		t.Helper()
+		refused := true
+		logger := openLogger(t, path, refusing(dir, &refused))
+		require.ErrorContains(t, LogAcknowledged(context.Background(), logger, ackEvent("a")), "sync log directory")
+		require.Error(t, LogAcknowledged(context.Background(), logger, ackEvent("a")), "the directory is still not synced")
+		refused = false
+		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("a")))
+		refused = true
+		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("a")), "no entry is new")
+	}
+
+	t.Run("new file", func(t *testing.T) {
+		dir := t.TempDir()
+		refusedUntilSynced(t, filepath.Join(dir, "audit.log"), dir)
+	})
+
+	t.Run("new directory", func(t *testing.T) {
+		dir := t.TempDir()
+		refusedUntilSynced(t, filepath.Join(dir, "a", "b", "audit.log"), dir)
+	})
+
+	t.Run("rotated file", func(t *testing.T) {
+		dir, refused := t.TempDir(), false
+		logger := openLogger(t, filepath.Join(dir, "audit.log"), refusing(dir, &refused))
+		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("a")))
+		large := ackEvent("large")
+		large.Details = map[string]interface{}{"padding": strings.Repeat("x", 1<<20-1024)}
+		require.NoError(t, LogAcknowledged(context.Background(), logger, large))
+		refused = true
+		require.ErrorContains(t, LogAcknowledged(context.Background(), logger, large), "sync log directory")
+		refused = false
+		require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("a")))
+		entries, err := os.ReadDir(dir)
+		require.NoError(t, err)
+		assert.Len(t, entries, 2)
+	})
+
+	t.Run("existing file", func(t *testing.T) {
+		dir, refused := t.TempDir(), true
+		path := filepath.Join(dir, "audit.log")
+		require.NoError(t, os.WriteFile(path, nil, 0o600))
+		require.NoError(t, LogAcknowledged(context.Background(), openLogger(t, path, refusing(dir, &refused)), ackEvent("a")))
+	})
+
+	t.Run("directory gone", func(t *testing.T) {
+		// Without a stand-in: the logger opens the directory to sync it.
+		dir := filepath.Join(t.TempDir(), "logs")
+		logger, err := NewFileAuditLogger(&Config{Enabled: true, LogPath: filepath.Join(dir, "audit.log"), FlushIntervalSeconds: 3600})
+		require.NoError(t, err)
+		t.Cleanup(func() { assert.NoError(t, logger.Close()) })
+		file, ok := logger.(*FileAuditLogger)
+		require.True(t, ok)
+		file.mu.Lock()
+		writer, ok := file.writer.(*rotatingFile)
+		file.writer = &replacedDisk{rotatingFile: writer, change: func(string) error { return os.Rename(dir, dir+".1") }}
+		file.mu.Unlock()
+		require.True(t, ok)
+		require.ErrorContains(t, LogAcknowledged(context.Background(), logger, ackEvent("a")), "sync log directory")
+	})
+}
+
+// TestLogAcknowledged_AppendOnlyFile: a log the process may append to and not
+// read opens, and its first record begins a line of its own.
+func TestLogAcknowledged_AppendOnlyFile(t *testing.T) {
+	appendOnly := func(name string, flag int, perm os.FileMode) (*os.File, error) {
+		if flag&os.O_WRONLY == 0 || flag&os.O_APPEND == 0 {
+			return nil, &os.PathError{Op: "open", Path: name, Err: os.ErrPermission}
+		}
+		return os.OpenFile(filepath.Clean(name), flag, perm)
+	}
+	for name, tc := range map[string]struct{ content, before string }{
+		"empty":      {"", ""},
+		"whole line": {"{}\n", "{}\n\n"},
+		"torn line":  {`{"timestamp":"2026-01-0`, `{"timestamp":"2026-01-0` + "\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "audit.log")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			logger := openLogger(t, path, &rotatingFile{openFile: appendOnly, syncDir: syncDir})
+
+			require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("account:2")))
+			require.NoError(t, logger.Flush())
+
+			data, err := os.ReadFile(filepath.Clean(path))
+			require.NoError(t, err)
+			record, found := strings.CutPrefix(string(data), tc.before)
+			require.True(t, found)
+			assert.True(t, strings.HasPrefix(record, `{"`))
+			assert.Contains(t, actorsOf(t, path), "account:2")
+		})
+	}
+}
+
+// TestFileAuditLogger_PrunesOldFiles: the first event starts the removal of
+// rotated files over the limit, without a rotation of its own.
+func TestFileAuditLogger_PrunesOldFiles(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.log")
+	rotated := func(age time.Duration) string {
+		old := filepath.Join(dir, "audit-"+time.Now().UTC().Add(-age).Format("2006-01-02T15-04-05.000")+".log")
+		require.NoError(t, os.WriteFile(old, nil, 0o600))
+		return old
+	}
+	older, newer := rotated(2*time.Hour), rotated(time.Hour)
+	logger, err := NewFileAuditLogger(&Config{Enabled: true, LogPath: path, MaxBackups: 1, FlushIntervalSeconds: 3600})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, logger.Close()) })
+
+	require.NoError(t, LogAcknowledged(context.Background(), logger, ackEvent("a")))
+
+	assert.Eventually(t, func() bool {
+		_, err := os.Stat(older)
+		return errors.Is(err, os.ErrNotExist)
+	}, 10*time.Second, 10*time.Millisecond)
+	assert.FileExists(t, newer)
 }

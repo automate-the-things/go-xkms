@@ -76,8 +76,8 @@ func LogAcknowledged(ctx context.Context, logger AuditLogger, event *AuditEvent)
 	return acknowledged.LogAcknowledged(ctx, &e)
 }
 
-// LogAcknowledged writes event to the log file and syncs the file before it
-// returns. The event does not wait in the buffer, so it can stand in the file
+// LogAcknowledged writes event to the log file and syncs that file before it
+// returns, and with it the directory when the file is new there. The event does not wait in the buffer, so it can stand in the file
 // before events that were logged earlier and are still queued, as an event
 // does that Log writes when the buffer is full.
 func (l *FileAuditLogger) LogAcknowledged(ctx context.Context, event *AuditEvent) error {
@@ -105,7 +105,7 @@ func (l *FileAuditLogger) LogAcknowledged(ctx context.Context, event *AuditEvent
 	}
 
 	// Held over the write and the sync: another event's write could rotate
-	// the file, and the sync would then miss the file that holds this one.
+	// the file, and the writer syncs only the file of its last write.
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if err := l.writeEventLocked(&e); err != nil {

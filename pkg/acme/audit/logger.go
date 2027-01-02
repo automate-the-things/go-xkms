@@ -21,6 +21,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -84,13 +85,156 @@ func (c *auditCodec) Type() codec.Type {
 	return c.codecType
 }
 
-// syncer is an interface for types that support syncing to disk
+// syncer is a writer that can sync what it wrote to disk.
 type syncer interface {
 	Sync() error
 }
 
-// compile-time check to silence unused warning (interface reserved for future use)
-var _ syncer = (*os.File)(nil)
+var _ syncer = (*rotatingFile)(nil)
+
+// rotatingFile appends to the log file and rotates it by size. It holds the
+// descriptor it writes to, so Sync reaches the file that took the last write,
+// also when another file has its name by then. It is not safe for concurrent
+// use.
+type rotatingFile struct {
+	// rotation renames a full file and compresses and deletes old ones. It
+	// does not expose its descriptor, so no record is written through it.
+	rotation *lumberjack.Logger
+	// pruned is set once rotation has looked at the old files.
+	pruned bool
+
+	file *os.File // nil until the first write, and after Close
+	size int64
+
+	// unsynced are the directories that hold an entry made since the last
+	// successful Sync.
+	unsynced []string
+
+	// openFile and syncDir reach the file system: os.OpenFile and the
+	// function syncDir, unless a test lets them fail.
+	openFile func(name string, flag int, perm os.FileMode) (*os.File, error)
+	syncDir  func(dir string) error
+}
+
+// Write appends p, after a rotation when p would exceed the size limit.
+func (r *rotatingFile) Write(p []byte) (int, error) {
+	length, limit := int64(len(p)), int64(r.rotation.MaxSize)<<20
+	if length > limit {
+		return 0, fmt.Errorf("write length %d exceeds maximum file size %d", length, limit)
+	}
+	if r.file == nil {
+		if err := r.open(); err != nil {
+			return 0, err
+		}
+	}
+	if r.size+length > limit {
+		if err := r.rotate(); err != nil {
+			return 0, err
+		}
+	} else if !r.pruned {
+		// The first write of a rotation that has not opened its file yet
+		// starts the removal of old files; an empty one adds nothing.
+		_, err := r.rotation.Write(nil)
+		if err := errors.Join(err, r.rotation.Close()); err != nil {
+			return 0, err
+		}
+	}
+	r.pruned = true
+
+	n, err := r.file.Write(p)
+	r.size += int64(n)
+	return n, err
+}
+
+// Sync makes what was written durable: the file that took the last write, then
+// the directories that got a new entry. It fails when that file was deleted.
+func (r *rotatingFile) Sync() error {
+	if r.file == nil {
+		if err := r.open(); err != nil {
+			return err
+		}
+	}
+	if err := r.file.Sync(); err != nil {
+		return err
+	}
+	info, err := r.file.Stat()
+	if err != nil {
+		return err
+	}
+	if unlinked(info) {
+		return fmt.Errorf("%s was deleted: %w", r.rotation.Filename, os.ErrNotExist)
+	}
+	for len(r.unsynced) > 0 {
+		if err := r.syncDir(r.unsynced[0]); err != nil {
+			return fmt.Errorf("sync log directory: %w", err)
+		}
+		r.unsynced = r.unsynced[1:]
+	}
+	return nil
+}
+
+// Close closes the file. A later write opens it again.
+func (r *rotatingFile) Close() error {
+	if r.file == nil {
+		return nil
+	}
+	file := r.file
+	r.file = nil
+	return file.Close()
+}
+
+// open opens the log file for appending only, and creates it when there is
+// none.
+func (r *rotatingFile) open() error {
+	path := filepath.Clean(r.rotation.Filename)
+	file, err := r.openFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	if errors.Is(err, os.ErrNotExist) {
+		if err := r.makeDir(filepath.Dir(path)); err != nil {
+			return err
+		}
+		r.changed(filepath.Dir(path))
+		file, err = r.openFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return errors.Join(err, file.Close())
+	}
+	r.file, r.size = file, info.Size()
+	return nil
+}
+
+// rotate moves the log file away and opens a new one.
+func (r *rotatingFile) rotate() error {
+	if err := r.Close(); err != nil {
+		return err
+	}
+	r.changed(filepath.Dir(r.rotation.Filename))
+	if err := errors.Join(r.rotation.Rotate(), r.rotation.Close()); err != nil {
+		return err
+	}
+	return r.open()
+}
+
+// makeDir creates dir and the parents it lacks.
+func (r *rotatingFile) makeDir(dir string) error {
+	for missing := dir; missing != filepath.Dir(missing); missing = filepath.Dir(missing) {
+		if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+			break
+		}
+		r.changed(filepath.Dir(missing))
+	}
+	return os.MkdirAll(dir, 0o750)
+}
+
+// changed notes that dir has an entry the next Sync must make durable.
+func (r *rotatingFile) changed(dir string) {
+	if !slices.Contains(r.unsynced, dir) {
+		r.unsynced = append(r.unsynced, dir)
+	}
+}
 
 // FileAuditLogger implements AuditLogger with file-based storage and rotation
 type FileAuditLogger struct {
@@ -119,14 +263,20 @@ type FileAuditLogger struct {
 	// buffer while holding the write lock, which excludes every reader.
 	closeMu sync.RWMutex
 	enabled bool
-	logPath string // Store path for potential direct file operations
-	// torn is set while the file ends in the middle of a record. The next
-	// write then ends that line first. Guarded by mu.
+	// torn is set while the file ends in the middle of a record, or can end
+	// there because its end could not be read. The next write then ends that
+	// line first. Guarded by mu.
 	torn bool
 }
 
 // NewFileAuditLogger creates a new file-based audit logger
 func NewFileAuditLogger(config *Config) (AuditLogger, error) {
+	return newFileAuditLogger(config, &rotatingFile{openFile: os.OpenFile, syncDir: syncDir})
+}
+
+// newFileAuditLogger creates a file-based audit logger that writes to writer,
+// which it points at the log file of config.
+func newFileAuditLogger(config *Config, writer *rotatingFile) (AuditLogger, error) {
 	if config == nil {
 		return nil, caerrors.MalformedError("audit: config cannot be nil")
 	}
@@ -146,33 +296,28 @@ func NewFileAuditLogger(config *Config) (AuditLogger, error) {
 	}
 	config.LogPath = absLogPath
 
-	// Ensure the log directory exists
-	logDir := filepath.Dir(config.LogPath)
-	if err := os.MkdirAll(logDir, 0750); err != nil {
-		return nil, caerrors.StorageFailureError("failed to create audit log directory: %v", err)
-	}
-
-	// Create the log file immediately to ensure it exists at the specified path
-	f, err := os.OpenFile(config.LogPath, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0600)
-	if err != nil {
-		return nil, caerrors.StorageFailureError("failed to create audit log file: %v", err)
-	}
-	torn, err := endsMidRecord(f)
-	if err != nil {
-		return nil, errors.Join(caerrors.StorageFailureError("failed to read the end of the audit log file: %v", err), f.Close())
-	}
-	if err := f.Close(); err != nil {
-		return nil, caerrors.StorageFailureError("failed to close audit log file after creation: %v", err)
-	}
-
 	// Configure lumberjack for log rotation
-	writer := &lumberjack.Logger{
+	writer.rotation = &lumberjack.Logger{
 		Filename:   config.LogPath,
 		MaxSize:    config.MaxSizeMB,
 		MaxAge:     config.MaxAgeDays,
 		MaxBackups: config.MaxBackups,
 		Compress:   config.Compress,
 		LocalTime:  false, // Use UTC
+	}
+
+	// Ensure the log directory exists
+	if err := writer.makeDir(filepath.Dir(config.LogPath)); err != nil {
+		return nil, caerrors.StorageFailureError("failed to create audit log directory: %v", err)
+	}
+
+	// Create the log file immediately to ensure it exists at the specified path
+	if err := writer.open(); err != nil {
+		return nil, caerrors.StorageFailureError("failed to create audit log file: %v", err)
+	}
+	torn := writer.endsMidRecord()
+	if err := writer.Close(); err != nil {
+		return nil, caerrors.StorageFailureError("failed to close audit log file after creation: %v", err)
 	}
 
 	logger := &FileAuditLogger{
@@ -184,7 +329,6 @@ func NewFileAuditLogger(config *Config) (AuditLogger, error) {
 		flushChan:   make(chan chan error),
 		procDone:    make(chan struct{}),
 		enabled:     true,
-		logPath:     config.LogPath,
 		torn:        torn,
 	}
 
@@ -264,6 +408,11 @@ func (l *FileAuditLogger) LogWithContext(
 
 // Flush ensures all buffered events are written to disk
 func (l *FileAuditLogger) Flush() error {
+	// Held until the sync is done, so that Close cannot close the writer
+	// before it (see closeMu).
+	l.closeMu.RLock()
+	defer l.closeMu.RUnlock()
+
 	if l.closed.Load() {
 		return ErrLoggerClosed
 	}
@@ -296,33 +445,16 @@ func (l *FileAuditLogger) Flush() error {
 	return l.syncWriterLocked()
 }
 
-// syncWriterLocked syncs the writer to disk (caller must hold mutex)
-func (l *FileAuditLogger) syncWriterLocked() (err error) {
-	// Try to open the file directly and sync it to ensure OS buffers are flushed
-	// This addresses potential race conditions in tests where file reads happen
-	// immediately after flush
-	if l.logPath == "" {
-		return nil
+// syncWriterLocked syncs what the writer wrote to disk (caller must hold mutex)
+func (l *FileAuditLogger) syncWriterLocked() error {
+	writer, ok := l.writer.(syncer)
+	if !ok {
+		return caerrors.StorageFailureError("failed to sync audit log file: a %T cannot sync", l.writer)
 	}
-
-	f, openErr := os.OpenFile(l.logPath, os.O_RDWR, 0600)
-	if openErr != nil {
-		// The audit log file is expected to exist (NewFileAuditLogger
-		// creates it); failing to reopen it for the sync is a real,
-		// actionable failure, not a degraded mode to fall silent on.
-		return caerrors.StorageFailureError("failed to reopen audit log file for sync: %v", openErr)
+	if err := writer.Sync(); err != nil {
+		return caerrors.StorageFailureError("failed to sync audit log file: %v", err)
 	}
-	defer func() {
-		if closeErr := f.Close(); closeErr != nil {
-			err = errors.Join(err, caerrors.StorageFailureError("failed to close audit log file after sync: %v", closeErr))
-		}
-	}()
-
-	if syncErr := f.Sync(); syncErr != nil {
-		err = caerrors.StorageFailureError("failed to sync audit log file: %v", syncErr)
-	}
-
-	return err
+	return nil
 }
 
 // drainBufferSync drains the buffer synchronously (used as fallback)
@@ -482,18 +614,21 @@ func (l *FileAuditLogger) writeEventLocked(event *AuditEvent) error {
 	return nil
 }
 
-// endsMidRecord reports whether the last record of f has no end, as a process
-// that stopped during a write leaves it.
-func endsMidRecord(f *os.File) (bool, error) {
-	info, err := f.Stat()
-	if err != nil || info.Size() == 0 {
-		return false, err
+// endsMidRecord reports whether the last record of the file open has just
+// opened has no end, as a process that stopped during a write leaves it. A log
+// whose end cannot be read counts as one: a process may be allowed only to
+// append, and an empty line in the log is no record.
+func (r *rotatingFile) endsMidRecord() bool {
+	if r.size == 0 {
+		return false
+	}
+	f, err := r.openFile(filepath.Clean(r.rotation.Filename), os.O_RDONLY, 0)
+	if err != nil {
+		return true
 	}
 	last := make([]byte, 1)
-	if _, err := f.ReadAt(last, info.Size()-1); err != nil {
-		return false, err
-	}
-	return last[0] != '\n', nil
+	_, err = f.ReadAt(last, r.size-1)
+	return errors.Join(err, f.Close()) != nil || last[0] != '\n'
 }
 
 // Context key types for extracting values from context.Context
