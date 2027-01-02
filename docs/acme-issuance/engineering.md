@@ -105,15 +105,17 @@
 `NewClient(*Params)` (`pkg/acme/client/client.go:114`) takes `Params`
 (`:95-111`) and a `Config` (`config.go:28-60`); `DefaultConfig` (`config.go:63-74`)
 sets a 60 s timeout and 3 retries with 1 s → 30 s backoff. The client wraps
-`golang.org/x/crypto/acme`.
+`golang.org/x/crypto/acme`. `ACMEClientConfig` (`yaml_config.go`) is the
+`acme.client` block of a YAML file: it has every setting `Config` has, the
+directory under the key `directory`, and `ToConfig` keeps them all.
 
 | Group | Methods (`client.go`) |
 |---|---|
-| Account | `RegisterAccount` (`:495`), `Account` (`:397`), `AccountSigner` (`:390`), `UpdateAccount` (`:612`), `DeactivateAccount` (`:691`), `AccountKeyRollover` (`:1236`) |
-| Orders | `RequestCertificate` (`:925`), `RenewCertificate` (`:1120`), `ListOrders` (`:740`), `GetOrder` (`:833`) |
-| Authorizations | `GetAuthorization` (`:900`), `DeactivateAuthorization` (`:873`) |
-| Certificates | `FetchCertificate` (`:1217`), `RevokeCertificate` (`:1204`) |
-| Lifecycle | `Close` (`:1255`) |
+| Account | `RegisterAccount` (`:508`), `Account` (`:410`), `AccountSigner` (`:403`), `UpdateAccount` (`:625`), `DeactivateAccount` (`:705`), `AccountKeyRollover` (`:1254`) |
+| Orders | `RequestCertificate` (`:943`), `RenewCertificate` (`:1138`), `ListOrders` (`:758`), `GetOrder` (`:851`) |
+| Authorizations | `GetAuthorization` (`:918`), `DeactivateAuthorization` (`:891`) |
+| Certificates | `FetchCertificate` (`:1235`), `RevokeCertificate` (`:1222`) |
+| Lifecycle | `Close` (`:1273`), which closes the idle connections and leaves one in use open |
 
 Device and cross-sign flows: `EnrollDevice` (`enrollment.go:297`),
 `RequestEndorsementKeyCertificate` (`:743`), `DeviceAttest` (`:1088`);
@@ -168,10 +170,12 @@ left and falls back to 0.3 outside (0, 1). The other local helpers never ask
 the server: `NeedsRenewal` (`:581`), `DaysUntilExpiry` (`:591`), `IsExpired`
 (`:603`), `IsNotYetValid` (`:611`).
 
-**Pre-authorization** (`preauth.go`): `SupportsPreAuthorization` (`:44`)
-reports whether the directory advertises `newAuthz`; `PreAuthorize` (`:68`),
-`PreAuthorizeMany` (`:129`), `PreAuthorizeDomains` (`:204`) and
-`PreAuthorizeIPs` (`:217`) drive it.
+**Pre-authorization** (`preauth.go`): `SupportsPreAuthorization` (`:45`)
+reports whether the directory advertises `newAuthz`; `PreAuthorize` (`:70`),
+`PreAuthorizeMany` (`:133`), `PreAuthorizeDomains` (`:208`) and
+`PreAuthorizeIPs` (`:221`) drive it. An identifier is sent with its own type,
+`dns` or `ip`; any other type is refused with `ErrPreAuthInvalidIdentifier`
+before a request is made.
 
 **OCSP** (`ocsp.go`): `Client.GetOCSP` (`:142`) and the package-level
 `GetOCSP` (`:173`) / `CheckOCSP` (`:276`) fetch a response;
@@ -185,7 +189,9 @@ accepts the default chain when none matches; `DefaultChainOption`, `:55`).
 `GetAvailableChains` (`:153`) returns every `ChainInfo` (`:62`: `Chain`,
 `RootName`, `RootIssuer`, `ChainLength`, `URL`), and
 `SelectChainByRootName`, `SelectShortestChain`, `SelectLongestChain`
-(`:370,386,403`) choose among them.
+(`:401,417,434`) choose among them. The alternates are the links of the
+relation type `alternate` in the certificate's `Link` headers; one header line
+may hold several.
 
 #### Challenge resolver and DNS solver
 

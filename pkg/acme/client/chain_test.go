@@ -150,6 +150,33 @@ func TestParseLinkHeaders(t *testing.T) {
 			headers: []string{`<https://example.com/alt>; rel=alternate`},
 			want:    []string{"https://example.com/alt"},
 		},
+		{
+			name: "several links in one line",
+			headers: []string{
+				`<https://example.com/dir>;rel="index", <https://example.com/alt1>;rel="alternate",<https://example.com/alt2>; rel=alternate`,
+			},
+			want: []string{"https://example.com/alt1", "https://example.com/alt2"},
+		},
+		{
+			name:    "separators inside a URL and a quoted string",
+			headers: []string{`<https://example.com/a,b;c>; title="x, \"y\"; <z>"; rel="alternate", <https://example.com/alt>; rel="alternate"`},
+			want:    []string{"https://example.com/a,b;c", "https://example.com/alt"},
+		},
+		{
+			name:    "several relation types in one parameter",
+			headers: []string{`<https://example.com/alt>; REL = "up Alternate"`},
+			want:    []string{"https://example.com/alt"},
+		},
+		{
+			name:    "only the first rel parameter counts",
+			headers: []string{`<https://example.com/up>; rel="up"; rel="alternate"`},
+			want:    nil,
+		},
+		{
+			name:    "malformed targets",
+			headers: []string{`https://example.com/a; rel="alternate", <>; rel="alternate"`, `<https://example.com/b; rel="alternate"`},
+			want:    nil,
+		},
 	}
 
 	for _, tt := range tests {

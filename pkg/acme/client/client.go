@@ -232,6 +232,19 @@ func (t httpsOnlyTransport) RoundTrip(req *http.Request) (*http.Response, error)
 	return t.next.RoundTrip(req)
 }
 
+// CloseIdleConnections closes the idle connections of the wrapped transport.
+func (t httpsOnlyTransport) CloseIdleConnections() {
+	closeIdleConnections(t.next)
+}
+
+// closeIdleConnections closes the idle connections of a transport that keeps
+// any; a connection in use stays open.
+func closeIdleConnections(rt http.RoundTripper) {
+	if transport, ok := rt.(interface{ CloseIdleConnections() }); ok {
+		transport.CloseIdleConnections()
+	}
+}
+
 // createCACertPool creates a certificate pool for TLS verification
 func (c *Client) createCACertPool(directoryURL string) (*x509.CertPool, error) {
 	c.logger.Info("createCACertPool called",
@@ -673,8 +686,9 @@ func (c *Client) UpdateAccount(ctx context.Context, contacts []string) (*acme.Ac
 
 	// Update local email if this is the primary contact
 	if len(contacts) > 0 {
+		// The address is kept plain; registration adds the mailto: prefix.
 		c.mutex.Lock()
-		c.accountEmail = contacts[0]
+		c.accountEmail = strings.TrimPrefix(contacts[0], mailTo)
 		c.mutex.Unlock()
 	}
 
@@ -694,8 +708,12 @@ func (c *Client) UpdateAccount(ctx context.Context, contacts []string) (*acme.Ac
 // certificates that may need to be revoked in the future, as some CAs
 // may still honor revocation requests from deactivated accounts.
 func (c *Client) DeactivateAccount(ctx context.Context) error {
+	c.mutex.RLock()
+	email := c.accountEmail
+	c.mutex.RUnlock()
+
 	c.logger.Warn("deactivating ACME account - THIS IS IRREVERSIBLE",
-		slog.String("email", c.accountEmail))
+		slog.String("email", email))
 
 	// Call the underlying ACME client's DeactivateReg method
 	err := c.client.DeactivateReg(ctx)
@@ -706,7 +724,7 @@ func (c *Client) DeactivateAccount(ctx context.Context) error {
 	}
 
 	c.logger.Warn("ACME account has been permanently deactivated",
-		slog.String("email", c.accountEmail))
+		slog.String("email", email))
 
 	// Update local storage if available to reflect deactivated status
 	if c.storage != nil {
@@ -1268,11 +1286,8 @@ func (c *Client) Close() error {
 	c.wipeEABLocked()
 	c.mutex.Unlock()
 
-	// Close HTTP client if it has an idle connection closer
 	if c.httpClient != nil {
-		if transport, ok := c.httpClient.Transport.(*http.Transport); ok {
-			transport.CloseIdleConnections()
-		}
+		closeIdleConnections(c.httpClient.Transport)
 	}
 
 	return nil

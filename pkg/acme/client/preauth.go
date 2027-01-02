@@ -16,6 +16,7 @@ package client
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 
@@ -61,13 +62,24 @@ func (c *Client) SupportsPreAuthorization(ctx context.Context) bool {
 //   - Spreading authorization work over time
 //
 // The identifier should specify the type ("dns" or "ip") and value (domain name
-// or IP address) to authorize.
+// or IP address) to authorize. Any other type is refused with
+// ErrPreAuthInvalidIdentifier before a request is made.
 //
 // Returns the authorization object containing challenges to complete, or an error
 // if pre-authorization is not supported or the request fails.
 func (c *Client) PreAuthorize(ctx context.Context, identifier Identifier) (*acme.Authorization, error) {
 	if identifier.Type == "" || identifier.Value == "" {
 		return nil, ErrPreAuthInvalidIdentifier
+	}
+
+	var authorize func(context.Context, string) (*acme.Authorization, error)
+	switch identifier.Type {
+	case "dns":
+		authorize = c.client.Authorize
+	case "ip":
+		authorize = c.client.AuthorizeIP
+	default:
+		return nil, fmt.Errorf("%w: type %q is neither dns nor ip", ErrPreAuthInvalidIdentifier, identifier.Type)
 	}
 
 	// Check if server supports pre-authorization
@@ -89,15 +101,7 @@ func (c *Client) PreAuthorize(ctx context.Context, identifier Identifier) (*acme
 		slog.String("value", identifier.Value),
 		slog.String("authzURL", dir.AuthzURL))
 
-	// Convert our Identifier to acme.AuthzID
-	authzID := acme.AuthzID{
-		Type:  identifier.Type,
-		Value: identifier.Value,
-	}
-
-	// Use the underlying ACME client's Authorize method which handles
-	// the newAuthz endpoint when pre-authorization is supported
-	authz, err := c.client.Authorize(ctx, authzID.Value)
+	authz, err := authorize(ctx, identifier.Value)
 	if err != nil {
 		c.logger.Error("pre-authorization request failed",
 			slog.String("type", identifier.Type),

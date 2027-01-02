@@ -13,9 +13,7 @@
 
 package client
 
-import (
-	xkmssdk "github.com/jeremyhahn/go-xkms/sdk/go"
-)
+import "time"
 
 // ACMEConfig is the top-level ACME configuration that contains both
 // server and client configurations. This maps to the "acme:" YAML section.
@@ -44,11 +42,8 @@ type ACMEClientConfig struct {
 	// DirectoryURL is the ACME directory endpoint
 	DirectoryURL string `yaml:"directory" json:"directory" mapstructure:"directory"`
 
-	// Account contains the ACME account configuration
-	Account *ACMEAccountConfig `yaml:"account" json:"account" mapstructure:"account"`
-
-	// Enrollment contains device enrollment configuration
-	Enrollment *ACMEEnrollmentConfig `yaml:"enrollment" json:"enrollment" mapstructure:"enrollment"`
+	// Timeout for HTTP requests
+	Timeout time.Duration `yaml:"timeout" json:"timeout" mapstructure:"timeout"`
 
 	// SystemCertPool controls whether to include the OS system certificate pool.
 	// If true, the client uses x509.SystemCertPool() as the base, then adds
@@ -57,38 +52,24 @@ type ACMEClientConfig struct {
 	// TrustedRoots and/or fetched CA bundles (for isolated/private CA environments).
 	SystemCertPool bool `yaml:"system-cert-pool" json:"system_cert_pool" mapstructure:"system-cert-pool"`
 
+	// RequireHTTPS refuses a directory URL, request or redirect that is not
+	// https, so the trusted roots always authenticate the server.
+	RequireHTTPS bool `yaml:"require-https" json:"require_https" mapstructure:"require-https"`
+
 	// RequestServerBundle indicates whether to request the server's CA bundle
 	RequestServerBundle bool `yaml:"request-server-bundle" json:"request_server_bundle" mapstructure:"request-server-bundle"`
 
 	// TrustedRoots contains PEM-encoded trusted root CA certificates
 	TrustedRoots []string `yaml:"trusted-roots" json:"trusted_roots" mapstructure:"trusted-roots"`
 
-	// DNSServer is the DNS server address (host:port) to use for resolving
-	// the ACME server's hostname. If not set, the platform's DNS service
-	// is used if available, otherwise the system resolver is used.
-	// Example: "10.99.99.2:53"
-	DNSServer string `yaml:"dns-server" json:"dns_server" mapstructure:"dns-server"`
-}
+	// RetryAttempts specifies the number of retry attempts for failed requests
+	RetryAttempts int `yaml:"retry-attempts" json:"retry_attempts" mapstructure:"retry-attempts"`
 
-// ACMEAccountConfig contains ACME account configuration.
-type ACMEAccountConfig struct {
-	// Email is the account email address
-	Email string `yaml:"email" json:"email" mapstructure:"email"`
+	// RetryDelay specifies the delay between retry attempts
+	RetryDelay time.Duration `yaml:"retry-delay" json:"retry_delay" mapstructure:"retry-delay"`
 
-	// Key contains the account key configuration
-	Key *xkmssdk.KeyConfig `yaml:"key" json:"key" mapstructure:"key"`
-
-	// Register indicates whether to register the account if it doesn't exist
-	Register bool `yaml:"register" json:"register" mapstructure:"register"`
-}
-
-// ACMEEnrollmentConfig contains device enrollment configuration.
-type ACMEEnrollmentConfig struct {
-	// Challenge is the challenge type for enrollment (enroll-01, endorse-01, device-attest-01)
-	Challenge string `yaml:"challenge" json:"challenge" mapstructure:"challenge"`
-
-	// IPAddress is the device IP address (supports ${ENV_VAR} expansion)
-	IPAddress string `yaml:"ip" json:"ip" mapstructure:"ip"`
+	// MaxRetryDelay specifies the maximum delay for exponential backoff
+	MaxRetryDelay time.Duration `yaml:"max-retry-delay" json:"max_retry_delay" mapstructure:"max-retry-delay"`
 }
 
 // ACMECrossSignConfig contains cross-signing configuration.
@@ -106,12 +87,10 @@ type ACMECrossSignConfig struct {
 	RequestServerBundle bool `yaml:"request-server-bundle" json:"request_server_bundle" mapstructure:"request-server-bundle"`
 }
 
-// ToConfig converts ACMEClientConfig to the internal Config type used by the ACME client.
+// ToConfig returns the settings as the Config the ACME client takes. The
+// conversion compiles only while both types have the same fields, so a setting
+// added to Config cannot be dropped here.
 func (c *ACMEClientConfig) ToConfig() *Config {
-	return &Config{
-		DirectoryURL:        c.DirectoryURL,
-		SystemCertPool:      c.SystemCertPool,
-		RequestServerBundle: c.RequestServerBundle,
-		TrustedRoots:        c.TrustedRoots,
-	}
+	config := Config(*c)
+	return &config
 }

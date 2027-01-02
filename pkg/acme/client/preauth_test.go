@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"log/slog"
@@ -716,6 +717,116 @@ func TestPreAuthorizeIPs_Success(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Len(t, authzs, 2)
+}
+
+// recordAuthzIdentifiers makes the client's transport record the identifier of
+// each new-authz request, as the server receives it.
+func recordAuthzIdentifiers(t *testing.T, client *Client) func() []Identifier {
+	t.Helper()
+	recorder := &authzRecorder{next: client.httpClient.Transport}
+	client.httpClient.Transport = recorder
+	return recorder.identifiers
+}
+
+type authzRecorder struct {
+	next http.RoundTripper
+	mu   sync.Mutex
+	seen []Identifier
+}
+
+func (r *authzRecorder) identifiers() []Identifier {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]Identifier(nil), r.seen...)
+}
+
+func (r *authzRecorder) RoundTrip(req *http.Request) (*http.Response, error) {
+	if strings.HasSuffix(req.URL.Path, "/acme/new-authz") {
+		identifier, err := authzIdentifier(req)
+		if err != nil {
+			return nil, err
+		}
+		r.mu.Lock()
+		r.seen = append(r.seen, identifier)
+		r.mu.Unlock()
+	}
+	return r.next.RoundTrip(req)
+}
+
+// authzIdentifier reads the identifier in the payload of a signed new-authz
+// request and leaves the request's body unread.
+func authzIdentifier(req *http.Request) (Identifier, error) {
+	body, err := req.GetBody()
+	if err != nil {
+		return Identifier{}, err
+	}
+	defer func() { _ = body.Close() }()
+
+	var jws struct {
+		Payload string `json:"payload"`
+	}
+	if err := json.NewDecoder(body).Decode(&jws); err != nil {
+		return Identifier{}, err
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(jws.Payload)
+	if err != nil {
+		return Identifier{}, err
+	}
+	var authz struct {
+		Identifier struct {
+			Type  string `json:"type"`
+			Value string `json:"value"`
+		} `json:"identifier"`
+	}
+	if err := json.Unmarshal(payload, &authz); err != nil {
+		return Identifier{}, err
+	}
+	return Identifier{Type: authz.Identifier.Type, Value: authz.Identifier.Value}, nil
+}
+
+// TestPreAuthorizeIPs_SendsIPType proves an address is authorized as an "ip"
+// identifier and a name as a "dns" one (RFC 8738 Section 3).
+func TestPreAuthorizeIPs_SendsIPType(t *testing.T) {
+	server := newPreAuthMockServer(t, true)
+	defer server.Close()
+
+	client := createPreAuthTestClient(t, server)
+	defer func() { _ = client.Close() }()
+
+	_, err := client.RegisterAccount()
+	require.NoError(t, err)
+	sent := recordAuthzIdentifiers(t, client)
+
+	_, err = client.PreAuthorizeIPs(context.Background(), "192.0.2.1", "2001:db8::1")
+	require.NoError(t, err)
+	_, err = client.PreAuthorizeDomains(context.Background(), "example.com")
+	require.NoError(t, err)
+
+	assert.ElementsMatch(t, []Identifier{
+		{Type: "ip", Value: "192.0.2.1"},
+		{Type: "ip", Value: "2001:db8::1"},
+		{Type: "dns", Value: "example.com"},
+	}, sent())
+}
+
+// TestPreAuthorize_UnknownTypeRefused proves an identifier that is neither a
+// name nor an address is refused before any request is sent for it.
+func TestPreAuthorize_UnknownTypeRefused(t *testing.T) {
+	server := newPreAuthMockServer(t, true)
+	defer server.Close()
+
+	client := createPreAuthTestClient(t, server)
+	defer func() { _ = client.Close() }()
+
+	_, err := client.RegisterAccount()
+	require.NoError(t, err)
+	sent := recordAuthzIdentifiers(t, client)
+
+	authz, err := client.PreAuthorize(context.Background(), Identifier{Type: "permanent-identifier", Value: "device-1"})
+	assert.Nil(t, authz)
+	require.ErrorIs(t, err, ErrPreAuthInvalidIdentifier)
+	assert.ErrorContains(t, err, "permanent-identifier")
+	assert.Empty(t, sent())
 }
 
 // TestPreAuthorizeIPs_Empty tests with no IPs

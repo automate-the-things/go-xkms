@@ -14,9 +14,14 @@
 package client
 
 import (
+	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 func TestACMEClientConfig_ToConfig(t *testing.T) {
@@ -105,6 +110,45 @@ func TestACMEClientConfig_ToConfig(t *testing.T) {
 			assert.Equal(t, tt.expected.RequestServerBundle, result.RequestServerBundle, "RequestServerBundle should match")
 			assert.Equal(t, tt.expected.TrustedRoots, result.TrustedRoots, "TrustedRoots should match")
 		})
+	}
+}
+
+// TestToConfig_KeepsEverySetting reads every setting from YAML and finds each
+// one in the Config the client takes. A field of Config the file does not set
+// fails the test.
+func TestToConfig_KeepsEverySetting(t *testing.T) {
+	const file = `
+directory: https://acme.example.com/directory
+timeout: 45s
+system-cert-pool: true
+require-https: true
+request-server-bundle: true
+trusted-roots: [root1, root2]
+retry-attempts: 7
+retry-delay: 2s
+max-retry-delay: 20s
+`
+	var settings ACMEClientConfig
+	decoder := yaml.NewDecoder(strings.NewReader(file))
+	decoder.KnownFields(true)
+	require.NoError(t, decoder.Decode(&settings))
+
+	config := settings.ToConfig()
+	assert.Equal(t, &Config{
+		DirectoryURL:        "https://acme.example.com/directory",
+		Timeout:             45 * time.Second,
+		SystemCertPool:      true,
+		RequireHTTPS:        true,
+		RequestServerBundle: true,
+		TrustedRoots:        []string{"root1", "root2"},
+		RetryAttempts:       7,
+		RetryDelay:          2 * time.Second,
+		MaxRetryDelay:       20 * time.Second,
+	}, config)
+
+	fields := reflect.ValueOf(*config)
+	for i := range fields.NumField() {
+		assert.False(t, fields.Field(i).IsZero(), "%s is not kept", fields.Type().Field(i).Name)
 	}
 }
 
