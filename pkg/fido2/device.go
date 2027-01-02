@@ -150,7 +150,8 @@ type CTAPHIDDevice struct {
 	closeBy time.Time
 
 	// mu makes the admission of a command and the start of the close exclude
-	// each other. It guards closing and closed, and also closeBy and writing,
+	// each other, and settles who reports the error of a close. It guards
+	// closing, closed, closeErr and closeGivenUp, and also closeBy and writing,
 	// which the running command alone sets and a close reads. It is never held
 	// across a call on device.
 	mu sync.Mutex
@@ -164,9 +165,9 @@ type CTAPHIDDevice struct {
 	closed   chan struct{}
 	closeErr error
 
-	// closeLog starts the one log entry for a close that fails after a call
-	// has stopped waiting for it.
-	closeLog sync.Once
+	// closeGivenUp is set, under mu, by a call that returns before the close
+	// has ended. The goroutine that closes device then logs the error.
+	closeGivenUp bool
 }
 
 // reply is what a reader took from the device. data and err are valid once
@@ -760,14 +761,21 @@ func (d *CTAPHIDDevice) closeDevice(afterWriter bool) error {
 		return d.closeErr
 	case <-bound.C:
 	}
+	return d.giveUpClose()
+}
+
+// giveUpClose ends the wait for the close at its bound. It returns the result of
+// a close that has ended by then; otherwise it leaves the error to the
+// goroutine that closes the device, and reports what the close waits for.
+func (d *CTAPHIDDevice) giveUpClose() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	select {
 	case <-d.closed: // a close that ended with the deadline still counts
 		return d.closeErr
 	default:
 	}
-	d.logLateClose()
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	d.closeGivenUp = true
 	if d.writeStalled() {
 		return errWriteStalled
 	}
@@ -784,28 +792,26 @@ func (d *CTAPHIDDevice) startClose(afterWriter bool) time.Duration {
 		d.closed = make(chan struct{})
 		writing := d.writing
 		go func() {
-			defer close(d.closed)
 			if afterWriter && writing != nil {
 				<-writing
 			}
-			d.closeErr = d.device.Close()
+			d.endClose(d.device.Close())
 		}()
 	}
 	return d.closeWait()
 }
 
-// logLateClose logs the error of the close once it has ended, for a call that
-// returns without it. The first such call arranges the one entry, and it does
-// not matter whether the close has ended by then.
-func (d *CTAPHIDDevice) logLateClose() {
-	d.closeLog.Do(func() {
-		go func() {
-			<-d.closed
-			if d.closeErr != nil {
-				log.Printf("failed to close the security key in the background: %v", d.closeErr)
-			}
-		}()
-	})
+// endClose records err as the result of the close, and logs it when a call has
+// returned without it. Every other call returns it.
+func (d *CTAPHIDDevice) endClose(err error) {
+	d.mu.Lock()
+	d.closeErr = err
+	close(d.closed)
+	givenUp := d.closeGivenUp
+	d.mu.Unlock()
+	if givenUp && err != nil {
+		log.Printf("failed to close the security key in the background: %v", err)
+	}
 }
 
 // closeWait returns how long a close may take from now: until closeBy, which it
