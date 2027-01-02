@@ -17,7 +17,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -331,7 +330,7 @@ func (r *ChallengeResolver) SelectChallenge(authz *acme.Authorization) (*acme.Ch
 //
 // Until a cleanup succeeded, the resolver keeps the solver it used, so that
 // Cleanup reaches that solver. When a challenge is solved again before then,
-// Cleanup reaches every solver that was used for it.
+// each of its setups is kept, and Cleanup cleans up all of them.
 func (r *ChallengeResolver) Solve(ctx context.Context, authz *acme.Authorization, keyAuth string) (*acme.Challenge, error) {
 	challenge, _, err := r.solve(ctx, authz, keyAuth)
 	return challenge, err
@@ -392,24 +391,12 @@ func keyOf(domain string, challenge *acme.Challenge) challengeKey {
 }
 
 // keep records solved as outstanding, beside the earlier setups of the
-// challenge. A solver that does not tell its setups apart removes them all in
-// one Cleanup, so it has one entry at most.
+// challenge. Each stays until its own cleanup succeeded, also when one solver
+// made several: only that solver knows whether they share what it created.
 func (r *ChallengeResolver) keep(solved *solvedChallenge) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	setups := r.outstanding[solved.key]
-	if !solved.tracked.Load() {
-		setups = slices.DeleteFunc(setups, func(earlier *solvedChallenge) bool {
-			return sameSolver(earlier.solver, solved.solver)
-		})
-	}
-	r.outstanding[solved.key] = append(setups, solved)
-}
-
-// sameSolver reports whether a and b are one solver. Solvers of a type that
-// cannot be compared count as different.
-func sameSolver(a, b ChallengeSolver) bool {
-	return reflect.ValueOf(a).Comparable() && reflect.ValueOf(b).Comparable() && a == b
+	r.outstanding[solved.key] = append(r.outstanding[solved.key], solved)
 }
 
 // forget drops solved from the outstanding setups, and no other setup of the
@@ -457,6 +444,7 @@ func (r *ChallengeResolver) cleanUpSolved(ctx context.Context, solved *solvedCha
 func (r *ChallengeResolver) cleanUpSetup(ctx context.Context, solved *solvedChallenge) error {
 	// The solver gets a copy, so that a retry starts from the same challenge.
 	challenge := *solved.challenge
+	challenge.Payload = slices.Clone(solved.challenge.Payload)
 	if err := solved.solver.Cleanup(withSetup(ctx, solved), solved.key.domain, &challenge); err != nil {
 		return err
 	}
@@ -507,10 +495,12 @@ func (r *ChallengeResolver) SolveWithCleanup(
 // This should be called after challenge verification completes.
 //
 // It goes to the solver that solved the challenge, even if that solver has
-// been replaced or unregistered, or the resolver closed, since. If several
-// solvers did, it goes to each of them, the last one first. A failed Cleanup
-// can be called again and then goes to the solvers that failed. A challenge this resolver did not solve, or has
-// cleaned up already, goes to the solver registered for its type.
+// been replaced or unregistered, or the resolver closed, since. If the
+// challenge was solved several times, each setup is cleaned up by the solver
+// that made it, the last one first, so one solver can be called more than
+// once. A failed Cleanup can be called again and then goes to the setups that
+// failed. A challenge this resolver did not solve, or has cleaned up already,
+// goes to the solver registered for its type.
 func (r *ChallengeResolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
 	if challenge == nil {
 		return ErrNilChallenge

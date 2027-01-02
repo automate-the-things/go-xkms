@@ -152,12 +152,22 @@ func TestCoveragePartsRunEveryShardOnce(t *testing.T) {
 	}
 }
 
+// make expands GO and COVERAGE_DIR into unquoted recipe text, so a fixture's
+// directory reaches the recipe as the quoted expansion of an environment
+// variable. The fixtures lie in a directory whose name holds a space, which
+// fails where the path is split.
+const (
+	fixtureDirVar = "BUILDGATES_FIXTURE_DIR"
+	fixtureDirRef = `"$$` + fixtureDirVar + `"`
+	spacedDir     = "with space"
+)
+
 // runBackendStubs runs make test-backend-stubs over a module of one passing
 // package, one without test files and, when failing, one failing package. It
 // returns the output of the target and the log the target saved.
 func runBackendStubs(t *testing.T, failing bool) (out, log string, err error) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), spacedDir)
 	files := map[string]string{
 		"go.mod":            "module example.com/stubs\n\ngo 1.24\n",
 		"good/good.go":      "package good\n\nfunc F() int { return 1 }\n",
@@ -184,11 +194,11 @@ func runBackendStubs(t *testing.T, failing bool) (out, log string, err error) {
 	// need; -o leaves out the scan of the clone that runs first, and CI= the
 	// check of its tree.
 	cmd := exec.Command("make", "--no-print-directory", "-C", repoRoot, "-o", "check-insecure-tls", "test-backend-stubs",
-		"GO=go -C "+dir, "TEST_FLAGS=-v", "COVERAGE_DIR="+filepath.Join(dir, "coverage"),
+		"GO=go -C "+fixtureDirRef, "TEST_FLAGS=-v", "COVERAGE_DIR="+fixtureDirRef+"/coverage",
 		"backend_stub_shard_pkg_list=echo "+pkgs)
 	// GOFLAGS is the run's own: an inherited -run or -skip would leave out the
 	// test that has to fail.
-	cmd.Env = append(envWithoutGoTestPkgs(), "CI=", "GOFLAGS=-mod=readonly")
+	cmd.Env = append(envWithoutGoTestPkgs(), "CI=", "GOFLAGS=-mod=readonly", fixtureDirVar+"="+dir)
 	printed, err := cmd.CombinedOutput()
 	saved, readErr := os.ReadFile(filepath.Join(dir, "coverage", "backend-stubs.log"))
 	if readErr != nil {
@@ -198,19 +208,26 @@ func runBackendStubs(t *testing.T, failing bool) (out, log string, err error) {
 }
 
 // TestBackendStubsPrintAFailingTestsMessage: a failed run shows which subtest
-// failed and why, and still fails; a passing run prints the ok lines of its
+// failed and why, as its whole log, and still fails; a passing run prints the ok lines of its
 // log and nothing else from it.
 func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
-	out, _, err := runBackendStubs(t, true)
+	const quiet = "quiet pass"
+	out, log, err := runBackendStubs(t, true)
 	if err == nil {
 		t.Errorf("make test-backend-stubs passed with a failing test:\n%s", out)
+	}
+	if !strings.Contains(out, log) {
+		t.Errorf("make test-backend-stubs with a failing test prints\n%swant its whole log\n%s", out, log)
+	}
+	if strings.Contains(log, quiet) {
+		t.Errorf("the log of make test-backend-stubs holds the output of a passing test:\n%s", log)
 	}
 	for _, want := range []string{"--- FAIL: TestBad/sub", "the reason it failed", "ok  \texample.com/stubs/good", "failed with exit code 1"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("make test-backend-stubs with a failing test does not print %q:\n%s", want, out)
 		}
 	}
-	out, log, err := runBackendStubs(t, false)
+	out, log, err = runBackendStubs(t, false)
 	if err != nil {
 		t.Fatalf("make test-backend-stubs with passing tests: %v\n%s", err, out)
 	}
@@ -221,7 +238,7 @@ func TestBackendStubsPrintAFailingTestsMessage(t *testing.T) {
 	if !strings.Contains(log, untested) {
 		t.Errorf("the log of make test-backend-stubs does not name the package without tests:\n%s", log)
 	}
-	for _, noise := range []string{"quiet pass", "TestGood", untested} {
+	for _, noise := range []string{quiet, "TestGood", untested} {
 		if strings.Contains(out, noise) {
 			t.Errorf("make test-backend-stubs with passing tests prints %q:\n%s", noise, out)
 		}
@@ -292,7 +309,7 @@ func TestCoverageTotalTakesEveryStubProfile(t *testing.T) {
 // shard counts.
 func runCoverageTotal(t *testing.T, args ...string) (out, merged string, err error) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), spacedDir)
 	files := map[string]string{
 		"shards/shard-1.pkgs": "example.com/a\n",
 		"shards/shard-2.pkgs": "example.com/b\n",
@@ -315,9 +332,9 @@ func runCoverageTotal(t *testing.T, args ...string) (out, merged string, err err
 	// MAKE=echo make keeps the per-package report from running; CI= turns off
 	// the check of the clone's own tree, which is not this test's subject.
 	cmd := exec.Command("make", append([]string{"--no-print-directory", "-C", repoRoot, "coverage-total",
-		"COVERAGE_DIR=" + dir, "COVERAGE_THRESHOLD=0", "COVERAGE_LANE_PROFILES=", noRecursiveMake,
+		"COVERAGE_DIR=" + fixtureDirRef, "COVERAGE_THRESHOLD=0", "COVERAGE_LANE_PROFILES=", noRecursiveMake,
 		"COVERAGE_SHARDS=2", "COVERAGE_STUB_PROFILE=given", "BACKEND_STUB_SHARDS=2"}, args...)...)
-	cmd.Env = append(envWithoutGoTestPkgs(), "CI=")
+	cmd.Env = append(envWithoutGoTestPkgs(), "CI=", fixtureDirVar+"="+dir)
 	b, err := cmd.CombinedOutput()
 	profile, readErr := os.ReadFile(filepath.Join(dir, "coverage.out"))
 	if readErr != nil && !os.IsNotExist(readErr) {
