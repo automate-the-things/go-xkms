@@ -104,9 +104,12 @@ type ChallengeResolver struct {
 }
 
 // challengeKey identifies a challenge. The type is part of it because a server
-// may offer one token under several types. The domain is the canonical one.
+// may offer one token under several types. The domain is the canonical one for
+// a DNS name, and the exact text for every other identifier.
 type challengeKey struct {
 	challengeType, domain, token string
+	// dnsName keeps a DNS name apart from another identifier of the same text.
+	dnsName bool
 }
 
 // solvedChallenge is one setup: what one Solve of the resolver had its solver
@@ -437,7 +440,7 @@ func (r *ChallengeResolver) solve(ctx context.Context, authz *acme.Authorization
 	}
 	solved := &solvedChallenge{
 		solver:    solver,
-		key:       keyOf(domain, challenge),
+		key:       keyOf(domain, challenge, authz.Identifier.Type == string(AuthzTypeDNS)),
 		domain:    domain,
 		challenge: cloneChallenge(challenge),
 	}
@@ -466,9 +469,27 @@ func (r *ChallengeResolver) solve(ctx context.Context, authz *acme.Authorization
 	return challenge, solved, nil
 }
 
-// keyOf returns the key of challenge for domain, however domain is spelled.
-func keyOf(domain string, challenge *acme.Challenge) challengeKey {
-	return challengeKey{challengeType: challenge.Type, domain: canonicalDomain(domain), token: challenge.Token}
+// keyOf returns the key of challenge for domain. A DNS name has the same key
+// however it is spelled. Letter case and a trailing dot can tell two other
+// identifiers apart, such as those of devices, so their text is kept.
+func keyOf(domain string, challenge *acme.Challenge, dnsName bool) challengeKey {
+	if dnsName {
+		domain = canonicalDomain(domain)
+	}
+	return challengeKey{challengeType: challenge.Type, domain: domain, token: challenge.Token, dnsName: dnsName}
+}
+
+// setupsOf returns the outstanding setups of challenge for domain. The caller
+// does not say what kind of identifier domain is, so one with exactly this text
+// that is not a DNS name goes first.
+func (r *ChallengeResolver) setupsOf(domain string, challenge *acme.Challenge) []*solvedChallenge {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	setups := r.outstanding[keyOf(domain, challenge, false)]
+	if len(setups) == 0 {
+		setups = r.outstanding[keyOf(domain, challenge, true)]
+	}
+	return slices.Clone(setups)
 }
 
 // keep records solved as outstanding, beside the earlier setups of the
@@ -581,9 +602,11 @@ func (r *ChallengeResolver) SolveWithCleanup(
 // challenge was solved several times, each setup is cleaned up by the solver
 // that made it, the last one first, so one solver can be called more than
 // once. A failed Cleanup can be called again and then goes to the setups that
-// failed. A challenge this resolver did not solve, or has cleaned up already,
-// goes to the solver registered for its type. The solver always gets a copy,
-// so challenge is not changed.
+// failed. A DNS name finds its setups in any letter case and with or without a
+// trailing dot, every other identifier only by its exact text. A challenge this
+// resolver did not solve, or has cleaned up already, goes to the solver
+// registered for its type. The solver always gets a copy, so challenge is not
+// changed.
 func (r *ChallengeResolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
 	if challenge == nil {
 		return ErrNilChallenge
@@ -593,10 +616,7 @@ func (r *ChallengeResolver) Cleanup(ctx context.Context, domain string, challeng
 		return ErrEmptyDomain
 	}
 
-	r.mu.RLock()
-	setups := slices.Clone(r.outstanding[keyOf(domain, challenge)])
-	r.mu.RUnlock()
-	if len(setups) > 0 {
+	if setups := r.setupsOf(domain, challenge); len(setups) > 0 {
 		var errs []error
 		for _, solved := range slices.Backward(setups) {
 			errs = append(errs, r.cleanUpSetup(ctx, solved))

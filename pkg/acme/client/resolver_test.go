@@ -957,6 +957,67 @@ func TestResolverCleanup_SolvedAgainBySameSolver(t *testing.T) {
 	}
 }
 
+// TestResolverCleanup_IdentifierSpelling: another spelling of a DNS name names
+// the same setup. Any other identifier counts exactly as it is written, so that
+// a cleanup under another spelling leaves its setup in place.
+func TestResolverCleanup_IdentifierSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		name, identifierType, solved, other string
+		same                                bool
+	}{
+		{"DNS name, letter case", "dns", "Example.com", "example.COM", true},
+		{"DNS name, trailing dot", "dns", "example.com", "example.com.", true},
+		{"device, letter case", "permanent-identifier", "DeviceA", "devicea", false},
+		{"device, trailing dot", "permanent-identifier", "DeviceA.", "DeviceA", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			solver := newMockSolver("device-attest-01")
+			var cleaned []string
+			solver.cleanupFunc = func(_ context.Context, domain string, _ *acme.Challenge) error {
+				cleaned = append(cleaned, domain)
+				return nil
+			}
+			resolver := NewChallengeResolver()
+			if err := resolver.RegisterSolver(solver); err != nil {
+				t.Fatal(err)
+			}
+			challenge := &acme.Challenge{Type: "device-attest-01", Status: acme.StatusPending, Token: "test-token"}
+			authz := &acme.Authorization{
+				Identifier: acme.AuthzID{Type: tc.identifierType, Value: tc.solved},
+				Challenges: []*acme.Challenge{challenge},
+			}
+			if _, err := resolver.Solve(ctx, authz, "keyAuth"); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := resolver.Cleanup(ctx, tc.other, challenge); err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(cleaned, tc.solved); got != tc.same {
+				t.Errorf("a cleanup for %q reached the setup of %q: %v, want %v", tc.other, tc.solved, got, tc.same)
+			}
+			want := 1
+			if tc.same {
+				want = 0
+			}
+			if n := len(resolver.outstanding); n != want {
+				t.Errorf("%d challenges outstanding, want %d", n, want)
+			}
+
+			if err := resolver.Cleanup(ctx, tc.solved, challenge); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(cleaned, tc.solved) {
+				t.Errorf("cleaned up %q, want %q among them", cleaned, tc.solved)
+			}
+			if n := len(resolver.outstanding); n != 0 {
+				t.Errorf("%d challenges outstanding, want 0", n)
+			}
+		})
+	}
+}
+
 // TestResolverCleanup_SolverChangesPayload: a solver that changes the payload
 // and fails gets the original bytes at the next attempt.
 func TestResolverCleanup_SolverChangesPayload(t *testing.T) {
