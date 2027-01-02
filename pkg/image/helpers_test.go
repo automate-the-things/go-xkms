@@ -14,6 +14,9 @@
 package image
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -459,6 +462,98 @@ func (r *testRegistry) seedImage(t *testing.T, repository, tag string) (string, 
 	return r.host() + "/" + repository + ":" + tag, digest
 }
 
+// testArtifactType is the artifactType of the artifacts seedArtifact stores.
+const testArtifactType = "application/vnd.example.plugin.v1+json"
+
+// testArtifactFile is the one file in the layer of the artifacts seedArtifact
+// stores.
+const testArtifactFile = "plugin.txt"
+
+// artifactContent returns the content of testArtifactFile in the artifact
+// seedArtifact stores as repository:tag.
+func artifactContent(repository, tag string) string {
+	return "package " + repository + ":" + tag
+}
+
+// tarGzip returns a gzip-compressed tar archive holding one file.
+func tarGzip(t *testing.T, name, content string) []byte {
+	t.Helper()
+	var archive bytes.Buffer
+	compressor := gzip.NewWriter(&archive)
+	writer := tar.NewWriter(compressor)
+	require.NoError(t, writer.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))}))
+	_, err := io.WriteString(writer, content)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	require.NoError(t, compressor.Close())
+	return archive.Bytes()
+}
+
+// requireTarGzip requires archive to be a gzip-compressed tar archive holding
+// one file, name, with content.
+func requireTarGzip(t *testing.T, archive []byte, name, content string) {
+	t.Helper()
+	decompressor, err := gzip.NewReader(bytes.NewReader(archive))
+	require.NoError(t, err)
+	reader := tar.NewReader(decompressor)
+	header, err := reader.Next()
+	require.NoError(t, err)
+	require.Equal(t, name, header.Name)
+	unpacked, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	require.Equal(t, content, string(unpacked))
+	_, err = reader.Next()
+	require.ErrorIs(t, err, io.EOF, "the archive holds one file")
+	require.NoError(t, decompressor.Close())
+}
+
+// pullBlob downloads the blob descriptor declares from repository and
+// requires it to have the declared digest and size.
+func (r *testRegistry) pullBlob(t *testing.T, repository string, descriptor Descriptor) []byte {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		r.server.URL+"/v2/"+repository+"/blobs/"+descriptor.Digest, http.NoBody)
+	require.NoError(t, err)
+	resp, err := r.server.Client().Do(req)
+	require.NoError(t, err)
+	blob, err := io.ReadAll(resp.Body)
+	require.NoError(t, err)
+	require.NoError(t, resp.Body.Close())
+	require.Equal(t, http.StatusOK, resp.StatusCode, "blob %s is served", descriptor.Digest)
+	require.Equal(t, descriptor.Digest, sha256Digest(blob))
+	require.Equal(t, descriptor.Size, int64(len(blob)))
+	return blob
+}
+
+// seedArtifact stores a one-layer OCI artifact, a manifest with an
+// artifactType and the empty config, as repository:tag and returns its
+// reference and manifest digest. Its layer is a gzip-compressed tar archive of
+// testArtifactFile.
+func (r *testRegistry) seedArtifact(t *testing.T, repository, tag string) (string, string) {
+	t.Helper()
+	layer := tarGzip(t, testArtifactFile, artifactContent(repository, tag))
+	r.mu.Lock()
+	r.blobs[repository+"@"+sha256Digest(emptyJSON)] = emptyJSON
+	r.blobs[repository+"@"+sha256Digest(layer)] = layer
+	r.mu.Unlock()
+
+	body, err := json.Marshal(Manifest{
+		SchemaVersion: 2,
+		MediaType:     MediaTypeOCIManifest,
+		ArtifactType:  testArtifactType,
+		Config:        emptyDescriptor(),
+		Layers: []Descriptor{{
+			MediaType: "application/vnd.example.plugin.layer.v1.tar+gzip",
+			Digest:    sha256Digest(layer),
+			Size:      int64(len(layer)),
+		}},
+	})
+	require.NoError(t, err)
+	digest, _, err := r.putManifest(repository, tag, MediaTypeOCIManifest, body)
+	require.NoError(t, err)
+	return r.host() + "/" + repository + ":" + tag, digest
+}
+
 // manifest returns the manifest stored under repository and reference.
 func (r *testRegistry) manifest(repository, reference string) (storedManifest, bool) {
 	r.mu.Lock()
@@ -505,6 +600,37 @@ func (r *testRegistry) putManifest(repository, reference, mediaType string, body
 		})
 	}
 	return digest, true, nil
+}
+
+// removeManifest removes the manifest stored under repository and reference
+// and reports whether the registry held it.
+func (r *testRegistry) removeManifest(repository, reference string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key := repository + "/" + reference
+	_, ok := r.manifests[key]
+	delete(r.manifests, key)
+	return ok
+}
+
+// serveAttestationsFor serves the attestations of the manifest from, its
+// referrers and its ".att" tag, as those of the manifest to as well.
+func (r *testRegistry) serveAttestationsFor(t *testing.T, repository, from, to string) {
+	t.Helper()
+	source, err := (&Reference{Repository: repository, Digest: from}).AttestationTag()
+	require.NoError(t, err)
+	target, err := (&Reference{Repository: repository, Digest: to}).AttestationTag()
+	require.NoError(t, err)
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	referrers := r.referring[repository+"@"+from]
+	tagged, ok := r.manifests[repository+"/"+source]
+	require.True(t, ok || len(referrers) > 0, "%s has an attestation", from)
+	r.referring[repository+"@"+to] = slices.Clone(referrers)
+	if ok {
+		r.manifests[repository+"/"+target] = tagged
+	}
 }
 
 // addReferrer indexes descriptor as a referrer of subject.
