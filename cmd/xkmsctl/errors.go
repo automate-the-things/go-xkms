@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"google.golang.org/grpc/codes"
@@ -1701,7 +1702,7 @@ func secretError(err error, permission string) error {
 		return &SecretPermissionError{Permission: permission, Err: err}
 	case errors.Is(err, client.ErrSecretsVersionDestroyed):
 		return &WrappedError{Sentinel: ErrSecretVersionDestroyed, Err: err}
-	case errors.Is(err, client.ErrSecretsDeleted):
+	case secretDeleted(err):
 		return &WrappedError{Sentinel: ErrSecretDeleted, Err: err}
 	case secretNotFound(err):
 		return &WrappedError{Sentinel: ErrSecretNotFound, Err: err}
@@ -1721,11 +1722,13 @@ func secretDenied(err error) bool {
 		secretAnswered(err, http.StatusForbidden, int(codes.PermissionDenied), secretMCPDenied)
 }
 
-// secretRefusedByState reports whether err says that the state of the secret
-// forbids the call. A read of a deleted secret is answered with it.
-func secretRefusedByState(err error) bool {
+// secretDeleted reports whether err says that the secret is deleted. Over the
+// network the reason arrives as text, and its status code has other reasons too,
+// so both are read.
+func secretDeleted(err error) bool {
 	return errors.Is(err, client.ErrSecretsDeleted) ||
-		secretAnswered(err, http.StatusConflict, int(codes.FailedPrecondition), secretMCPPrecondition)
+		secretAnswered(err, http.StatusConflict, int(codes.FailedPrecondition), secretMCPPrecondition) &&
+			strings.Contains(err.Error(), client.ErrSecretsDeleted.Error())
 }
 
 // secretAnswered reports whether a request error in err's chain has one of the
