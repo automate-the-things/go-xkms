@@ -97,7 +97,7 @@ func TestStartACMEServer_WithoutBarrierRefusesBindings(t *testing.T) {
 			if !ok {
 				t.Fatalf("binding DAO %T does not open MAC keys", bindings)
 			}
-			key, err := opener.OpenMACKey(&acmeentities.ExternalAccountBinding{
+			key, err := opener.OpenMACKey(t.Context(), &acmeentities.ExternalAccountBinding{
 				ID: "kid-2", TenantID: tc.tenantID, SealedMACKey: []byte("sealed elsewhere"),
 			})
 			if !errors.Is(err, acmeobjstore.ErrNoBindingKeySealer) || key != "" {

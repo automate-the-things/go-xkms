@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/server"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/dektest"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/firstbootca"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -142,7 +143,9 @@ func setupTestContext(tb testing.TB) *TestContext {
 	require.NotNil(tb, srv.TenantService(), "the node barrier must compose qrdb's TenantService")
 
 	// Create tenant-aware storage factory for ACME storage (including EAB and tenants)
-	bindingKeys, err := objstore.NewBarrierKeySealer(srv.BarrierRegistry())
+	// The server under test has no key its data-encryption keyring could be
+	// wrapped under, so the binding keys go under a stand-in.
+	bindingKeys, err := objstore.NewKeyringKeySealer(dektest.New(tb), srv.SystemServiceContext())
 	require.NoError(tb, err)
 	storageFactory, err := objstore.NewTenantAwareFactory(srv.Datastore().DAOFactory(),
 		objstore.WithBindingKeySealer(bindingKeys))

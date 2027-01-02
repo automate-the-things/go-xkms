@@ -185,7 +185,7 @@ func (v *ExternalAccountBindingVerifier) Verify(
 	}
 
 	// Step 5: Verify the MAC signature
-	macKey, err := v.bindings.macKey(binding)
+	macKey, err := v.bindings.macKey(ctx, binding)
 	if err != nil {
 		return nil, err
 	}

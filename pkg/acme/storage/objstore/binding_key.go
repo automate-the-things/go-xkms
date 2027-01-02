@@ -20,11 +20,10 @@ import (
 	"fmt"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
-	"github.com/jeremyhahn/go-xkms/pkg/scope"
-	"github.com/jeremyhahn/go-xkms/pkg/seal"
 )
 
 var (
@@ -37,13 +36,9 @@ var (
 	// encrypted MAC key. Such a binding is minted again.
 	ErrBindingKeyNotSealed = errors.New("objstore: external account binding has no encrypted MAC key; mint the binding again")
 
-	// ErrBindingKeyMismatch is returned when an encrypted MAC key was sealed
-	// for another binding than the one that carries it.
-	ErrBindingKeyMismatch = errors.New("objstore: encrypted MAC key belongs to another external account binding")
-
-	// errTenantBarrierNotLoaded is returned when a MAC key is sealed for a
-	// tenant that has a barrier of its own which this node has not loaded.
-	errTenantBarrierNotLoaded = errors.New("objstore: the tenant's barrier is not loaded on this node")
+	// ErrNoKeyring is returned by NewKeyringKeySealer without a keyring or
+	// without the service context its calls run on.
+	ErrNoKeyring = errors.New("objstore: no data-encryption keyring for external account binding MAC keys")
 )
 
 // BindingKeySealer encrypts the MAC key of an external account binding for
@@ -51,7 +46,7 @@ var (
 // sealed for.
 type BindingKeySealer interface {
 	SealBindingKey(ctx context.Context, tenantID, kid, macKey string) ([]byte, error)
-	OpenBindingKey(tenantID, kid string, sealed []byte) (string, error)
+	OpenBindingKey(ctx context.Context, tenantID, kid string, sealed []byte) (string, error)
 }
 
 // Option configures a Factory.
@@ -63,107 +58,77 @@ func WithBindingKeySealer(sealer BindingKeySealer) Option {
 	return func(f *Factory) { f.bindingKeys = sealer }
 }
 
-// barrierKeySealer seals binding MAC keys on the server's barriers.
-type barrierKeySealer struct {
-	registry *seal.BarrierRegistry
+// bindingKeyPurpose separates the associated data of a binding's MAC key from
+// that of anything else encrypted under the same keyring.
+const bindingKeyPurpose = "go-xkms/acme/external-account-binding/mac-key/v1"
+
+// keyringKeySealer encrypts binding MAC keys under go-qrdb's data-encryption
+// keyring of the system tenant.
+type keyringKeySealer struct {
+	keyring        transport.DEKClient
+	serviceContext func(context.Context) (context.Context, error)
 }
 
-// NewBarrierKeySealer returns the BindingKeySealer over a barrier registry. A
-// tenant with a barrier of its own has its keys sealed there; the shared
-// store's keys, and those of a tenant without a barrier, are sealed on the
-// system barrier. The sealed key records which, so a tenant barrier that is
-// registered later does not strand an earlier key, and one that is sealed,
-// not loaded or gone is an error, never a fall back to the system barrier.
-func NewBarrierKeySealer(registry *seal.BarrierRegistry) (BindingKeySealer, error) {
-	if registry == nil || registry.SystemBarrier() == nil {
-		return nil, seal.ErrNilSystemBarrier
+// NewKeyringKeySealer returns the BindingKeySealer over go-qrdb's
+// data-encryption keyring. Every binding record, a tenant's included, is in
+// the system tenant's store, so the system tenant's keyring encrypts its key;
+// serviceContext binds a call to the node's service principal there. The
+// keyring is replicated, so any node opens what any node encrypted. A keyring
+// that cannot be read is an error, never a fall back to another key.
+func NewKeyringKeySealer(keyring transport.DEKClient, serviceContext func(context.Context) (context.Context, error)) (BindingKeySealer, error) {
+	if keyring == nil || serviceContext == nil {
+		return nil, ErrNoKeyring
 	}
-	return &barrierKeySealer{registry: registry}, nil
+	return &keyringKeySealer{keyring: keyring, serviceContext: serviceContext}, nil
 }
 
-// sealedBindingKey is the stored form of an encrypted MAC key.
-type sealedBindingKey struct {
-	// TenantBarrier reports that the tenant's own barrier sealed the key.
-	TenantBarrier bool   `json:"tenantBarrier,omitempty"`
-	Ciphertext    []byte `json:"ciphertext"`
+// bindingKeyAAD is the associated data of a MAC key: the binding it belongs
+// to, so a ciphertext copied to another record does not open there.
+func bindingKeyAAD(tenantID, kid string) ([]byte, error) {
+	return json.Marshal([]string{bindingKeyPurpose, tenantID, kid})
 }
 
-// bindingKeyPlaintext is what is encrypted: the MAC key with the binding it
-// belongs to, so a ciphertext copied to another record does not open there.
-type bindingKeyPlaintext struct {
-	TenantID string `json:"tenantId"`
-	KID      string `json:"kid"`
-	MACKey   string `json:"macKey"`
-}
-
-// sealingBarrier returns the barrier a new key of tenantID is sealed on and
-// whether it is the tenant's own. The registry reports ErrTenantNotFound both
-// for a tenant without a barrier and for one whose barrier is not loaded; only
-// a tenant the registry holds no state for uses the system barrier.
-func (s *barrierKeySealer) sealingBarrier(ctx context.Context, tenantID string) (*seal.Barrier, bool, error) {
-	if scope.IsSystem(tenantID) {
-		return s.registry.SystemBarrier(), false, nil
-	}
-	tb, err := s.registry.Tenant(tenantID)
-	if err == nil {
-		return tb.Barrier(), true, nil
-	}
-	if !errors.Is(err, seal.ErrTenantNotFound) {
-		return nil, false, fmt.Errorf("objstore: barrier of tenant %q: %w", tenantID, err)
-	}
-	exists, err := s.registry.HasTenantState(ctx, tenantID)
+func (s *keyringKeySealer) SealBindingKey(ctx context.Context, tenantID, kid, macKey string) ([]byte, error) {
+	aad, err := bindingKeyAAD(tenantID, kid)
 	if err != nil {
-		return nil, false, fmt.Errorf("objstore: look up barrier of tenant %q: %w", tenantID, err)
+		return nil, fmt.Errorf("objstore: associated data of binding %q: %w", kid, err)
 	}
-	if exists {
-		return nil, false, fmt.Errorf("tenant %q: %w", tenantID, errTenantBarrierNotLoaded)
-	}
-	return s.registry.SystemBarrier(), false, nil
-}
-
-func (s *barrierKeySealer) SealBindingKey(ctx context.Context, tenantID, kid, macKey string) ([]byte, error) {
-	barrier, ofTenant, err := s.sealingBarrier(ctx, tenantID)
+	ctx, err = s.serviceContext(ctx)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("objstore: service context to encrypt MAC key of binding %q: %w", kid, err)
 	}
-	plaintext, err := json.Marshal(bindingKeyPlaintext{TenantID: tenantID, KID: kid, MACKey: macKey})
-	if err != nil {
-		return nil, fmt.Errorf("objstore: encode MAC key of binding %q: %w", kid, err)
-	}
+	plaintext := []byte(macKey)
 	defer clear(plaintext)
-	ciphertext, err := barrier.Encrypt(plaintext)
+	sealed, err := s.keyring.TenantDEKEncrypt(ctx, &transport.TenantDEKEncryptRequest{
+		TenantID:  qrdbsdk.SystemTenantID,
+		Plaintext: plaintext,
+		AAD:       aad,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("objstore: encrypt MAC key of binding %q: %w", kid, err)
 	}
-	return json.Marshal(sealedBindingKey{TenantBarrier: ofTenant, Ciphertext: ciphertext})
+	return sealed.Ciphertext, nil
 }
 
-func (s *barrierKeySealer) OpenBindingKey(tenantID, kid string, sealed []byte) (string, error) {
-	var envelope sealedBindingKey
-	if err := json.Unmarshal(sealed, &envelope); err != nil {
-		return "", fmt.Errorf("objstore: decode encrypted MAC key of binding %q: %w", kid, err)
+func (s *keyringKeySealer) OpenBindingKey(ctx context.Context, tenantID, kid string, sealed []byte) (string, error) {
+	aad, err := bindingKeyAAD(tenantID, kid)
+	if err != nil {
+		return "", fmt.Errorf("objstore: associated data of binding %q: %w", kid, err)
 	}
-	barrier := s.registry.SystemBarrier()
-	if envelope.TenantBarrier {
-		tb, err := s.registry.Tenant(tenantID)
-		if err != nil {
-			return "", fmt.Errorf("objstore: barrier of tenant %q: %w", tenantID, err)
-		}
-		barrier = tb.Barrier()
+	ctx, err = s.serviceContext(ctx)
+	if err != nil {
+		return "", fmt.Errorf("objstore: service context to decrypt MAC key of binding %q: %w", kid, err)
 	}
-	data, err := barrier.Decrypt(envelope.Ciphertext)
+	opened, err := s.keyring.TenantDEKDecrypt(ctx, &transport.TenantDEKDecryptRequest{
+		TenantID:   qrdbsdk.SystemTenantID,
+		Ciphertext: sealed,
+		AAD:        aad,
+	})
 	if err != nil {
 		return "", fmt.Errorf("objstore: decrypt MAC key of binding %q: %w", kid, err)
 	}
-	defer clear(data)
-	var plaintext bindingKeyPlaintext
-	if err := json.Unmarshal(data, &plaintext); err != nil {
-		return "", fmt.Errorf("objstore: decode MAC key of binding %q: %w", kid, err)
-	}
-	if plaintext.TenantID != tenantID || plaintext.KID != kid {
-		return "", ErrBindingKeyMismatch
-	}
-	return plaintext.MACKey, nil
+	defer clear(opened.Plaintext)
+	return string(opened.Plaintext), nil
 }
 
 // bindingDAO is the external account binding DAO. Every write encrypts the
@@ -231,12 +196,12 @@ func (d *bindingDAO) CompareAndSwap(ctx context.Context, expected, next *entitie
 }
 
 // OpenMACKey returns the base64url MAC key of a stored binding.
-func (d *bindingDAO) OpenMACKey(binding *entities.ExternalAccountBinding) (string, error) {
+func (d *bindingDAO) OpenMACKey(ctx context.Context, binding *entities.ExternalAccountBinding) (string, error) {
 	if len(binding.SealedMACKey) == 0 {
 		return "", ErrBindingKeyNotSealed
 	}
 	if d.sealer == nil {
 		return "", ErrNoBindingKeySealer
 	}
-	return d.sealer.OpenBindingKey(binding.TenantID, binding.ID, binding.SealedMACKey)
+	return d.sealer.OpenBindingKey(ctx, binding.TenantID, binding.ID, binding.SealedMACKey)
 }

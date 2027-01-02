@@ -298,12 +298,14 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	// that tenant, and the admin service and new-account share this factory,
 	// so a binding an admin creates for a tenant is read from that tenant's
 	// store and the tenant's signing CA is found at order time.
-	// The MAC key of an external account binding is stored encrypted on the
-	// server's barriers. A server without a barrier has no sealer, and the
-	// factory then refuses to write or open a binding.
+	// The MAC key of an external account binding is stored encrypted under
+	// go-qrdb's data-encryption keyring, which every node of a cluster shares.
+	// Without a barrier the keyring's own record would be in the clear, so
+	// such a server has no sealer, and the factory then refuses to write or
+	// open a binding.
 	var storageOpts []acmeobjstore.Option
-	if registry := srv.BarrierRegistry(); registry != nil {
-		bindingKeys, err := acmeobjstore.NewBarrierKeySealer(registry)
+	if client := srv.QRDBClient(); srv.BarrierRegistry() != nil && client != nil {
+		bindingKeys, err := acmeobjstore.NewKeyringKeySealer(client.DEK(), srv.SystemServiceContext())
 		if err != nil {
 			return nil, &acmeInitError{Stage: "create binding key sealer", Err: err}
 		}

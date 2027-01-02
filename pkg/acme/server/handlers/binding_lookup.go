@@ -119,7 +119,7 @@ func (l *bindingLookup) get(ctx context.Context, kid string) (*entities.External
 // macKey returns the MAC key of a binding get returned. A binding whose key
 // cannot be opened, or that has none, is refused: an empty key would let
 // anyone compute the MAC.
-func (l *bindingLookup) macKey(binding *entities.ExternalAccountBinding) ([]byte, error) {
+func (l *bindingLookup) macKey(ctx context.Context, binding *entities.ExternalAccountBinding) ([]byte, error) {
 	encoded := binding.MACKey
 	if encoded == "" {
 		dao, _, err := l.storeFor(binding.ID)
@@ -130,7 +130,7 @@ func (l *bindingLookup) macKey(binding *entities.ExternalAccountBinding) ([]byte
 		if !ok {
 			return nil, caerrors.StorageFailureError("binding store cannot open MAC keys")
 		}
-		if encoded, err = opener.OpenMACKey(binding); err != nil {
+		if encoded, err = opener.OpenMACKey(ctx, binding); err != nil {
 			return nil, caerrors.StorageFailureError("failed to open MAC key: %v", err)
 		}
 	}
