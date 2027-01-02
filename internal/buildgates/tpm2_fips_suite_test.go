@@ -142,6 +142,7 @@ func checkTPM2FIPSSuite(t *testing.T, out string, prereqs []string, extraTag str
 		}
 		mutateLine("without GODEBUG: "+line, i, strings.Replace(line, "GODEBUG=fips140=only ", "", 1))
 		mutateLine("without the command: "+line, i, "")
+		mutateLine("with both separators in the tag list: "+line, i, withTPM2FIPSTags(line, strings.Join(tags, " ")+",extra"))
 		if !strings.Contains(line, " "+tpm2FIPSHandlers) {
 			mutateLine("without "+tpm2SimulatorTag+": "+line, i, withoutTPM2FIPSTag(line, tags, tpm2SimulatorTag))
 			continue
@@ -176,7 +177,16 @@ func tpm2FIPSLineTags(t *testing.T, line string) []string {
 	return cmd.tags
 }
 
-var tpm2FIPSTagsFlag = regexp.MustCompile(` -tags="[^"]*"`)
+// tpm2FIPSTagsFlag matches the -tags flag in every spelling
+// parseTPM2FIPSCommand accepts: the value after an equals sign or after blanks,
+// quoted or bare.
+var tpm2FIPSTagsFlag = regexp.MustCompile(`( -tags(?:=|[ \t]+))(?:"[^"]*"|[^" \t]+)`)
+
+// withTPM2FIPSTags writes line again with value as its tag list, and keeps the
+// spelling of the flag.
+func withTPM2FIPSTags(line, value string) string {
+	return tpm2FIPSTagsFlag.ReplaceAllString(line, `${1}"`+value+`"`)
+}
 
 // withoutTPM2FIPSTag writes line again with tag taken out of tags, its parsed
 // build tags. A line that does not build with tag is returned as it is.
@@ -185,7 +195,37 @@ func withoutTPM2FIPSTag(line string, tags []string, tag string) string {
 		return line
 	}
 	kept := slices.DeleteFunc(slices.Clone(tags), func(have string) bool { return have == tag })
-	return tpm2FIPSTagsFlag.ReplaceAllLiteralString(line, ` -tags="`+strings.Join(kept, ",")+`"`)
+	return withTPM2FIPSTags(line, strings.Join(kept, ","))
+}
+
+// TestWithoutTPM2FIPSTag takes a tag out of each spelling of the -tags flag
+// that parseTPM2FIPSCommand accepts. Where the flag is not found, the gate's
+// own check of a missing tag has nothing to judge.
+func TestWithoutTPM2FIPSTag(t *testing.T) {
+	const prefix, suffix = "GODEBUG=fips140=only go test -timeout 20m", " ./pkg/ca"
+	for _, tc := range []struct{ flag, want string }{
+		{` -tags="codec_json tpm_simulator frost"`, ` -tags="codec_json,frost"`},
+		{` -tags="codec_json,tpm_simulator,frost"`, ` -tags="codec_json,frost"`},
+		{` -tags=codec_json,tpm_simulator,frost`, ` -tags="codec_json,frost"`},
+		{` -tags "codec_json tpm_simulator frost"`, ` -tags "codec_json,frost"`},
+		{` -tags "codec_json,tpm_simulator,frost"`, ` -tags "codec_json,frost"`},
+		{` -tags codec_json,tpm_simulator,frost`, ` -tags "codec_json,frost"`},
+	} {
+		t.Run(tc.flag, func(t *testing.T) {
+			line := prefix + tc.flag + suffix
+			tags := tpm2FIPSLineTags(t, line)
+			if want := []string{"codec_json", tpm2SimulatorTag, "frost"}; !slices.Equal(tags, want) {
+				t.Fatalf("the tags of %q are %q, want %q", line, tags, want)
+			}
+			got := withoutTPM2FIPSTag(line, tags, tpm2SimulatorTag)
+			if want := prefix + tc.want + suffix; got != want {
+				t.Fatalf("without %s, %q is %q, want %q", tpm2SimulatorTag, line, got, want)
+			}
+			if left, want := tpm2FIPSLineTags(t, got), []string{"codec_json", "frost"}; !slices.Equal(left, want) {
+				t.Errorf("the tags of %q are %q, want %q", got, left, want)
+			}
+		})
+	}
 }
 
 // tpm2FIPSSuiteProblems judges the commands test-tpm2-simulator-fips expands
@@ -268,6 +308,11 @@ func parseTPM2FIPSCommand(args string) (tpm2FIPSCommand, error) {
 		}
 		switch name {
 		case "-tags":
+			// go splits a list that holds a space at the spaces alone, so with
+			// both separators "a b,c" is the tags "a" and "b,c", not b and c.
+			if strings.Contains(value, " ") && strings.Contains(value, ",") {
+				return cmd, fmt.Errorf("the -tags list %q has both spaces and commas", value)
+			}
 			cmd.tags = strings.FieldsFunc(value, func(r rune) bool { return r == ' ' || r == ',' })
 		case "-run":
 			if strings.Contains(value, "/") {

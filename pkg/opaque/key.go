@@ -255,9 +255,10 @@ type mldsaPublicKey interface {
 }
 
 // completePublicKey reports whether pub holds a key that can be compared: not
-// nil, not a nil pointer in an interface, and no part of the key missing. A
-// provider's type with an Equal method knows by itself what identifies its key,
-// so of such a type only a nil value is refused.
+// nil, not a nil pointer in an interface, and no part of the key missing. An
+// encoding without a byte is no key, also when its type has an Equal method:
+// two of them compare equal. Of any other type with an Equal method only a nil
+// value is refused, because it knows by itself what identifies its key.
 func completePublicKey(pub crypto.PublicKey) bool {
 	switch key := pub.(type) {
 	case nil:
@@ -275,6 +276,14 @@ func completePublicKey(pub crypto.PublicKey) bool {
 		return key != nil && !reflect.ValueOf(key).Elem().IsZero()
 	}
 	value := reflect.ValueOf(pub)
+	encoding := value
+	if value.Kind() == reflect.Pointer {
+		encoding = value.Elem()
+	}
+	switch encoding.Kind() {
+	case reflect.Slice, reflect.String:
+		return encoding.Len() > 0
+	}
 	if _, ok := pub.(interface{ Equal(crypto.PublicKey) bool }); ok {
 		return !isNil(value)
 	}
@@ -283,8 +292,6 @@ func completePublicKey(pub crypto.PublicKey) bool {
 		return !value.IsNil() && !lacksBytes(value.Elem())
 	case reflect.Struct:
 		return !lacksBytes(value)
-	case reflect.Slice:
-		return value.Len() > 0
 	default:
 		return !isNil(value)
 	}

@@ -17,7 +17,7 @@ import (
 )
 
 // TestECDHZGen_EveryCommandFailurePropagates sweeps ECDHZGen's command
-// sequence (load, key session, encryption session, ECDH_ZGen) proving no TPM
+// sequence (load, read public, key session, encryption session, ECDH_ZGen) proving no TPM
 // failure yields a shared secret.
 func TestECDHZGen_EveryCommandFailurePropagates(t *testing.T) {
 	sweepEachCommandFailure(t, func(t *testing.T) (transport.TPM, func(transport.TPM) error) {
@@ -33,7 +33,7 @@ func TestECDHZGen_EveryCommandFailurePropagates(t *testing.T) {
 	},
 		// The last two commands are the deferred flushes of the encryption
 		// session and the loaded key; they are logged, not returned.
-		6, 7)
+		7, 8)
 }
 
 // saveDecryptCapableECCKey creates a decrypt-capable P-256 key under the SRK

@@ -16,7 +16,7 @@ func (p emptyPIN) WithBytes(fn func([]byte) error) error {
 }
 
 // TestOpen_KeyRefused: each way a key can be other than the provider asks is
-// refused under its own name, and the login is ended.
+// refused under its own name, and the login ends with the sessions.
 func TestOpen_KeyRefused(t *testing.T) {
 	set := func(kind ulong, value ...byte) func(*fakeToken) {
 		return func(f *fakeToken) { f.objects[0][kind] = value }
@@ -41,9 +41,6 @@ func TestOpen_KeyRefused(t *testing.T) {
 		"encrypts only":        {set(ckaDecrypt, 0), ErrKeyRefused, "CKA_DECRYPT", true},
 		"decrypts only":        {set(ckaEncrypt, 0), ErrKeyRefused, "CKA_ENCRYPT", true},
 		"a session object":     {set(ckaToken, 0), ErrKeyRefused, "CKA_TOKEN", true},
-		"not private":          {set(ckaPrivate, 0), ErrKeyRefused, "CKA_PRIVATE", true},
-		"private unknown":      {remove(ckaPrivate), ErrKeyRefused, "CKA_PRIVATE", false},
-		"private withheld":     {set(ckaPrivate), ErrKeyRefused, "CKA_PRIVATE", false},
 		"extractable unknown":  {remove(ckaExtractable), ErrKeyRefused, "CKA_EXTRACTABLE", false},
 		"extractable withheld": {set(ckaExtractable), ErrKeyRefused, "CKA_EXTRACTABLE", false},
 		"extractable empty":    {func(f *fakeToken) { f.objects[0][ckaExtractable] = []byte{} }, ErrKeyRefused, "CKA_EXTRACTABLE", false},
@@ -61,7 +58,8 @@ func TestOpen_KeyRefused(t *testing.T) {
 			require.ErrorIs(t, err, tc.reason)
 			require.Contains(t, err.Error(), "a100b2", "the error names the CKA_ID")
 			require.Equal(t, 1, m.calls[fnLogin])
-			require.Equal(t, 1, m.calls[fnLogout])
+			require.Zero(t, m.calls[fnLogout])
+			require.False(t, m.tokens[0].loggedIn)
 			if tc.attribute == "" {
 				var selection *KeySelectionError
 				require.ErrorAs(t, err, &selection)
@@ -72,6 +70,23 @@ func TestOpen_KeyRefused(t *testing.T) {
 			require.ErrorAs(t, err, &refused)
 			require.Equal(t, KeyRefusedError{ID: fakeKeyID, Attribute: tc.attribute, Disclosed: tc.disclosed}, *refused)
 			require.Contains(t, err.Error(), tc.attribute)
+		})
+	}
+}
+
+// TestOpen_KeyPrivateOrNot: CKA_PRIVATE is no condition, whatever the token
+// says of it.
+func TestOpen_KeyPrivateOrNot(t *testing.T) {
+	for name, change := range map[string]func(fakeObject){
+		"private":     func(fakeObject) {},
+		"not private": func(o fakeObject) { o[ckaPrivate] = []byte{0} },
+		"unknown":     func(o fakeObject) { delete(o, ckaPrivate) },
+		"withheld":    func(o fakeObject) { o[ckaPrivate] = nil },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newFake()
+			change(m.tokens[0].objects[0])
+			require.Equal(t, fakeKeyID, openFake(t, m, fakeConfig(t)).key.id)
 		})
 	}
 }

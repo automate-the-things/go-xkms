@@ -90,31 +90,27 @@ type Token struct {
 	slot     ulong
 	sessions *sessions
 	key      *key
-	// loggedIn is whether this Token's C_Login made the login, which it did
-	// not where the process was logged in already.
-	loggedIn bool
 }
-
-// opening is held by the one [Open] that runs. A refused Open ends the login
-// it made; were another to run beside it, that one could have accepted the
-// same login and would lose it.
-var opening = make(chan struct{}, 1)
 
 // Open loads the module, finds the token, logs in to it and finds the key.
 // It never makes a key and never changes one.
 //
 // It refuses a key that is not an AES key of the configured size, is no token
-// object, is not private, is extractable or not sensitive, or does not both
-// encrypt and decrypt ([KeyRefusedError]). An attribute the token does not
+// object, is extractable or not sensitive, or does not both encrypt and
+// decrypt ([KeyRefusedError]). An attribute the token does not
 // disclose counts as not met.
+//
+// It reads the token's label, serial number and login flags again once its
+// sessions are open, and refuses a token that changed since it was found
+// ([ErrTokenNotFound]) before the PIN is sent.
 //
 // It calls C_Login once at most, and never again after a wrong PIN, which
 // counts against the token's limit. A process that is logged in already stays
 // so, and the PIN is then not compared. The PIN is destroyed on every path.
 //
-// A refused Open closes its sessions and ends the login it made. An Open in
-// the same process waits for the one that runs, until ctx ends. A call inside
-// the module runs to its end; if ctx has ended by then, Open answers its error.
+// A refused Open closes its sessions and does not log out, as [Token.Close]
+// does not. A call inside the module runs to its end; if ctx has ended by then,
+// Open answers its error.
 func Open(ctx context.Context, config Config) (*Token, error) {
 	return openToken(ctx, config, func(path string) (cryptoki, error) {
 		m, err := openModule(path)
@@ -127,12 +123,6 @@ func Open(ctx context.Context, config Config) (*Token, error) {
 
 func openToken(ctx context.Context, config Config, load func(path string) (cryptoki, error)) (*Token, error) {
 	t := &Token{}
-	select {
-	case opening <- struct{}{}:
-		defer func() { <-opening }()
-	case <-ctx.Done():
-		return nil, errors.Join(ctx.Err(), destroyPIN(config.PIN))
-	}
 	err := t.open(ctx, config, load)
 	// The login has the PIN destroyed at once. This is for the refusals
 	// before it; a second Destroy does nothing.
@@ -182,6 +172,9 @@ func (t *Token) open(ctx context.Context, config Config, load func(path string) 
 	if t.sessions, err = openSessions(t.module, t.slot, size); err != nil {
 		return err
 	}
+	if err := t.unchanged(info); err != nil {
+		return err
+	}
 	if ownPath || config.PIN != nil {
 		if err := t.sessions.use(ctx, func(session ulong) error { return t.login(session, config.PIN) }); err != nil {
 			return err
@@ -219,12 +212,7 @@ func (t *Token) find(label, serial string) (tokenInfo, error) {
 	var match tokenInfo
 	matches := 0
 	for _, slot := range slots {
-		var info tokenInfo
-		err := withLocked(func(l *tokenInfo) error {
-			rv := t.module.call(fnGetTokenInfo, uintptr(slot), addressOf(l))
-			info = *l
-			return answered(fnGetTokenInfo, rv)
-		})
+		info, err := t.info(slot)
 		if failedWith(err, ckrTokenNotPresent) || failedWith(err, ckrTokenNotRecognized) {
 			continue // it was removed since, or is no PKCS#11 token
 		}
@@ -243,6 +231,35 @@ func (t *Token) find(label, serial string) (tokenInfo, error) {
 		return match, nil
 	default:
 		return tokenInfo{}, &TokenSelectionError{Label: label, Serial: serial, Reason: ErrTokenAmbiguous}
+	}
+}
+
+// info reads what the token in the slot says of itself.
+func (t *Token) info(slot ulong) (info tokenInfo, err error) {
+	err = withLocked(func(l *tokenInfo) error {
+		rv := t.module.call(fnGetTokenInfo, uintptr(slot), addressOf(l))
+		info = *l
+		return answered(fnGetTokenInfo, rv)
+	})
+	return info, err
+}
+
+// unchanged refuses the token in the slot when it is not the one found was
+// read from, or asks for another login. Sessions end with the token they were
+// opened with, so what holds while they are open holds for the login too.
+func (t *Token) unchanged(found tokenInfo) error {
+	now, err := t.info(t.slot)
+	if err != nil {
+		return err
+	}
+	const login = ckfLoginRequired | ckfProtectedAuthenticationPath
+	if now.label == found.label && now.serialNumber == found.serialNumber && now.flags&login == found.flags&login {
+		return nil
+	}
+	return &TokenSelectionError{
+		Label:  string(bytes.TrimRight(found.label[:], " ")),
+		Serial: string(bytes.TrimRight(found.serialNumber[:], " ")),
+		Reason: errTokenChanged,
 	}
 }
 
@@ -281,7 +298,6 @@ func (t *Token) login(session ulong, pin enclave.ByteAccess) error {
 		if rv == ckrUserAlreadyLoggedIn {
 			return nil
 		}
-		t.loggedIn = rv == ckrOK
 		return answered(fnLogin, rv)
 	}
 	if pin == nil {
@@ -300,28 +316,32 @@ func (t *Token) login(session ulong, pin enclave.ByteAccess) error {
 	return errors.Join(err, pin.Destroy())
 }
 
-// abandon closes what a refused [Open] opened, the login it made included.
+// abandon closes what a refused [Open] opened. No caller can try again, so it
+// ends the use of the module also where a session did not close.
 func (t *Token) abandon() error {
-	var err error
-	if t.loggedIn {
-		err = t.sessions.use(context.Background(), func(session ulong) error {
-			return answered(fnLogout, t.module.call(fnLogout, uintptr(session)))
-		})
-	}
-	return errors.Join(err, t.Close())
-}
-
-// Close waits for the calls that are in the token, closes this Token's
-// sessions and ends its use of the module. It does not log out: the login is
-// the process's, and other users of the token would lose it. A second Close
-// does nothing.
-func (t *Token) Close() error {
-	var err error
-	if t.sessions != nil {
-		err = t.sessions.close()
-	}
+	err := t.Close()
 	if t.module != nil {
 		err = errors.Join(err, t.module.close())
 	}
 	return err
+}
+
+// Close waits for the calls that are in the token, closes this Token's
+// sessions and ends its use of the module. It does not log out: the login is
+// the process's, and other users of the token would lose it.
+//
+// When a session does not close, Close answers why and keeps its use of the
+// module, without which the session could not be closed. Call it again to try
+// once more. After a Close that succeeded another does nothing. No call gets a
+// session once Close was called, whatever it answered.
+func (t *Token) Close() error {
+	if t.sessions != nil {
+		if err := t.sessions.close(); err != nil {
+			return err
+		}
+	}
+	if t.module != nil {
+		return t.module.close()
+	}
+	return nil
 }
