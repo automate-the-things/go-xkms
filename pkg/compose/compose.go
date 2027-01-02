@@ -23,6 +23,7 @@ import (
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
@@ -214,6 +215,9 @@ type Stores struct {
 	// AttestationAppraiser is the attestation Verifier's appraiser.
 	AttestationAppraiser *appraisal.Appraiser
 
+	// AttestationVerdicts is the store of re-attestation verdicts.
+	AttestationVerdicts *continuous.Store
+
 	// Disabled holds one *FeatureDisabledError or *FeatureBuildError per
 	// feature Build left off. Build publishes it and nothing changes it
 	// afterwards: a host may read it while services are wired.
@@ -387,6 +391,12 @@ func Build(ctx context.Context, d Deps) (*Stores, error) {
 		})
 	}
 
+	if b.need(FeatureAttestationVerdicts, d.DAOs != nil, "DAO factory") {
+		st.AttestationVerdicts = built(b, FeatureAttestationVerdicts, func() (*continuous.Store, error) {
+			return BuildAttestationVerdictStore(d.DAOs)
+		})
+	}
+
 	if b.need(FeatureOIDCCredentials, d.BarrierRegistry != nil, "barrier registry") &&
 		b.need(FeatureOIDCCredentials, d.Leases != nil, "qrdb coordination") {
 		st.OIDCCredentials = built(b, FeatureOIDCCredentials, func() (*credential.Service, error) {
@@ -483,6 +493,9 @@ func (st *Stores) Wire(svc *xkms.XKMSService) {
 	// holds bindings the composed one has never seen: keep it.
 	if appraiser != nil && svc.AttestationAppraiser() == nil {
 		svc.SetAttestationAppraiser(appraiser)
+	}
+	if st.AttestationVerdicts != nil {
+		svc.SetAttestationVerdictStore(st.AttestationVerdicts)
 	}
 	if st.OIDCCredentials != nil {
 		svc.SetOIDCCredentialService(st.OIDCCredentials)

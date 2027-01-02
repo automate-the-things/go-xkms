@@ -305,6 +305,7 @@ func TestModule_HostMount_MissingDependenciesAreTypedAndOff(t *testing.T) {
 		compose.FeatureDevices:              "DAO factory",
 		compose.FeatureSSH:                  "DAO factory",
 		compose.FeatureAttestationAppraisal: "DAO factory",
+		compose.FeatureAttestationVerdicts:  "DAO factory",
 	}, missing)
 
 	// The host's datastore failed to open, which is not a storeless

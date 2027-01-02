@@ -272,6 +272,7 @@ func Constants() map[string]string {
 		"ResourceAttestationEndorsements":    auth.ResourceAttestationEndorsements,
 		"ResourceAttestationReferenceValues": auth.ResourceAttestationReferenceValues,
 		"ResourceAttestationVerifier":        auth.ResourceAttestationVerifier,
+		"ResourceAttestationVerdicts":        auth.ResourceAttestationVerdicts,
 		"ResourceAttestationSigningKeys":     auth.ResourceAttestationSigningKeys,
 
 		"ActionSign":               auth.ActionSign,

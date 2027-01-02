@@ -152,6 +152,11 @@ const (
 	// caller's tenant's endorsements and reference values.
 	ResourceAttestationVerifier = "attestation_verifier"
 
+	// ResourceAttestationVerdicts is the re-attestation verdicts of the
+	// caller's tenant's devices (pkg/attestation/continuous): listing one
+	// device's history.
+	ResourceAttestationVerdicts = "attestation_verdicts"
+
 	// ResourceAttestationSigningKeys is the attestation Verifier's
 	// per-repository signing-key bindings (pkg/attestation/appraisal):
 	// naming the key that signs one of the caller's tenant's repositories in

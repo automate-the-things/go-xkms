@@ -57,6 +57,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/api/mcp"
 	"github.com/jeremyhahn/go-xkms/pkg/api/rest"
 	"github.com/jeremyhahn/go-xkms/pkg/apimodule"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/continuous"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/peergate"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
@@ -615,6 +616,10 @@ type Server struct {
 	// Built at startup (initializeDeviceRegistry); a server assembled without
 	// New opens it on the datastore at first use. Guarded by mu.
 	deviceRegistry *devicereg.Registry
+
+	// attestationVerdicts is the store of re-attestation verdicts the
+	// service's verdict verbs read.
+	attestationVerdicts *continuous.Store
 
 	// restListener, when non-nil, is handed to the REST transport so it
 	// serves a pre-bound listener (loopback launcher: 127.0.0.1:0) instead of
@@ -1188,6 +1193,13 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		return nil, &ErrServiceInit{Service: "attestation appraiser", Err: err}
 	}
 
+	// Initialize the store of re-attestation verdicts
+	if err := s.initializeAttestationVerdictStore(); err != nil {
+		cancel()
+		s.closeBackends()
+		return nil, &ErrServiceInit{Service: "attestation verdict store", Err: err}
+	}
+
 	// Initialize the TPM policy service
 	if err := s.initTPMPolicyService(); err != nil {
 		cancel()
@@ -1428,6 +1440,8 @@ func (s *Server) composedStores() *compose.Stores {
 		KeyUseAudit:     s.auditLogger,
 		CryptoPolicies:  s.cryptoPolicies,
 		OIDCCredentials: s.oidcCredentials,
+
+		AttestationVerdicts: s.attestationVerdicts,
 	}
 	if invite, err := compose.BuildInviteStore(s.createStorage); err != nil {
 		s.logger.Warn("Invite store is off", "error", err)
