@@ -109,7 +109,7 @@ profile (draft-aaron-acme-profiles).
 - **Profile.** The directory lists `x509-svid` in `meta.profiles`
   (`pkg/acme/server/handlers/directory.go:54`, from `orderProfiles`,
   `pkg/acme/server/handlers/order_svid.go:41`). A newOrder naming any other
-  profile is `invalidProfile` (`pkg/acme/server/handlers/new_order.go:86`).
+  profile is `invalidProfile` (`pkg/acme/server/handlers/new_order.go:95`).
 - **Identifier.** The order names exactly one `spiffe` identifier
   (`common.AuthzTypeSPIFFE`, `pkg/acme/common/types.go:42`) in canonical form,
   `spiffe://<tenant>/svc/<name>` (`svidIdentity`, `order_svid.go:75`).

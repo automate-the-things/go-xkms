@@ -91,9 +91,10 @@ same certificate answers 409 `alreadyReplaced`.
 Every signed request must use one of `AllowedJOSEAlgorithms`
 (`pkg/acme/server/types.go:25-36`): `RS256`, `RS384`, `RS512`, `PS256`,
 `PS384`, `PS512`, `ES256`, `ES384`, `ES512`, `EdDSA`. Anything else fails to
-parse. The list is enforced on every signed request
-(`pkg/acme/server/handlers/service.go:1389`), on the key-change inner JWS
-(`key_change.go:99`) and on tenant-scoped requests (`tenant_auth.go:68`).
+parse. `parseFlattenedJWS` enforces the list
+(`pkg/acme/server/handlers/service.go:1435`) on every signed request, on the
+key-change inner JWS (`key_change.go:94`) and on tenant-scoped requests
+(`tenant_auth.go:68`).
 
 `POST-as-GET` is used throughout, per RFC 8555 §6.3: reads are POSTs with an
 empty payload, signed by the account key. There are no unauthenticated reads of
@@ -797,17 +798,33 @@ Errors are RFC 7807 problem documents with `urn:ietf:params:acme:error:*` types
 | problem document | 4xx/5xx per the error table |
 | rate limited (xkmsd whenever `acme.rate_limit` is enabled, via `acmeserver.NewClientRateLimiterMiddleware` at `cmd/xkmsd/acme.go:367`; the standalone `TrustedCA` too; see [engineering.md](engineering.md) §Invariants) | 429 with `Retry-After` |
 | request body larger than 256 KiB (`server.MaxRequestBodySize`, `pkg/acme/server/request_body.go:38`) | 413, `malformed` problem |
+| nonce missing, unknown or already used, on every signed endpoint | 400, `badNonce` problem with a fresh `Replay-Nonce` |
+| request signed by an account that does not exist, and new-account with `onlyReturnExisting` for an unknown key | 400, `accountDoesNotExist` problem |
+| request signed by a deactivated account | 401, `unauthorized` problem |
+| order, authorization, challenge or certificate that does not exist | 400, `malformed` problem |
+| renewal information for a certificate that does not exist | 404, `malformed` problem |
+| method the resource does not answer | 405, `malformed` problem; xkmsd names the methods in `Allow` |
+| revoke-cert for a certificate that is already revoked | 400, `alreadyRevoked` problem |
+| revoke-cert whose audit event could not be recorded; the certificate is revoked, and a retry records the event and gets `alreadyRevoked` | 500, `serverInternal` problem |
+| stored account key that cannot be decoded; the server logs the cause | 500, `serverInternal` problem |
+| refusal that needs a fresh `Replay-Nonce` when the server cannot mint one | 500, `serverInternal` problem without a nonce |
+| record that the store could not read; the server logs the cause | 500, `serverInternal` problem |
+| new-order without identifiers, or with a `notBefore` or `notAfter` member, also an empty or null one (the certificate profile sets the validity) | 400, `malformed` problem |
 | new-order with more than 100 identifiers (`pkg/acme/server/handlers/new_order.go:38`) | 400, `malformed` problem |
 | new-order `replaces` (RFC 9773) malformed, not this account's certificate, or sharing no identifier with it | 400, `malformed` problem |
 | new-order or finalize whose `replaces` certificate another order already replaces | 409, `alreadyReplaced` problem |
 
-These successful answers carry a fresh `Replay-Nonce` header: new-nonce,
-account, orders list, order (read and finalize), authorization and challenge.
-The device-configuration route sends one on problem documents too. The other
-problem documents, and the new-order (201), certificate, key-change and
-revoke-cert answers, carry none. A client that holds no unused nonce fetches
-one from `/acme/new-nonce` before its next POST; a used or unknown nonce is
-answered `badNonce`.
+Every refusal is an `application/problem+json` document. A successful answer to
+a signed request carries a fresh `Replay-Nonce` header, and so does the refusal
+of a request that could not be authenticated; a client that got `badNonce`
+retries with the nonce of that answer. The device-configuration route sends a
+nonce on its other problem documents too. Another refusal may carry no nonce: a
+client that holds no unused nonce then fetches one from `/acme/new-nonce` before
+its next POST.
+
+The answer to new-nonce, and each answer that returns an account, an order, an
+orders list, an authorization or a challenge, carries
+`Link: <directory>;rel="index"` (RFC 8555 §7.1).
 
 ## Pagination
 

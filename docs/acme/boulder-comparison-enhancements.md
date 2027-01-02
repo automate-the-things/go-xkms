@@ -18,7 +18,7 @@
 | P1-5 encrypted stateless nonces | Implemented in `pkg/acme/nonce/nonce.go` (`Generate` at `:187`, `Redeem` at `:194`): an AES-GCM encrypted counter with a bounded list of used values |
 | P1-6 two-phase precert issuance | Implemented in `pkg/acme/issuance` and used by ACME finalize (`issuance.New` at `pkg/acme/server/handlers/service.go:780`) |
 | P1-7 typed errors | Typed ACME errors with a gRPC mapping: `pkg/acme/errors/errors.go`, `pkg/acme/errors/grpc.go` (`GRPCStatus` at `:104`, `FromGRPCStatus` at `:187`) |
-| P2-1 Retry-After jitter | Open. `Retry-After` is set without jitter (`pkg/acme/server/rate_limiter.go:346`, `pkg/acme/server/tenant_rate_limiter.go:476`) |
+| P2-1 Retry-After jitter | Open. `Retry-After` is set without jitter (`pkg/acme/server/rate_limiter.go:353`, `pkg/acme/server/tenant_rate_limiter.go:476`) |
 | P2-2 gRPC deadlines | The interceptors exist (`pkg/acme/grpc/interceptors/deadline.go:80`, `:125`); no server in this repository installs them |
 | P2-3 audit checksums | The CRC32 writer and verifier exist (`pkg/acme/audit/checksum.go`); nothing in this repository calls them |
 | P2-4 multi-perspective validation | Open |

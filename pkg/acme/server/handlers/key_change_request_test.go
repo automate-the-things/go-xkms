@@ -297,8 +297,7 @@ func TestKeyChangeHandlerAccountNotFound(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.KeyChangeHandler(rr, req)
 
-	// Should return account not found error
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assertErrorType(t, rr, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }
 
 // TestKeyChangeHandlerAccountNotValid tests KeyChangeHandler with non-valid account
@@ -1033,8 +1032,8 @@ func TestCov92_KeyChangeHandler_AccountDAOCreationFailure(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.KeyChangeHandler(resp, req)
 
-	// parseKID creates its own AccountDAO which will fail
-	require.Equal(t, http.StatusBadRequest, resp.Code)
+	// The account store fails while the signature is checked
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 // TestCov92_KeyChangeHandler_AccountDAOCreateError tests the error path when
@@ -1332,7 +1331,7 @@ func TestKeyChangeHandler_AccountNotFoundInGet(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	service.KeyChangeHandler(rr, req)
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	assertErrorType(t, rr, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }
 
 func TestKeyChangeHandler_InvalidAccountStatus_92(t *testing.T) {
@@ -1657,5 +1656,5 @@ func TestCoveragePush_KeyChangeHandler_AccountNotFound(t *testing.T) {
 
 	service.KeyChangeHandler(w, req)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assertErrorType(t, w, common.ErrTypeAccountDoesNotExist, http.StatusBadRequest)
 }

@@ -13,7 +13,11 @@
 
 package entities
 
-import "time"
+import (
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
+)
 
 // ACMECertificate represents an ACME certificate as defined in RFC 8555.
 // It contains the certificate data and metadata about issuance and expiration.
@@ -38,6 +42,12 @@ type ACMECertificate struct {
 	IssuedAt  time.Time `yaml:"issued" json:"issued"`
 	Status    string    `yaml:"status" json:"status"`
 	ExpiresAt time.Time `yaml:"expires" json:"expires"`
+
+	// RevocationAudit is the audit event of the revocation while it is
+	// outstanding. It is saved together with the revoked Status and cleared
+	// when the audit trail has taken it, so a failed audit write is completed
+	// by the next revocation request. Nil means that nothing is outstanding.
+	RevocationAudit *audit.AuditEvent `yaml:"revocation-audit,omitempty" json:"revocation_audit,omitempty"`
 }
 
 // SetEntityID sets the numeric entity ID for GenericDAO compatibility.

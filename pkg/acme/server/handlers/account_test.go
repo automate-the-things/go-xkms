@@ -156,8 +156,8 @@ func TestAccountHandler_DeactivateAlreadyDeactivated(t *testing.T) {
 	resp2 := httptest.NewRecorder()
 	service.AccountHandler(resp2, req2)
 
-	// Should return malformed error
-	assertErrorType(t, resp2, common.ErrTypeMalformedError, http.StatusBadRequest)
+	// RFC 8555, section 7.3.6: a deactivated account is refused with 401
+	assertErrorType(t, resp2, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 func TestAccountHandler_InvalidContactUpdate(t *testing.T) {
@@ -913,8 +913,8 @@ func TestAccountHandler_AccountDAOCreationFailure(t *testing.T) {
 	resp := httptest.NewRecorder()
 	service.AccountHandler(resp, req)
 
-	// parseKID calls AccountDAO first, so when it fails, we get MalformedError not ServerInternal
-	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+	// The account store fails while the signature is checked: the server's fault, not the client's
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }
 
 func TestAccountHandler_SaveFailure(t *testing.T) {
@@ -1021,9 +1021,8 @@ func TestAccountHandlerDeactivated(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.AccountHandler(rr, req)
 
-	// AccountHandler returns 400 (MalformedError) for deactivated accounts
-	// because parseKID returns ErrAccountDeactivated which triggers a generic error
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	// RFC 8555 Section 7.3.6
+	assertErrorType(t, rr, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 func TestAccountHandlerInvalidStatus(t *testing.T) {
@@ -1096,8 +1095,8 @@ func TestAccountHandlerAlreadyDeactivated(t *testing.T) {
 	rr := httptest.NewRecorder()
 	service.AccountHandler(rr, req)
 
-	// Should fail since account is deactivated (parseKID returns error)
-	assert.Equal(t, http.StatusBadRequest, rr.Code)
+	// RFC 8555 Section 7.3.6
+	assertErrorType(t, rr, common.ErrTypeUnauthorized, http.StatusUnauthorized)
 }
 
 func TestAccountHandlerPostAsGet(t *testing.T) {
