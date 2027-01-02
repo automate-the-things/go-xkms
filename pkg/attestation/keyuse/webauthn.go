@@ -15,6 +15,7 @@ package keyuse
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"crypto/x509"
 	"fmt"
@@ -35,7 +36,7 @@ import (
 // chain, the ceremony, the credential, the relying party and the user
 // verification flag. The challenge is not checked: an enrolment has none
 // from the server, and the evidence is about the key, not about who sends it.
-func (v *Verifier) verifyWebAuthn(ev Evidence, enrolled EnrolledKey) (*Result, error) {
+func (v *Verifier) verifyWebAuthn(ctx context.Context, ev Evidence, enrolled EnrolledKey) (*Result, error) {
 	registration, err := protocol.ParseCredentialCreationResponseBytes(ev.Statement)
 	if err != nil {
 		return nil, fmt.Errorf("%w: registration: %w", ErrStatement, err)
@@ -60,7 +61,7 @@ func (v *Verifier) verifyWebAuthn(ev Evidence, enrolled EnrolledKey) (*Result, e
 		return nil, fmt.Errorf("%w: attestation: %w", ErrStatement, err)
 	}
 
-	result, err := v.result(FormatWebAuthn, signers[0], append(signers[1:], chain...), object.AuthData.Flags.HasUserVerified())
+	result, err := v.result(ctx, FormatWebAuthn, signers[0], append(signers[1:], chain...), object.AuthData.Flags.HasUserVerified())
 	if err != nil {
 		return nil, err
 	}

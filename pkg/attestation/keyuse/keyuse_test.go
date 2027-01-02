@@ -24,7 +24,6 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/keyuse"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
-	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 )
 
 // sample is evidence that verifies against its maker's root.
@@ -42,7 +41,7 @@ func samples(t *testing.T, maker *authority) map[string]sample {
 	reg := register(t, auth, clientData(t, "webauthn.create"))
 	return map[string]sample{
 		keyuse.FormatPIV: {
-			pivEvidence(t, maker.newCard(t), key.Public(), slotExtensions(t, pivcert.PINPolicyAlways)),
+			pivEvidence(t, maker.newCard(t), key.Public(), slotPolicy(pinAlways)),
 			keyuse.EnrolledKey{PublicKey: key.Public()},
 		},
 		keyuse.FormatWebAuthn: {reg.evidence(t), reg.enrolled()},
@@ -156,12 +155,122 @@ func TestVerify_CanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	_, err := newVerifier(t, makerRoots(maker.cert)).Verify(ctx, s.ev, s.enrolled)
+	got, err := newVerifier(t, makerRoots(maker.cert)).Verify(ctx, s.ev, s.enrolled)
 	require.ErrorIs(t, err, context.Canceled)
+	require.Nil(t, got)
+}
+
+// readHook is a store without a read under a context. It runs onRead in each
+// read.
+type readHook struct {
+	*roots
+	onRead func()
+}
+
+func (h readHook) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	h.onRead()
+	return h.roots.CertificatesByPurpose(purpose)
+}
+
+// contextStore is a store that reads under a context, as truststore.DAOStore
+// does. Its read without one fails the test.
+type contextStore struct {
+	t       *testing.T
+	anchors func(ctx context.Context, purpose truststore.CertPurpose) ([]*x509.Certificate, error)
+}
+
+func (c contextStore) CertificatesByPurpose(truststore.CertPurpose) ([]*x509.Certificate, error) {
+	c.t.Error("the roots are read without the caller's context")
+	return nil, nil
+}
+
+func (c contextStore) Anchors(ctx context.Context, purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	return c.anchors(ctx, purpose)
+}
+
+// lateContext ends after its error was asked for once.
+type lateContext struct {
+	context.Context
+	asked int
+}
+
+func (c *lateContext) Err() error {
+	c.asked++
+	if c.asked > 1 {
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestVerify_ReadsUnderTheCallersContext(t *testing.T) {
+	maker := newMaker(t, "Test Maker Root")
+	type key struct{}
+	ctx := context.WithValue(t.Context(), key{}, "the caller's")
+	v := newVerifier(t, contextStore{t: t, anchors: func(ctx context.Context, purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+		require.Equal(t, "the caller's", ctx.Value(key{}))
+		return makerRoots(maker.cert).CertificatesByPurpose(purpose)
+	}})
+
+	for format, s := range samples(t, maker) {
+		t.Run(format, func(t *testing.T) {
+			got, err := v.Verify(ctx, s.ev, s.enrolled)
+			require.NoError(t, err)
+			require.Equal(t, truststore.Fingerprint(maker.cert), got.RootFingerprint)
+		})
+	}
+}
+
+func TestVerify_ContextCanceledBeforeTheRead(t *testing.T) {
+	maker := newMaker(t, "Test Maker Root")
+	reads := 0
+	v := newVerifier(t, readHook{makerRoots(maker.cert), func() { reads++ }})
+
+	for format, s := range samples(t, maker) {
+		t.Run(format, func(t *testing.T) {
+			got, err := v.Verify(&lateContext{Context: t.Context()}, s.ev, s.enrolled)
+			require.Equal(t, context.Canceled, err)
+			require.Nil(t, got)
+			require.Zero(t, reads)
+		})
+	}
+}
+
+func TestVerify_ContextCanceledDuringTheRead(t *testing.T) {
+	maker := newMaker(t, "Test Maker Root")
+	good := makerRoots(maker.cert)
+
+	for format, s := range samples(t, maker) {
+		for name, store := range map[string]func(cancel func()) truststore.PurposeLister{
+			"a read without a context": func(cancel func()) truststore.PurposeLister {
+				return readHook{good, cancel}
+			},
+			"a read under a context": func(cancel func()) truststore.PurposeLister {
+				return contextStore{t: t, anchors: func(ctx context.Context, _ truststore.CertPurpose) ([]*x509.Certificate, error) {
+					cancel()
+					return nil, ctx.Err()
+				}}
+			},
+		} {
+			t.Run(format+"/"+name, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				got, err := newVerifier(t, store(cancel)).Verify(ctx, s.ev, s.enrolled)
+				require.Equal(t, context.Canceled, err)
+				require.Nil(t, got)
+			})
+		}
+	}
 }
 
 func TestNewVerifier_NilRoots(t *testing.T) {
-	v, err := keyuse.NewVerifier(nil)
-	require.ErrorIs(t, err, keyuse.ErrNoTrustRoots)
-	require.Nil(t, v)
+	for name, store := range map[string]truststore.PurposeLister{
+		"nil":                  nil,
+		"a nil pointer inside": (*truststore.DAOStore)(nil),
+	} {
+		t.Run(name, func(t *testing.T) {
+			v, err := keyuse.NewVerifier(store)
+			require.ErrorIs(t, err, keyuse.ErrNoTrustRoots)
+			require.Nil(t, v)
+		})
+	}
 }

@@ -27,6 +27,7 @@ import (
 	"crypto"
 	"crypto/x509"
 	"fmt"
+	"reflect"
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
@@ -96,29 +97,72 @@ type Verifier struct {
 	roots truststore.PurposeLister
 }
 
-// NewVerifier returns a Verifier that reads its roots from roots.
+// NewVerifier returns a Verifier that reads its roots from roots. A nil
+// store, also a nil pointer to one, is refused with ErrNoTrustRoots.
 func NewVerifier(roots truststore.PurposeLister) (*Verifier, error) {
-	if roots == nil {
+	if isNilStore(roots) {
 		return nil, ErrNoTrustRoots
 	}
 	return &Verifier{roots: roots}, nil
 }
 
+// isNilStore reports whether roots is nil or holds a nil pointer.
+func isNilStore(roots truststore.PurposeLister) bool {
+	if roots == nil {
+		return true
+	}
+	value := reflect.ValueOf(roots)
+	return value.Kind() == reflect.Pointer && value.IsNil()
+}
+
 // Verify verifies ev for the key enrolled. A nil error means that a trusted
 // maker's device made the evidence and that it is about that key; whether
-// the key needs its PIN is Result.NeedsPIN.
+// the key needs its PIN is Result.NeedsPIN. The roots are read under ctx when
+// the store can do so, as truststore.DAOStore can; when ctx ends before they
+// are read, Verify returns the context's error.
 func (v *Verifier) Verify(ctx context.Context, ev Evidence, enrolled EnrolledKey) (*Result, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	switch ev.Format {
 	case FormatPIV:
-		return v.verifyPIV(ev, enrolled)
+		return v.verifyPIV(ctx, ev, enrolled)
 	case FormatWebAuthn:
-		return v.verifyWebAuthn(ev, enrolled)
+		return v.verifyWebAuthn(ctx, ev, enrolled)
 	default:
 		return nil, fmt.Errorf("%w: %q", ErrUnknownFormat, ev.Format)
 	}
+}
+
+// anchorStore is a store that reads the roots of a purpose under the
+// caller's context, which truststore.PurposeLister does not take.
+type anchorStore interface {
+	Anchors(ctx context.Context, purpose truststore.CertPurpose) ([]*x509.Certificate, error)
+}
+
+var _ anchorStore = (*truststore.DAOStore)(nil)
+
+// makerRoots reads the authenticator-maker roots from the store. A store
+// without a read under a context is not stopped by ctx, but what it returns
+// after ctx is done is dropped. A done context's error is returned as it is.
+func (v *Verifier) makerRoots(ctx context.Context) ([]*x509.Certificate, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var certs []*x509.Certificate
+	var err error
+	if store, ok := v.roots.(anchorStore); ok {
+		certs, err = store.Anchors(ctx, truststore.PurposeAuthenticatorMaker)
+	} else {
+		certs, err = v.roots.CertificatesByPurpose(truststore.PurposeAuthenticatorMaker)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return nil, ctxErr
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: read the roots: %w", ErrUntrustedMaker, err)
+	}
+	return certs, nil
 }
 
 // parseChain parses the certificates of a chain.
@@ -136,11 +180,12 @@ func parseChain(chain [][]byte) ([]*x509.Certificate, error) {
 
 // result verifies signer through intermediates to an authenticator-maker
 // root read from the store now, and returns a Result that names the root. A
-// store error refuses.
-func (v *Verifier) result(format string, signer *x509.Certificate, intermediates []*x509.Certificate, needsPIN bool) (*Result, error) {
-	certs, err := v.roots.CertificatesByPurpose(truststore.PurposeAuthenticatorMaker)
+// store error refuses, and so does a context that ends before the roots are
+// read.
+func (v *Verifier) result(ctx context.Context, format string, signer *x509.Certificate, intermediates []*x509.Certificate, needsPIN bool) (*Result, error) {
+	certs, err := v.makerRoots(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("%w: read the roots: %w", ErrUntrustedMaker, err)
+		return nil, err
 	}
 	roots := x509.NewCertPool()
 	for _, cert := range certs {

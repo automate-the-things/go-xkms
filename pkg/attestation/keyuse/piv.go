@@ -14,6 +14,7 @@
 package keyuse
 
 import (
+	"context"
 	"crypto"
 	"crypto/x509"
 	"fmt"
@@ -24,7 +25,7 @@ import (
 // verifyPIV verifies the certificate a card made over the key of a slot. Its
 // PIN policy is the card's own word: the card writes the certificate and
 // signs it with a key its maker certified.
-func (v *Verifier) verifyPIV(ev Evidence, enrolled EnrolledKey) (*Result, error) {
+func (v *Verifier) verifyPIV(ctx context.Context, ev Evidence, enrolled EnrolledKey) (*Result, error) {
 	slot, err := x509.ParseCertificate(ev.Statement)
 	if err != nil {
 		return nil, fmt.Errorf("%w: slot attestation: %w", ErrStatement, err)
@@ -37,7 +38,12 @@ func (v *Verifier) verifyPIV(ev Evidence, enrolled EnrolledKey) (*Result, error)
 	if err != nil {
 		return nil, fmt.Errorf("%w: slot attestation: %w", ErrStatement, err)
 	}
-	result, err := v.result(FormatPIV, slot, chain, pivNeedsPIN(attestation.PINPolicy))
+	// Every slot attestation names the card's firmware. The parser takes any
+	// certificate, and a maker's root signs other kinds too.
+	if attestation.FirmwareVersion == nil {
+		return nil, fmt.Errorf("%w: slot attestation: no readable firmware version, so not a PIV attestation", ErrStatement)
+	}
+	result, err := v.result(ctx, FormatPIV, slot, chain, pivNeedsPIN(attestation.PINPolicy))
 	if err != nil {
 		return nil, err
 	}

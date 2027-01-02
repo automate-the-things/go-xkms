@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"encoding/base64"
 	"encoding/json"
 	"math/big"
@@ -34,7 +35,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	"github.com/jeremyhahn/go-xkms/pkg/fido2/authenticator"
 	"github.com/jeremyhahn/go-xkms/pkg/fido2/authenticator/keybackend"
-	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
@@ -135,14 +135,48 @@ func slotTemplate(exts []pkix.Extension) *x509.Certificate {
 	}
 }
 
-// slotExtensions are the extensions of a slot attestation with the given PIN
-// policy.
-func slotExtensions(t *testing.T, policy pivcert.PINPolicy) []pkix.Extension {
-	t.Helper()
-	touch := pivcert.TouchPolicyNever
-	exts, err := pivcert.BuildAttestationExtensions(&pivcert.Attestation{PINPolicy: &policy, TouchPolicy: &touch})
-	require.NoError(t, err)
-	return exts
+// The extensions of a slot attestation, written here from the maker's
+// published layout and not with pkg/pivcert, whose parser the package under
+// test reads them with: Yubico, "PIV Attestation", section "Implementation",
+// https://developers.yubico.com/PIV/Introduction/PIV_attestation.html, read
+// on 2026-12-29. No attestation of a real card is kept in the repository; the
+// test that reads one from a card is TestYubiKeyPIV_AttestationShowsPINPolicy
+// in pkg/backend/pkcs11.
+var (
+	oidSlotFirmware   = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 41482, 3, 3}
+	oidSlotSerial     = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 41482, 3, 7}
+	oidSlotPolicy     = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 41482, 3, 8}
+	oidSlotFormFactor = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 41482, 3, 9}
+)
+
+// The first byte of the policy extension, the PIN policy.
+const (
+	pinNever  = 0x01
+	pinOnce   = 0x02
+	pinAlways = 0x03
+)
+
+// deviceExtensions are the extensions that describe the card: the firmware
+// version in three bytes, the serial number as an integer and the form factor
+// in one byte.
+func deviceExtensions() []pkix.Extension {
+	return []pkix.Extension{
+		{Id: oidSlotFirmware, Value: []byte{0x05, 0x04, 0x03}},                 // 5.4.3
+		{Id: oidSlotSerial, Value: []byte{0x02, 0x04, 0x00, 0xbc, 0x61, 0x4e}}, // INTEGER 12345678
+		{Id: oidSlotFormFactor, Value: []byte{0x03}},                           // USB-C keychain
+	}
+}
+
+// slotExtensions are the extensions of a slot attestation with the given
+// value of the policy extension: the PIN policy, then the touch policy.
+func slotExtensions(policy ...byte) []pkix.Extension {
+	return append(deviceExtensions(), pkix.Extension{Id: oidSlotPolicy, Value: policy})
+}
+
+// slotPolicy are the extensions of a slot attestation with the given PIN
+// policy and the touch policy "never".
+func slotPolicy(pin byte) []pkix.Extension {
+	return slotExtensions(pin, 0x01)
 }
 
 // pivEvidence is the evidence of a slot key made on card.

@@ -114,7 +114,7 @@ one purpose. A reader that anchors a chain refuses `synced` itself
 | Image verification | `pkg/image/verifier.go:175`; SDK `NewImageVerifier`, `sdk/go/image.go:183` | `image-signer` | `TestVerifier_VerifyImage_PersistedTrustRootStore` (`pkg/image/verifier_truststore_test.go:61`) |
 | go-xkms appraisal, withdrawal of `ak-root` and `ek-root` endorsements and of the endorsement intermediate | `pkg/attestation/appraisal/verifier.go:1753` (`WithPlatformRoots`, `:659`); SDK `WithAttestationPlatformRoots` | `synced`: an endorsed ak-root the store quarantines anchors no attestation key | `TestVerifier_PlatformQuarantinedAKRootRefused` (`pkg/attestation/appraisal/verifier_platform_roots_test.go:91`) |
 | VM evidence (SEV-SNP reports, TDX quotes) | `pkg/attestation/vmevidence/verifier.go:133` (row confidential-vm-provider) | `vm-vendor` | `TestVerifySNP_ReadsTheStoreOnEveryCall` (`pkg/attestation/vmevidence/snp_test.go:141`) |
-| Key-use evidence (a PIV card's slot attestation, a passkey's registration) | `pkg/attestation/keyuse/keyuse.go:141` (row `vault-factor-rule`); nothing in the server calls it yet | `authenticator-maker` | `TestEvidence_RemovedRootNoLongerVerifies` (`pkg/attestation/keyuse/keyuse_test.go:122`) |
+| Key-use evidence (a PIV card's slot attestation, a passkey's registration) | `pkg/attestation/keyuse/keyuse.go:155` (row `vault-factor-rule`); nothing in the server calls it yet | `authenticator-maker` | `TestEvidence_RemovedRootNoLongerVerifies` (`pkg/attestation/keyuse/keyuse_test.go:121`) |
 
 Not readers of this store:
 
