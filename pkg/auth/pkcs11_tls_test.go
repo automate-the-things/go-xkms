@@ -14,6 +14,7 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -25,8 +26,14 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
+	"io"
 	"math/big"
+	"net"
+	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -125,8 +132,33 @@ func TestNewPKCS11TLSConfig_AllFieldsEmpty(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 // authMockClient implements transport.Client for testing the PKCS#11 module
-// in the auth package. All methods return minimal valid responses.
-type authMockClient struct{}
+// in the auth package. All methods return minimal valid responses. With key set,
+// Sign returns a real signature made by that key, as a token holding it does.
+type authMockClient struct {
+	key crypto.Signer
+}
+
+// signWithKey signs the request's digest with key and returns the signature in
+// the form a backend returns it: ASN.1 for ECDSA, which the PKCS#11 module then
+// turns into the r||s that C_Sign returns.
+func signWithKey(key crypto.Signer, req *transport.SignRequest) ([]byte, error) {
+	if ecKey, ok := key.(*ecdsa.PrivateKey); ok {
+		return ecdsa.SignASN1(rand.Reader, ecKey, req.Data)
+	}
+	if !req.DataIsDigest || req.Padding != "pss" {
+		return nil, errors.New("mock token: an RSA key signs a digest with PSS only")
+	}
+	hashes := map[string]crypto.Hash{
+		"SHA-256": crypto.SHA256,
+		"SHA-384": crypto.SHA384,
+		"SHA-512": crypto.SHA512,
+	}
+	hash, ok := hashes[req.Hash]
+	if !ok {
+		return nil, errors.New("mock token: unexpected PSS hash " + req.Hash)
+	}
+	return key.Sign(rand.Reader, req.Data, &rsa.PSSOptions{SaltLength: req.SaltLength, Hash: hash})
+}
 
 func (m *authMockClient) Connect(context.Context) error { return nil }
 func (m *authMockClient) Close() error                  { return nil }
@@ -151,7 +183,14 @@ func (m *authMockClient) GetKey(context.Context, string, string) (*transport.Get
 func (m *authMockClient) DeleteKey(context.Context, string, string) (*transport.DeleteKeyResponse, error) {
 	return &transport.DeleteKeyResponse{Success: true}, nil
 }
-func (m *authMockClient) Sign(_ context.Context, _ *transport.SignRequest) (*transport.SignResponse, error) {
+func (m *authMockClient) Sign(_ context.Context, req *transport.SignRequest) (*transport.SignResponse, error) {
+	if m.key != nil {
+		signature, err := signWithKey(m.key, req)
+		if err != nil {
+			return nil, err
+		}
+		return &transport.SignResponse{Signature: signature}, nil
+	}
 	return &transport.SignResponse{Signature: []byte("mock-signature")}, nil
 }
 func (m *authMockClient) Verify(context.Context, *transport.VerifyRequest) (*transport.VerifyResponse, error) {
@@ -548,6 +587,13 @@ func (m *authMockClient) TenantVTPMStop(context.Context, string) (*transport.Ten
 // handle, and a cleanup function.
 func setupPKCS11Module(t *testing.T) (*pkcs11module.Module, pkcs11module.SessionHandle, func()) {
 	t.Helper()
+	return setupPKCS11ModuleWithKey(t, nil)
+}
+
+// setupPKCS11ModuleWithKey is setupPKCS11Module for a token whose signatures are
+// made by key. A nil key gives a fixed placeholder signature.
+func setupPKCS11ModuleWithKey(t *testing.T, key crypto.Signer) (*pkcs11module.Module, pkcs11module.SessionHandle, func()) {
+	t.Helper()
 
 	pkcs11module.ResetGlobalModule()
 
@@ -558,7 +604,7 @@ func setupPKCS11Module(t *testing.T) (*pkcs11module.Module, pkcs11module.Session
 	moduleCfg.TokenLabel = "test-tls"
 
 	mod, err := pkcs11module.New(
-		pkcs11module.WithClient(&authMockClient{}),
+		pkcs11module.WithClient(&authMockClient{key: key}),
 		pkcs11module.WithConfig(moduleCfg),
 	)
 	if err != nil {
@@ -604,6 +650,13 @@ func createSelfSignedCert(t *testing.T) ([]byte, *ecdsa.PrivateKey, []byte) {
 		t.Fatalf("failed to generate ECDSA key: %v", err)
 	}
 
+	return selfSignedCertFor(t, privKey), privKey, []byte("test-cert-id-01")
+}
+
+// selfSignedCertFor returns a self-signed client certificate for key.
+func selfSignedCertFor(t *testing.T, key crypto.Signer) []byte {
+	t.Helper()
+
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject: pkix.Name{
@@ -617,13 +670,89 @@ func createSelfSignedCert(t *testing.T) ([]byte, *ecdsa.PrivateKey, []byte) {
 		BasicConstraintsValid: true,
 	}
 
-	certDER, err := x509.CreateCertificate(rand.Reader, template, template, &privKey.PublicKey, privKey)
+	certDER, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	if err != nil {
 		t.Fatalf("failed to create certificate: %v", err)
 	}
+	return certDER
+}
 
-	certID := []byte("test-cert-id-01")
-	return certDER, privKey, certID
+// importPrivateKeyFor creates the token's private key object for key and
+// returns its handle. The signatures themselves come from the module's client,
+// so the object names the key type and parameters and holds a placeholder value.
+func importPrivateKeyFor(t *testing.T, mod *pkcs11module.Module, session pkcs11module.SessionHandle, key crypto.Signer, certID []byte) pkcs11module.ObjectHandle {
+	t.Helper()
+
+	template := []pkcs11module.Attribute{
+		pkcs11module.NewUint32Attribute(pkcs11module.CKA_CLASS, uint32(pkcs11module.CKO_PRIVATE_KEY)),
+		pkcs11module.NewAttribute(pkcs11module.CKA_ID, certID),
+		pkcs11module.NewStringAttribute(pkcs11module.CKA_LABEL, "test-tls-key"),
+		{Type: pkcs11module.CKA_TOKEN, Value: []byte{1}},
+		{Type: pkcs11module.CKA_SIGN, Value: []byte{1}},
+		{Type: pkcs11module.CKA_SENSITIVE, Value: []byte{0}},
+		{Type: pkcs11module.CKA_EXTRACTABLE, Value: []byte{1}},
+		pkcs11module.NewAttribute(pkcs11module.CKA_VALUE, bytes.Repeat([]byte{1}, 32)),
+	}
+	switch pub := key.Public().(type) {
+	case *ecdsa.PublicKey:
+		oids := map[elliptic.Curve]asn1.ObjectIdentifier{
+			elliptic.P256(): {1, 2, 840, 10045, 3, 1, 7},
+			elliptic.P384(): {1, 3, 132, 0, 34},
+		}
+		params, err := asn1.Marshal(oids[pub.Curve])
+		if err != nil {
+			t.Fatalf("marshal curve OID: %v", err)
+		}
+		template = append(template,
+			pkcs11module.NewUint32Attribute(pkcs11module.CKA_KEY_TYPE, uint32(pkcs11module.CKK_EC)),
+			pkcs11module.NewAttribute(pkcs11module.CKA_EC_PARAMS, params))
+	case *rsa.PublicKey:
+		template = append(template,
+			pkcs11module.NewUint32Attribute(pkcs11module.CKA_KEY_TYPE, uint32(pkcs11module.CKK_RSA)),
+			pkcs11module.NewAttribute(pkcs11module.CKA_MODULUS, pub.N.Bytes()),
+			pkcs11module.NewAttribute(pkcs11module.CKA_PUBLIC_EXPONENT, big.NewInt(int64(pub.E)).Bytes()))
+	default:
+		t.Fatalf("no private key template for %T", pub)
+	}
+
+	handle, rv := mod.CreateObject(session, template)
+	if rv != pkcs11module.CKR_OK {
+		t.Fatalf("CreateObject(key) failed: %s", rv)
+	}
+	return handle
+}
+
+// newTokenSigner returns a pkcs11Signer for key on a fresh token.
+func newTokenSigner(t *testing.T, key crypto.Signer) *pkcs11Signer {
+	t.Helper()
+
+	mod, session, cleanup := setupPKCS11ModuleWithKey(t, key)
+	t.Cleanup(cleanup)
+	return &pkcs11Signer{
+		module:    mod,
+		session:   session,
+		keyHandle: importPrivateKeyFor(t, mod, session, key, []byte("token-signer")),
+		publicKey: key.Public(),
+	}
+}
+
+// mustECDSAKey and mustRSAKey generate the keys of the signature tests.
+func mustECDSAKey(t *testing.T, curve elliptic.Curve) *ecdsa.PrivateKey {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(curve, rand.Reader)
+	if err != nil {
+		t.Fatalf("generate ECDSA key: %v", err)
+	}
+	return key
+}
+
+func mustRSAKey(t *testing.T) *rsa.PrivateKey {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate RSA key: %v", err)
+	}
+	return key
 }
 
 // importCert imports only a certificate into the PKCS#11 token.
@@ -903,10 +1032,10 @@ func TestFindObject_FinalFailureIsJoined(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestPKCS11Signer_Sign_ECDSA(t *testing.T) {
-	mod, session, cleanup := setupPKCS11Module(t)
+	certDER, privKey, certID := createSelfSignedCert(t)
+	mod, session, cleanup := setupPKCS11ModuleWithKey(t, privKey)
 	defer cleanup()
 
-	certDER, privKey, certID := createSelfSignedCert(t)
 	_, keyHandle := importCertAndKey(t, mod, session, certDER, privKey, certID)
 
 	signer := &pkcs11Signer{
@@ -925,6 +1054,150 @@ func TestPKCS11Signer_Sign_ECDSA(t *testing.T) {
 	if len(signature) == 0 {
 		t.Fatal("Sign() returned empty signature")
 	}
+}
+
+// TestPKCS11Signer_Sign_ECDSA_IsASN1 proves the signer returns the ASN.1 form
+// crypto.Signer documents, not the r||s that C_Sign returns.
+func TestPKCS11Signer_Sign_ECDSA_IsASN1(t *testing.T) {
+	for _, curve := range []elliptic.Curve{elliptic.P256(), elliptic.P384()} {
+		t.Run(curve.Params().Name, func(t *testing.T) {
+			key := mustECDSAKey(t, curve)
+			signer := newTokenSigner(t, key)
+
+			digest := sha256.Sum256([]byte("tls transcript"))
+			signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+			if err != nil {
+				t.Fatalf("Sign() error: %v", err)
+			}
+			if !ecdsa.VerifyASN1(&key.PublicKey, digest[:], signature) {
+				t.Errorf("ecdsa.VerifyASN1 = false for a %d-byte signature", len(signature))
+			}
+		})
+	}
+}
+
+// TestPKCS11Signer_Sign_RSAPSS proves the PSS mechanism carries the hash, MGF
+// and salt length the options name.
+func TestPKCS11Signer_Sign_RSAPSS(t *testing.T) {
+	key := mustRSAKey(t)
+	signer := newTokenSigner(t, key)
+
+	opts := &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: crypto.SHA256}
+	digest := sha256.Sum256([]byte("tls transcript"))
+	signature, err := signer.Sign(rand.Reader, digest[:], opts)
+	if err != nil {
+		t.Fatalf("Sign() error: %v", err)
+	}
+	if err := rsa.VerifyPSS(&key.PublicKey, crypto.SHA256, digest[:], signature, opts); err != nil {
+		t.Errorf("rsa.VerifyPSS: %v", err)
+	}
+}
+
+// TestNewPKCS11TLSConfig_ClientAuthHandshake completes a TLS 1.3 handshake in
+// which the server requires and verifies the token's certificate.
+func TestNewPKCS11TLSConfig_ClientAuthHandshake(t *testing.T) {
+	keys := map[string]crypto.Signer{
+		"ECDSA-P256": mustECDSAKey(t, elliptic.P256()),
+		"ECDSA-P384": mustECDSAKey(t, elliptic.P384()),
+		"RSA-2048":   mustRSAKey(t),
+	}
+	for name, key := range keys {
+		t.Run(name, func(t *testing.T) {
+			mod, session, modCleanup := setupPKCS11ModuleWithKey(t, key)
+			defer modCleanup()
+			certID := []byte("handshake")
+			clientDER := selfSignedCertFor(t, key)
+			importCert(t, mod, session, clientDER, certID)
+			importPrivateKeyFor(t, mod, session, key, certID)
+
+			clientCfg, cleanup, err := NewPKCS11TLSConfig(&PKCS11TLSConfig{
+				Module: mod,
+				PIN:    mustSecret(t, "1234"),
+			})
+			if err != nil {
+				t.Fatalf("NewPKCS11TLSConfig() error: %v", err)
+			}
+			defer cleanup()
+
+			serverCfg, roots := handshakeServerConfig(t, clientDER)
+			clientCfg.RootCAs = roots
+			clientCfg.ServerName = "localhost"
+
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			clientConn, serverConn := net.Pipe()
+			defer clientConn.Close()
+			defer serverConn.Close()
+
+			server := tls.Server(serverConn, serverCfg)
+			serverErr := make(chan error, 1)
+			go func() {
+				err := server.HandshakeContext(ctx)
+				if err == nil {
+					_, err = server.Write([]byte("ok"))
+				}
+				serverErr <- err
+			}()
+
+			client := tls.Client(clientConn, clientCfg)
+			// A TLS 1.3 client finishes before the server has checked its
+			// certificate: only a read shows whether the server accepted it.
+			err = client.HandshakeContext(ctx)
+			if err == nil {
+				_, err = io.ReadFull(client, make([]byte, 2))
+			}
+			if err != nil {
+				t.Errorf("client: %v", err)
+				clientConn.Close()
+			}
+			if err := <-serverErr; err != nil {
+				t.Fatalf("server handshake: %v", err)
+			}
+			state := server.ConnectionState()
+			if state.Version != tls.VersionTLS13 {
+				t.Errorf("negotiated version %#x, want TLS 1.3", state.Version)
+			}
+			if len(state.PeerCertificates) != 1 || !bytes.Equal(state.PeerCertificates[0].Raw, clientDER) {
+				t.Error("the server did not see the token's certificate")
+			}
+		})
+	}
+}
+
+// handshakeServerConfig returns a TLS 1.3 server configuration that requires the
+// client certificate clientDER, and the pool a client trusts that server with.
+func handshakeServerConfig(t *testing.T, clientDER []byte) (*tls.Config, *x509.CertPool) {
+	t.Helper()
+
+	key := mustECDSAKey(t, elliptic.P256())
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		DNSNames:     []string{"localhost"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}, &x509.Certificate{Subject: pkix.Name{CommonName: "localhost"}}, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create server certificate: %v", err)
+	}
+	pool := func(der []byte) *x509.CertPool {
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatalf("parse certificate: %v", err)
+		}
+		certs := x509.NewCertPool()
+		certs.AddCert(cert)
+		return certs
+	}
+	return &tls.Config{
+		Certificates:           []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}},
+		ClientAuth:             tls.RequireAndVerifyClientCert,
+		ClientCAs:              pool(clientDER),
+		MinVersion:             tls.VersionTLS13,
+		SessionTicketsDisabled: true,
+	}, pool(der)
 }
 
 func TestPKCS11Signer_Sign_InvalidKeyHandle(t *testing.T) {
@@ -1147,10 +1420,9 @@ func TestNewPKCS11TLSConfig_FullFlow_CertButNoKey(t *testing.T) {
 }
 
 func TestNewPKCS11TLSConfig_FullFlow_SignerWorks(t *testing.T) {
-	mod, _, modCleanup := setupPKCS11Module(t)
-	defer modCleanup()
-
 	certDER, privKey, certID := createSelfSignedCert(t)
+	mod, _, modCleanup := setupPKCS11ModuleWithKey(t, privKey)
+	defer modCleanup()
 
 	importSession, rv := mod.OpenSession(0,
 		pkcs11module.CKF_RW_SESSION|pkcs11module.CKF_SERIAL_SESSION)
@@ -1280,6 +1552,32 @@ func TestNewPKCS11TLSConfig_InitializeError_NoModule(t *testing.T) {
 	var tlsErr *PKCS11TLSError
 	if !errors.As(err, &tlsErr) {
 		t.Fatalf("expected *PKCS11TLSError, got %T: %v", err, err)
+	}
+}
+
+// TestNewPKCS11TLSConfig_ModulePathIsLoaded proves a module path that names no
+// file is an error about that path, not a search of an empty in-memory token.
+func TestNewPKCS11TLSConfig_ModulePathIsLoaded(t *testing.T) {
+	pkcs11module.ResetGlobalModule()
+	defer pkcs11module.ResetGlobalModule()
+
+	modulePath := filepath.Join(t.TempDir(), "no-such-module.so")
+	_, _, err := NewPKCS11TLSConfig(&PKCS11TLSConfig{
+		ModulePath: modulePath,
+		PIN:        mustSecret(t, "1234"),
+	})
+	if err == nil {
+		t.Fatal("expected an error for a module path that does not exist")
+	}
+	if !strings.Contains(err.Error(), modulePath) {
+		t.Errorf("error does not name the module path %q: %v", modulePath, err)
+	}
+	var tlsErr *PKCS11TLSError
+	if !errors.As(err, &tlsErr) {
+		t.Fatalf("expected *PKCS11TLSError, got %T: %v", err, err)
+	}
+	if tlsErr.Code != pkcs11module.CKR_FUNCTION_NOT_SUPPORTED {
+		t.Errorf("code = %s, want CKR_FUNCTION_NOT_SUPPORTED", tlsErr.Code)
 	}
 }
 
@@ -1808,9 +2106,9 @@ func TestMechanismDispatch_RSA_DefaultHash(t *testing.T) {
 	}
 
 	// With default hash (SHA-256), should still return CKM_RSA_PKCS.
-	mech, ok := mechanismDispatch(&key.PublicKey, crypto.SHA256)
-	if !ok {
-		t.Fatal("expected mechanism dispatch to succeed for RSA")
+	mech, err := selectMechanism(&key.PublicKey, crypto.SHA256)
+	if err != nil {
+		t.Fatalf("expected mechanism dispatch to succeed for RSA: %v", err)
 	}
 	if mech.Type != pkcs11module.CKM_RSA_PKCS {
 		t.Errorf("expected CKM_RSA_PKCS, got %s", mech.Type)
@@ -1818,8 +2116,8 @@ func TestMechanismDispatch_RSA_DefaultHash(t *testing.T) {
 }
 
 func TestMechanismDispatch_Nil(t *testing.T) {
-	_, ok := mechanismDispatch(nil, crypto.SHA256)
-	if ok {
+	_, err := selectMechanism(nil, crypto.SHA256)
+	if err == nil {
 		t.Error("expected mechanism dispatch to fail for nil key")
 	}
 }
@@ -1829,7 +2127,10 @@ func TestMechanismDispatch_Nil(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSelectRSAMechanism_PKCS1v15(t *testing.T) {
-	mech := selectRSAMechanism(crypto.SHA256)
+	mech, err := selectRSAMechanism(&mustRSAKey(t).PublicKey, crypto.SHA256)
+	if err != nil {
+		t.Fatalf("selectRSAMechanism() error: %v", err)
+	}
 	if mech.Type != pkcs11module.CKM_RSA_PKCS {
 		t.Errorf("expected CKM_RSA_PKCS, got %s", mech.Type)
 	}
@@ -1840,10 +2141,144 @@ func TestSelectRSAMechanism_PSS(t *testing.T) {
 		SaltLength: rsa.PSSSaltLengthEqualsHash,
 		Hash:       crypto.SHA256,
 	}
-	mech := selectRSAMechanism(pssOpts)
+	mech, err := selectRSAMechanism(&mustRSAKey(t).PublicKey, pssOpts)
+	if err != nil {
+		t.Fatalf("selectRSAMechanism() error: %v", err)
+	}
 	if mech.Type != pkcs11module.CKM_RSA_PKCS_PSS {
 		t.Errorf("expected CKM_RSA_PKCS_PSS, got %s", mech.Type)
 	}
+}
+
+// TestSelectRSAMechanism_PSSParams checks the CK_RSA_PKCS_PSS_PARAMS built for
+// each hash and salt length crypto/rsa can name.
+func TestSelectRSAMechanism_PSSParams(t *testing.T) {
+	key := &mustRSAKey(t).PublicKey
+	tests := map[string]struct {
+		opts rsa.PSSOptions
+		want pkcs11module.RSAPSSParams
+	}{
+		"SHA-256": {
+			rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthEqualsHash},
+			pkcs11module.RSAPSSParams{HashAlg: pkcs11module.CKM_SHA256, MGF: pkcs11module.CKG_MGF1_SHA256, SaltLen: 32},
+		},
+		"SHA-384": {
+			rsa.PSSOptions{Hash: crypto.SHA384, SaltLength: rsa.PSSSaltLengthEqualsHash},
+			pkcs11module.RSAPSSParams{HashAlg: pkcs11module.CKM_SHA384, MGF: pkcs11module.CKG_MGF1_SHA384, SaltLen: 48},
+		},
+		"SHA-512": {
+			rsa.PSSOptions{Hash: crypto.SHA512, SaltLength: rsa.PSSSaltLengthEqualsHash},
+			pkcs11module.RSAPSSParams{HashAlg: pkcs11module.CKM_SHA512, MGF: pkcs11module.CKG_MGF1_SHA512, SaltLen: 64},
+		},
+		"named salt length": {
+			rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: 20},
+			pkcs11module.RSAPSSParams{HashAlg: pkcs11module.CKM_SHA256, MGF: pkcs11module.CKG_MGF1_SHA256, SaltLen: 20},
+		},
+		"largest salt": {
+			rsa.PSSOptions{Hash: crypto.SHA256, SaltLength: rsa.PSSSaltLengthAuto},
+			pkcs11module.RSAPSSParams{HashAlg: pkcs11module.CKM_SHA256, MGF: pkcs11module.CKG_MGF1_SHA256, SaltLen: 256 - 32 - 2},
+		},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			mech, err := selectRSAMechanism(key, &tt.opts)
+			if err != nil {
+				t.Fatalf("selectRSAMechanism() error: %v", err)
+			}
+			got, ok := mech.TypedParameter.(*pkcs11module.RSAPSSParams)
+			if !ok {
+				t.Fatalf("mechanism parameter is %T, want *RSAPSSParams", mech.TypedParameter)
+			}
+			if *got != tt.want {
+				t.Errorf("params = %+v, want %+v", *got, tt.want)
+			}
+		})
+	}
+}
+
+// TestSelectRSAMechanism_PSSRefused proves options the token cannot be given
+// are a typed error, not a mechanism without parameters.
+func TestSelectRSAMechanism_PSSRefused(t *testing.T) {
+	key := &mustRSAKey(t).PublicKey
+	tests := map[string]rsa.PSSOptions{
+		"SHA-1":                {Hash: crypto.SHA1, SaltLength: rsa.PSSSaltLengthEqualsHash},
+		"no hash":              {SaltLength: rsa.PSSSaltLengthEqualsHash},
+		"negative salt length": {Hash: crypto.SHA256, SaltLength: -2},
+		"salt over modulus":    {Hash: crypto.SHA256, SaltLength: 256 - 32 - 1},
+	}
+	for name, opts := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := selectRSAMechanism(key, &opts)
+			var tlsErr *PKCS11TLSError
+			if !errors.As(err, &tlsErr) {
+				t.Fatalf("error = %v, want *PKCS11TLSError", err)
+			}
+			if tlsErr.Code != pkcs11module.CKR_MECHANISM_PARAM_INVALID {
+				t.Errorf("code = %s, want CKR_MECHANISM_PARAM_INVALID", tlsErr.Code)
+			}
+		})
+	}
+}
+
+// TestPKCS11Signer_Sign_ECDSA_WrongLength proves a token answer that is not
+// twice the curve size is an error, not a signature split at the wrong place.
+func TestPKCS11Signer_Sign_ECDSA_WrongLength(t *testing.T) {
+	key := mustECDSAKey(t, elliptic.P256())
+	mod, session, cleanup := setupPKCS11Module(t) // answers with 14 bytes
+	defer cleanup()
+	signer := &pkcs11Signer{
+		module:    mod,
+		session:   session,
+		keyHandle: importPrivateKeyFor(t, mod, session, key, []byte("wrong-length")),
+		publicKey: &key.PublicKey,
+	}
+
+	digest := sha256.Sum256([]byte("tls transcript"))
+	signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+	if !errors.Is(err, ErrPKCS11Sign) {
+		t.Fatalf("Sign() = %x, %v; want ErrPKCS11Sign", signature, err)
+	}
+}
+
+// TestPKCS11Signer_Sign_Repeated proves one signature leaves the session ready
+// for the next: a tls.Config signs once per connection on the same session.
+func TestPKCS11Signer_Sign_Repeated(t *testing.T) {
+	key := mustECDSAKey(t, elliptic.P256())
+	signer := newTokenSigner(t, key)
+
+	for i := range 3 {
+		digest := sha256.Sum256([]byte{byte(i)})
+		signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+		if err != nil {
+			t.Fatalf("signature %d: %v", i+1, err)
+		}
+		if !ecdsa.VerifyASN1(&key.PublicKey, digest[:], signature) {
+			t.Errorf("signature %d does not verify over its own digest", i+1)
+		}
+	}
+}
+
+// TestPKCS11Signer_Sign_Concurrent proves concurrent handshakes that share the
+// signer's session each get a signature over their own digest.
+func TestPKCS11Signer_Sign_Concurrent(t *testing.T) {
+	key := mustECDSAKey(t, elliptic.P256())
+	signer := newTokenSigner(t, key)
+
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			digest := sha256.Sum256([]byte{byte(i)})
+			signature, err := signer.Sign(rand.Reader, digest[:], crypto.SHA256)
+			if err != nil {
+				t.Errorf("signer %d: %v", i, err)
+				return
+			}
+			if !ecdsa.VerifyASN1(&key.PublicKey, digest[:], signature) {
+				t.Errorf("signer %d: signature does not verify over its own digest", i)
+			}
+		})
+	}
+	wg.Wait()
 }
 
 // ---------------------------------------------------------------------------

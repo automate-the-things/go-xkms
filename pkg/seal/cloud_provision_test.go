@@ -318,6 +318,31 @@ func TestEnsureSealKey_AWSKMSOperatorKeyNotFoundFailsClosed(t *testing.T) {
 	assert.True(t, errors.Is(err, backend.ErrKeyNotFound), "ErrOperatorSealKeyNotFound must unwrap to backend.ErrKeyNotFound")
 }
 
+// TestEnsureSealKey_AWSKMSOperatorKeyIsTheBarrierKeyOnly proves the operator's
+// CMK is seeded for the barrier's key alone. The entry of a key with another
+// name stays as it was, and such a key is created when it does not exist yet,
+// so what was sealed under it still opens once an operator sets a key ID.
+func TestEnsureSealKey_AWSKMSOperatorKeyIsTheBarrierKeyOnly(t *testing.T) {
+	const operatorKeyID = "arn:aws:kms:us-east-1:123456789012:key/operator-cmk"
+	other := SealKeyAttributes(types.StoreAWSKMS)
+	other.CN = "another-wrapping-key"
+
+	stored := &cloudProvisionProvider{operatorKeyID: operatorKeyID}
+	require.NoError(t, EnsureSealKey(context.Background(), StrategyAWSKMS, stored, other))
+	assert.Nil(t, stored.savedAttrs, "the stored entry of another key must stay as it was")
+	assert.False(t, stored.genKeyCalled)
+
+	absent := &cloudProvisionProvider{operatorKeyID: operatorKeyID, getKeyErr: backend.ErrKeyNotFound}
+	require.NoError(t, EnsureSealKey(context.Background(), StrategyAWSKMS, absent, other))
+	assert.Nil(t, absent.savedAttrs)
+	assert.True(t, absent.genKeyCalled, "another key must be created, not taken from the operator")
+
+	barrier := SealKeyAttributes(types.StoreAWSKMS)
+	require.NoError(t, EnsureSealKey(context.Background(), StrategyAWSKMS, stored, barrier))
+	assert.Same(t, barrier, stored.savedAttrs)
+	assert.JSONEq(t, `{"key_id":"`+operatorKeyID+`"}`, string(stored.savedData))
+}
+
 // TestErrOperatorSealKeyNotFound_Error covers ErrOperatorSealKeyNotFound's
 // message formatting and its Unwrap contract.
 func TestErrOperatorSealKeyNotFound_Error(t *testing.T) {

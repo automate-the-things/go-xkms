@@ -40,23 +40,36 @@
 //
 // # Usage
 //
-// Create a new authenticator with default configuration:
+// Create an authenticator from the default configuration, which needs a
+// credential store and a user presence handler (the package example runs this
+// code):
 //
-//	auth, err := authenticator.New(authenticator.WithAAGUID(myAAGUID))
+//	config := authenticator.DefaultConfig()
+//	config.Storage = authenticator.NewMemoryStorage()
+//	config.UserPresenceHandler = authenticator.NewAutoGrantHandler()
+//
+//	auth, err := authenticator.NewAuthenticator(config)
 //	if err != nil {
-//	    return err
+//		log.Fatal(err)
 //	}
+//	defer auth.Close()
 //
 //	// Create a credential
-//	resp, err := auth.MakeCredential(ctx, options)
+//	clientDataHash := sha256.Sum256([]byte("registration client data"))
+//	_, err = auth.MakeCredential(clientDataHash[:],
+//		authenticator.RelyingParty{ID: "example.com", Name: "Example"},
+//		authenticator.User{ID: []byte("user-1"), Name: "alice"},
+//		[]authenticator.PublicKeyCredentialParam{{Type: "public-key", Alg: authenticator.COSEAlgES256}},
+//		&authenticator.MakeCredentialOptions{Options: map[string]bool{"rk": true}})
 //	if err != nil {
-//	    return err
+//		log.Fatal(err)
 //	}
 //
-//	// Get an assertion
-//	assertion, err := auth.GetAssertion(ctx, rpID, challenge, allowList)
+//	// Get an assertion from the discoverable credential
+//	clientDataHash = sha256.Sum256([]byte("login client data"))
+//	assertion, err := auth.GetAssertion(clientDataHash[:], "example.com", nil, nil)
 //	if err != nil {
-//	    return err
+//		log.Fatal(err)
 //	}
 //
 // # Security Considerations

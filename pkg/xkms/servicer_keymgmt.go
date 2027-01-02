@@ -566,7 +566,7 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 		if req.Policy.Enabled && next == 0 {
 			next = rotationDeadline(now.Unix(), req.Policy.IntervalSeconds)
 		}
-		rec.Rotation = &keypolicy.Rotation{
+		rot := &keypolicy.Rotation{
 			Enabled:          req.Policy.Enabled,
 			IntervalSeconds:  req.Policy.IntervalSeconds,
 			NextRotation:     next,
@@ -574,12 +574,44 @@ func (s *XKMSService) SetKeyRotationPolicy(ctx context.Context, req *transport.S
 			RetainVersions:   req.Policy.RetainVersions,
 			ScheduledVersion: currentVersionOf(k),
 		}
+		keepDueMark(rec.Rotation, rot, req.Policy.NextRotation, now)
+		rec.Rotation = rot
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
 	return &transport.KeyRotationPolicyResponse{KeyID: k.keyID, Policy: rotationPolicyOf(rec.Rotation), Timestamp: time.Now().Unix()}, nil
+}
+
+// keepDueMark carries onto rot, the policy being saved, the due mark a use
+// left on old, the stored policy (Rotation.Deadline). Only the use that
+// crosses the rotate-on-limit threshold marks a key, so a mark dropped here
+// would never return and the key would run to its limit. A policy saved
+// enabled with auto-rotate keeps the mark when requested, the next rotation
+// the request names, is 0, the stored NextRotation (a client saving back
+// what it read) or the stored Deadline (a client that read the policy before
+// the use marked the key): NextRotation stays due and Deadline stays the deadline
+// rotation_required enforces, now plus the new interval when requested is 0
+// and the interval changed, as the operator set a new schedule. Another
+// requested time is the operator's own and replaces both; a policy that is
+// disabled or does not auto-rotate drops the mark.
+//
+// A kept mark keeps the key version it was set for (ScheduledVersion): when a
+// rotation has replaced that version and its bookkeeping is still open, the
+// reconciliation must clear the mark, not rotate the new version for it.
+func keepDueMark(old, rot *keypolicy.Rotation, requested int64, now time.Time) {
+	if old == nil || old.Deadline == 0 || !rot.Enabled || !rot.AutoRotate {
+		return
+	}
+	if requested != 0 && requested != old.NextRotation && requested != old.Deadline {
+		return
+	}
+	rot.NextRotation, rot.Deadline = old.NextRotation, old.Deadline
+	rot.ScheduledVersion = old.ScheduledVersion
+	if requested == 0 && rot.IntervalSeconds != old.IntervalSeconds {
+		rot.Deadline = rotationDeadline(now.Unix(), rot.IntervalSeconds)
+	}
 }
 
 // checkRotationPolicy refuses a rotation policy the service cannot store or

@@ -151,17 +151,17 @@ func Verify(
 	return DNSService.Save(zone)
 }
 
-// ChallengeRecordFQDN is the absolute name, with its trailing dot, of the
+// challengeRecordFQDN is the absolute name, with its trailing dot, of the
 // TXT record a dns-01 challenge for domain is published at:
 // _acme-challenge.<domain>. (RFC 8555 Section 8.4). A trailing dot domain
 // already carries is not doubled.
-func ChallengeRecordFQDN(domain string) string {
+func challengeRecordFQDN(domain string) string {
 	return "_acme-challenge." + strings.TrimSuffix(domain, ".") + "."
 }
 
 // VerifyRecord is the ACME server's dns-01 check (RFC 8555 Section 8.4):
 // it looks up the TXT records at _acme-challenge.<domain>. (an absolute
-// name, ChallengeRecordFQDN, so no resolver search domain is tried) and
+// name, challengeRecordFQDN, so no resolver search domain is tried) and
 // succeeds when one carries the base64url SHA-256 of expectedKeyAuth. It only reads DNS:
 // the record belongs to the client, which may publish it through any DNS
 // provider, so it needs no DNSService and writes no zone. Verify is the
@@ -182,7 +182,7 @@ func VerifyRecord(
 	// Query DNS for TXT records at _acme-challenge.<domain>, as an absolute
 	// name: a relative one would also be tried under the resolver's search
 	// domains, where a record for another name could validate this one.
-	txtRecords, err := resolver.LookupTXT(ctx, ChallengeRecordFQDN(domain))
+	txtRecords, err := resolver.LookupTXT(ctx, challengeRecordFQDN(domain))
 	if err != nil {
 		return caerrors.DNSError("dns-01: failed to query DNS TXT records: %v", err)
 	}

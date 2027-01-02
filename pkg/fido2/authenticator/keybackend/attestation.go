@@ -21,6 +21,7 @@ import (
 	"crypto/x509"
 	"encoding/asn1"
 	"errors"
+	"slices"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
@@ -340,7 +341,7 @@ func ValidateAttestationCertificate(cert *x509.Certificate, aaguid []byte) error
 	if len(cert.Subject.Organization) == 0 || cert.Subject.Organization[0] == "" {
 		return &DetailError{Err: ErrAttestationCertInvalid, Detail: ": subject is missing the organization (O) attribute"}
 	}
-	if !containsString(cert.Subject.OrganizationalUnit, AttestationCertificateOU) {
+	if !slices.Contains(cert.Subject.OrganizationalUnit, AttestationCertificateOU) {
 		return &DetailError{Err: ErrAttestationCertInvalid, Detail: ": subject OU is not \"" + AttestationCertificateOU + "\""}
 	}
 
@@ -487,14 +488,4 @@ func publicKeysEqual(a, b crypto.PublicKey) bool {
 	}
 
 	return lhs.Equal(b)
-}
-
-// containsString reports whether values contains target.
-func containsString(values []string, target string) bool {
-	for _, v := range values {
-		if v == target {
-			return true
-		}
-	}
-	return false
 }
