@@ -388,7 +388,9 @@ func (w *secretsWorkflow) pinSet(t *testing.T, set, verify string, restore func(
 	return ok
 }
 
-// pinSetCell is the cell pinSet runs.
+// pinSetCell is the cell pinSet runs. Only a verify that ran to its end says
+// whether the PIN is the matrix PIN: one that gave no answer fails the cell,
+// before the restore and after it.
 func (w *secretsWorkflow) pinSetCell(t testing.TB, set, verify string, restore func(testing.TB) bool) bool {
 	t.Helper()
 	cmd := w.command(t, set)
@@ -407,7 +409,16 @@ func (w *secretsWorkflow) pinSetCell(t testing.TB, set, verify string, restore f
 		t.Fatalf("[%s] %s failed: %s\nstdout: %s\nstderr: %s",
 			w.protocol, set, result.Message, commands.RedactOutput(result.Stdout), commands.RedactOutput(result.Stderr))
 	}
-	if w.exec(t, check, nil).Passed || (restore(t) && w.exec(t, check, nil).Passed) {
+	verified := func() bool {
+		t.Helper()
+		result := w.exec(t, check, nil)
+		if result.NoAnswer() {
+			t.Fatalf("[%s] %s after %s gave no answer: %s\nstdout: %s\nstderr: %s", w.protocol, verify, set,
+				result.Message, commands.RedactOutput(result.Stdout), commands.RedactOutput(result.Stderr))
+		}
+		return result.Passed
+	}
+	if verified() || (restore(t) && verified()) {
 		t.Logf("[%s] %s: the PIN was already set and the set was refused as already set; it verifies as the matrix PIN", w.protocol, set)
 		return true
 	}
