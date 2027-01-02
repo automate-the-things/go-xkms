@@ -17,6 +17,8 @@ import (
 	"bytes"
 	"context"
 	"crypto"
+	"crypto/x509"
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -53,6 +55,10 @@ type TPMDevice interface {
 	Quote(pcrs []uint, nonce []byte) (tpm2.Quote, error)
 	// IAKAttributes describes the attestation key Quote signs with.
 	IAKAttributes() (*types.KeyAttributes, error)
+	// IAKCertificate returns the attestation key's certificate. A key that
+	// has none is tpm2.ErrIAKCertNotFound, and only that error gives evidence
+	// without a certificate: any other one refuses the evidence.
+	IAKCertificate() (*x509.Certificate, error)
 }
 
 // TPMConfig configures the tpm backend. It holds no class and no boundary:
@@ -210,6 +216,9 @@ func (r *tpmRegister) Evidence(ctx context.Context, nonce []byte) (*Evidence, er
 			return nil, err
 		}
 		if raced == nil {
+			if ev.Certificates, err = r.certificates(ev, nonce); err != nil {
+				return nil, err
+			}
 			return ev, nil
 		}
 	}
@@ -251,6 +260,12 @@ func (r *tpmRegister) quote(nonce []byte) (ev *Evidence, raced, err error) {
 	if err := parsed.VerifyPCRValues(values); err != nil {
 		return nil, err, nil
 	}
+	// Selected equals r.quoted, so the register has the same place in both.
+	place := slices.Index(r.quoted, r.pcr)
+	if place < 0 {
+		return nil, nil, tpmError(ErrEvidence, "the quote does not cover PCR "+formatPCR(r.pcr), nil)
+	}
+	index := parsed.Selected[place]
 	return &Evidence{
 		Class:     r.Class(),
 		Boundary:  r.Boundary(),
@@ -259,8 +274,42 @@ func (r *tpmRegister) quote(nonce []byte) (ev *Evidence, raced, err error) {
 		Signature: bytes.Clone(quoted.Signature),
 		Bank:      r.bank,
 		Values:    values,
+		Index:     &index,
 		EventLog:  bytes.Clone(quoted.EventLog),
 	}, nil, nil
+}
+
+// certificates returns the certificate of the key that signed ev, DER, or
+// none when the attestation key was never given one. A certificate that
+// cannot be read, or whose key did not sign the quote, is refused.
+func (r *tpmRegister) certificates(ev *Evidence, nonce []byte) ([][]byte, error) {
+	cert, err := r.device.IAKCertificate()
+	if errors.Is(err, tpm2.ErrIAKCertNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, tpmError(ErrDevice, "read the attestation key's certificate", err)
+	}
+	if cert == nil {
+		return nil, tpmError(ErrDevice, "the TPM returned no certificate for the attestation key", nil)
+	}
+	// The key is taken from the bytes that are returned, and the quote says
+	// whether it is the signer's: the device could describe another key by now.
+	der := bytes.Clone(cert.Raw)
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return nil, tpmError(ErrEvidence, "the attestation key's certificate does not parse", err)
+	}
+	if _, err := evidence.VerifyQuote(evidence.QuoteInput{
+		Attest:         ev.Body,
+		Signature:      ev.Signature,
+		Key:            leaf.PublicKey,
+		QualifyingData: nonce,
+		PCRs:           ev.Values,
+	}); err != nil {
+		return nil, tpmError(ErrEvidence, "the quote does not verify under the certificate's key", err)
+	}
+	return [][]byte{der}, nil
 }
 
 // read returns the values of pcrs in the register's bank.
