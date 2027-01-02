@@ -126,8 +126,9 @@ relying party.
 ### A command that times out (`device.go`)
 
 `CTAPHIDDevice.sendCommand` returns `ErrOperationTimeout` when `Timeout` ends.
-The command and the close that follows it take at most `cancelWait` (500 ms)
-longer than `Timeout`.
+The command takes at most `cancelWait` (500 ms) longer than `Timeout`, and a
+close that follows within that time ends by the same moment. After a key that
+let all of it pass unanswered, the close has up to `cancelWait` of its own.
 
 - **A `CTAPHID_CBOR` command is cancelled first.** `CTAPHID_CANCEL` goes out on
   the command's channel (CTAP 2.1 §11.2.9.1.5), so a later touch completes
@@ -154,11 +155,14 @@ longer than `Timeout`.
   command uses the device. If the command's last packet still goes out, a
   cancel follows it.
 - **`Close` leaves the device to a stalled writer.** The device is closed once
-  the write has returned and its cancel is out. `Close` waits for that within
-  the bound above, then returns an error that wraps `ErrOperationTimeout` and
-  the close goes on in the background. A process that exits before then sends
-  no cancel. A repeated `Close` waits for the same close and returns its result
-  once there is one.
+  the write has returned and its cancel is out. A process that exits before
+  then sends no cancel.
+- **`Close` is bounded with or without a stalled write.** It waits until the
+  device itself has closed, within the bound above, then returns an error that
+  wraps `ErrOperationTimeout` and the close goes on in the background. A
+  repeated `Close` waits for the same close and returns its result once there
+  is one. When no command timed out, or that bound has passed and no write is
+  stalled, `Close` waits at most `cancelWait` from its own start.
 - **`NewCTAPHIDDevice` owns the handle it is given.** When channel setup fails,
   it closes the handle itself and its caller must not. It does so at once also
   when the setup stalls, because no cancel is owed, and waits for that close
