@@ -164,8 +164,14 @@ type tenantView struct {
 
 // keyedBackend is the key backend as one call to the resolver answered it.
 type keyedBackend struct {
-	base     xkms.Backend
+	base xkms.Backend
+	// identity tells the backend from any other: its type, the name it is
+	// configured under and, for a backend that keeps its keys where the
+	// server is, the server.
 	identity string
+	// unowned is identity without the server. A record that names a backend
+	// by it does not say on which server the key is.
+	unowned string
 	// tenantTPM opens the TPM 2.0 that makes the keys of a tenant, with the
 	// function that closes it; it returns nil, nil when tenants have none of
 	// their own. Nil means that the resolver's backend does not say.
@@ -208,7 +214,10 @@ func (s *Service) keyedBackend() (keyedBackend, error) {
 	}); ok {
 		keyed.tenantTPM = own.TenantTPM
 	}
-	name := ""
+	name, owner := "", ""
+	if owned, ok := base.(interface{ KeyOwner() string }); ok {
+		owner = owned.KeyOwner()
+	}
 	if named, ok := base.(interface {
 		NamedKeyBackend() (string, xkms.Backend)
 	}); ok {
@@ -224,11 +233,26 @@ func (s *Service) keyedBackend() (keyedBackend, error) {
 	if keyslot.Fixed(base.KeyProvider()) {
 		return keyedBackend{}, ErrFixedSlot
 	}
-	keyed.base, keyed.identity = base, string(base.Type())
+	keyed.base, keyed.unowned = base, string(base.Type())
 	if name != "" {
-		keyed.identity += ":" + name
+		keyed.unowned += ":" + name
+	}
+	keyed.identity = keyed.unowned
+	if owner != "" && !oneStore(base.KeyProvider().Type()) {
+		keyed.identity += "@" + owner
 	}
 	return keyed, nil
+}
+
+// oneStore reports whether every server that configures a backend of type at
+// alike reaches the same keys: those of a service on the network. Any other
+// backend may keep its keys in a device or in files of the one server.
+func oneStore(at types.BackendType) bool {
+	switch at {
+	case types.BackendTypeAWSKMS, types.BackendTypeGCPKMS, types.BackendTypeAzureKV, types.BackendTypeVault:
+		return true
+	}
+	return false
 }
 
 func genAttrs(b *xkms.TenantScopedBackend, name string, spec keySpec) (*types.KeyAttributes, error) {
@@ -364,7 +388,7 @@ func (s *Service) inspectionView(tenantID, caID, backend string) (*tenantView, e
 	if err != nil {
 		return nil, err
 	}
-	if b.identity != backend {
+	if b.identity != backend && b.unowned != backend {
 		return nil, fmt.Errorf("%w: tenant %s CA %s is in %q, the key backend is %q", kms.ErrKeyBackendChanged, tenantID, caID, backend, b.identity)
 	}
 	return b, nil
@@ -539,10 +563,21 @@ func (s *Service) CreateNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err := checkNonExportable(ctx, b, reporter, KeyName(tenantID, caID), spec); err != nil {
 		err = fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
 		// A cancelled request still deletes the key it made.
-		return nil, errors.Join(err, deleteConfirmed(context.WithoutCancel(ctx), b, tenantID, caID, spec))
+		return nil, errors.Join(err, deleteConfirmed(context.WithoutCancel(ctx), b, tenantID, caID, spec, ""))
 	}
 	return signer, nil
 }
+
+// unansweredError is the error of a key generation whose time ran out, or that
+// was cancelled, after it was asked for: the backend may still make the key.
+type unansweredError struct{ err error }
+
+func (e unansweredError) Error() string { return e.err.Error() }
+
+func (e unansweredError) Unwrap() error { return e.err }
+
+// OutcomeUnknown says that the key may still be made.
+func (unansweredError) OutcomeUnknown() bool { return true }
 
 // notMadeByDevice reports whether a key was not generated because the device
 // behind the backend lacks the algorithm, its size or curve. A backend that
@@ -566,6 +601,9 @@ func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	if err != nil {
 		return err
 	}
+	if err := checkHeldHere(ctx, b, tenantID, caID, backend); err != nil {
+		return err
+	}
 	if err := deleteStoredCert(ctx, b, tenantID, caID); err != nil {
 		return err
 	}
@@ -577,7 +615,7 @@ func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	}
 	// Asked for again when the key is destroyed: what the backend keeps of it
 	// beside the provider's key goes with it.
-	if err := deleteConfirmed(ctx, b, tenantID, caID, spec); err != nil {
+	if err := deleteConfirmed(ctx, b, tenantID, caID, spec, providerKeyID); err != nil {
 		return err
 	}
 	if destroyed {
@@ -585,6 +623,24 @@ func (s *Service) DeleteNonExportableCAKey(ctx context.Context, tenantID, caID, 
 	}
 	if err := deletionDeferred(b.base); err != nil {
 		return fmt.Errorf("backendkms: the deletion of tenant %s CA %s key %s was asked for, not confirmed: %w", tenantID, caID, providerKeyID, err)
+	}
+	return nil
+}
+
+// checkHeldHere refuses to delete a key whose record does not say on which
+// server it was made, unless this server holds it. That a key is not found
+// here would not say that it is gone: another server with a backend of the
+// same type and name may hold it in a device of its own.
+func checkHeldHere(ctx context.Context, b *tenantView, tenantID, caID, recorded string) error {
+	if recorded != b.unowned || oneStore(b.base.KeyProvider().Type()) {
+		return nil
+	}
+	held, err := findKey(ctx, b, KeyName(tenantID, caID))
+	if err != nil {
+		return err
+	}
+	if held == nil {
+		return fmt.Errorf("%w: tenant %s CA %s is recorded in %q with no server, and this one does not hold it", kms.ErrKeyBackendChanged, tenantID, caID, recorded)
 	}
 	return nil
 }
@@ -666,12 +722,12 @@ func (s *Service) HeldKey(ctx context.Context, tenantID, caID string) (kms.HeldK
 	}
 	signer, err := signerIn(ctx, b, tenantID, caID)
 	if err != nil {
-		return kms.HeldKey{}, err
+		return kms.HeldKey{Backend: b.identity}, err
 	}
 	public := signer.Public()
 	spec, err := specOf(public)
 	if err != nil {
-		return kms.HeldKey{}, fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
+		return kms.HeldKey{Backend: b.identity}, fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
 	}
 	return kms.HeldKey{Backend: b.identity, Algorithm: spec.String(), Public: public}, nil
 }
@@ -705,13 +761,24 @@ func deleteStoredCert(ctx context.Context, b *tenantView, tenantID, caID string)
 
 // deleteConfirmed asks the backend to delete the key by its attributes and
 // takes only its own word that the key is gone. The listing is not asked: a
-// backend may leave out of it a key whose data it could not read.
-func deleteConfirmed(ctx context.Context, b *tenantView, tenantID, caID string, spec keySpec) error {
+// backend may leave out of it a key whose data it could not read. A provider
+// that can is told to delete the key providerKeyID, when that is known: the
+// name may lead to another key since it was checked.
+func deleteConfirmed(ctx context.Context, b *tenantView, tenantID, caID string, spec keySpec, providerKeyID string) error {
 	attrs, err := genAttrs(b.TenantScopedBackend, KeyName(tenantID, caID), spec)
 	if err != nil {
 		return err
 	}
-	err = b.DeleteKey(ctx, attrs)
+	byID, ok := b.base.KeyProvider().(interface {
+		DeleteKeyByID(ctx context.Context, attrs *types.KeyAttributes, id string) error
+	})
+	if ok && providerKeyID != "" {
+		// The provider is asked directly, past the tenant's view of the backend.
+		attrs.TenantID = b.tenantID
+		err = byID.DeleteKeyByID(ctx, attrs, providerKeyID)
+	} else {
+		err = b.DeleteKey(ctx, attrs)
+	}
 	for _, gone := range []error{backend.ErrKeyNotFound, xkms.ErrKeyNotFound, backenderr.ErrKeyDestroyed} {
 		if errors.Is(err, gone) {
 			return nil
@@ -803,6 +870,11 @@ func (s *Service) createKeyIn(ctx context.Context, b *tenantView, tenantID, caID
 	if err != nil {
 		return nil, err
 	}
+	// Checked here, so that a request ended before it was sent is known to have
+	// made no key.
+	if err := ctx.Err(); err != nil {
+		return nil, fmt.Errorf("backendkms: generate tenant %s CA %s key: %w", tenantID, caID, err)
+	}
 	switch spec.alg {
 	case x509.ECDSA:
 		_, err = b.GenerateECDSA(ctx, attrs)
@@ -812,6 +884,9 @@ func (s *Service) createKeyIn(ctx context.Context, b *tenantView, tenantID, caID
 		_, err = b.GenerateEd25519(ctx, attrs)
 	}
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+			err = unansweredError{err}
+		}
 		return nil, fmt.Errorf("backendkms: generate tenant %s CA %s key: %w", tenantID, caID, err)
 	}
 	signer, err := b.Signer(ctx, attrs)

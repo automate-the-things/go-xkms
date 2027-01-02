@@ -514,10 +514,55 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) (er
 	// Delete the key using TPM2 library
 	bound := scope.bind(attrs)
 	if err := scope.tpm.DeleteKey(bound, scope.keys); err != nil {
-		return &errs.Wrapped{Msg: "failed to delete key", Err: err}
+		finished, finishErr := finishDeletion(scope.keys, bound, err)
+		if finishErr != nil {
+			return &errs.Wrapped{Msg: "failed to finish the deletion of a key", Err: finishErr}
+		}
+		if !finished {
+			return &errs.Wrapped{Msg: "failed to delete key", Err: err}
+		}
 	}
 	return b.unassign(ctx, scope, bound)
 }
+
+// finishDeletion removes what an interrupted deletion left of the key attrs
+// names, and reports whether it did. A deletion takes the private blob first,
+// so a key that has only its public blob is one that is half removed: the TPM
+// can load it no more, and deleteErr says that its private blob is missing.
+func finishDeletion(keys store.KeyBackend, attrs *types.KeyAttributes, deleteErr error) (bool, error) {
+	var missed, private *store.BlobReadError
+	if !errors.Is(deleteErr, store.ErrBlobNotFound) || !errors.As(deleteErr, &missed) {
+		return false, nil
+	}
+	// The blob missed may be the parent's: it says nothing of this key.
+	_, err := keys.Get(attrs, store.FSEXT_PRIVATE_BLOB)
+	if !errors.Is(err, store.ErrBlobNotFound) || !errors.As(err, &private) || private.Name != missed.Name {
+		return false, nil
+	}
+	_, err = keys.Get(attrs, store.FSEXT_PUBLIC_BLOB)
+	if errors.Is(err, store.ErrBlobNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := keys.Delete(attrs); err != nil {
+		return false, err
+	}
+	for _, ext := range []types.FSExtension{store.FSEXT_PRIVATE_BLOB, store.FSEXT_PUBLIC_BLOB} {
+		_, err := keys.Get(attrs, ext)
+		if err == nil {
+			return false, &store.BlobDeleteError{Name: attrs.CN + string(ext), Cause: errBlobStillStored}
+		}
+		if !errors.Is(err, store.ErrBlobNotFound) {
+			return false, err
+		}
+	}
+	return true, nil
+}
+
+// errBlobStillStored reports a blob that is found after its deletion.
+var errBlobStillStored = errors.New("the blob is still stored")
 
 // keyStore returns the key store of tenant's objects for a read that loads
 // nothing into the TPM: the backend's own store without a scope provider.

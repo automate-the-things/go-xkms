@@ -94,16 +94,31 @@ func TestTenantCAKeys_DefaultBackendChanged(t *testing.T) {
 	_, first := newTenantCAKeyTestFactory(t)
 	_, second := newTenantCAKeyTestFactory(t)
 	srv := &Server{
-		config:   &config.Config{Default: "first"},
+		config:   &config.Config{Default: "first", Datastore: config.DatastoreConfig{Mode: "standalone"}},
 		backends: map[string]xkms.Backend{"first": first, "second": second},
 	}
 	var keys kms.InspectionCAKeys = srv.TenantCAKeys()
 	destroy := func() error {
-		return keys.DeleteNonExportableCAKey(context.Background(), "acme", "inspection-1", "software:first", "ECDSA-P-256", "")
+		return keys.DeleteNonExportableCAKey(context.Background(), "acme", "inspection-1", "software:first@standalone", "ECDSA-P-256", "")
 	}
 	require.NoError(t, destroy(), "the backend at hand holds no such key")
 	srv.config.Default = "second"
 	require.ErrorIs(t, destroy(), kms.ErrKeyBackendChanged)
+}
+
+// A server names itself to the key service where its records may be read by
+// others, and says nothing where it cannot tell itself from them.
+func TestTenantCAKeys_KeyOwner(t *testing.T) {
+	owner := func(mode string, clustered bool) string {
+		return namedKeyBackend{server: &Server{config: &config.Config{
+			Datastore: config.DatastoreConfig{Mode: mode},
+			Cluster:   config.ClusterConfig{Enabled: clustered, NodeID: 7},
+		}}}.KeyOwner()
+	}
+	assert.Equal(t, "standalone", owner("standalone", false))
+	assert.Equal(t, "node-7", owner("standalone", true))
+	assert.Empty(t, owner("remote", false))
+	assert.Empty(t, namedKeyBackend{server: &Server{}}.KeyOwner())
 }
 
 // The key service is offered the TPM a tenant's keys are made in, and none

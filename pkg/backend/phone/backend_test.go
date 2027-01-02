@@ -363,8 +363,41 @@ func TestBackend_GenerateKey_TransportError(t *testing.T) {
 	attrs := ecdsaP256Attrs("test-key")
 
 	_, err := b.GenerateKey(context.Background(), attrs)
-	if err != transportErr {
+	if !errors.Is(err, transportErr) {
 		t.Errorf("expected transport error, got %v", err)
+	}
+	assert.True(t, outcomeUnknown(err), "the phone may have taken the request")
+}
+
+func outcomeUnknown(err error) bool {
+	var asked interface{ OutcomeUnknown() bool }
+	return errors.As(err, &asked) && asked.OutcomeUnknown()
+}
+
+// Only a request that went out and got no answer leaves open whether the
+// phone makes the key.
+func TestBackend_GenerateKey_OutcomeKnown(t *testing.T) {
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	for name, tc := range map[string]struct {
+		ctx  context.Context
+		resp *pairingproto.Response
+		err  error
+		want error
+	}{
+		"refused":               {context.Background(), mockErrorResponse(pairingproto.ErrorCodeUserCancelled, "no"), nil, ErrUserCancelled},
+		"algorithm refused":     {context.Background(), mockErrorResponse(pairingproto.ErrorCodeUnsupportedAlg, "no"), nil, backend.ErrInvalidAlgorithm},
+		"not connected":         {context.Background(), nil, ErrNotConnected, ErrNotConnected},
+		"cancelled before sent": {cancelled, nil, errors.New("sent"), context.Canceled},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newTestBackend(t, &mockSender{sendFunc: func(context.Context, *pairingproto.Request) (*pairingproto.Response, error) {
+				return tc.resp, tc.err
+			}})
+			_, err := b.GenerateKey(tc.ctx, ecdsaP256Attrs("k"))
+			require.ErrorIs(t, err, tc.want)
+			assert.False(t, outcomeUnknown(err))
+		})
 	}
 }
 
@@ -666,20 +699,29 @@ func TestBackend_DeleteKey_NilAttrs(t *testing.T) {
 	}
 }
 
-func TestBackend_DeleteKey_NotDeleted(t *testing.T) {
-	sender := &mockSender{
-		sendFunc: func(ctx context.Context, req *pairingproto.Request) (*pairingproto.Response, error) {
-			return mockSuccessResponse(pairingproto.LocalDeleteKeyResult{
-				Deleted: false,
-			}), nil
-		},
-	}
-
-	b := newTestBackend(t, sender)
-
-	err := b.DeleteKey(context.Background(), ecdsaP256Attrs("missing-key"))
-	if err != ErrKeyNotFound {
-		t.Errorf("expected ErrKeyNotFound when Deleted is false, got %v", err)
+// Only a result that says "deleted" confirms a deletion, and only the phone's
+// own "key not found" says that there was no key.
+func TestBackend_DeleteKey_NotConfirmed(t *testing.T) {
+	for name, result := range map[string]string{
+		"false":        `{"deleted":false}`,
+		"missing":      `{}`,
+		"null":         `null`,
+		"null deleted": `{"deleted":null}`,
+		"no result":    ``,
+		"malformed":    `{"deleted":"true"}`,
+		"another type": `[true]`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newTestBackend(t, &mockSender{
+				sendFunc: func(context.Context, *pairingproto.Request) (*pairingproto.Response, error) {
+					return &pairingproto.Response{Result: []byte(result)}, nil
+				},
+			})
+			err := b.DeleteKey(context.Background(), ecdsaP256Attrs("test-key"))
+			if !errors.Is(err, ErrInvalidResponse) || errors.Is(err, ErrKeyNotFound) {
+				t.Errorf("expected ErrInvalidResponse, got %v", err)
+			}
+		})
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -274,9 +275,21 @@ func (b *Backend) GenerateKey(ctx context.Context, attrs *types.KeyAttributes) (
 	ctx, cancel := context.WithTimeout(ctx, b.config.RequestTimeout)
 	defer cancel()
 
-	resp, err := b.sendLocalRequest(ctx, pairingproto.MethodLocalGenerateKey, params)
-	if err != nil {
+	// A request that ended before it was sent makes no key, and neither does
+	// one the phone answers with an error. Without an answer the phone may
+	// still make it.
+	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	resp, err := b.exchangeLocalRequest(ctx, pairingproto.MethodLocalGenerateKey, params)
+	if errors.Is(err, ErrBackendClosed) || errors.Is(err, ErrNotConnected) {
+		return nil, err
+	}
+	if err != nil {
+		return nil, unansweredError{err}
+	}
+	if resp.Error != nil {
+		return nil, mapRPCError(resp.Error)
 	}
 
 	result, err := pairingproto.DecodeResult[pairingproto.LocalGenerateKeyResult](resp)
@@ -341,7 +354,10 @@ func (b *Backend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (crypt
 	return newPhoneSigner(b, attrs.CN, keyInfo.Algorithm, pubKey), nil
 }
 
-// DeleteKey removes a key from the phone's hardware keystore.
+// DeleteKey removes a key from the phone's hardware keystore. Nil means that
+// the phone said the key is deleted, and ErrKeyNotFound that it said it holds
+// no such key. Any other answer, a deletion result that does not say "deleted"
+// included, is ErrInvalidResponse: the key may still be there.
 func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if b.closed.Load() {
 		return ErrBackendClosed
@@ -366,7 +382,7 @@ func (b *Backend) DeleteKey(ctx context.Context, attrs *types.KeyAttributes) err
 	}
 
 	if !result.Deleted {
-		return ErrKeyNotFound
+		return ErrInvalidResponse
 	}
 
 	return nil

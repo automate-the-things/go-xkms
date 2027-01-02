@@ -313,8 +313,9 @@ func TestDeleteTenant_RecordReadFailureIsNotMissing(t *testing.T) {
 	assert.False(t, qrdbsdk.IsNotFound(err))
 }
 
-// Records that cannot be prepared stop the deletion before it begins, and a
-// deletion that fails is ended in the records.
+// Records that cannot be prepared stop the deletion before it begins. One that
+// fails leaves the record of the living tenant alone: only records that can
+// take a deletion back are told of it.
 func TestDeleteTenant_RecordsPreparedAndEnded(t *testing.T) {
 	fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
 	records := &endedRecords{unprepared: true}
@@ -328,8 +329,14 @@ func TestDeleteTenant_RecordsPreparedAndEnded(t *testing.T) {
 	records.unprepared = false
 	svc.SetTenantService(failingDeleteTenants{fakeTenantServicer: fake, err: failure})
 	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), failure)
-	assert.Equal(t, 1, records.ended)
+	assert.Zero(t, records.ended, "the record of a tenant that lives on was deleted")
 	assert.False(t, records.released)
+
+	// Records with an abort of their own are told by it alone.
+	lifecycle := &lifecycleRecords{}
+	svc.SetTenantRecords(lifecycle)
+	require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), failure)
+	assert.Equal(t, []string{"begin", "abort"}, lifecycle.calls)
 }
 
 // lifecycleRecords are records that take part in creations and deletions, and
@@ -597,6 +604,20 @@ func (l lockedTenants) LockTenantLifecycle(ctx context.Context, tenantID string)
 	return l.locks.Lock(ctx, tenantID)
 }
 
+// unrecordedTenants are tenants without records whose lock, once taken, is hit
+// by onLock.
+type unrecordedTenants struct {
+	*fakeTenantServicer
+	locks  *leaselock.Locker
+	onLock func()
+}
+
+func (u unrecordedTenants) LockTenantLifecycle(ctx context.Context, tenantID string) (TenantLifecycleLock, error) {
+	lock, err := u.locks.Lock(ctx, tenantID)
+	u.onLock()
+	return lock, err
+}
+
 func createAcme(svc *XKMSService) error {
 	_, err := svc.CreateTenantWithAdmin(context.Background(), &transport.CreateTenantRequest{ID: "acme", Name: "Acme"},
 		TenantFirstAdmin{Username: "first", KeyFingerprint: fmt.Sprintf("%064x", 1)}, nil)
@@ -664,6 +685,14 @@ func TestTenantLifecycle_LockNotHeld(t *testing.T) {
 		records.onBegin = func() { leases.FailRenewals(down) }
 		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), down)
 		assert.Equal(t, []string{"begin", "abort"}, records.calls)
+	})
+	t.Run("lost before a deletion without records", func(t *testing.T) {
+		leases := leaselocktest.New()
+		fake := &fakeTenantServicer{getReturn: &qrdbsdk.ServiceTenantInfo{ID: "acme"}}
+		svc := &XKMSService{}
+		svc.SetTenantService(unrecordedTenants{fake, leaselock.New(leases, "tenants/", time.Minute), func() { leases.FailRenewals(down) }})
+		require.ErrorIs(t, svc.DeleteTenant(context.Background(), "acme"), down)
+		assert.Empty(t, fake.deletedID)
 	})
 	t.Run("lost before the release", func(t *testing.T) {
 		svc, records, leases, onDelete := setup(nil)
