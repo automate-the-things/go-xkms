@@ -53,7 +53,7 @@ func TestClusterCA_SweepAfterFailedDelete(t *testing.T) {
 	replaced := []string{made.ClusterCA.ID, made.FrontProxyCA.ID}
 	count := f.keyCount(t)
 
-	keys := &faultyKeys{TenantCAKeys: f.keys, deleteErr: errDeleteDown}
+	keys := &faultyKeys{Service: f.keys, deleteErr: errDeleteDown}
 	svc.SetTenantCAKeys(keys)
 	rotated, err := svc.RotateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
 	require.NoError(t, err)
@@ -142,7 +142,7 @@ func TestClusterCA_SweepInactiveTenant(t *testing.T) {
 	_, err = svc.CreateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
 	require.NoError(t, err)
 	count := f.keyCount(t)
-	svc.SetTenantCAKeys(&faultyKeys{TenantCAKeys: f.keys, deleteErr: errDeleteDown})
+	svc.SetTenantCAKeys(&faultyKeys{Service: f.keys, deleteErr: errDeleteDown})
 	rotated, err := svc.RotateKubernetesClusterCAs(ctx, kubeTenant, kubeReq("prod"))
 	require.NoError(t, err)
 	require.Len(t, rotated.PendingDeletion, 2)
@@ -186,7 +186,7 @@ func TestClusterCA_SweepOverREST(t *testing.T) {
 		assert.Len(t, answer.PendingDeletion, wantPending)
 	}
 
-	svc.SetTenantCAKeys(&faultyKeys{TenantCAKeys: f.keys, deleteErr: errDeleteDown})
+	svc.SetTenantCAKeys(&faultyKeys{Service: f.keys, deleteErr: errDeleteDown})
 	send(h.RotateTenantKubernetesClusterCAs, http.StatusOK, 2)
 	send(h.SweepTenantKubernetesClusterCAs, http.StatusInternalServerError, 0)
 	send(h.GetTenantKubernetesClusterCAs, http.StatusOK, 2)
