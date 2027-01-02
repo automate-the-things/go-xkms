@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/dao"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
@@ -581,13 +582,19 @@ func TestStoreLimitsCountersUnderAnUnknownCondition(t *testing.T) {
 		}, false},
 		"new version that raises its base": {func(r *Record) { r.Material(3); r.Usage.OperationsBase = 5 }, false},
 		"new version that drops uses":      {func(r *Record) { r.Material(3); r.Usage.Uses -= 5 }, false},
+		"bytes charged for no operation":   {func(r *Record) { r.Usage.Bytes += 7 }, false},
+		"use with bytes and no operation": {func(r *Record) {
+			r.UseMetered(OpEncrypt, false, 0, now)
+			r.Usage.Bytes += 7
+		}, false},
+		"new version with bytes and no operation": {func(r *Record) { r.Material(3); r.Usage.Bytes = 7 }, false},
 
 		"charge":                         {func(r *Record) { r.Use(OpEncrypt, 7, now) }, true},
-		"use counted for no operation":   {func(r *Record) { r.Usage.Uses++ }, true},
+		"use that is not metered":        {func(r *Record) { r.UseMetered(OpEncrypt, false, 0, now) }, true},
 		"charge of a counted use":        {func(r *Record) { r.ChargeSafety(7) }, true},
 		"charges of several operations":  {func(r *Record) { r.Use(OpEncrypt, 7, now); r.Use(OpSign, 0, now); r.Use(OpSign, 0, now) }, true},
 		"release":                        {func(r *Record) { r.UseMetered(OpReleaseKey, false, 0, now) }, true},
-		"release given back":             {giveBack, true},
+		"release given back":             {giveBack, true}, // by a Put, which expects no record, refused
 		"new version":                    {func(r *Record) { r.Material(3) }, true},
 		"charge of a new version":        {func(r *Record) { r.Material(3); r.Use(OpEncrypt, 7, now) }, true},
 		"disable that changes no number": {func(r *Record) { r.Status = StatusDisabled }, true},
@@ -621,7 +628,7 @@ func TestStoreLimitsCountersUnderAnUnknownCondition(t *testing.T) {
 				}
 				got, _, loadErr := s.Load(ctx, "acme", "software", "k")
 				require.NoError(t, loadErr)
-				if tc.allowed {
+				if tc.allowed && (name != "release given back" || write != "put") {
 					require.NoError(t, err, write)
 					assert.Equal(t, next, got, write)
 					continue
@@ -630,6 +637,85 @@ func TestStoreLimitsCountersUnderAnUnknownCondition(t *testing.T) {
 				require.ErrorAs(t, err, &invalid, write)
 				assert.Equal(t, read, got, write)
 			}
+		})
+	}
+}
+
+// A release is given back only over the record it was counted in. A Put names
+// no such record, so one of a copy read before the release was counted would
+// take the count off again: it is refused, and both counters stay.
+func TestStoreGivesAReleaseBackOnlyOverTheExpectedRecord(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(1_700_000_000, 0)
+	s, _ := newRawConditionStore(t, storedConditions["unknown field"])
+	load := func() *Record {
+		t.Helper()
+		rec, found, err := s.Load(ctx, "acme", "software", "k")
+		require.NoError(t, err)
+		require.True(t, found)
+		return rec
+	}
+	first := load()
+	first.UseMetered(OpReleaseKey, false, 0, now)
+	require.NoError(t, s.Put(ctx, "acme", first), "a Put that counts a release is written")
+
+	stale := load()
+	counted := stale.Clone()
+	counted.UseMetered(OpReleaseKey, false, 0, now)
+	swapped, err := s.CompareAndPut(ctx, "acme", stale, counted)
+	require.NoError(t, err)
+	require.True(t, swapped)
+
+	disabled := stale.Clone()
+	disabled.Status = StatusDisabled
+	for name, rec := range map[string]*Record{"as read": stale, "disabled": disabled} {
+		var invalid *InvalidReleaseConditionError
+		require.ErrorAs(t, s.Put(ctx, "acme", rec), &invalid, name)
+		got := load()
+		assert.Equal(t, uint64(2), got.Usage.Uses, name)
+		assert.Equal(t, uint64(2), got.OperationCounts[OpReleaseKey], name)
+		assert.Equal(t, stale.Status, got.Status, name)
+	}
+
+	swapped, err = s.CompareAndPut(ctx, "acme", counted, stale)
+	require.NoError(t, err)
+	require.True(t, swapped, "the record it was counted in is expected")
+	assert.Equal(t, stale, load())
+}
+
+// A document that names release twice decodes to one condition of both, and a
+// write of such a record stores the whole condition: a restriction only an
+// earlier member states stays.
+func TestStoreWritesTheWholeConditionOfARepeatedMember(t *testing.T) {
+	ctx := context.Background()
+	for _, how := range []string{"put", "compare and put"} {
+		t.Run(how, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			s, stored := newRawRecordStore(t, func(raw string) string {
+				return strings.Replace(raw, `"release": {`, `"release": { "min_root_class": "platform-rooted" }, "release": {`, 1)
+			})
+			require.Equal(t, 2, strings.Count(stored(), `"release": {`))
+			read, found, err := s.Load(ctx, "acme", "software", "k")
+			require.NoError(t, err)
+			require.True(t, found)
+			require.Equal(t, claims.RootPlatformRooted, read.Policy.Release.MinRootClass)
+
+			counted := read.Clone()
+			counted.Use(OpSign, 0, time.Unix(1_700_000_000, 0))
+			if how == "put" {
+				require.NoError(t, s.Put(ctx, "acme", counted))
+			} else {
+				swapped, err := s.CompareAndPut(ctx, "acme", read, counted)
+				require.NoError(t, err)
+				require.True(t, swapped)
+			}
+			got, _, err := s.Load(ctx, "acme", "software", "k")
+			require.NoError(t, err)
+			assert.Equal(t, uint64(1), got.Usage.Uses)
+			assert.Equal(t, claims.RootPlatformRooted, got.Policy.Release.MinRootClass)
+			assert.Contains(t, stored(), "min_firmware")
+			require.Error(t, got.Policy.Release.Validate(), "the member this build does not know stays too")
 		})
 	}
 }

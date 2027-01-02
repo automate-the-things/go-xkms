@@ -158,10 +158,29 @@ func TestResults_KeepRefusesANonAtomicStore(t *testing.T) {
 	}
 }
 
-// A nil DAOResultStore is a missing store, whatever interface it is in.
-func TestNewResults_RefusesANilDAOResultStore(t *testing.T) {
-	var missing *appraisal.DAOResultStore
-	for name, store := range map[string]appraisal.ResultStore{"no store": nil, "nil DAO store": missing} {
+// mapStore is a ResultStore whose nil value is not a pointer.
+type mapStore map[string][]byte
+
+func (s mapStore) Get(_ context.Context, key string) ([]byte, bool, error) {
+	value, found := s[key]
+	return value, found, nil
+}
+
+func (s mapStore) Put(_ context.Context, key string, value []byte) error {
+	s[key] = value
+	return nil
+}
+
+func (s mapStore) Scan(context.Context, string) (map[string][]byte, error) { return s, nil }
+
+// A nil store of any type is a missing store, whatever interface it is in.
+func TestNewResults_RefusesANilStoreOfAnyType(t *testing.T) {
+	for name, store := range map[string]appraisal.ResultStore{
+		"no store":         nil,
+		"nil DAO store":    (*appraisal.DAOResultStore)(nil),
+		"nil memory store": (*appraisaltest.MemoryStore)(nil),
+		"nil map store":    mapStore(nil),
+	} {
 		t.Run(name, func(t *testing.T) {
 			results, err := appraisal.NewResults(store)
 			if !errors.Is(err, appraisal.ErrResultsConfig) || results != nil {
@@ -304,31 +323,78 @@ func TestNewDAOResultStore_LeavesNothingInAPrefixedBackend(t *testing.T) {
 	}
 }
 
+// swapHonoursEndKV refuses a swap whose context has ended and inserts
+// regardless of it.
+type swapHonoursEndKV struct {
+	qrdbsdk.AtomicKVStore
+}
+
+func (s swapHonoursEndKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	return s.AtomicKVStore.PutIfAbsent(context.WithoutCancel(ctx), key, value)
+}
+
+func (s swapHonoursEndKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	return s.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// What one guarded write of a store does with an ended context says nothing
+// of the other, so opening the store tries no insert: under a prefix even
+// the empty key names a record.
+func TestNewDAOResultStore_TriesNoInsert(t *testing.T) {
+	ctx := context.Background()
+	backend := storage.NewMemory()
+	t.Cleanup(func() { _ = backend.Close() })
+	prefixed, err := storage.NewPrefixBackend(backend, "results/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := kvadapter.New(prefixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atomic, ok := kv.(qrdbsdk.AtomicKVStore)
+	if !ok {
+		t.Fatal("the adapter has no guarded writes")
+	}
+	if _, err := appraisal.NewDAOResultStore(dao.NewStoreFactory(swapHonoursEndKV{atomic})); err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := backend.List(ctx, ""); err != nil || len(keys) != 0 {
+		t.Fatalf("opening the store left %v, %v", keys, err)
+	}
+}
+
 // A DAOResultStore has the conditional-write methods over every datastore
 // client, so the Appraiser is refused one whose client cannot serve them. A
-// datastore that cannot answer now is not taken for one without them.
+// datastore that cannot answer now is not taken for one without them. The
+// insert is not tried when the store is opened, so a client that lacks only
+// that is told by the first result kept.
 func TestNewAppraiser_AsksTheResultStoresClient(t *testing.T) {
 	ctx := context.Background()
 	for name, tc := range map[string]struct {
 		kv      func(qrdbsdk.AtomicKVStore) qrdbsdk.KVStore
 		refused bool
+		keepErr error
 	}{
-		"client with guarded writes": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore { return kv }, false},
-		"client without guarded writes": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+		"client with guarded writes": {kv: func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore { return kv }},
+		"client without guarded writes": {kv: func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
 			return guardedVerbsKV{kv, qrdbsdk.ErrKVAtomicWriteUnsupported, qrdbsdk.ErrKVAtomicWriteUnsupported}
-		}, true},
-		"client that swaps and cannot insert": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+		}, refused: true},
+		"client that swaps and cannot insert": {kv: func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
 			return guardedVerbsKV{AtomicKVStore: kv, insertErr: qrdbsdk.ErrKVAtomicWriteUnsupported}
-		}, true},
-		"client that inserts and cannot swap": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+		}, keepErr: appraisal.ErrResultKeepNotAtomic},
+		"client that inserts and cannot swap": {kv: func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
 			return guardedVerbsKV{AtomicKVStore: kv, swapErr: qrdbsdk.ErrKVAtomicWriteUnsupported}
-		}, true},
-		"store without the methods": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+		}, refused: true},
+		"store without the methods": {kv: func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
 			return struct{ qrdbsdk.KVStore }{kv}
-		}, true},
-		"datastore that cannot answer now": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+		}, refused: true},
+		"datastore that cannot answer now": {kv: func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
 			return guardedVerbsKV{kv, errors.New("no leader"), errors.New("no leader")}
-		}, false},
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			memory := qrdbsdk.NewMemoryKVStore()
@@ -351,6 +417,12 @@ func TestNewAppraiser_AsksTheResultStoresClient(t *testing.T) {
 			if !tc.refused {
 				if err != nil || app == nil {
 					t.Fatalf("NewAppraiser = %v, %v", app, err)
+				}
+				if tc.keepErr == nil {
+					return
+				}
+				if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{ID: "r1"}); !errors.Is(err, tc.keepErr) {
+					t.Fatalf("Keep = %v, want %v", err, tc.keepErr)
 				}
 				return
 			}

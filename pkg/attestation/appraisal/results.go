@@ -24,6 +24,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strings"
 	"time"
@@ -51,7 +52,7 @@ const maxResultAttempts = 4
 
 var (
 	// ErrResultsConfig is returned by NewResults without a store, a nil
-	// *DAOResultStore included.
+	// value of any store type included.
 	ErrResultsConfig = errors.New("attestation results: a result store is required")
 
 	// ErrResultContended reports that the latest result of an attestation
@@ -133,10 +134,22 @@ type Results struct {
 
 // NewResults returns the attestation results kept in store.
 func NewResults(store ResultStore) (*Results, error) {
-	if s, ok := store.(*DAOResultStore); store == nil || ok && s == nil {
+	if isNil(store) {
 		return nil, ErrResultsConfig
 	}
 	return &Results{store: store}, nil
+}
+
+// isNil reports whether store is nil or holds the nil value of its type.
+func isNil(store ResultStore) bool {
+	if store == nil {
+		return true
+	}
+	switch v := reflect.ValueOf(store); v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	}
+	return false
 }
 
 // AttestationSubject returns the subject an attestation key's results are
@@ -434,7 +447,7 @@ func resultIDKey(tenant, id string) (string, error) {
 }
 
 // keeps reports whether Keep can keep a result: its store has the
-// conditional writes a kept result needs.
+// conditional writes a kept result needs, as far as it can tell without one.
 func (r *Results) keeps() bool {
 	_, ok := r.atomicStore()
 	return ok
@@ -480,6 +493,10 @@ func (r *Results) Keep(ctx context.Context, tenant string, result *AttestationRe
 		return ErrResultKeepNotAtomic
 	}
 	stored, err := atomic.PutIfAbsent(ctx, key, data)
+	if errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported) {
+		// NewDAOResultStore asks only for the swap.
+		return fmt.Errorf("%w: %w", ErrResultKeepNotAtomic, err)
+	}
 	if err != nil {
 		return err
 	}
@@ -618,13 +635,13 @@ func (e *resultEntity) SetEntityID(id uint64) { e.ID = id }
 type DAOResultStore struct {
 	records qrdbsdk.GenericDAO[*resultEntity]
 
-	// unguarded reports that the datastore client lacks a guarded write, so
-	// PutIfAbsent or CompareAndSwap would fail on every call.
+	// unguarded reports that the datastore client lacks the guarded swap, so
+	// CompareAndSwap would fail on every call.
 	unguarded bool
 }
 
-// guardedWriteProbeTimeout bounds the questions NewDAOResultStore asks its
-// datastore, both together.
+// guardedWriteProbeTimeout bounds the question NewDAOResultStore asks its
+// datastore.
 const guardedWriteProbeTimeout = 2 * time.Second
 
 // guardedWriteProbeKey is the key the swap of that question names. No record
@@ -633,10 +650,12 @@ const guardedWriteProbeKey = "/guarded-write-probe"
 
 // NewDAOResultStore opens the result-record DAO on daos. DatabaseName must
 // already be ensured on it. It asks the datastore whether its client has the
-// guarded writes of an AtomicResultStore, the insert a kept result needs and
-// the swap, so NewAppraiser refuses a store over one that lacks either
-// (ErrResultKeepNotAtomic). A datastore that does not answer within
-// guardedWriteProbeTimeout is not refused.
+// guarded swap of an AtomicResultStore, so NewAppraiser refuses a store over
+// one that lacks it (ErrResultKeepNotAtomic). The insert a kept result needs
+// is not asked for, since no such question is sure to store nothing: a client
+// that lacks only the insert fails the first Results.Keep with the same
+// error. A datastore that does not answer within guardedWriteProbeTimeout is
+// not refused.
 func NewDAOResultStore(daos *qrdbsdk.DAOFactory) (*DAOResultStore, error) {
 	if daos == nil {
 		return nil, &ConfigError{Field: "DAOs", Reason: "is required"}
@@ -646,27 +665,25 @@ func NewDAOResultStore(daos *qrdbsdk.DAOFactory) (*DAOResultStore, error) {
 	if err != nil {
 		return nil, &ConfigError{Field: "DAOs", Reason: "cannot open the " + resultsEntityType + " DAO", Cause: err}
 	}
-	return &DAOResultStore{records: records, unguarded: lacksGuardedWrites(daos.KVStoreForPartition(DatabaseName, 0))}, nil
+	return &DAOResultStore{records: records, unguarded: lacksGuardedSwap(daos.KVStoreForPartition(DatabaseName, 0))}, nil
 }
 
-// lacksGuardedWrites reports whether store cannot insert a record only where
-// none is, or cannot swap one. A store of the SDK has both methods whatever
-// its client can do, and nothing but a call tells: it answers that its client
-// has none before it looks at the context or the key. So each write is asked
-// on a context that has already ended, which reaches no storage in a store
-// that honours it, and neither can store anything in one that does not:
+// lacksGuardedSwap reports whether store cannot swap a record. A store of the
+// SDK has the methods of both guarded writes whatever its client can do, and
+// nothing but a call tells: it answers that its client has none before it
+// looks at the context or the key. The swap can be asked without a write in
+// any store: it names a record that is not there, and would replace a value
+// with itself. Its context has ended too, so a store that honours that
+// reaches no storage.
 //
-//   - The swap names a record that is not there, and would replace a value
-//     with itself.
-//   - The insert names no key, and is asked only of a store that refused the
-//     swap for the ended context. A store that runs a call regardless may put
-//     a prefix before the key and keep the record; its methods are taken at
-//     their word.
+// An insert has no such form. What a store does with the context of a swap
+// says nothing of its insert, and under a key prefix even the empty key names
+// a record, so the insert is left to the first real one.
 //
 // Only the answer that the write is unsupported counts. A datastore that
-// cannot answer now (sealed, without a leader, blocked) may have both, and
+// cannot answer now (sealed, without a leader, blocked) may have it, and
 // fails the write itself if not.
-func lacksGuardedWrites(store qrdbsdk.KVStore) bool {
+func lacksGuardedSwap(store qrdbsdk.KVStore) bool {
 	atomic, ok := store.(qrdbsdk.AtomicKVStore)
 	if !ok {
 		return true
@@ -676,9 +693,6 @@ func lacksGuardedWrites(store qrdbsdk.KVStore) bool {
 	probe := []byte("{}")
 	err := askWithin(guardedWriteProbeTimeout, func() error {
 		_, err := atomic.CompareAndSwap(ended, guardedWriteProbeKey, probe, probe)
-		if errors.Is(err, context.Canceled) {
-			_, err = atomic.PutIfAbsent(ended, "", probe)
-		}
 		return err
 	})
 	return errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported)
