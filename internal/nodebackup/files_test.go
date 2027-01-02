@@ -281,7 +281,7 @@ func TestInventory_OfflineCADirectories(t *testing.T) {
 			pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600))
 	}
 	require.Eventually(t, func() bool {
-		_, err := os.Lstat(filepath.Join(dataDir, "admin-key.pem"))
+		_, err := os.Lstat(filepath.Join(dataDir, "admin-cert.pem")) // written last
 		return err == nil
 	}, 60*time.Second, 50*time.Millisecond, "the server imports what offline-ca-issued holds")
 	assert.Subset(t, collectNames(t, dataDir), []string{"offline-ca-issued", "offline-ca-requests"})
