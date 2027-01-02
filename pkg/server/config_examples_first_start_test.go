@@ -96,18 +96,18 @@ func TestExampleConfigs_FirstStart(t *testing.T) {
 			n := newSampleNode(t, xkmsd, sample.file)
 			n.init(t)
 			n.start(t)
+			n.waitSealed(t, sample.unseal)
+			if n.cfg.Protocols.REST {
+				n.requireHealthProbe(t, "Dockerfile."+sample.name)
+				n.requireHealth(t, "cert.pem", http.StatusServiceUnavailable)
+			}
 			n.unseal(t, sample.unseal)
-			roots := n.requireCAIssuedCertificate(t, sample.unseal)
+			n.requireCAIssuedCertificate(t, sample.unseal)
 			n.requireStarted(t)
 
 			if n.cfg.Protocols.REST {
-				n.requireHealthProbe(t)
-				assert.Equal(t, http.StatusOK, n.getHealth(t, &http.Transport{TLSClientConfig: n.clientTLS(t, roots)}))
-			}
-			if sample.name == "quic" {
-				tr := &http3.Transport{TLSClientConfig: n.clientTLS(t, roots)}
-				defer func() { assert.NoError(t, tr.Close()) }()
-				assert.Equal(t, http.StatusOK, n.getHealth(t, tr), "HTTP/3 answers on rest_port over UDP")
+				n.requireHealthProbe(t, "Dockerfile."+sample.name)
+				n.requireHealth(t, "ca-bundle.pem", http.StatusOK)
 			}
 			if n.cfg.Metrics.Enabled {
 				n.requirePlainMetrics(t)
@@ -115,7 +115,7 @@ func TestExampleConfigs_FirstStart(t *testing.T) {
 
 			n.stop(t)
 			if n.cfg.Protocols.REST {
-				require.Error(t, n.healthProbe(t), "the image health check must fail when nothing listens")
+				require.Error(t, n.healthProbe(t, "Dockerfile."+sample.name), "the image health check must fail when nothing listens")
 			}
 		})
 	}
@@ -126,17 +126,7 @@ func TestExampleConfigs_FirstStart(t *testing.T) {
 // #4162 they published a UDP port nothing opens, and the REST health checks
 // sent no client certificate to a listener that requires one.
 func TestProductionImages_PortsAndHealthChecks(t *testing.T) {
-	var compose struct {
-		Services map[string]struct {
-			Ports       []string `yaml:"ports"`
-			Healthcheck struct {
-				Test []string `yaml:"test"`
-			} `yaml:"healthcheck"`
-		} `yaml:"services"`
-	}
-	raw, err := os.ReadFile(repoPath("docker-compose.production.yml"))
-	require.NoError(t, err)
-	require.NoError(t, yaml.Unmarshal(raw, &compose))
+	compose := readProductionCompose(t)
 
 	for _, name := range []string{"server", "rest", "grpc", "quic", "mcp"} {
 		t.Run(name, func(t *testing.T) {
@@ -148,7 +138,8 @@ func TestProductionImages_PortsAndHealthChecks(t *testing.T) {
 			require.True(t, ok, "no service xkms-%s", name)
 			var published []string
 			for _, p := range service.Ports {
-				published = append(published, containerPort(p))
+				_, container := composePort(t, p)
+				published = append(published, container)
 			}
 			assert.ElementsMatch(t, opened, published, "compose publishes what the sample opens")
 
@@ -365,9 +356,97 @@ func openedPorts(cfg *config.Config) []string {
 	return ports
 }
 
-// containerPort returns the container side of a compose "host:container" port.
-func containerPort(mapping string) string {
-	return mapping[strings.LastIndex(mapping, ":")+1:]
+// productionCompose is what the tests read of docker-compose.production.yml.
+type productionCompose struct {
+	Services map[string]struct {
+		Ports       []string `yaml:"ports"`
+		Healthcheck struct {
+			Test []string `yaml:"test"`
+		} `yaml:"healthcheck"`
+	} `yaml:"services"`
+}
+
+func readProductionCompose(t *testing.T) productionCompose {
+	t.Helper()
+	raw, err := os.ReadFile(repoPath("docker-compose.production.yml"))
+	require.NoError(t, err)
+	var compose productionCompose
+	require.NoError(t, yaml.Unmarshal(raw, &compose))
+	return compose
+}
+
+// composePort splits a compose "host:container[/udp]" port into its host side
+// and its container side. Both carry the "/udp".
+func composePort(t *testing.T, mapping string) (string, string) {
+	t.Helper()
+	host, container, found := strings.Cut(mapping, ":")
+	require.True(t, found, "port %q names no host port", mapping)
+	if strings.HasSuffix(container, "/udp") {
+		host += "/udp"
+	}
+	return host, container
+}
+
+// TestProductionCompose_HostPortsMatchTheGuides compares the host side of each
+// published port with the port table of docs/deployment/docker.md and with the
+// addresses the guides send a request to after they start a service.
+func TestProductionCompose_HostPortsMatchTheGuides(t *testing.T) {
+	published := map[string][]string{}
+	hostREST := map[string]string{}
+	for name, service := range readProductionCompose(t).Services {
+		for _, p := range service.Ports {
+			host, container := composePort(t, p)
+			published[name] = append(published[name], host+" "+container)
+			if container == "8443" {
+				hostREST[name] = host
+			}
+		}
+	}
+
+	raw, err := os.ReadFile(repoPath("docs/deployment/docker.md"))
+	require.NoError(t, err)
+	_, table, found := strings.Cut(string(raw), "| Service | External Port | Internal Port |\n")
+	require.True(t, found, "docker.md has no table of the compose ports")
+	services := map[string]string{"Unified Server": "xkms-server", "REST-only": "xkms-rest", "gRPC-only": "xkms-grpc", "QUIC-only": "xkms-quic", "MCP-only": "xkms-mcp"}
+	documented := map[string][]string{}
+	for _, row := range strings.Split(table, "\n")[1:] {
+		cells := strings.Split(row, "|")
+		if len(cells) != 5 {
+			break
+		}
+		label, _, _ := strings.Cut(strings.TrimSpace(cells[1]), " (")
+		name, ok := services[label]
+		require.True(t, ok, "docker.md: no service for the row %q", row)
+		host, container := strings.Fields(cells[2])[0], strings.Fields(cells[3])[0]
+		if !strings.Contains(cells[2], "UDP") || strings.Contains(cells[2], "TCP") {
+			documented[name] = append(documented[name], host+" "+container)
+		}
+		if strings.Contains(cells[2], "UDP") {
+			documented[name] = append(documented[name], host+"/udp "+container+"/udp")
+		}
+	}
+	require.Len(t, documented, len(published))
+	for name, ports := range published {
+		assert.ElementsMatch(t, ports, documented[name], "%s: compose and docker.md", name)
+	}
+
+	address := regexp.MustCompile(`https://localhost:(\d+)`)
+	for _, use := range []struct {
+		service string
+		at      guideSection
+		part    string
+	}{
+		{"xkms-server", guideSection{"examples/config/README.md", "### With Docker Compose\n"}, "/v1/barrier/unseal"},
+		{"xkms-server", guideSection{"docs/deployment/docker-quickstart.md", "### All Protocols (Unified Server)\n"}, "up -d xkms-server"},
+		{"xkms-rest", guideSection{"docs/deployment/docker-quickstart.md", "### REST API Only\n"}, "up -d xkms-rest"},
+		{"xkms-rest", guideSection{"docs/deployment/docker.md", "### Running REST-Only Server\n"}, "up -d xkms-rest"},
+	} {
+		uses := address.FindAllStringSubmatch(guideBlock(t, use.at.file, use.at.section, use.part), -1)
+		require.NotEmpty(t, uses, "%v sends no request", use.at)
+		for _, m := range uses {
+			assert.Equal(t, hostREST[use.service], m[1], "%v: the host port of %s", use.at, use.service)
+		}
+	}
 }
 
 // dockerfileExposeAndProbe returns the ports of the EXPOSE instructions and the
@@ -598,10 +677,8 @@ func (n *sampleNode) address(protocol string) (string, string) {
 	return "tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(port[protocol]))
 }
 
-// unseal waits for the sealed window, sends the passphrase over protocol with
-// go-qrdb's client, which is what the qrdb CLI of the README uses, and waits
-// for the barrier to report itself open.
-func (n *sampleNode) unseal(t *testing.T, protocol string) {
+// waitSealed waits until the sealed window answers over protocol.
+func (n *sampleNode) waitSealed(t *testing.T, protocol string) {
 	t.Helper()
 	n.eventually(t, "sealed window", func(ctx context.Context) error {
 		status, err := n.barrierStatus(ctx, t, protocol, "cert.pem")
@@ -613,7 +690,13 @@ func (n *sampleNode) unseal(t *testing.T, protocol string) {
 		}
 		return nil
 	})
+}
 
+// unseal sends the passphrase over protocol with go-qrdb's client, which is what
+// the qrdb CLI of the README uses, and waits for the barrier to report itself
+// open.
+func (n *sampleNode) unseal(t *testing.T, protocol string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), sampleStepTimeout)
 	defer cancel()
 	client, err := n.barrierClient(ctx, t, protocol, "cert.pem")
@@ -774,27 +857,56 @@ func (n *sampleNode) requirePlainMetrics(t *testing.T) {
 	})
 }
 
-// requireHealthProbe runs the health check of the REST images against the
-// unsealed node, whose listener may require a client certificate.
-func (n *sampleNode) requireHealthProbe(t *testing.T) {
+// requireHealth asks /health over TCP and, where the sample serves it, over
+// HTTP/3, with the certificate of caFile as the only one trusted.
+func (n *sampleNode) requireHealth(t *testing.T, caFile string, want int) {
 	t.Helper()
-	require.NoError(t, n.healthProbe(t), "the image health check must pass on an unsealed node")
+	roots, err := certPoolFromFile(n.tlsFile(caFile))
+	require.NoError(t, err)
+	require.Equal(t, want, n.getHealth(t, &http.Transport{TLSClientConfig: n.clientTLS(t, roots)}))
+	if n.cfg.REST.HTTP3Enabled() {
+		tr := &http3.Transport{TLSClientConfig: n.clientTLS(t, roots)}
+		defer func() { assert.NoError(t, tr.Close()) }()
+		require.Equal(t, want, n.getHealth(t, tr), "HTTP/3 answers on rest_port over UDP")
+	}
 }
 
-// healthProbe runs the HEALTHCHECK command of Dockerfile.rest, with the port of
-// this node in place of 8443.
-func (n *sampleNode) healthProbe(t *testing.T) error {
+// requireHealthProbe runs the health check of an image against the node, sealed
+// or not: it must pass, whatever client certificate the listener requires.
+func (n *sampleNode) requireHealthProbe(t *testing.T, dockerfile string) {
 	t.Helper()
-	_, probe := dockerfileExposeAndProbe(t, "Dockerfile.rest")
+	require.NoError(t, n.healthProbe(t, dockerfile), "the image health check must pass on a node that listens")
+}
+
+// netstatStandIn answers "netstat -lnu", which the QUIC image has from
+// net-tools, out of the same kernel tables, in the same columns.
+const netstatStandIn = `#!/bin/bash
+[ "$*" = -lnu ] || { echo "unexpected netstat $*" >&2; exit 2; }
+for table in /proc/net/udp /proc/net/udp6; do
+	while read -r _ local _; do
+		case "$local" in *:*) echo "udp 0 0 any:$((16#${local##*:})) 0.0.0.0:*" ;; esac
+	done <"$table"
+done
+`
+
+// healthProbe runs the HEALTHCHECK command of an image, with the port of this
+// node in place of 8443.
+func (n *sampleNode) healthProbe(t *testing.T, dockerfile string) error {
+	t.Helper()
+	_, probe := dockerfileExposeAndProbe(t, dockerfile)
 	probe = strings.ReplaceAll(probe, "8443", strconv.Itoa(n.cfg.Server.RESTPort))
 	argv := []string{"sh", "-c", probe}
 	if strings.HasPrefix(probe, "[") {
 		argv = nil
 		require.NoError(t, yaml.Unmarshal([]byte(probe), &argv))
 	}
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "netstat"), []byte(netstatStandIn), 0o700))
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, argv[0], argv[1:]...).CombinedOutput()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = append(os.Environ(), "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%s: %w: %s", probe, err, out)
 	}
