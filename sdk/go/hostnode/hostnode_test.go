@@ -143,22 +143,43 @@ func TestStart_StandaloneNodeWithHostModule(t *testing.T) {
 	assert.Equal(t, hostModuleBody, body)
 }
 
+// namedModule is a host module with a name of the test's choice.
+type namedModule struct {
+	qrdbserver.BaseModule
+	name string
+}
+
+func (m namedModule) Name() string { return m.name }
+
 // TestStart_RefusesBadInput checks that Start's refusals can be matched
-// through this package alone.
+// through this package alone: no configuration, and every module list the
+// host-embedding guide says is refused.
 func TestStart_RefusesBadInput(t *testing.T) {
 	hn, err := hostnode.Start(hostnode.Config{})
 	require.ErrorIs(t, err, hostnode.ErrConfigMissing)
 	assert.Nil(t, hn)
 
-	hn, err = hostnode.Start(hostnode.Config{
-		Config:  hostSettings(t, t.TempDir()),
-		Modules: []qrdbserver.ServiceModule{hostModule{}, hostModule{}},
-	})
-	var modErr *hostnode.ModuleError
-	require.ErrorAs(t, err, &modErr)
-	assert.Equal(t, 1, modErr.Index)
-	assert.Nil(t, hn)
+	for name, tt := range map[string]struct {
+		modules []qrdbserver.ServiceModule
+		index   int
+	}{
+		"nil":                    {[]qrdbserver.ServiceModule{nil}, 0},
+		"unnamed":                {[]qrdbserver.ServiceModule{namedModule{}}, 0},
+		"duplicate":              {[]qrdbserver.ServiceModule{hostModule{}, hostModule{}}, 1},
+		"the xkms module's name": {[]qrdbserver.ServiceModule{hostModule{}, namedModule{name: "xkms"}}, 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hn, err := hostnode.Start(hostnode.Config{
+				Config:  hostSettings(t, t.TempDir()),
+				Modules: tt.modules,
+			})
+			var modErr *hostnode.ModuleError
+			require.ErrorAs(t, err, &modErr)
+			assert.Equal(t, tt.index, modErr.Index)
+			assert.Nil(t, hn)
 
-	_, completion := hostnode.BootCompletionFailure(err)
-	assert.False(t, completion, "a refused module opened no node")
+			_, completion := hostnode.BootCompletionFailure(err)
+			assert.False(t, completion, "a refused module opened no node")
+		})
+	}
 }

@@ -1,6 +1,6 @@
 # Init Ceremony — User Guide
 
-> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-10-04
+> **Status: NORMATIVE** · Feature: `init-ceremony` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Bootstrap a new server
 
@@ -9,8 +9,8 @@
    as `--data-dir` (here `/var/lib/xkms`), so `xkmsd init` and `xkmsd run`
    share one datastore and `xkmsd run` accepts the administrator's
    certificate (the ceremony root init wrote joins its client CAs).
-   `--data-dir` is only the fallback for an empty `datastore.path` and the
-   directory init writes its artifacts to.
+   `datastore.path` is required; `--data-dir` only names the directory init
+   writes its files to.
    The shipped `configs/xkmsd.yaml` serves only the Unix socket on a loopback
    `server.host`; clients bootstrap over REST, so open the REST listener on
    every interface and name the certificate after the host clients dial:
@@ -50,6 +50,9 @@
    xkmsd init --config xkmsd.yaml --data-dir /var/lib/xkms \
      --hostname kms.example.com --so-pin "$XKMS_SO_PIN" --admin-factor mtls
    ```
+
+   With a `passphrase` barrier the Security Officer PIN is also the
+   passphrase init unseals the node with. Keep it: every later unseal needs it.
 
 3. Keep `/var/lib/xkms/ca-bundle.pem` (the bundle init writes under
    `--data-dir`) on the server: it is the client-authentication root the

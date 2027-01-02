@@ -34,7 +34,7 @@ import (
 // The CA issues an EK certificate only after the device proved it holds the
 // EK's private half: a TPM2_MakeCredential challenge against the EK, which
 // only that TPM can answer with TPM2_ActivateCredential (TCG EK Credential
-// Profile v2.6 §2.2, TCG DevID v1.10 §6.1.2). endorse-01's identifier is the
+// Profile v2.7 §2.2, TCG DevID v1.10 §6.1.2). endorse-01's identifier is the
 // EK itself, not an address, so the server never dials the device; the
 // exchange runs over two client POSTs to the challenge URL:
 //
@@ -45,7 +45,9 @@ import (
 //  2. {"challengeId": ..., "secret": base64url(secret)}: the verifier hands
 //     the secret to the CA, which mints a single-use activation token bound
 //     to the EK and the account's tenant. The token is recorded on the
-//     challenge and spent by finalization.
+//     challenge and spent by finalization. This answer also carries the
+//     hardware evidence ("format", "evidence", "key"), which is checked
+//     before the secret reaches the CA (endorse_evidence.go).
 //
 // Any other answer (an empty payload included) is refused: no endorse-01
 // challenge becomes valid without a completed activation.
@@ -60,7 +62,8 @@ var (
 	ErrEndorseActivationUnsupported = errors.New("handlers: the CA does not support EK credential activation")
 
 	// ErrEndorseActivationMalformed is returned for an activation payload
-	// that does not decode, or that mixes the begin and complete steps.
+	// that does not decode, that mixes the begin and complete steps, or
+	// that sends evidence with the begin step.
 	ErrEndorseActivationMalformed = errors.New("handlers: malformed endorse-01 activation payload")
 
 	// ErrEndorseActivationNotBound is returned when the completion names an
@@ -70,11 +73,15 @@ var (
 )
 
 // endorseActivationPayload is the client's endorse-01 challenge payload: the
-// begin step carries ActivationKey, the complete step ChallengeID and Secret.
+// begin step carries ActivationKey, the complete step ChallengeID, Secret and
+// the hardware evidence.
 type endorseActivationPayload struct {
 	ActivationKey string `json:"activationKey,omitempty"`
 	ChallengeID   string `json:"challengeId,omitempty"`
 	Secret        string `json:"secret,omitempty"`
+	// Evidence is only seen here, so that the begin step can refuse it;
+	// checkEndorseEvidence reads it.
+	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
 // endorseActivationChallenge is the "ekActivation" member of the challenge
@@ -103,7 +110,7 @@ func parseEndorseActivation(payload []byte) (*endorseActivationPayload, error) {
 	if err := json.Unmarshal(payload, p); err != nil {
 		return nil, errors.Join(ErrEndorseActivationMalformed, err)
 	}
-	if p.ActivationKey != "" && (p.ChallengeID != "" || p.Secret != "") {
+	if p.ActivationKey != "" && (p.ChallengeID != "" || p.Secret != "" || len(p.Evidence) != 0) {
 		return nil, ErrEndorseActivationMalformed
 	}
 	return p, nil

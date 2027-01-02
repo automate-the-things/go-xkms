@@ -4,22 +4,20 @@
 # for local IPC. Use this when the xkms CLI is the only client.
 #
 # For remote access, copy this file and enable the desired protocols
-# (rest, grpc, quic, mcp) in the protocols section.
+# (rest, grpc, mcp) in the protocols section. HTTP/3 comes with rest.
 
 server:
   host: 127.0.0.1
   rest_port: 8443
   grpc_port: 9443
-  quic_port: 8444
   mcp_port: 9444
 
 # Protocol settings
 # Only Unix socket is enabled by default for local CLI communication.
 protocols:
   unix: true    # Local Unix socket (always enabled for CLI)
-  rest: false   # REST/HTTP API
+  rest: false   # REST/HTTP API, with HTTP/3 on the same port
   grpc: false   # gRPC API
-  quic: false   # QUIC/HTTP3 API
   mcp: false    # MCP JSON-RPC API
 
 # Unix socket configuration
@@ -30,21 +28,34 @@ logging:
   level: info
   format: json
 
-# The Unix socket is TLS-only. Without cert_file/key_file the node serves its
-# bootstrap certificate, which names localhost (the authority a unix:// client
-# dials).
+# The Unix socket is TLS-only. Without cert_file/key_file the embedded CA below
+# issues the server certificate for server_cn (localhost is the authority a
+# unix:// client dials).
 tls:
   enabled: true
+  server_cn: localhost
   include_localhost_sans: true
   # The init mTLS administrator needs its certificate requested; "verify"
   # still lets clients without one connect (issue #2254).
   client_auth: verify
+  # The CA of the administrator certificate, both written by `xkmsd init
+  # --data-dir /var/lib/xkms`. A sealed node verifies clients against this list
+  # alone, so without the entry it refuses the administrator certificate.
+  client_cas:
+    - /var/lib/xkms/ca-bundle.pem
 
 # Authentication cannot be disabled. The composite chain verifies client
 # certificates and the session JWTs the built-in token issuer mints.
 auth:
   enabled: true
   type: composite
+
+# Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
+# never auto-unseals: an operator unseals the node after every start. For an
+# unattended start configure a hardware strategy ("tpm2" or "pkcs11").
+barrier:
+  enabled: true
+  strategy: passphrase
 
 # Rate limiting is typically not needed for local access
 ratelimit:
@@ -67,6 +78,30 @@ datastore:
 default_backend: pkcs8
 
 backends:
+  # Holds the key of the embedded CA at the end of this file.
+  software:
+    enabled: true
+    path: /var/lib/xkms/ca-keys
+
   pkcs8:
     enabled: true
     path: /var/lib/xkms/keys
+
+# Embedded certificate authority: xkmsd creates this root on the first start and
+# issues its own TLS server certificate from it.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+          store: "software"  # a hardware backend enabled above is better; "pkcs8" is not a CA store
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365
