@@ -45,6 +45,9 @@ func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 	ctx := context.Background()
 	endpoint, region := flociEndpoint(t)
 
+	secretKey, err := types.NewLiteralSecretValue(ctx, []byte(flociCredential))
+	require.NoError(t, err)
+
 	xkms.Reset()
 	t.Cleanup(xkms.Reset)
 	datastore := storage.New()
@@ -54,10 +57,10 @@ func TestAutoInitialize_AWSKMSSigns(t *testing.T) {
 		DefaultBackend: string(xkms.BackendAWSKMS),
 		BackendConfigs: map[xkms.BackendType]map[string]interface{}{
 			xkms.BackendAWSKMS: {
-				"region":            region,
-				"endpoint":          endpoint,
-				"access_key_id":     flociCredential,
-				"secret_access_key": flociCredential,
+				"region":     region,
+				"endpoint":   endpoint,
+				"access_key": flociCredential,
+				"secret_key": secretKey,
 			},
 		},
 	}))
