@@ -24,12 +24,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"golang.org/x/crypto/acme"
+
+	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 )
 
 const orderTestToken = "tok-1"
@@ -144,18 +147,6 @@ func orderTestClient(t *testing.T, s *orderTestServer) (*Client, string) {
 	return client, orderTestToken + "." + thumb
 }
 
-// freeLoopbackAddr returns a loopback address with a port nothing listens on.
-func freeLoopbackAddr(t *testing.T) string {
-	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := l.Addr().String()
-	_ = l.Close()
-	return addr
-}
-
 func fetchKeyAuth(addr string) (string, error) {
 	resp, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + addr + "/.well-known/acme-challenge/" + orderTestToken)
 	if err != nil {
@@ -166,12 +157,15 @@ func fetchKeyAuth(addr string) (string, error) {
 	return string(body), err
 }
 
-func assertNotListening(t *testing.T, addr string) {
+// assertStopped fails when the serve loop of the client's own responder, which
+// closes the listener when it ends, still runs. It sends nothing to the
+// address: another process may hold the freed port by now.
+func assertStopped(t *testing.T, responder *http01.Responder) {
 	t.Helper()
-	conn, err := net.DialTimeout("tcp", addr, time.Second)
-	if err == nil {
-		_ = conn.Close()
-		t.Fatalf("an http-01 responder still listens on %s", addr)
+	select {
+	case <-responder.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the http-01 responder on %s still runs", responder.Addr())
 	}
 }
 
@@ -226,12 +220,24 @@ func TestClient_RequestCertificate_ServesHTTP01(t *testing.T) {
 		wantErr bool
 	}{{"validated", false}, {"refused", true}} {
 		t.Run(tc.name, func(t *testing.T) {
-			addr := freeLoopbackAddr(t)
-			var served string
-			var keyAuth string
+			responders := make(chan *http01.Responder, 1)
+			// The handler may outlive the request, so the test reads what it
+			// found only from this channel.
+			type validation struct {
+				responder *http01.Responder
+				served    string
+				err       error
+			}
+			validations := make(chan validation, 1)
 			server := newOrderTestServer(t, "pending", func() error {
-				got, err := fetchKeyAuth(addr)
-				served = got
+				var responder *http01.Responder
+				select {
+				case responder = <-responders:
+				default:
+					return errors.New("no http-01 responder runs")
+				}
+				served, err := fetchKeyAuth(responder.Addr().String())
+				validations <- validation{responder, served, err}
 				if err != nil {
 					return err
 				}
@@ -240,23 +246,67 @@ func TestClient_RequestCertificate_ServesHTTP01(t *testing.T) {
 				}
 				return nil
 			})
-			client, want := orderTestClient(t, server)
-			keyAuth = want
+			client, keyAuth := orderTestClient(t, server)
+			client.http01Responders = responders
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			_, err := client.RequestCertificate(ctx, &CertificateRequest{
 				AuthzType: "dns", AuthzValue: "a.example", ChallengeType: "http-01",
 				CSR:        renewTestCSR(t, renewTestKey(t), "a.example"),
-				HTTP01Addr: addr,
+				HTTP01Addr: "127.0.0.1:0",
 			})
 			if tc.wantErr != (err != nil) {
 				t.Fatalf("err = %v, want error %v", err, tc.wantErr)
 			}
-			if served != keyAuth {
-				t.Fatalf("responder served %q, want the key authorization %q", served, keyAuth)
+			var got validation
+			select {
+			case got = <-validations:
+			case <-time.After(10 * time.Second):
+				t.Fatalf("the server fetched no key authorization (request error: %v)", err)
 			}
-			assertNotListening(t, addr)
+			if got.err != nil || got.served != keyAuth {
+				t.Fatalf("responder served %q (fetch error: %v), want the key authorization %q (request error: %v)", got.served, got.err, keyAuth, err)
+			}
+			if host, _, err := net.SplitHostPort(got.responder.Addr().String()); err != nil || host != "127.0.0.1" {
+				t.Fatalf("responder listened on %s, want the host of HTTP01Addr", got.responder.Addr())
+			}
+			assertStopped(t, got.responder)
 		})
+	}
+}
+
+// TestClient_Comparable: callers may compare Client values, so no field may
+// have a type that == refuses.
+func TestClient_Comparable(t *testing.T) {
+	if !reflect.TypeFor[Client]().Comparable() {
+		t.Fatal("Client values do not compare")
+	}
+}
+
+// TestClient_SetUpChallenge_UnreadResponders: handing over a responder never
+// holds up a challenge, whether or not anybody reads the channel.
+func TestClient_SetUpChallenge_UnreadResponders(t *testing.T) {
+	client := &Client{http01Responders: make(chan *http01.Responder, 1)}
+	done := make(chan error, 1)
+	go func() {
+		for range 2 {
+			cleanup, err := client.setUpChallenge(&CertificateRequest{HTTP01Addr: "127.0.0.1:0"},
+				&acme.Challenge{Type: "http-01", Token: orderTestToken}, orderTestToken+".thumb")
+			if err != nil {
+				done <- err
+				return
+			}
+			cleanup()
+		}
+		done <- nil
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("a full responder channel blocks the challenge")
 	}
 }
 

@@ -23,6 +23,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"hash"
+	"io"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -48,17 +49,35 @@ import (
 // wait. A signer shared by a Client must be safe for concurrent use.
 type DPoPSigner = crypto.MessageSigner
 
-// DPoPKey represents an EC P-256 key pair for DPoP proofs.
-//
-// A key built by NewDPoPKeyFromSigner signs through its DPoPSigner and has a
-// nil PrivateKey; the signer wins even if PrivateKey is set later.
+// DPoPKey represents an EC P-256 key pair for DPoP proofs. It signs only
+// through its DPoPSigner; the zero value holds no key and is refused.
 type DPoPKey struct {
-	// PrivateKey is the software key; nil for a key built by
-	// NewDPoPKeyFromSigner.
-	PrivateKey *ecdsa.PrivateKey
-
 	signer DPoPSigner
 	public *ecdsa.PublicKey // private copy of the signer's key, set with signer
+}
+
+// softwareDPoPSigner is the DPoPSigner of a key held in this process. It is
+// the only one SerializePrivateKey can write out.
+type softwareDPoPSigner struct {
+	key *ecdsa.PrivateKey
+}
+
+// Public returns the key's public half.
+func (s *softwareDPoPSigner) Public() crypto.PublicKey { return s.key.Public() }
+
+// Sign signs a digest, as crypto.Signer asks.
+func (s *softwareDPoPSigner) Sign(random io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return s.key.Sign(random, digest, opts)
+}
+
+// SignMessage hashes msg with opts' hash and signs it.
+func (s *softwareDPoPSigner) SignMessage(random io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, error) {
+	return crypto.SignMessage(s.key, random, msg, opts)
+}
+
+// newSoftwareDPoPKey returns a DPoP key that signs with a key of this process.
+func newSoftwareDPoPKey(key *ecdsa.PrivateKey) (*DPoPKey, error) {
+	return NewDPoPKeyFromSigner(&softwareDPoPSigner{key: key})
 }
 
 // NewDPoPKeyFromSigner returns a DPoP key that signs proofs through signer.
@@ -84,18 +103,6 @@ func NewDPoPKeyFromSigner(signer DPoPSigner) (*DPoPKey, error) {
 		return nil, &ErrInvalidDPoPKey{Reason: "signer public key is not a valid P-256 point", Err: err}
 	}
 	return &DPoPKey{signer: signer, public: public}, nil
-}
-
-// publicKey returns the key's public half: the signer's copy, the public
-// half of PrivateKey, or nil.
-func (k *DPoPKey) publicKey() *ecdsa.PublicKey {
-	if k.signer != nil {
-		return k.public
-	}
-	if k.PrivateKey != nil {
-		return &k.PrivateKey.PublicKey
-	}
-	return nil
 }
 
 // signWithSigner asks the signer to sign the complete signing input and
@@ -153,12 +160,12 @@ func GenerateDPoPKey() (*DPoPKey, error) {
 	if err != nil {
 		return nil, ErrDPoPKeyGeneration
 	}
-	return &DPoPKey{PrivateKey: privateKey}, nil
+	return newSoftwareDPoPKey(privateKey)
 }
 
 // GenerateProof generates a DPoP proof JWT for the given request.
 func (k *DPoPKey) GenerateProof(opts *DPoPProofOptions) (string, error) {
-	if k.signer == nil && k.PrivateKey == nil {
+	if k.signer == nil {
 		return "", ErrDPoPKeyGeneration
 	}
 
@@ -191,14 +198,9 @@ func (k *DPoPKey) GenerateProof(opts *DPoPProofOptions) (string, error) {
 	}
 
 	// Create token with custom header
-	token := jwt.NewWithClaims(&dpopSigningMethod{}, claims)
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
 	token.Header["typ"] = "dpop+jwt"
-	token.Header["alg"] = "ES256"
 	token.Header["jwk"] = jwk
-
-	if k.signer == nil {
-		return token.SignedString(k.PrivateKey)
-	}
 
 	signingInput, err := token.SigningString()
 	if err != nil {
@@ -213,12 +215,11 @@ func (k *DPoPKey) GenerateProof(opts *DPoPProofOptions) (string, error) {
 
 // PublicJWK returns the public key as a JWK.
 func (k *DPoPKey) PublicJWK() *DPoPJWK {
-	pub := k.publicKey()
-	if pub == nil {
+	if k.public == nil {
 		return nil
 	}
 
-	xBytes, yBytes := dpopCoordinates(pub)
+	xBytes, yBytes := dpopCoordinates(k.public)
 
 	return &DPoPJWK{
 		KeyType: "EC",
@@ -230,17 +231,18 @@ func (k *DPoPKey) PublicJWK() *DPoPJWK {
 
 // SerializePrivateKey serializes the private key to PEM format for storage.
 //
-// A key held by a DPoPSigner has no private half to write out:
+// A key built by NewDPoPKeyFromSigner has no private half to write out:
 // ErrDPoPKeyNotExportable is returned.
 func (k *DPoPKey) SerializePrivateKey() (string, error) {
-	if k.signer != nil {
-		return "", ErrDPoPKeyNotExportable
-	}
-	if k.PrivateKey == nil {
+	if k.signer == nil {
 		return "", ErrDPoPKeyGeneration
 	}
+	software, ok := k.signer.(*softwareDPoPSigner)
+	if !ok {
+		return "", ErrDPoPKeyNotExportable
+	}
 
-	der, err := x509.MarshalECPrivateKey(k.PrivateKey)
+	der, err := x509.MarshalECPrivateKey(software.key)
 	if err != nil {
 		return "", ErrDPoPKeyGeneration
 	}
@@ -270,7 +272,7 @@ func DeserializeDPoPKey(pemData string) (*DPoPKey, error) {
 		return nil, ErrDPoPInvalidProof
 	}
 
-	return &DPoPKey{PrivateKey: privateKey}, nil
+	return newSoftwareDPoPKey(privateKey)
 }
 
 // computeAccessTokenHash computes the SHA-256 hash of an access token for the 'ath' claim.
@@ -309,21 +311,6 @@ func dpopCoordinates(pub *ecdsa.PublicKey) (x, y []byte) {
 	x = uncompressed[1 : 1+coordLen]
 	y = uncompressed[1+coordLen:]
 	return x, y
-}
-
-// dpopSigningMethod wraps ES256 for DPoP-specific signing.
-type dpopSigningMethod struct{}
-
-func (m *dpopSigningMethod) Alg() string {
-	return "ES256"
-}
-
-func (m *dpopSigningMethod) Verify(signingString string, sig []byte, key interface{}) error {
-	return jwt.SigningMethodES256.Verify(signingString, sig, key)
-}
-
-func (m *dpopSigningMethod) Sign(signingString string, key interface{}) ([]byte, error) {
-	return jwt.SigningMethodES256.Sign(signingString, key)
 }
 
 // ErrInvalidDPoPKey reports a JWK whose coordinates do not describe a valid
@@ -383,7 +370,7 @@ func DPoPKeyFromCoordinates(x, y []byte, d []byte) (*DPoPKey, error) {
 		}
 	}
 
-	return &DPoPKey{PrivateKey: privateKey}, nil
+	return newSoftwareDPoPKey(privateKey)
 }
 
 // bytesEqualUnpadded compares two big-endian integers that may differ only in

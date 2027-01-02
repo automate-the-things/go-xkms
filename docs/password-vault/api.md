@@ -120,30 +120,54 @@ matching the servicer verbatim (`PasswordAdd`, `PasswordGet`, ...). The tenth,
 `PasswordStoreSetAccessMode`, still returns `ErrNotSupported` — access-mode
 changes are scoped separately (go-xkms#691).
 
-## USB transport: vault verbs (planned)
+<a id="usb-transport-vault-verbs-planned"></a>
+## USB transport: vault verbs
 
 SPEC row `password-vault-usb`. The design that answers the seven questions of
 xkey-android #15 (who calls it, what the phone's vault is, whose vault it is,
 the factors, PRF and the recovery code) is in
 [architecture.md](architecture.md#design-decisions-15-the-vault-over-usb).
 
-The USB transport has no vault methods today: its password method names stop
-at `PasswordGenerate` (`pkg/api/transport/usb/transport.go:88`-`96`). The five
-verbs are declared on `transport.Client`
-(`pkg/api/transport/client.go:512`-`528`) and every other transport serves
-them. The USB transport adds them with the same envelope as
-`PasswordStoreUnlock` (`pkg/api/transport/usb/transport.go:740`-`742`). The
-method name is the servicer verb verbatim, the params are the `transport`
-request type, and the result decodes into the `transport` response type
-(`pkg/api/transport/types.go`):
+The USB transport carries the five vault verbs that `transport.Client`
+declares (`pkg/api/transport/client.go:512`-`528`), as every other transport
+does (`pkg/api/transport/usb/transport_password_vault.go:71`-`127`). They use
+the same envelope as `PasswordStoreUnlock`
+(`pkg/api/transport/usb/transport.go:855`-`857`). The method name is the
+servicer verb verbatim, the params are the `transport` request type, and the
+result decodes into the `transport` response type
+(`pkg/api/transport/types.go`), as the table shows. This is the desktop side
+only. The phone side is separate work (xkey-android #55), and a phone that
+does not serve a verb refuses it with an error.
 
 | Verb | JSON-RPC method | Params | Result |
 |---|---|---|---|
 | Vault status | `PasswordVaultStatus` | none (`client.go:512`) | `PasswordVaultStatusResponse` (`types.go:2073`) |
 | Enroll factor | `PasswordVaultEnroll` | `PasswordVaultEnrollRequest` (`types.go:2086`) | `PasswordVaultEnrollResponse` (`types.go:2092`) |
 | Rotate factor | `PasswordVaultRotate` | `PasswordVaultRotateRequest` (`types.go:2099`) | `PasswordVaultEnrollResponse` |
-| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2105`) | none (`client.go:524`) |
+| Remove factor | `PasswordVaultRemoveFactor` | `PasswordVaultRemoveFactorRequest` (`types.go:2105`) | an empty object; the call returns only an error (`client.go:524`) |
 | Recover | `PasswordVaultRecover` | `PasswordVaultRecoverRequest` (`types.go:2111`) | `PasswordVaultEnrollResponse` |
+
+The phone may ask its user first, for at most 60 seconds, so these five verbs
+and `PasswordStoreUnlock` have 120 seconds, for sending the request and
+receiving the answer together, whatever timeout the transport is configured
+with. Every other verb keeps the configured timeout, for each of the two. An
+earlier deadline or cancel of the caller ends any call that holds the
+transport. The transport carries one call at a time: a call that waits behind
+another one does not notice its deadline or cancel until it holds the transport
+itself, and its 120 seconds start only then.
+
+A reply must carry the `id` of its request. One with another `id`, or whose
+`id` cannot be read, is refused with `transport.ErrInvalidResponse` before its
+result or error is read, and the transport is then disconnected: close it and
+connect again.
+
+A success carries a `result` that is a JSON object. For enroll, rotate and
+recover it holds the `factor` with its `id` and type, and for recover also the
+`recovery_code` that replaces the spent one. A reply without an `error` that
+lacks any of these is `transport.ErrInvalidResponse`. So is a recovery whose
+new code is the spent one, and a recovery or enrollment whose code is not in
+[the format the vault issues](architecture.md#design-decisions-15-the-vault-over-usb):
+the user would be left with a code that opens nothing.
 
 The params are the JSON shapes above: a `PasswordVaultCredential` embedded
 flat, with `factor_id` on rotate and remove and `recovery_code` on recover.
@@ -158,8 +182,8 @@ sentinel and `ErrRequestFailed`. A phone-only code (-32055 to -32065) or a
 `local.verifyUser` code the phone reuses (-32041 to -32043) matches its
 `pairingproto` sentinel and `ErrRequestFailed`. Any other code reaches the
 caller as `ErrRequestFailed`, carrying the phone's code and message, as it
-does for every other USB password method. The phone side is xkey-android #55. The method names and
-params must stay wire-compatible with `go-xkey/pkg/pairing`.
+does for every other USB password method. The method names and params must
+stay wire-compatible with `go-xkey/pkg/pairing`.
 
 The shared interop vectors for these verbs are
 `pkg/pairingproto/testdata/usb_vault_vectors.json` (#2730). For each verb it

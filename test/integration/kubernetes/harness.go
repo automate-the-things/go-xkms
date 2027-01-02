@@ -7,11 +7,12 @@
 //
 // The harness drives the docker CLI. The containers share the network
 // namespace of the test process, so the API server is reached on 127.0.0.1:
-// when the test runs inside a container (the devcontainer the Makefile target
-// uses), they join that container's network and its mounts (--volumes-from),
-// so a plugin socket the test serves under one of those mounts is at the same
-// path inside the API server; when the test runs on a host, they use the host
-// network and the directory of each socket is bind-mounted at its own path.
+// they join the network of the container the test runs in (the devcontainer
+// the Makefile target uses), or use the host network outside one. Of the
+// test's files the API server sees the directory of each socket and nothing
+// else, bind-mounted at its own path; inside a container the harness finds
+// the mount of that container the directory lies in and binds the directory's
+// source. etcd serves only clients that hold a certificate of its own CA.
 package kubernetes
 
 import (
@@ -23,6 +24,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
@@ -32,6 +34,7 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,15 +43,13 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 )
 
-// PeerContainerEnv names the container whose network and mounts the harness's
-// containers share. Unset, the harness uses the container the test runs in
-// (found from /.dockerenv and the hostname), or the host network outside one.
-const PeerContainerEnv = "XKMS_K8S_PEER_CONTAINER"
-
-// configDir is where the harness's generated files sit inside the API server
-// container. They are copied in before it starts, so they need no mount.
+// configDir is where the generated files of the API server and of etcd sit,
+// each in its own container. They are copied in before it starts, so they
+// need no mount.
 const configDir = "/etc/xkms-harness"
 
 // harnessLabel labels every container one harness starts, with the
@@ -68,8 +69,8 @@ const RunEnv = "XKMS_K8S_RUN"
 // harnessRunLabel labels every container with the run that owns it (RunEnv).
 const harnessRunLabel = harnessLabel + ".run"
 
-// harnessPeerLabel labels every container that shares a peer container
-// (PeerContainerEnv) with that container's full id. The CI stale-stack reaper
+// harnessPeerLabel labels every container that shares the network of a peer
+// container (peerContainer) with that container's full id. The CI stale-stack reaper
 // never removes a running container, and a harness container whose test
 // process died keeps running; once its peer, the test's own container, is
 // gone or stopped, the job that owned it has ended, and reapOrphans removes
@@ -128,17 +129,23 @@ type Config struct {
 
 // Harness is one running API server and its etcd.
 type Harness struct {
-	cfg      Config
-	id       string
-	etcd     string
-	api      string
-	port     int
-	peer     string
-	client   *http.Client
-	baseURL  string
-	stopped  bool
-	stopErrs error
+	cfg     Config
+	id      string
+	etcd    string
+	api     string
+	peer    string
+	client  *http.Client
+	baseURL string
+	// ports are the API server's port and etcd's client and peer ports.
+	ports harnessPorts
+	// etcdTLS authenticates a client to etcd, as the API server does.
+	etcdTLS *tls.Config
+	// left are the containers Stop has not removed yet.
+	left []string
 }
+
+// harnessPorts are the loopback ports of one harness.
+type harnessPorts struct{ api, etcdClient, etcdPeer int }
 
 // Start starts etcd and an unmodified API server of cfg.Minor and returns
 // without waiting for readiness (WaitReady waits). The containers are removed
@@ -165,6 +172,14 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 	if err != nil {
 		return nil, err
 	}
+	mounts, err := peerMounts(ctx, peer)
+	if err != nil {
+		return nil, err
+	}
+	sockets, err := mountArgs(cfg, peer != "", mounts)
+	if err != nil {
+		return nil, err
+	}
 	if err := reapOrphans(ctx); err != nil {
 		return nil, fmt.Errorf("remove the containers of ended jobs: %w", err)
 	}
@@ -181,13 +196,29 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 	}
 	id := hex.EncodeToString(idBytes)
 
+	// Each container gets its own files only: etcd's key stays out of the
+	// API server and the API server's out of etcd.
 	work := t.TempDir()
-	admin, serverCA, err := writePKI(work, cfg.ClientCAFile)
+	apiDir, etcdDir := filepath.Join(work, "apiserver"), filepath.Join(work, "etcd")
+	for _, d := range []string{apiDir, etcdDir} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			return nil, err
+		}
+	}
+	admin, serverCA, err := writePKI(apiDir, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("generate certificates: %w", err)
 	}
+	etcdTLS, err := writeEtcdPKI(etcdDir, apiDir)
+	if err != nil {
+		return nil, fmt.Errorf("generate etcd certificates: %w", err)
+	}
 	if len(cfg.KMSSockets) > 0 {
-		if err := os.WriteFile(filepath.Join(work, "encryption.yaml"), encryptionConfig(cfg.KMSSockets), 0o600); err != nil {
+		enc, err := encryptionConfig(cfg.KMSSockets)
+		if err != nil {
+			return nil, fmt.Errorf("encode the encryption configuration: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(apiDir, "encryption.yaml"), enc, 0o600); err != nil {
 			return nil, err
 		}
 	}
@@ -198,8 +229,10 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		id:      id,
 		etcd:    etcdName,
 		api:     apiName,
-		port:    ports[0],
 		peer:    peer,
+		ports:   harnessPorts{api: ports[0], etcdClient: ports[1], etcdPeer: ports[2]},
+		etcdTLS: etcdTLS,
+		left:    []string{apiName, etcdName},
 		baseURL: "https://127.0.0.1:" + strconv.Itoa(ports[0]),
 		client: &http.Client{
 			Timeout: 10 * time.Second,
@@ -218,35 +251,73 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 		}
 	}
 
-	etcdArgs := append(append([]string{"run", "--detach", "--name", h.etcd}, ownerLabels(run, id, peer)...),
-		h.networkArgs()...)
-	etcdArgs = append(etcdArgs, "--tmpfs", "/var/lib/etcd", "--entrypoint", "/usr/local/bin/etcd", cfg.Minor.EtcdImage,
-		"--name=harness",
-		"--data-dir=/var/lib/etcd/data",
-		fmt.Sprintf("--listen-client-urls=http://127.0.0.1:%d", ports[1]),
-		fmt.Sprintf("--advertise-client-urls=http://127.0.0.1:%d", ports[1]),
-		fmt.Sprintf("--listen-peer-urls=http://127.0.0.1:%d", ports[2]),
-		fmt.Sprintf("--initial-advertise-peer-urls=http://127.0.0.1:%d", ports[2]),
-		fmt.Sprintf("--initial-cluster=harness=http://127.0.0.1:%d", ports[2]),
-	)
-	if _, err := docker(ctx, etcdArgs...); err != nil {
-		return nil, fmt.Errorf("start etcd: %w", err)
-	}
-
-	apiArgs := append(append([]string{"create", "--name", h.api}, ownerLabels(run, id, peer)...), h.networkArgs()...)
-	apiArgs = append(apiArgs, h.mountArgs()...)
-	apiArgs = append(apiArgs, "--entrypoint", "/usr/local/bin/kube-apiserver", cfg.Minor.APIServerImage)
-	apiArgs = append(apiArgs, apiServerFlags(cfg, ports[0], ports[1])...)
-	if _, err := docker(ctx, apiArgs...); err != nil {
-		return nil, fmt.Errorf("create API server: %w", err)
-	}
-	if _, err := docker(ctx, "cp", work+string(filepath.Separator)+".", h.api+":"+configDir); err != nil {
-		return nil, fmt.Errorf("copy API server configuration: %w", err)
-	}
-	if _, err := docker(ctx, "start", h.api); err != nil {
-		return nil, fmt.Errorf("start API server: %w", err)
+	for _, c := range []struct {
+		what, name, dir string
+		create          []string
+	}{
+		{"etcd", h.etcd, etcdDir, h.etcdCreateArgs(run)},
+		{"API server", h.api, apiDir, h.apiCreateArgs(run, sockets)},
+	} {
+		if _, err := docker(ctx, c.create...); err != nil {
+			return nil, fmt.Errorf("create %s: %w", c.what, err)
+		}
+		if _, err := docker(ctx, "cp", c.dir+string(filepath.Separator)+".", c.name+":"+configDir); err != nil {
+			return nil, fmt.Errorf("copy %s configuration: %w", c.what, err)
+		}
+		if _, err := docker(ctx, "start", c.name); err != nil {
+			return nil, fmt.Errorf("start %s: %w", c.what, err)
+		}
 	}
 	return h, nil
+}
+
+// etcdCreateArgs are the docker arguments that create the etcd container. The
+// ETCDCTL_ variables give the container's own etcdctl the client certificate,
+// so docker exec reads etcd without naming it.
+func (h *Harness) etcdCreateArgs(run string) []string {
+	args := append([]string{"create", "--name", h.etcd}, ownerLabels(run, h.id, h.peer)...)
+	args = append(args, h.networkArgs()...)
+	args = append(args, "--tmpfs", "/var/lib/etcd",
+		"--env", "ETCDCTL_CACERT="+configDir+"/ca.crt",
+		"--env", "ETCDCTL_CERT="+configDir+"/client.crt",
+		"--env", "ETCDCTL_KEY="+configDir+"/client.key",
+		"--entrypoint", "/usr/local/bin/etcd", h.cfg.Minor.EtcdImage)
+	return append(args, etcdFlags(h.ports)...)
+}
+
+// apiCreateArgs are the docker arguments that create the API server
+// container; sockets are its mounts (mountArgs).
+func (h *Harness) apiCreateArgs(run string, sockets []string) []string {
+	args := append([]string{"create", "--name", h.api}, ownerLabels(run, h.id, h.peer)...)
+	args = append(args, h.networkArgs()...)
+	args = append(args, sockets...)
+	args = append(args, "--entrypoint", "/usr/local/bin/kube-apiserver", h.cfg.Minor.APIServerImage)
+	return append(args, apiServerFlags(h.cfg, h.ports.api, h.ports.etcdClient)...)
+}
+
+// etcdFlags are the flags of a one-member etcd on 127.0.0.1. Both listeners
+// speak TLS and refuse a client without a certificate of etcd's CA: every
+// process of the shared network namespace can reach them.
+func etcdFlags(p harnessPorts) []string {
+	client := fmt.Sprintf("https://127.0.0.1:%d", p.etcdClient)
+	peer := fmt.Sprintf("https://127.0.0.1:%d", p.etcdPeer)
+	return []string{
+		"--name=harness",
+		"--data-dir=/var/lib/etcd/data",
+		"--listen-client-urls=" + client,
+		"--advertise-client-urls=" + client,
+		"--client-cert-auth=true",
+		"--trusted-ca-file=" + configDir + "/ca.crt",
+		"--cert-file=" + configDir + "/server.crt",
+		"--key-file=" + configDir + "/server.key",
+		"--listen-peer-urls=" + peer,
+		"--initial-advertise-peer-urls=" + peer,
+		"--initial-cluster=harness=" + peer,
+		"--peer-client-cert-auth=true",
+		"--peer-trusted-ca-file=" + configDir + "/ca.crt",
+		"--peer-cert-file=" + configDir + "/server.crt",
+		"--peer-key-file=" + configDir + "/server.key",
+	}
 }
 
 // apiServerFlags are the flags of a minimal secure API server: TLS on
@@ -254,7 +325,10 @@ func Start(ctx context.Context, t testing.TB, cfg Config) (*Harness, error) {
 // encryption and token-signing configuration cfg asks for.
 func apiServerFlags(cfg Config, port, etcdPort int) []string {
 	f := []string{
-		fmt.Sprintf("--etcd-servers=http://127.0.0.1:%d", etcdPort),
+		fmt.Sprintf("--etcd-servers=https://127.0.0.1:%d", etcdPort),
+		"--etcd-cafile=" + configDir + "/etcd-ca.crt",
+		"--etcd-certfile=" + configDir + "/etcd-client.crt",
+		"--etcd-keyfile=" + configDir + "/etcd-client.key",
 		"--bind-address=127.0.0.1",
 		"--advertise-address=127.0.0.1",
 		// The loopback advertise address is no valid endpoint of the
@@ -284,13 +358,40 @@ func apiServerFlags(cfg Config, port, etcdPort int) []string {
 }
 
 // encryptionConfig makes the KMS v2 plugins the only providers for Secrets.
-func encryptionConfig(sockets []string) []byte {
-	var b strings.Builder
-	b.WriteString("apiVersion: apiserver.config.k8s.io/v1\nkind: EncryptionConfiguration\nresources:\n  - resources:\n      - secrets\n    providers:\n")
-	for i, s := range sockets {
-		fmt.Fprintf(&b, "      - kms:\n          apiVersion: v2\n          name: xkms-%d\n          endpoint: unix://%s\n          timeout: 10s\n", i+1, s)
+// The API server parses each endpoint as a URL, so the socket path is escaped
+// as one.
+func encryptionConfig(sockets []string) ([]byte, error) {
+	type kms struct {
+		APIVersion string `yaml:"apiVersion"`
+		Name       string `yaml:"name"`
+		Endpoint   string `yaml:"endpoint"`
+		Timeout    string `yaml:"timeout"`
 	}
-	return []byte(b.String())
+	type provider struct {
+		KMS kms `yaml:"kms"`
+	}
+	type resource struct {
+		Resources []string   `yaml:"resources"`
+		Providers []provider `yaml:"providers"`
+	}
+	providers := make([]provider, 0, len(sockets))
+	for i, s := range sockets {
+		providers = append(providers, provider{KMS: kms{
+			APIVersion: "v2",
+			Name:       "xkms-" + strconv.Itoa(i+1),
+			Endpoint:   (&url.URL{Scheme: "unix", Path: s}).String(),
+			Timeout:    "10s",
+		}})
+	}
+	return yaml.Marshal(struct {
+		APIVersion string     `yaml:"apiVersion"`
+		Kind       string     `yaml:"kind"`
+		Resources  []resource `yaml:"resources"`
+	}{
+		APIVersion: "apiserver.config.k8s.io/v1",
+		Kind:       "EncryptionConfiguration",
+		Resources:  []resource{{Resources: []string{"secrets"}, Providers: providers}},
+	})
 }
 
 func (h *Harness) networkArgs() []string {
@@ -300,23 +401,83 @@ func (h *Harness) networkArgs() []string {
 	return []string{"--network", "host"}
 }
 
-func (h *Harness) mountArgs() []string {
-	if h.peer != "" {
-		return []string{"--volumes-from", h.peer}
-	}
+// containerMount is one mount of the container the test runs in, as docker
+// inspect reports it. Source is a path of the docker host, and empty for a
+// mount the host has no path of (a tmpfs).
+type containerMount struct {
+	Source      string
+	Destination string
+}
+
+// mountArgs are the docker arguments that give the API server the directory
+// of each socket of cfg at its own path, and no other mount. In a container
+// the directory is found in the container's mounts.
+func mountArgs(cfg Config, inContainer bool, mounts []containerMount) ([]string, error) {
 	seen := map[string]bool{}
 	var args []string
-	for _, s := range append(append([]string{}, h.cfg.KMSSockets...), h.cfg.TokenSignerSocket) {
+	for _, s := range append(append([]string{}, cfg.KMSSockets...), cfg.TokenSignerSocket) {
 		if s == "" {
 			continue
 		}
-		d := filepath.Dir(s)
-		if !seen[d] {
-			seen[d] = true
-			args = append(args, "--volume", d+":"+d)
+		dir := filepath.Dir(s)
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		source, err := filepath.EvalSymlinks(dir)
+		if err != nil {
+			return nil, fmt.Errorf("socket directory %q: %w", dir, err)
+		}
+		if inContainer {
+			if source, err = mountSource(mounts, source); err != nil {
+				return nil, err
+			}
+		}
+		spec, err := bindSpec(source, dir)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--mount", spec)
+	}
+	return args, nil
+}
+
+// mountSource is the docker host's path of dir, a directory of the container
+// that has mounts: the innermost mount dir lies in holds it.
+func mountSource(mounts []containerMount, dir string) (string, error) {
+	var in *containerMount
+	var below string
+	for i, m := range mounts {
+		rel, err := filepath.Rel(m.Destination, dir)
+		if err != nil || !filepath.IsLocal(rel) {
+			continue
+		}
+		if in == nil || len(filepath.Clean(m.Destination)) > len(filepath.Clean(in.Destination)) {
+			in, below = &mounts[i], rel
 		}
 	}
-	return args
+	if in == nil {
+		return "", fmt.Errorf("socket directory %q lies in no mount of the container the test runs in, so the API server cannot share it", dir)
+	}
+	if in.Source == "" {
+		return "", fmt.Errorf("socket directory %q lies in the mount %q, which has no path on the docker host, so the API server cannot share it", dir, in.Destination)
+	}
+	return filepath.Join(in.Source, below), nil
+}
+
+// bindSpec is the --mount value that binds source at target. docker reads the
+// value as one CSV record, so a comma or a quote in a path is encoded.
+func bindSpec(source, target string) (string, error) {
+	var b strings.Builder
+	w := csv.NewWriter(&b)
+	if err := w.Write([]string{"type=bind", "source=" + source, "target=" + target}); err != nil {
+		return "", err
+	}
+	w.Flush()
+	if err := w.Error(); err != nil {
+		return "", err
+	}
+	return strings.TrimSuffix(b.String(), "\n"), nil
 }
 
 // URL is the API server's base URL.
@@ -414,20 +575,20 @@ func (h *Harness) Running(ctx context.Context) []string {
 	return strings.Fields(out)
 }
 
-// Stop removes the API server and etcd containers. It is safe to call twice.
+// Stop removes the API server and etcd containers. A container it could not
+// remove stays its to remove: another call tries that one again, and a call
+// with none left does nothing.
 func (h *Harness) Stop(ctx context.Context) error {
-	if h.stopped {
-		return h.stopErrs
-	}
-	h.stopped = true
+	var left []string
 	var errs []error
-	for _, c := range []string{h.api, h.etcd} {
+	for _, c := range h.left {
 		if out, err := docker(ctx, "rm", "--force", "--volumes", c); err != nil && !strings.Contains(out, "No such container") {
+			left = append(left, c)
 			errs = append(errs, err)
 		}
 	}
-	h.stopErrs = errors.Join(errs...)
-	return h.stopErrs
+	h.left = left
+	return errors.Join(errs...)
 }
 
 // docker runs the docker CLI and returns its combined output.
@@ -442,25 +603,47 @@ func docker(ctx context.Context, args ...string) (string, error) {
 	return out.String(), nil
 }
 
-// peerContainer is the container whose network and mounts the harness's
-// containers share, or "" to use the host network.
+// peerContainer is the full id of the container the test runs in, whose
+// network the harness's containers share, or "" outside one: they use the
+// host network then.
 func peerContainer(ctx context.Context) (string, error) {
-	name := os.Getenv(PeerContainerEnv)
-	if name == "" {
-		if _, err := os.Stat("/.dockerenv"); err != nil {
-			return "", nil
-		}
-		host, err := os.Hostname()
-		if err != nil {
-			return "", err
-		}
-		name = host
+	if _, err := os.Stat("/.dockerenv"); err != nil {
+		return "", nil
 	}
-	out, err := docker(ctx, "inspect", "--type", "container", "--format", "{{.Id}}", name)
+	host, err := os.Hostname()
 	if err != nil {
-		return "", fmt.Errorf("the test runs in a container docker does not know as %q; set %s: %w", name, PeerContainerEnv, err)
+		return "", err
+	}
+	out, err := docker(ctx, "inspect", "--type", "container", "--format", "{{.Id}}", host)
+	if err != nil {
+		return "", fmt.Errorf("the test runs in a container docker does not know by its hostname %q: %w", host, err)
 	}
 	return strings.TrimSpace(out), nil
+}
+
+// peerMounts are the mounts of container peer, none for "". docker lists a
+// tmpfs of --tmpfs in the host configuration only, and one can hide part of
+// another mount, so those are included, with no source.
+func peerMounts(ctx context.Context, peer string) ([]containerMount, error) {
+	if peer == "" {
+		return nil, nil
+	}
+	out, err := docker(ctx, "inspect", "--type", "container", "--format", "{{json .}}", peer)
+	if err != nil {
+		return nil, fmt.Errorf("read the mounts of the container the test runs in: %w", err)
+	}
+	var c struct {
+		Mounts     []containerMount
+		HostConfig struct{ Tmpfs map[string]string }
+	}
+	if err := json.Unmarshal([]byte(out), &c); err != nil {
+		return nil, fmt.Errorf("read the mounts of the container the test runs in: %w", err)
+	}
+	mounts := c.Mounts
+	for dir := range c.HostConfig.Tmpfs {
+		mounts = append(mounts, containerMount{Destination: dir})
+	}
+	return mounts, nil
 }
 
 // reapOrphans removes every harness container whose peer container
@@ -627,9 +810,10 @@ func freePorts(n int) ([]int, error) {
 }
 
 // writePKI writes the API server's serving certificate, the client CA bundle
-// and the service-account key into dir, and returns the admin client
-// certificate and a pool that trusts the serving certificate.
-func writePKI(dir, extraClientCA string) (tls.Certificate, *x509.CertPool, error) {
+// and, unless cfg names an external token signer, the service-account key
+// into dir, and returns the admin client certificate and a pool that trusts
+// the serving certificate.
+func writePKI(dir string, cfg Config) (tls.Certificate, *x509.CertPool, error) {
 	serverCA, serverCAKey, err := newCA("xkms-harness-server-ca")
 	if err != nil {
 		return tls.Certificate{}, nil, err
@@ -655,14 +839,10 @@ func writePKI(dir, extraClientCA string) (tls.Certificate, *x509.CertPool, error
 	if err != nil {
 		return tls.Certificate{}, nil, err
 	}
-	saKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return tls.Certificate{}, nil, err
-	}
 
 	bundle := pemCert(clientCA.Raw)
-	if extraClientCA != "" {
-		extra, err := os.ReadFile(extraClientCA)
+	if cfg.ClientCAFile != "" {
+		extra, err := os.ReadFile(cfg.ClientCAFile)
 		if err != nil {
 			return tls.Certificate{}, nil, fmt.Errorf("client CA file: %w", err)
 		}
@@ -672,25 +852,98 @@ func writePKI(dir, extraClientCA string) (tls.Certificate, *x509.CertPool, error
 	if err != nil {
 		return tls.Certificate{}, nil, err
 	}
-	saKeyPEM, err := pemKey(saKey)
-	if err != nil {
-		return tls.Certificate{}, nil, err
-	}
 	files := map[string][]byte{
 		"server.crt":    append(pemCert(serverDER), pemCert(serverCA.Raw)...),
 		"server.key":    serverKeyPEM,
 		"client-ca.crt": bundle,
-		"sa.key":        saKeyPEM,
 	}
-	for name, data := range files {
-		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+	if cfg.TokenSignerSocket == "" {
+		saKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
 			return tls.Certificate{}, nil, err
 		}
+		if files["sa.key"], err = pemKey(saKey); err != nil {
+			return tls.Certificate{}, nil, err
+		}
+	}
+	if err := writeFiles(dir, files); err != nil {
+		return tls.Certificate{}, nil, err
 	}
 
 	pool := x509.NewCertPool()
 	pool.AddCert(serverCA)
 	return tls.Certificate{Certificate: [][]byte{adminDER}, PrivateKey: adminKey}, pool, nil
+}
+
+// writeEtcdPKI makes etcd's own CA, which signs its serving certificate and
+// one client certificate and no other. etcdDir gets the serving pair, and the
+// client pair for the container's etcdctl; apiDir gets the client pair for
+// the API server. It returns the client side for the test process.
+func writeEtcdPKI(etcdDir, apiDir string) (*tls.Config, error) {
+	ca, caKey, err := newCA("xkms-harness-etcd-ca")
+	if err != nil {
+		return nil, err
+	}
+	// etcd's JSON gateway dials its own client listener with the serving
+	// certificate, so that one is a client certificate as well.
+	serverDER, serverKey, err := issue(ca, caKey, &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "etcd"},
+		DNSNames:    []string{"localhost"},
+		IPAddresses: []net.IP{net.IPv4(127, 0, 0, 1)},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth},
+	})
+	if err != nil {
+		return nil, err
+	}
+	clientDER, clientKey, err := issue(ca, caKey, &x509.Certificate{
+		Subject:     pkix.Name{CommonName: "kube-apiserver-etcd-client"},
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	if err != nil {
+		return nil, err
+	}
+	serverKeyPEM, err := pemKey(serverKey)
+	if err != nil {
+		return nil, err
+	}
+	clientKeyPEM, err := pemKey(clientKey)
+	if err != nil {
+		return nil, err
+	}
+	if err := writeFiles(etcdDir, map[string][]byte{
+		"ca.crt":     pemCert(ca.Raw),
+		"server.crt": pemCert(serverDER),
+		"server.key": serverKeyPEM,
+		"client.crt": pemCert(clientDER),
+		"client.key": clientKeyPEM,
+	}); err != nil {
+		return nil, err
+	}
+	if err := writeFiles(apiDir, map[string][]byte{
+		"etcd-ca.crt":     pemCert(ca.Raw),
+		"etcd-client.crt": pemCert(clientDER),
+		"etcd-client.key": clientKeyPEM,
+	}); err != nil {
+		return nil, err
+	}
+	pool := x509.NewCertPool()
+	pool.AddCert(ca)
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		RootCAs:      pool,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{clientDER}, PrivateKey: clientKey}},
+	}, nil
+}
+
+// writeFiles writes files, contents by name, into dir, readable by the owner
+// only.
+func writeFiles(dir string, files map[string][]byte) error {
+	for name, data := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), data, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func newCA(cn string) (*x509.Certificate, *ecdsa.PrivateKey, error) {

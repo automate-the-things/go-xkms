@@ -27,9 +27,8 @@ four parts:
    evidence. It has its own page:
    [`../luks-key-release/README.md`](../luks-key-release/README.md).
 
-The first three are re-exported by `sdk/go/luks` (`sdk/go/luks/luks.go`),
-the only way any other module — including `xkey` — is allowed to reach this
-package. `sdk/go/luks` does not re-export the key release part.
+All four are re-exported by `sdk/go/luks` (`sdk/go/luks/luks.go`), the only
+way any other module — including `xkey` — is allowed to reach this package.
 
 ## Why the package exists
 
