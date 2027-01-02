@@ -103,6 +103,9 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
 	case "ecdsa-undeclared-but-works":
 		caps.KeyAlgorithms.ECDSACurves = []string{"P-256", "P-384"}
+	case "signing-denied-undeclared-curve-signs":
+		caps.Signing = false
+		caps.KeyAlgorithms.ECDSACurves = []string{"P-256", "P-384"}
 	case "rsa-undeclared-but-decrypts":
 		caps.KeyAlgorithms.RSAKeySizes = []int{types.RSAKeySize2048}
 	case "quantum-signing-claimed-no-set":
@@ -163,6 +166,10 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 	case "curve-agrees-but-does-not-sign":
 		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve == elliptic.P384() {
 			return nil, errors.New("no signature on this curve")
+		}
+	case "signing-denied-undeclared-curve-signs":
+		if attrs.ECCAttributes == nil || attrs.ECCAttributes.Curve != elliptic.P521() {
+			return nil, backend.ErrOperationNotSupported
 		}
 	case "rsa-signs-smallest-only", "rsa-undeclared-but-decrypts":
 		if attrs.RSAAttributes != nil && attrs.RSAAttributes.KeySize > types.RSAKeySize2048 {
@@ -307,10 +314,16 @@ func (l *lyingBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (
 }
 
 // DeriveSharedSecret is the software backend's, or in the x25519-constant
-// mode a fixed secret that agrees with itself in both directions.
+// mode a fixed secret that agrees with itself in both directions. In the
+// signing-denied-undeclared-curve-signs mode it refuses P-521, the curve that
+// only signs.
 func (l *lyingBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey) ([]byte, error) {
 	if l.mode == "x25519-constant" {
 		return make([]byte, 32), nil
+	}
+	if l.mode == "signing-denied-undeclared-curve-signs" && attrs.ECCAttributes != nil &&
+		attrs.ECCAttributes.Curve == elliptic.P521() {
+		return nil, errors.New("no agreement on this curve")
 	}
 	return l.SymmetricKeyProvider.(types.KeyAgreement).DeriveSharedSecret(ctx, attrs, pub)
 }
@@ -469,6 +482,10 @@ var sectionLies = map[string]sectionLie{
 		run:  "/^KeyAlgorithms$/^ECDSACurves$",
 		want: []string{"KeyAlgorithms.ECDSACurves declares ECDSA-P-384 but its round trip fails: signer ECDSA-P-384"},
 	},
+	"signing-denied-undeclared-curve-signs": {
+		run:  "/^KeyAlgorithms$/^ECDSACurves$",
+		want: []string{"ECDSA-P-521 generates and round-trips but KeyAlgorithms.ECDSACurves does not declare it"},
+	},
 	"signer-rewrites-message": {
 		run: "/^(Signing|QuantumSigning)$",
 		want: []string{
@@ -596,18 +613,19 @@ func TestConformance_FailsBrokenBackend(t *testing.T) {
 				// Only these sections see the lie; the others generate RSA keys.
 				run += "/^(Import|Export|KeyAgreement)$"
 			}
-			requireSuiteFails(t, run, tc.mode, tc.want...)
+			requireSuiteFails(t, run, lyingModeEnv, tc.mode, tc.want...)
 		})
 	}
 }
 
 // requireSuiteFails runs the suite, limited to the tests the -test.run filter
-// run matches, against the lying backend of mode in a child process and
-// requires that it fails with each of want in its output.
-func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
+// run matches, in a child process against the backend its helper test builds
+// for mode, the value of the environment variable env. It requires that the
+// suite fails without a panic and with each of want in its output.
+func requireSuiteFails(t *testing.T, run, env, mode string, want ...string) {
 	t.Helper()
 	cmd := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1")
-	cmd.Env = append(os.Environ(), fmt.Sprintf("%s=%s", lyingModeEnv, mode))
+	cmd.Env = append(os.Environ(), env+"="+mode)
 	out, err := cmd.CombinedOutput()
 	var exitErr *exec.ExitError
 	if !errors.As(err, &exitErr) {
@@ -619,7 +637,7 @@ func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
 	}
 	for _, w := range want {
 		if !strings.Contains(string(out), w) {
-			t.Fatalf("suite against the %s backend: output lacks %q:\n%s", mode, w, out)
+			t.Errorf("suite against the %s backend: output lacks %q:\n%s", mode, w, out)
 		}
 	}
 }
@@ -627,7 +645,7 @@ func requireSuiteFails(t *testing.T, run, mode string, want ...string) {
 // TestConformance_FailsContextDroppingBackend proves the suite fails a
 // backend whose ML-DSA signer ignores the context its options carry.
 func TestConformance_FailsContextDroppingBackend(t *testing.T) {
-	requireSuiteFails(t, "^TestConformance_LyingHelper$", "mldsa-context-dropped", "the ML-DSA-65 signature does not verify under its context")
+	requireSuiteFails(t, "^TestConformance_LyingHelper$", lyingModeEnv, "mldsa-context-dropped", "the ML-DSA-65 signature does not verify under its context")
 }
 
 // strictBackend wraps the software backend with the stricter rules other
