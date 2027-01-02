@@ -29,12 +29,15 @@ const (
 	secretFirstValueFile  = MatrixKeyMaterialFile
 	secretSecondValueFile = MatrixAdminCertFile
 
-	// secretReadFile, secretReadVersionFile, secretReadRotatedFile and
-	// secretReadKeptFile are what the get cells write.
-	secretReadFile        = "secret-read.bin"
-	secretReadVersionFile = "secret-read-version.bin"
-	secretReadRotatedFile = "secret-read-rotated.bin"
-	secretReadKeptFile    = "secret-read-kept.bin"
+	// secretReadFile and the names after it are what the get cells write.
+	secretReadFile          = "secret-read.bin"
+	secretReadVersionFile   = "secret-read-version.bin"
+	secretReadRotatedFile   = "secret-read-rotated.bin"
+	secretReadKeptFile      = "secret-read-kept.bin"
+	secretReadDestroyedFile = "secret-read-destroyed.bin"
+
+	// secretConfirmation answers the question destroy and purge ask.
+	secretConfirmation = "y\n"
 )
 
 // errSecretReadDiffers reports a value that is not the one that version was stored with.
@@ -45,8 +48,8 @@ var secretTransports = []ProtocolType{ProtocolUnix, ProtocolREST, ProtocolGRPC, 
 
 // SecretCommands returns the secret commands in the order they run: put
 // creates the secret and the others read and change it. destroy and purge ask
-// first, and a cell has an empty standard input, so they must change nothing;
-// the last cell reads the version they name.
+// first: a destroy without an answer must leave the version it names, and after
+// a confirmed one and a confirmed purge the version and the secret are gone.
 func SecretCommands() []CommandDefinition {
 	def := func(verb, desc string, args ...ArgDefinition) CommandDefinition {
 		return CommandDefinition{
@@ -107,17 +110,37 @@ func SecretCommands() []CommandDefinition {
 	undelete := def("undelete", "Restore a deleted secret")
 	undelete.SetupSteps = []string{"secret-delete"}
 
-	destroy := def("destroy", "Ask before a version of a secret is wiped", flag("versions", "1", "Versions"))
-	destroy.ExpectedOutputContains = []string{"[y/N]", "Aborted"}
-	purge := def("purge", "Ask before a secret is removed")
-	purge.ExpectedOutputContains = []string{"[y/N]", "Aborted"}
+	unanswered := def("destroy", "Ask before a version of a secret is wiped", flag("versions", "1", "Versions"))
+	unanswered.Name = "secret-destroy-unanswered"
+	unanswered.ExpectedOutputContains = []string{"[y/N]", "Aborted"}
 
-	getKept := def("get", "Read the version destroy and purge left in place",
+	getKept := def("get", "Read the version a destroy without an answer left in place",
 		flag("version", "1", "Version"),
 		flag("out-file", MatrixWorkDir+"/"+secretReadKeptFile, "File the version goes to"))
 	getKept.Name = "secret-get-kept"
-	getKept.SetupSteps = []string{"secret-rotate", "secret-undelete", "secret-destroy", "secret-purge"}
+	getKept.SetupSteps = []string{"secret-rotate", "secret-undelete", unanswered.Name}
 	getKept.VerifyOutput = verifySecretFile(secretReadKeptFile, secretFirstValueFile)
+
+	destroy := def("destroy", "Wipe a version of a secret", flag("versions", "1", "Versions"))
+	destroy.stdin = secretConfirmation
+	destroy.ExpectedOutputContains = []string{"[y/N]", "destroyed"}
+
+	getDestroyed := def("get", "Read a destroyed version",
+		flag("version", "1", "Version"),
+		flag("out-file", MatrixWorkDir+"/"+secretReadDestroyedFile, "File the version must not reach"))
+	getDestroyed.Name = "secret-get-destroyed"
+	getDestroyed.SetupSteps = []string{"secret-undelete", destroy.Name}
+	getDestroyed.refusal = "the version is destroyed"
+
+	// purge needs only the secret, so that it is removed whatever else failed.
+	purge := def("purge", "Remove a secret")
+	purge.stdin = secretConfirmation
+	purge.ExpectedOutputContains = []string{"[y/N]", "purged"}
+
+	describePurged := def("describe", "Show the state of a removed secret")
+	describePurged.Name = "secret-describe-purged"
+	describePurged.SetupSteps = []string{purge.Name}
+	describePurged.refusal = "no such secret"
 
 	return []CommandDefinition{
 		put,
@@ -133,9 +156,12 @@ func SecretCommands() []CommandDefinition {
 		getPolicy,
 		def("delete", "Delete a secret so that it can be restored"),
 		undelete,
-		destroy,
-		purge,
+		unanswered,
 		getKept,
+		destroy,
+		getDestroyed,
+		purge,
+		describePurged,
 	}
 }
 
