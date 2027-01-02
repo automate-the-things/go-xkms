@@ -33,9 +33,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
+	"github.com/jeremyhahn/go-xkms/pkg/preseal"
 	xkmsseal "github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	qrdbstorage "github.com/jeremyhahn/go-xkms/pkg/storage/qrdb"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -168,6 +170,55 @@ func TestPresealReader_ReadsWithoutTheBarrierProtectedStore(t *testing.T) {
 	within(t, "reading the credential", done)
 	require.NotEmpty(t, encrypts)
 	assert.Contains(t, <-encrypts, "Credential=sealed-key/")
+}
+
+// presealWriter is a presealTPM that seals with the same key store it unseals
+// with, as embeddednode.OpenPreseal does over a connection of its own.
+type presealWriter struct{ *presealTPM }
+
+func (w *presealWriter) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	own := *opts
+	own.Backend = w.keys
+	return w.TPM.Seal(ctx, data, &own)
+}
+
+// TestPresealReader_ReadsAfterAVerifiedPIN proves a PIN verified on the held
+// TPM, whose policy record is in the datastore, does not tie a read of the
+// pre-barrier store to that datastore.
+func TestPresealReader_ReadsAfterAVerifiedPIN(t *testing.T) {
+	const pin = "operator-pin-4821"
+	s, ds, _ := newHeldTPMServer(t)
+	held := s.keyProviders["tpm2"].(*tpm2backend.Backend)
+	pks, err := pkgtpm2.AttachPlatformKeyStore(s.logger, held.TPM(), held.KeyBackend())
+	require.NoError(t, err)
+	require.NoError(t, pks.Initialize("", pin))
+	require.NoError(t, pks.VerifyAuth(pin))
+
+	// The enrollment replaced the SRK, so the credential is sealed again.
+	keyDir, err := embeddednode.ResolveTPM2KeyDir(s.config)
+	require.NoError(t, err)
+	keys, closeKeys, err := openPresealKeys(keyDir, s.logger)
+	require.NoError(t, err)
+	dir, err := embeddednode.ResolvePresealDir(s.config)
+	require.NoError(t, err)
+	secrets, err := preseal.Open(&presealWriter{&presealTPM{TPM: held.TPM(), keys: keys}}, dir, s.logger)
+	require.NoError(t, err)
+	require.NoError(t, secrets.Put(t.Context(), awsSealSecret, []byte("sealed after the enrollment")))
+	require.NoError(t, secrets.Close())
+	require.NoError(t, closeKeys())
+
+	srk, err := held.TPM().PlatformSRKAttributes()
+	require.NoError(t, err)
+	require.NotNil(t, srk.Password)
+	require.Equal(t, pin, string(srk.Password.Bytes()), "the connection must hold the verified PIN")
+	require.NoError(t, ds.Close())
+
+	secret, err := s.presealReader().read(t.Context(), awsSealSecret)
+	require.NoError(t, err)
+	assert.Equal(t, "sealed after the enrollment", string(secret))
+	srk, err = held.TPM().PlatformSRKAttributes()
+	require.NoError(t, err)
+	assert.Equal(t, pin, string(srk.Password.Bytes()), "the read must leave the verified PIN in place")
 }
 
 // TestPresealReader_KeepsTheBootConfiguration proves a reload that names
