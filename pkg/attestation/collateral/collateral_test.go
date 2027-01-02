@@ -1,12 +1,14 @@
 package collateral_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"math/big"
 	"net/http"
@@ -28,6 +30,10 @@ var (
 	teeSVN = [16]byte{5, 0, 2}
 	qeSign = [32]byte{0xdc, 0x9e, 0x2a, 0x7c}
 )
+
+// hwID is the chip identifier extension that a VCEK carries and a VLEK does
+// not.
+var hwID = pkix.Extension{Id: asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 3704, 1, 4}, Value: bytes.Repeat([]byte{0xC0}, 64)}
 
 type pki struct {
 	now time.Time
@@ -87,7 +93,7 @@ func newPKI(t *testing.T) *pki {
 	p.ark = issue(t, 1, "ARK-Milan", true, nil, &p.arkKey.PublicKey, p.arkKey)
 	p.ask = issue(t, 2, "SEV-Milan", true, p.ark, &p.askKey.PublicKey, p.arkKey)
 	vcekKey := genKey(t)
-	p.vcek = issue(t, 3, "SEV-VCEK", false, p.ask, &vcekKey.PublicKey, p.askKey)
+	p.vcek = issue(t, 3, "SEV-VCEK", false, p.ask, &vcekKey.PublicKey, p.askKey, hwID)
 
 	p.rootKey, p.pcsKey, p.tcbSignerKey = genKey(t), genKey(t), genKey(t)
 	p.root = issue(t, 10, "Intel SGX Root CA", true, nil, &p.rootKey.PublicKey, p.rootKey)
@@ -241,6 +247,198 @@ func TestRevokedKeyIsRefused(t *testing.T) {
 	}
 }
 
+// Extensions of a list that need not name every certificate its issuer
+// revoked.
+var (
+	deltaIndicator = pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 27}, Critical: true, Value: []byte{0x02, 0x01, 0x01}}             // BaseCRLNumber 1
+	limitedScope   = pkix.Extension{Id: asn1.ObjectIdentifier{2, 5, 29, 28}, Critical: true, Value: []byte{0x30, 0x03, 0x81, 0x01, 0xFF}} // onlyContainsUserCerts TRUE
+	lenientScope   = pkix.Extension{Id: limitedScope.Id, Value: limitedScope.Value}
+
+	unknownCritical = pkix.Extension{Id: asn1.ObjectIdentifier{2, 999, 1}, Critical: true, Value: []byte{0x05, 0x00}}
+)
+
+// crlWith is a list of issuer that revokes nothing and carries ext.
+func crlWith(t *testing.T, issuer *x509.Certificate, key *ecdsa.PrivateKey, from, to time.Time, ext pkix.Extension) []byte {
+	t.Helper()
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:          big.NewInt(1),
+		ThisUpdate:      from,
+		NextUpdate:      to,
+		ExtraExtensions: []pkix.Extension{ext},
+	}, issuer, key)
+	if err != nil {
+		t.Fatalf("create revocation list: %v", err)
+	}
+	return der
+}
+
+// crlWithEntry is a list of issuer that holds entry alone, revoked at from.
+func crlWithEntry(t *testing.T, issuer *x509.Certificate, key *ecdsa.PrivateKey, from, to time.Time, entry x509.RevocationListEntry) []byte {
+	t.Helper()
+	entry.RevocationTime = from
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:                    big.NewInt(1),
+		ThisUpdate:                from,
+		NextUpdate:                to,
+		RevokedCertificateEntries: []x509.RevocationListEntry{entry},
+	}, issuer, key)
+	if err != nil {
+		t.Fatalf("create revocation list: %v", err)
+	}
+	return der
+}
+
+// A critical extension on any entry refuses the whole list, whichever
+// certificate the entry names; a reason code, which is not critical, does
+// not.
+func TestCriticalEntryExtensionRefusesTheList(t *testing.T) {
+	p := newPKI(t)
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+	another := big.NewInt(77)
+	critical := func(serial *big.Int) x509.RevocationListEntry {
+		return x509.RevocationListEntry{SerialNumber: serial, ExtraExtensions: []pkix.Extension{unknownCritical}}
+	}
+	reasoned := func(serial *big.Int) x509.RevocationListEntry {
+		return x509.RevocationListEntry{SerialNumber: serial, ReasonCode: 1} // keyCompromise
+	}
+	for i, issuer := range []struct {
+		name    string
+		cert    *x509.Certificate
+		key     *ecdsa.PrivateKey
+		subject *x509.Certificate
+	}{
+		{"the AMD list", p.ark, p.arkKey, p.ask},
+		{"the Intel root list", p.root, p.rootKey, p.pcs},
+		{"the PCK list", p.pcs, p.pcsKey, p.pck},
+	} {
+		for _, tc := range []struct {
+			name  string
+			entry x509.RevocationListEntry
+			want  error // nil: passes
+		}{
+			{"another's entry with an unknown critical extension", critical(another), collateral.ErrCollateralUnavailable},
+			{"its own entry with an unknown critical extension", critical(issuer.subject.SerialNumber), collateral.ErrCollateralUnavailable},
+			{"another's entry with a reason code", reasoned(another), nil},
+			{"its own entry with a reason code", reasoned(issuer.subject.SerialNumber), collateral.ErrRevoked},
+		} {
+			t.Run(issuer.name+", "+tc.name, func(t *testing.T) {
+				b := p.bundle(t)
+				b.RevocationLists[i] = crlWithEntry(t, issuer.cert, issuer.key, from, to, tc.entry)
+				c := newCache(t, p, tenantA, b)
+				if err := p.appraise(c.Tenant(tenantA), p.now); !errors.Is(err, tc.want) {
+					t.Fatalf("appraise = %v, want %v", err, tc.want)
+				}
+			})
+		}
+	}
+}
+
+// A list authenticates only under an issuer that carries the CRL Sign key
+// usage: one with no Key Usage extension is refused like one with another
+// usage.
+func TestListWhoseIssuerLacksCRLSignIsRefused(t *testing.T) {
+	p := newPKI(t)
+	view := newCache(t, p, tenantA, p.bundle(t)).Tenant(tenantA)
+	// reissued is root with its key certified again under usage; zero leaves
+	// the extension out.
+	reissued := func(t *testing.T, root *x509.Certificate, key *ecdsa.PrivateKey, usage x509.KeyUsage) *x509.Certificate {
+		t.Helper()
+		tmpl := &x509.Certificate{
+			SerialNumber:          root.SerialNumber,
+			Subject:               root.Subject,
+			NotBefore:             root.NotBefore,
+			NotAfter:              root.NotAfter,
+			KeyUsage:              usage,
+			BasicConstraintsValid: true,
+			IsCA:                  true,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+		if err != nil {
+			t.Fatalf("create certificate: %v", err)
+		}
+		cert, err := x509.ParseCertificate(der)
+		if err != nil {
+			t.Fatalf("parse certificate: %v", err)
+		}
+		if cert.KeyUsage != usage {
+			t.Fatalf("key usage = %b, want %b", cert.KeyUsage, usage)
+		}
+		return cert
+	}
+	for _, tc := range []struct {
+		name  string
+		usage x509.KeyUsage
+		want  error // nil: passes
+	}{
+		{"no Key Usage extension", 0, collateral.ErrCollateralUnavailable},
+		{"Cert Sign alone", x509.KeyUsageCertSign, collateral.ErrCollateralUnavailable},
+		{"Cert Sign and CRL Sign", x509.KeyUsageCertSign | x509.KeyUsageCRLSign, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			amd := []*x509.Certificate{p.vcek, p.ask, reissued(t, p.ark, p.arkKey, tc.usage)}
+			if err := view.CheckRevocation(collateral.VendorAMD, amd, p.now); !errors.Is(err, tc.want) {
+				t.Errorf("AMD: CheckRevocation = %v, want %v", err, tc.want)
+			}
+			intel := []*x509.Certificate{p.pck, p.pcs, reissued(t, p.root, p.rootKey, tc.usage)}
+			if err := view.CheckRevocation(collateral.VendorIntel, intel, p.now); !errors.Is(err, tc.want) {
+				t.Errorf("Intel: CheckRevocation = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// Of an AMD chain only a VCEK issued by its product's ASK, or a VLEK issued by
+// its product's ASVK, directly below the ARK goes without a list of its
+// issuer.
+func TestAMDChainNeedsTheListOfEveryOtherIssuer(t *testing.T) {
+	p := newPKI(t)
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+	key, leafKey := genKey(t), genKey(t)
+	ca := func(cn string) *x509.Certificate {
+		return issue(t, 20, cn, true, p.ark, &key.PublicKey, p.arkKey)
+	}
+	vcek := func(issuer *x509.Certificate, cn string) *x509.Certificate {
+		return issue(t, 21, cn, false, issuer, &leafKey.PublicKey, key, hwID)
+	}
+	vlek := func(issuer *x509.Certificate, cn string) *x509.Certificate {
+		return issue(t, 21, cn, false, issuer, &leafKey.PublicKey, key)
+	}
+	ask, asvk, other := ca("SEV-Milan"), ca("SEV-VLEK-Milan"), ca("SEV-Other")
+	lower := issue(t, 22, "SEV-Milan", true, other, &p.askKey.PublicKey, key)
+	lowerLeaf := issue(t, 23, "SEV-VCEK", false, lower, &leafKey.PublicKey, p.askKey, hwID)
+
+	ark := collateraltest.CRL(t, p.ark, p.arkKey, from, to)
+	ofLower := collateraltest.CRL(t, lower, p.askKey, from, to)
+	ofOther := collateraltest.CRL(t, other, key, from, to)
+	for _, tc := range []struct {
+		name  string
+		chain []*x509.Certificate
+		lists [][]byte // beside the ARK's
+		want  error    // nil: passes
+	}{
+		{name: "VCEK, ASK", chain: []*x509.Certificate{vcek(ask, "SEV-VCEK"), ask, p.ark}},
+		{name: "VLEK, ASVK", chain: []*x509.Certificate{vlek(asvk, "SEV-VLEK"), asvk, p.ark}},
+		{name: "VCEK, ASVK", chain: []*x509.Certificate{vcek(asvk, "SEV-VCEK"), asvk, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "VLEK, ASK", chain: []*x509.Certificate{vlek(ask, "SEV-VLEK"), ask, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "a VCEK's name without a hwID", chain: []*x509.Certificate{vlek(ask, "SEV-VCEK"), ask, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "a VLEK's name with a hwID", chain: []*x509.Certificate{vcek(asvk, "SEV-VLEK"), asvk, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "another name with a hwID, ASK", chain: []*x509.Certificate{vcek(ask, "SEV-Other"), ask, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "another name without a hwID, ASVK", chain: []*x509.Certificate{vlek(asvk, "SEV-Other"), asvk, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "VCEK, unknown issuer", chain: []*x509.Certificate{vcek(other, "SEV-VCEK"), other, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "VCEK, unknown issuer with a list", chain: []*x509.Certificate{vcek(other, "SEV-VCEK"), other, p.ark}, lists: [][]byte{ofOther}},
+		{name: "longer chain, only the leaf's list", chain: []*x509.Certificate{lowerLeaf, lower, other, p.ark}, lists: [][]byte{ofLower}, want: collateral.ErrCollateralUnavailable},
+		{name: "longer chain, no list for the leaf", chain: []*x509.Certificate{lowerLeaf, lower, other, p.ark}, lists: [][]byte{ofOther}, want: collateral.ErrCollateralUnavailable},
+		{name: "longer chain, every list", chain: []*x509.Certificate{lowerLeaf, lower, other, p.ark}, lists: [][]byte{ofLower, ofOther}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := newCache(t, p, tenantA, collateral.Bundle{RevocationLists: append([][]byte{ark}, tc.lists...)}).Tenant(tenantA)
+			if err := view.CheckRevocation(collateral.VendorAMD, tc.chain, p.now); !errors.Is(err, tc.want) {
+				t.Fatalf("CheckRevocation = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestMissingOrExpiredIsNeverAPass(t *testing.T) {
 	p := newPKI(t)
 	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
@@ -268,6 +466,36 @@ func TestMissingOrExpiredIsNeverAPass(t *testing.T) {
 		{"no PCK list", func(b *collateral.Bundle) { b.RevocationLists = b.RevocationLists[:2] }},
 		{"the PCK list expired", func(b *collateral.Bundle) {
 			b.RevocationLists[2] = collateraltest.CRL(t, p.pcs, p.pcsKey, stale, ended)
+		}},
+		{"the AMD list is a delta list", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = crlWith(t, p.ark, p.arkKey, from, to, deltaIndicator)
+		}},
+		{"the AMD list has a limited scope", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = crlWith(t, p.ark, p.arkKey, from, to, limitedScope)
+		}},
+		{"the AMD list has a limited scope not marked critical", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = crlWith(t, p.ark, p.arkKey, from, to, lenientScope)
+		}},
+		{"the AMD list has an unknown critical extension", func(b *collateral.Bundle) {
+			b.RevocationLists[0] = crlWith(t, p.ark, p.arkKey, from, to, unknownCritical)
+		}},
+		{"the Intel root list is a delta list", func(b *collateral.Bundle) {
+			b.RevocationLists[1] = crlWith(t, p.root, p.rootKey, from, to, deltaIndicator)
+		}},
+		{"the Intel root list has a limited scope", func(b *collateral.Bundle) {
+			b.RevocationLists[1] = crlWith(t, p.root, p.rootKey, from, to, limitedScope)
+		}},
+		{"the Intel root list has a limited scope not marked critical", func(b *collateral.Bundle) {
+			b.RevocationLists[1] = crlWith(t, p.root, p.rootKey, from, to, lenientScope)
+		}},
+		{"the PCK list is a delta list", func(b *collateral.Bundle) {
+			b.RevocationLists[2] = crlWith(t, p.pcs, p.pcsKey, from, to, deltaIndicator)
+		}},
+		{"the PCK list has a limited scope", func(b *collateral.Bundle) {
+			b.RevocationLists[2] = crlWith(t, p.pcs, p.pcsKey, from, to, limitedScope)
+		}},
+		{"the PCK list has a limited scope not marked critical", func(b *collateral.Bundle) {
+			b.RevocationLists[2] = crlWith(t, p.pcs, p.pcsKey, from, to, lenientScope)
 		}},
 		{"no TCB info", func(b *collateral.Bundle) { b.TCBInfo = nil }},
 		{"TCB info for another FMSPC", func(b *collateral.Bundle) {
@@ -429,5 +657,86 @@ func TestPutRefusesMalformedCollateral(t *testing.T) {
 				t.Fatalf("appraise after a refused Put: %v", err)
 			}
 		})
+	}
+}
+
+// TestPutKeepsItsOwnBytes proves the cache does not share memory with the
+// bundle: a caller that reuses its buffers after Put changes nothing.
+func TestPutKeepsItsOwnBytes(t *testing.T) {
+	p := newPKI(t)
+	signed := func(docs []collateral.Signed) [][]byte {
+		var bufs [][]byte
+		for _, d := range docs {
+			bufs = append(append(bufs, d.Document), d.IssuerChain...)
+		}
+		return bufs
+	}
+	cases := map[string]func(b collateral.Bundle) [][]byte{
+		"certificates":     func(b collateral.Bundle) [][]byte { return b.Certificates },
+		"revocation lists": func(b collateral.Bundle) [][]byte { return b.RevocationLists },
+		"TCB info":         func(b collateral.Bundle) [][]byte { return signed(b.TCBInfo) },
+		"QE identity":      func(b collateral.Bundle) [][]byte { return signed(b.QEIdentity) },
+	}
+	for name, buffers := range cases {
+		t.Run(name, func(t *testing.T) {
+			b := p.bundle(t)
+			// The bundle's certificates are the PKI's own bytes, which the
+			// checks below compare with.
+			cloneAll(b.Certificates)
+			for _, docs := range [][]collateral.Signed{b.TCBInfo, b.QEIdentity} {
+				for _, d := range docs {
+					cloneAll(d.IssuerChain)
+				}
+			}
+			c := newCache(t, p, tenantA, b)
+			for _, buf := range buffers(b) {
+				clear(buf)
+			}
+			if err := p.appraise(c.Tenant(tenantA), p.now); err != nil {
+				t.Errorf("appraise after the caller cleared its buffers: %v", err)
+			}
+			wantAMDCertificates(t, p, c)
+		})
+	}
+}
+
+// TestCertificatesReturnsCopies proves a caller that changes a returned
+// certificate, its bytes or its parsed key, does not change the cache.
+func TestCertificatesReturnsCopies(t *testing.T) {
+	p := newPKI(t)
+	b := p.bundle(t)
+	cloneAll(b.Certificates)
+	c := newCache(t, p, tenantA, b)
+
+	for _, cert := range c.Tenant(tenantA).Certificates() {
+		cert.PublicKey.(*ecdsa.PublicKey).Curve = nil
+		clear(cert.Raw)
+		cert.Subject.CommonName = "changed"
+	}
+	wantAMDCertificates(t, p, c)
+}
+
+func cloneAll(bufs [][]byte) {
+	for i := range bufs {
+		bufs[i] = bytes.Clone(bufs[i])
+	}
+}
+
+// wantAMDCertificates checks tenant A's view returns the ASK and ARK as put.
+func wantAMDCertificates(t *testing.T, p *pki, c *collateral.Cache) {
+	t.Helper()
+	got := c.Tenant(tenantA).Certificates()
+	want := []*x509.Certificate{p.ask, p.ark}
+	if len(got) != len(want) {
+		t.Fatalf("Certificates: %d, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !got[i].Equal(want[i]) || got[i].Subject.CommonName != want[i].Subject.CommonName {
+			t.Errorf("certificate %d (%s) is not the one put", i, want[i].Subject.CommonName)
+			continue
+		}
+		if !want[i].PublicKey.(*ecdsa.PublicKey).Equal(got[i].PublicKey) {
+			t.Errorf("certificate %d (%s) has another public key", i, want[i].Subject.CommonName)
+		}
 	}
 }

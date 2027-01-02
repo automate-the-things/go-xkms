@@ -23,12 +23,14 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 
 	gossh "golang.org/x/crypto/ssh"
 
 	secure "github.com/jeremyhahn/go-xkms/sdk/go/secure"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaderaddr"
 	"github.com/jeremyhahn/go-xkms/internal/sshwire"
 )
 
@@ -112,22 +114,54 @@ func (c *restClient) Close() error { return nil }
 // do performs an HTTP request, attaches auth, and returns the response
 // body bytes for non-error responses or a typed error for error
 // responses. Status-code routing uses the shared table.
+//
+// A 421 that names the leader is repeated there once, with the same HTTP
+// client and token. A second 421, one that names no leader, and one that an
+// HTTP redirect fetched from another origin than the configured one, is an
+// error like any other.
 func (c *restClient) do(ctx context.Context, method, path string, body any) ([]byte, error) {
-	var reqBody io.Reader
+	var payload []byte
 	if body != nil {
 		buf, err := json.Marshal(body)
 		if err != nil {
 			return nil, &ProtocolError{Message: "encode request", Err: err}
 		}
-		reqBody = bytes.NewReader(buf)
+		payload = buf
 	}
 
-	u := c.base + c.ctxKey + path
-	req, err := http.NewRequestWithContext(ctx, method, u, reqBody)
+	respBody, status, addr, err := c.send(ctx, c.base, method, path, payload)
 	if err != nil {
-		return nil, &ProtocolError{Message: "build request", Err: err}
+		return nil, err
 	}
-	if body != nil {
+	if addr != "" {
+		leader, addrErr := leaderaddr.BaseURL(c.base, addr)
+		if addrErr != nil {
+			return nil, &ProtocolError{Message: "malformed leader API address " + strconv.Quote(addr), Err: addrErr}
+		}
+		respBody, status, _, err = c.send(ctx, leader, method, path, payload)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	if status >= 200 && status < 300 {
+		return respBody, nil
+	}
+	return nil, decodeErrorResponse(status, respBody)
+}
+
+// send makes one HTTP request to the node at base and returns its answer
+// without judging the status, and the leader the answer names.
+func (c *restClient) send(ctx context.Context, base, method, path string, payload []byte) ([]byte, int, string, error) {
+	var reqBody io.Reader
+	if payload != nil {
+		reqBody = bytes.NewReader(payload)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, base+c.ctxKey+path, reqBody)
+	if err != nil {
+		return nil, 0, "", &ProtocolError{Message: "build request", Err: err}
+	}
+	if payload != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	req.Header.Set("Accept", "application/json")
@@ -137,7 +171,7 @@ func (c *restClient) do(ctx context.Context, method, path string, body any) ([]b
 
 	resp, err := c.hc.Do(req)
 	if err != nil {
-		return nil, &ProtocolError{Message: "round-trip", Err: err}
+		return nil, 0, "", &ProtocolError{Message: "round-trip", Err: err}
 	}
 	defer func() {
 		if cerr := resp.Body.Close(); cerr != nil {
@@ -147,13 +181,9 @@ func (c *restClient) do(ctx context.Context, method, path string, body any) ([]b
 
 	respBody, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, &ProtocolError{Message: "read response", Err: err}
+		return nil, 0, "", &ProtocolError{Message: "read response", Err: err}
 	}
-
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
-		return respBody, nil
-	}
-	return nil, decodeErrorResponse(resp.StatusCode, respBody)
+	return respBody, resp.StatusCode, leaderaddr.FromResponse(base, resp), nil
 }
 
 // doWithQuery is a convenience around do for GET requests that need

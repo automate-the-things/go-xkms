@@ -19,6 +19,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math/big"
 	"strings"
@@ -251,6 +252,11 @@ func (s *XKMSService) SignCSR(ctx context.Context, req *transport.SignCSRRequest
 // could not be opened refuses: only a deployment with no store at all has
 // no policy. Without tenant records, and with no policy restricting that
 // use, there is nothing to check: tenantIssuer is ca.
+//
+// A profile the CA never issues through either verb is refused before the
+// issuer and the policies are looked at, with the CA's own refusal wrapped as
+// the verb wraps a failed issuance, so neither hides why the request can
+// never succeed.
 func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op, profile string) error {
 	if err := s.tenantRecordsAwaited(); err != nil {
 		// The tenant issuers are not known yet: no certificate is signed
@@ -259,8 +265,11 @@ func (s *XKMSService) refuseOtherIssuer(ctx context.Context, ca provider.CA, op,
 	}
 	_, records := s.tenantRecords.load().(tenantIssuerCertificates)
 	var operator, tenantPolicy *cryptoagility.Policy
-	if issuerPolicyProfile(ca, profile) {
-		var err error
+	unit, err := issuerPolicyProfile(ca, profile)
+	if err != nil {
+		return &ErrCAOperation{Operation: op, Err: err}
+	}
+	if unit {
 		if operator, tenantPolicy, err = s.issuerPolicies(s.CryptoPolicies(ctx)); err != nil {
 			return err
 		}
@@ -324,8 +333,11 @@ func issuerSignatureAllowed(op, tenant string, issuer *x509.Certificate, operato
 		return &ErrCAOperation{Operation: "rate the issuer signature", Err: err}
 	}
 	if len(allowed) == 0 {
-		return fmt.Errorf("%w: %s: issuer %q of tenant %q (%s) signs with a signature use %s does not allow",
-			ErrNotConfigured, op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature)
+		return &ErrValidation{
+			Sentinel: cryptoagility.ErrNoAllowedAlgorithm,
+			Detail: fmt.Sprintf("%s: issuer %q of tenant %q (%s) signs with a signature use %s does not allow",
+				op, issuer.Subject.CommonName, tenant, issuer.PublicKeyAlgorithm, cryptoagility.UseCertificateIssuerSignature),
+		}
 	}
 	return nil
 }
@@ -374,30 +386,37 @@ var unitCertificateProfiles = []string{"", "server", "client", "tls-peer", "acme
 // so a TLS profile registered under another name is classified by what it
 // issues: a certificate for TLS authentication (serverAuth, clientAuth or
 // any usage) is a unit certificate, and a name the CA cannot resolve is
-// treated as one, so the policy still applies. Any other CA is classified
-// by the built-in names (unitCertificateProfiles), matched
-// case-insensitively, as the CA's profile registry matches them.
-func issuerPolicyProfile(ca provider.CA, profile string) bool {
+// treated as one, so the policy still applies. The error is non-nil only
+// when the CA refuses the profile itself (the tcg-ek, tcg-ak, tcg-iak and
+// publisher profiles, by name or registry alias): it is that refusal, which
+// the CA marks with fs.ErrPermission because this package cannot import
+// pkg/ca. Any other CA is classified by the built-in names
+// (unitCertificateProfiles), matched case-insensitively, as the CA's profile
+// registry matches them.
+func issuerPolicyProfile(ca provider.CA, profile string) (bool, error) {
 	if resolver, ok := ca.(provider.ProfileUsageCA); ok {
 		usages, err := resolver.ProfileExtKeyUsage(profile)
+		if errors.Is(err, fs.ErrPermission) {
+			return false, err
+		}
 		if err != nil {
-			return true
+			return true, nil
 		}
 		for _, usage := range usages {
 			switch usage {
 			case x509.ExtKeyUsageServerAuth, x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageAny:
-				return true
+				return true, nil
 			}
 		}
-		return false
+		return false, nil
 	}
 	profile = strings.TrimSpace(profile)
 	for _, unit := range unitCertificateProfiles {
 		if strings.EqualFold(profile, unit) {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 // loginProfiles are the CA profiles of TLS client (login) certificates: the
@@ -765,7 +784,8 @@ func (s *XKMSService) CRL(ctx context.Context) ([]byte, error) {
 	return crlDER, nil
 }
 
-// IsRevoked checks whether a certificate has been revoked.
+// IsRevoked checks whether a certificate has been revoked, and since when. A
+// revocation store that cannot answer is an error, never "not revoked".
 func (s *XKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (resp *transport.IsRevokedResponse, err error) {
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpGet, caMetricsBackend, start, err) }()
@@ -787,7 +807,7 @@ func (s *XKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedReq
 		return nil, err
 	}
 
-	revoked, err := ca.IsRevoked(serial)
+	revokedAt, revoked, err := ca.RevokedAt(ctx, &x509.Certificate{SerialNumber: serial})
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "is revoked", Err: err}
 	}
@@ -796,6 +816,7 @@ func (s *XKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedReq
 		Revoked: revoked,
 	}
 	if revoked {
+		resp.RevokedAt = &revokedAt
 		resp.Message = "certificate is revoked"
 	} else {
 		resp.Message = "certificate is not revoked"

@@ -80,13 +80,14 @@ func (s *Server) bindCAProviders(trustedCA clustercapkg.SigningCA) error {
 const transparencyLogHealthCheck = "transparency-log"
 
 // transparencyLogOffCheck reports the CA's transparency log as off, degraded:
-// every issuance, revocation and image signature goes unlogged.
+// issuance and revocation are not logged, and image signing through this log
+// is refused (tlog.Required).
 func transparencyLogOffCheck(cause error) func(context.Context) qrdbsdk.HealthCheckResult {
 	return func(context.Context) qrdbsdk.HealthCheckResult {
 		return qrdbsdk.HealthCheckResult{
 			Name:    transparencyLogHealthCheck,
 			Status:  qrdbsdk.HealthCheckStatusDegraded,
-			Message: "Transparency log off: the CA key cannot sign a log checkpoint; issuance, revocation and image signing are not logged",
+			Message: "Transparency log off: the CA key cannot sign a log checkpoint; issuance and revocation are not logged, and image signing through this log is refused",
 			Error:   cause.Error(),
 		}
 	}

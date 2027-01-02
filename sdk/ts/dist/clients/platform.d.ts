@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.js';
+import { type HttpCore } from '../http.js';
 import type { SealStoreDeleteResponse, SealStoreGetResponse, SealStoreListResponse, SealStorePutRequest, SealStorePutResponse, SealStoreResealResponse, SealStoreStatusResponse } from '../types/platform.js';
 /** Sealed platform credential store. */
 export declare class PlatformClient {

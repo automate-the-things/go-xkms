@@ -25,7 +25,7 @@ code, and change the folder in the same commit that changes the behavior.
 | [auth-factors](auth-factors/) | Factor composition, adapters, and the identity/key-domain split |
 | [backend-credentials](backend-credentials/) | Backend secrets (PKCS#11 User PIN, cloud KMS and Vault secrets) under `credentials.seal_strategy`: the `pkg/server/credentials` service, `credential://` resolution at startup, and the `xkmsctl credential` / `/api/v1/credentials` / MCP `credentials.*` surface |
 | [certificate-authority](certificate-authority/) | `TrustedCA` — cross-signed root pool, AIA import, DANE TLSA publishing |
-| [clustering](clustering/) | Embedding a go-qrdb clustered node behind the `raft` build tag: Raft config mapping, inter-node mTLS provisioning, not-leader redirects, the `xkmsctl cluster`/`rebalance` control plane, the read-only REST cluster status/membership surface for the web console, cluster CA key custody, and the enroll-01 join that names a configured member with its node URI |
+| [clustering](clustering/) | Embedding a go-qrdb clustered node behind the `raft` build tag: Raft config mapping, inter-node mTLS provisioning, not-leader redirects, the `xkmsctl cluster`/`rebalance` control plane, cluster CA key custody, and the enroll-01 join that names a configured member with its node URI |
 | [crypto-backends](crypto-backends/) | The `Backend` contract, every software, hardware and cloud implementation, and the `WITH_*` toggles that compile each one in |
 | [datastore](datastore/) | The single global, qrdb-backed datastore every xkms subsystem stores through: the `storage.Backend` interface, `datastore.engine` (memory/file/pebble) and `datastore.mode` (standalone/remote) configuration, and why there is no per-subsystem storage choice left |
 | [dice-device-identity](dice-device-identity/) | DICE-based device identity with a hardware root of trust: the TCG DICE certificate extensions and UCCS claims (the UEID in either placement), their verification, and the `dice-idevid` issuance profile |
@@ -78,7 +78,7 @@ cross-reference them instead of repeating them:
 ## Upgrading
 
 Steps for a release with a **BREAKING** changelog entry. Each links the
-feature folder that holds the full migration note.
+feature page that describes the current behaviour.
 
 - **tpm-policies: live PCR re-capture removed** (#2184). A policy with a pcr
   condition is updated one branch at a time from a signed CoRIM, and
@@ -137,7 +137,7 @@ folder wins.
 | [user-onboarding](user-onboarding/) | — (new surface; supersedes nothing) |
 | [host-embedding](host-embedding/) | `architecture/server-architecture.md` §"Unified API Server" — **absorbed and deleted** (go-xkms#1433): module registration on each transport, unified-server TLS and the composition roots moved to [`host-embedding/engineering.md`](host-embedding/engineering.md); its service-layer types (`KeyManager`, `BackendRegistry`), per-transport servers and route/RPC listings no longer exist and were dropped. `architecture/correlation-ids.md` — **absorbed and deleted** (go-xkms#1433): ID generation and middleware placement moved there; its context-logging adapter, log field name and benchmark figures were dropped |
 | [xkmsd-configuration](xkmsd-configuration/) | `architecture/server-architecture.md` §"Configuration Management" — **absorbed and deleted** (go-xkms#1433): the network-serving requirement moved to [`xkmsd-configuration/engineering.md`](xkmsd-configuration/engineering.md); its YAML example and `XKMS_REST_ADDRESS`-style names never existed; `configuration/auth.md` — **absorbed and deleted** (go-xkms#1433): `auth.type`, `tls.client_auth` and the client-CA pool are in [`xkmsd-configuration/engineering.md`](xkmsd-configuration/engineering.md#authentication-and-client-certificate-settings), the storeless mTLS identity and admin cert binding in [rbac](rbac/), client flags in [auth-factors](auth-factors/); its adaptive authenticator, OIDC `auth.type`, `watch_cert_files` reload and certificate workflow (`xkmsctl key create`, `cert create --is-ca`, …) do not exist and were dropped |
-| [clustering](clustering/) | `cluster/` (`cluster/README.md`, `cluster/ca-key-custody.md`) — **absorbed and deleted**. The legacy `README.md`'s `/api/v1/cluster/*` REST routes and `admin:add_member`/`admin:remove_member` permissions described a proxy plane that was since deleted; `ca-key-custody.md` is retained as a companion deep-dive, now [`clustering/ca-key-custody.md`](clustering/ca-key-custody.md), linked from [`clustering/architecture.md`](clustering/architecture.md). A separate `docs/cluster/` five-file folder landed briefly (go-xkms#847, the read-only REST cluster status/membership surface for the web console) and duplicated this one; it was merged into `clustering/` in the same pass rather than kept as two folders for one feature. |
+| [clustering](clustering/) | `cluster/` (`cluster/README.md`, `cluster/ca-key-custody.md`) — **absorbed and deleted**. The legacy `README.md`'s `/api/v1/cluster/*` REST routes and `admin:add_member`/`admin:remove_member` permissions described a proxy plane that was since deleted; `ca-key-custody.md` is retained as a companion deep-dive, now [`clustering/ca-key-custody.md`](clustering/ca-key-custody.md), linked from [`clustering/architecture.md`](clustering/architecture.md). A separate `docs/cluster/` five-file folder landed briefly (go-xkms#847) and duplicated this one; it was merged into `clustering/` in the same pass rather than kept as two folders for one feature. |
 | [rbac](rbac/) | `architecture/rbac.md` — **absorbed and deleted** (go-xkms#1433): every true claim was already in the folder; its `storage.backend: "qrdb"` precondition, `ssh:use` permission and audit-chain claim no longer match the code and were dropped; `configuration/auth.md` (storeless mTLS identity, public methods, admin cert binding) — **absorbed and deleted** (go-xkms#1433); see the [xkmsd-configuration](xkmsd-configuration/) row |
 | [datastore](datastore/) | `storage/README.md` — **absorbed and deleted** (go-xkms#1433): `pkg/storage.OpenEngine`'s engine kinds and errors moved to [`datastore/engineering.md`](datastore/engineering.md), and xkmsctl's `--storage-path`/`XKMS_STORAGE_PATH` to [`datastore/cli.md`](datastore/cli.md). Its `storage:` config block, `~/.xkms/data` default, performance table and provider build tags match no code and were dropped; its `objstore` backend is not reachable through `xkmsd`'s own datastore. Also supersedes this repo's own now-deleted `storage-engines/` folder (go-xkms#1345): the old per-subsystem `storage.backend` (file/pebble/memory as private, unreplicated alternatives to `qrdb`) was replaced by one global, always-qrdb-backed `datastore.engine`/`datastore.mode`. `architecture/storage.md`, `architecture/dao-integration.md`, `architecture/dao-storage.md`, `architecture/objstore-integration.md` — **absorbed and deleted** (go-xkms#1433): guarded writes, the KV adapter and the entity layer moved to [`datastore/engineering.md`](datastore/engineering.md); their store lists, `UnitOfWork`, `TenantDAOFactory`, `storage.backend` config, old `Scan` signature, performance table and S3/Azure/GCS examples do not match the code and were dropped |
 | [web-console](web-console/) | `web/` (`README.md`, `parity.md`, `running.md`, `screens.md`, `testing.md`) — **absorbed and deleted** (go-xkms#1433), each claim re-verified against the code: the `ui:`/`cors:`/`auth.piv_login:`/`auth.session:` keys went to [`web-console/user.md`](web-console/user.md), the per-entry RBAC/capability gates and signed-out routes to [`web-console/api.md`](web-console/api.md), the Playwright tier internals and the native-`<dialog>` modal to [`web-console/engineering.md`](web-console/engineering.md). Dropped: the Barrier & Seal, Audit, Custodians, Shares and Init Ceremony screens, the `#/policies` route and `ssh:use` gate, the barrier/audit live spec and the `/health` readiness wait — none exist in [`web/app`](https://github.com/automate-the-things/xkms-console/tree/main/web/app) or [`test/integration/web`](https://github.com/automate-the-things/xkms-console/tree/main/test/integration/web) (now in xkms-console) |
@@ -277,7 +277,7 @@ tree was absorbed into that folder and deleted (go-xkms#1433).
 [`architecture/`](architecture/), [`configuration/`](configuration/),
 [`deployment/`](deployment/), [`development/`](development/),
 [`testing/`](testing/), [`fips/`](fips/),
-[`crypto/weak-hashes.md`](crypto/weak-hashes.md) — cross-cutting design,
+[`crypto/`](crypto/) — cross-cutting design,
 build, operational and contributor documentation, not features.
 
 **Roadmaps stay out of feature folders.** Feature folders document what *is*.
@@ -294,8 +294,8 @@ code does not have, and were deleted rather than absorbed.
 
 ### [Architecture](architecture/)
 Core architectural concepts, design patterns, and technical specifications:
-- [Overview](architecture/overview.md) - System architecture and design philosophy
-- [API Specifications](architecture/api-specifications.md) - API design and interface contracts
+- [Overview](architecture/architecture.md) - System architecture and design philosophy
+- [API Specifications](architecture/api.md) - API design and interface contracts
 - [RBAC](rbac/architecture.md) - Role-based access control
 
 ### [Backends](crypto-backends/)
@@ -310,7 +310,7 @@ Configuration guides for various components:
 - [TPM2 Session Encryption](tpm2/engineering.md#bus-protection) - TPM session security
 
 ### [Trust Bootstrap](trust-bootstrap/)
-Converted to a feature folder — see [Feature documentation](#feature-documentation) below.
+Converted to a feature folder — see [Feature documentation](#feature-documentation) above.
 - [Engineering](trust-bootstrap/engineering.md) - `pkg/trust/bootstrap` modes and `Fetch`, the `pkg/trust/resolver` scope chain, the Noise bootstrap listener's configuration
 
 ### [Init](init-ceremony/)
@@ -318,11 +318,11 @@ First-boot server initialization ceremony. Backend credential seal strategies
 are now [backend-credentials](backend-credentials/).
 
 ### [Auth factors](auth-factors/)
-Converted to a feature folder — see [Feature documentation](#feature-documentation) below.
+Converted to a feature folder — see [Feature documentation](#feature-documentation) above.
 - [Architecture](auth-factors/architecture.md) - Identity (qrdb) vs key-domain (xkms) split, factor registration
 
 ### [WebAuthn](webauthn/)
-Converted to a feature folder — see [Feature documentation](#feature-documentation) below.
+Converted to a feature folder — see [Feature documentation](#feature-documentation) above.
 - [Architecture](webauthn/architecture.md) - Canonical RP implementation consumed by every binary in the stack via the QuicBaaS SDK re-export
 - [Engineering](webauthn/engineering.md) - Exported surface, ceremony invariants, the headless client used by `xkmsctl` and tests
 
@@ -340,8 +340,8 @@ xKey is the desktop GUI and CLI application built on go-xkms. All xKey documenta
 
 ### [Testing](testing/)
 Testing documentation and best practices:
-- [Integration Tests](testing/integration-tests.md) - End-to-end testing guide
-- [Docker Testing](testing/docker-testing.md) - Isolated test environments
+- [Integration Tests](testing/engineering.md#integration-test-suites) - End-to-end testing guide
+- [Docker Testing](testing/engineering.md#docker-integration-testing-guide) - Isolated test environments
 
 ### [Deployment](deployment/)
 Deployment guides and production configurations:
@@ -355,8 +355,8 @@ Encrypted-at-rest storage and credential management:
 - [Password Vault](password-vault/architecture.md) - Password manager with per-user vaults and tenant sharing
 
 ### [FIPS 140](fips/)
-FIPS compliance and algorithm selection:
-- [FIPS Strategy](fips/README.md) - crypto/fips140.Enabled mode detection, build provenance, KDF selection, and PasswordHasher
+FIPS mode, the FIPS release artifacts and algorithm selection:
+- [FIPS Strategy](fips/engineering.md) - crypto/fips140.Enabled mode detection, build provenance, KDF selection, and PasswordHasher
 
 ### [Development](development/)
 Development and contributor documentation.

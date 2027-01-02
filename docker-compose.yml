@@ -71,17 +71,15 @@ services:
       - swtpm-data:/var/lib/swtpm/tpmstate
     environment:
       - CGO_ENABLED=1
-      # TPM configuration
-      - TPM_DEVICE_PATH=tcp://swtpm:2321
-      - TPM_USE_SIMULATOR=true
-      - TPM_SIM_HOST=swtpm
-      - TPM_SIM_PORT=2321
-      - TPM2TOOLS_TCTI=mssim:host=swtpm,port=2321
-      # PKCS#11 configuration
-      - PKCS11_LIBRARY=/usr/local/lib/softhsm/libsofthsm2.so
-      - PKCS11_TOKEN=test-token
+      # The simulator of the crypto suite, at port 2321
+      - SWTPM_HOST=swtpm
+      # The library and configuration of the pkcs11 suite, which makes its own tokens
+      - PKCS11_LIBRARY=/usr/lib/softhsm/libsofthsm2.so
       - SOFTHSM2_CONF=/etc/softhsm/softhsm2.conf
-    command: ["go", "test", "-v", "-tags=integration", "./test/integration/..."]
+    # Only the suites that need no more than swtpm and SoftHSM. The other suites
+    # have make targets of their own (integration-test-<feature>). -count=1: a
+    # result from the test cache would not have used the simulator or SoftHSM.
+    command: ["go", "test", "-v", "-count=1", "-tags=integration,pkcs11,codec_cbor,codec_json,codec_msgpack,gms_pure_go", "./test/integration/pkcs8", "./test/integration/crypto", "./test/integration/pkcs11"]
     networks:
       - xkms-test
 
@@ -129,8 +127,7 @@ services:
       - TPM_SIM_PORT=2321
       - TPM2TOOLS_TCTI=mssim:host=swtpm,port=2321
       # PKCS#11 configuration
-      - PKCS11_LIBRARY=/usr/local/lib/softhsm/libsofthsm2.so
-      - PKCS11_TOKEN=test-token
+      - PKCS11_LIBRARY=/usr/lib/softhsm/libsofthsm2.so
       - SOFTHSM2_CONF=/etc/softhsm/softhsm2.conf
     entrypoint: ["/bin/bash"]
     stdin_open: true

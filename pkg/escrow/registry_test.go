@@ -187,7 +187,7 @@ func TestRegistry_EscrowKeyAll_PartialFailure(t *testing.T) {
 	r := NewRegistry()
 	a1 := newMockAgent("xkms")
 	a2 := newMockAgent("kmip")
-	a2.escrowErr = ErrEscrowFailed
+	a2.escrowErr = ErrAgentUnavailable
 
 	require.NoError(t, r.Register("xkms", a1))
 	require.NoError(t, r.Register("kmip", a2))
@@ -199,8 +199,10 @@ func TestRegistry_EscrowKeyAll_PartialFailure(t *testing.T) {
 	}
 
 	receipts, err := r.EscrowKeyAll(ctx, req)
-	require.NoError(t, err)
-	assert.Len(t, receipts, 1)
+	require.ErrorIs(t, err, ErrAgentUnavailable)
+	assert.ErrorContains(t, err, "agent kmip")
+	assert.NotErrorIs(t, err, ErrEscrowFailed, "only a request no agent accepted leads with ErrEscrowFailed")
+	require.Len(t, receipts, 1)
 	assert.Equal(t, "xkms", receipts[0].Agent)
 }
 
@@ -378,8 +380,10 @@ func TestRegistry_ListAll_PartialFailure(t *testing.T) {
 	require.NoError(t, r.Register("kmip", a2))
 
 	records, err := r.ListAll(context.Background())
-	require.NoError(t, err)
-	assert.Len(t, records, 1)
+	require.ErrorIs(t, err, ErrAgentUnavailable)
+	assert.ErrorContains(t, err, "agent kmip")
+	require.Len(t, records, 1)
+	assert.Equal(t, "e1", records[0].EscrowID)
 }
 
 func TestRegistry_ListAll_AllFail(t *testing.T) {

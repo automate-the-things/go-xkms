@@ -635,14 +635,6 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 
 // TCG CA Operations
 
-// IssueEKCertificate issues an Endorsement Key certificate.
-func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	if !t.connected {
-		return nil, ErrNotConnected
-	}
-	return t.service.IssueEKCertificate(localCaller(ctx), req)
-}
-
 // IssueAKCertificate is disabled by owner ruling 2026 (#3013): the standalone
 // AK certificate command issues without TPM-residency proof. It answers
 // transport.ErrMethodNotFound at this boundary, whatever servicer is attached,

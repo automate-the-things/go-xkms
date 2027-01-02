@@ -12,6 +12,13 @@
 # Base image: the Go toolchain, pinned by digest.
 GO_IMAGE=golang:1.27.5-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f
 
+# The emulated Armv8-A machine with OP-TEE that make
+# integration-test-pkcs11-optee boots: the public image go-enclave publishes,
+# tag v0.4.2-alpha-optee-4.11.0, by its manifest digest. It holds
+# trusted-firmware's checkout with the machine already built; nothing here
+# builds one.
+OPTEE_FIXTURE_IMAGE=ghcr.io/jeremyhahn/go-enclave-optee-fixture@sha256:107175c7463eddbe14bd9feca741e9ba6b29a18d5412cd04e92bdbf7a7d6a012
+
 # Go-installed gate tools (module proxy checksums cover them).
 GOLANGCI_VERSION=v2.14.0
 ACTIONLINT_VERSION=v1.7.12

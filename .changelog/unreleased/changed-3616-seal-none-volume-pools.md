@@ -1,0 +1,1 @@
+- **With seal strategy `none`, encrypted volume pools stay locked (#3616):** before the upgrade, copy the data off those pools, or move the barrier to a strategy that encrypts. go-xkms has no command of its own for that move: it is go-qrdb's `enable-encryption` barrier operation, which re-encrypts the stored data in place (`docs/sealing-and-barrier/api.md`).

@@ -1,6 +1,6 @@
 # xkmsd Configuration — API
 
-> **Status: NORMATIVE** · Feature: `xkmsd-configuration` · Repo: `go-xkms` · Last verified: 2026-09-09
+> **Status: NORMATIVE** · Feature: `xkmsd-configuration` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 No network API surface: configuration is resolved at process start and on
 SIGHUP reload, and is not readable or writable over REST, gRPC, MCP or the

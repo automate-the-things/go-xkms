@@ -298,6 +298,105 @@ describe('authFetch 401 recovery layer', () => {
     expect(fake.mocks.refresh).toHaveBeenCalledTimes(1);
   });
 
+  /** One request as the server sees it, its body read to the end. */
+  interface SeenRequest {
+    method: string;
+    url: string;
+    authorization: string | null;
+    contentType: string | null;
+    body: string;
+  }
+
+  /** A transport that consumes each request, answering 401 and then 200. */
+  function consumingTransport(seen: SeenRequest[]) {
+    return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      seen.push({
+        method: req.method,
+        url: req.url,
+        authorization: req.headers.get('Authorization'),
+        contentType: req.headers.get('Content-Type'),
+        body: await req.text(),
+      });
+      return seen.length === 1
+        ? jsonResponse(401, { error: 'expired' })
+        : jsonResponse(200, { id: 'key-1' });
+    });
+  }
+
+  it('replays a POST Request with its method, body and headers', async () => {
+    setAuthenticated({ access_token: jwtExpiringIn(600), refresh_token: 'refresh-1' });
+    const renewed = jwtExpiringIn(900);
+    fake.mocks.refresh.mockResolvedValue(tokenPair(renewed, 'refresh-2'));
+    const seen: SeenRequest[] = [];
+    vi.stubGlobal('fetch', consumingTransport(seen));
+    installAuthFetch();
+
+    const url = new URL('/api/v1/keys', window.location.origin).toString();
+    const body = JSON.stringify({ name: 'signing' });
+    const resp = await window.fetch(
+      new Request(url, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer stale', 'Content-Type': 'application/json' },
+        body,
+      }),
+    );
+
+    expect(resp.status).toBe(200);
+    const sent = { method: 'POST', url, contentType: 'application/json', body };
+    expect(seen).toEqual([
+      { ...sent, authorization: 'Bearer stale' },
+      { ...sent, authorization: `Bearer ${renewed}` },
+    ]);
+  });
+
+  it('lets the init headers replace those of the Request on the replay too', async () => {
+    setAuthenticated({ access_token: jwtExpiringIn(600), refresh_token: 'refresh-1' });
+    const renewed = jwtExpiringIn(900);
+    fake.mocks.refresh.mockResolvedValue(tokenPair(renewed, 'refresh-2'));
+    const seen: SeenRequest[] = [];
+    vi.stubGlobal('fetch', consumingTransport(seen));
+    installAuthFetch();
+
+    const url = new URL('/api/v1/keys', window.location.origin).toString();
+    const resp = await window.fetch(
+      new Request(url, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer stale', 'Content-Type': 'application/json' },
+        body: 'from the request',
+      }),
+      { headers: { 'Content-Type': 'text/csv' }, body: 'from the init' },
+    );
+
+    expect(resp.status).toBe(200);
+    const sent = { method: 'POST', url, contentType: 'text/csv', body: 'from the init' };
+    expect(seen).toEqual([
+      { ...sent, authorization: null },
+      { ...sent, authorization: `Bearer ${renewed}` },
+    ]);
+  });
+
+  it('replays a consumed Request whose body the init replaces', async () => {
+    setAuthenticated({ access_token: jwtExpiringIn(600), refresh_token: 'refresh-1' });
+    const renewed = jwtExpiringIn(900);
+    fake.mocks.refresh.mockResolvedValue(tokenPair(renewed, 'refresh-2'));
+    const seen: SeenRequest[] = [];
+    vi.stubGlobal('fetch', consumingTransport(seen));
+    installAuthFetch();
+
+    const url = new URL('/api/v1/keys', window.location.origin).toString();
+    const req = new Request(url, { method: 'POST', body: 'consumed' });
+    await req.text();
+    const resp = await window.fetch(req, { body: 'from the init' });
+
+    expect(resp.status).toBe(200);
+    expect(seen.map((r) => [r.method, r.body])).toEqual([
+      ['POST', 'from the init'],
+      ['POST', 'from the init'],
+    ]);
+    expect(seen[1]?.authorization).toBe(`Bearer ${renewed}`);
+  });
+
   it('installs only once', async () => {
     const base = vi.fn(async () => jsonResponse(200, {}));
     vi.stubGlobal('fetch', base);

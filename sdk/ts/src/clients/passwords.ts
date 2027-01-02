@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type {
   PasswordAddRequest,
   PasswordAddResponse,
@@ -57,17 +57,17 @@ export class PasswordsClient {
 
   /** GET /api/v1/passwords/{id} */
   get(id: string): Promise<PasswordDetailResponse> {
-    return this.http.request('GET', `${BASE}/${encodeURIComponent(id)}`);
+    return this.http.request('GET', `${BASE}/${encodePathSegment(id)}`);
   }
 
   /** PUT /api/v1/passwords/{id} */
   update(id: string, req: PasswordUpdateRequest): Promise<PasswordUpdateResponse> {
-    return this.http.request('PUT', `${BASE}/${encodeURIComponent(id)}`, { body: req });
+    return this.http.request('PUT', `${BASE}/${encodePathSegment(id)}`, { body: req });
   }
 
   /** DELETE /api/v1/passwords/{id} */
   delete(id: string): Promise<PasswordDeleteResponse> {
-    return this.http.request('DELETE', `${BASE}/${encodeURIComponent(id)}`);
+    return this.http.request('DELETE', `${BASE}/${encodePathSegment(id)}`);
   }
 
   /** POST /api/v1/password-vault/unlock -- opens the caller's session with one of their vault factors. */
@@ -90,12 +90,12 @@ export class PasswordsClient {
 
   /** PUT /api/v1/password-vault/factors/{id} */
   vaultRotate(factorId: string, req: PasswordVaultRotateRequest): Promise<PasswordVaultEnrollResponse> {
-    return this.http.request('PUT', `${VAULT}/factors/${encodeURIComponent(factorId)}`, { body: req });
+    return this.http.request('PUT', `${VAULT}/factors/${encodePathSegment(factorId)}`, { body: req });
   }
 
   /** DELETE /api/v1/password-vault/factors/{id} (204 No Content) */
   async vaultRemoveFactor(factorId: string): Promise<void> {
-    await this.http.request<void>('DELETE', `${VAULT}/factors/${encodeURIComponent(factorId)}`);
+    await this.http.request<void>('DELETE', `${VAULT}/factors/${encodePathSegment(factorId)}`);
   }
 
   /** POST /api/v1/password-vault/recover -- returns the replacement recovery code. */
