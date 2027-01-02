@@ -16,7 +16,8 @@ func (s *DAOStore) ApplyRootList(ctx context.Context, authority RootListAuthorit
 ```
 
 `RootListAuthority` names the purpose and the certificate whose key must sign
-its lists.
+its lists. It can also carry the operator's and the tenant's crypto policy, which
+the signature must then satisfy.
 
 ## List format
 
@@ -30,9 +31,11 @@ SHA-256 fingerprint of the authority certificate.
 | `sequence` | The list number, starting at 1 |
 | `issued_at` | When the authority issued it |
 | `roots` | The root certificates in DER, at most 1024 |
+| `signatureAlgorithm` | The algorithm the list is signed with; may be absent |
 
-The authority key is ECDSA on P-256 (SHA-256), P-384 (SHA-384) or P-521
-(SHA-512), Ed25519, or RSA-PSS with SHA-256.
+The authority key is ECDSA on P-256, P-384 or P-521, Ed25519, or RSA. A list that
+names no algorithm is checked with SHA-256, SHA-384 or SHA-512 for the three
+curves, and with RSA-PSS over SHA-256 for RSA.
 
 ## Rules
 
@@ -40,7 +43,7 @@ The authority key is ECDSA on P-256 (SHA-256), P-384 (SHA-384) or P-521
 |---|---|
 | Signed by the authority, sequence above the one held | The purpose's roots are replaced and the position recorded in one compare-and-swap |
 | No signature | `ErrRootListUnsigned` |
-| Another signer, or another purpose | `ErrRootListAuthority` |
+| Another signer, another purpose, or an algorithm the policies refuse | `ErrRootListAuthority` |
 | Sequence equal to or below the one held | `ErrRootListStale` |
 | Does not parse | `ErrRootListInvalid` |
 
