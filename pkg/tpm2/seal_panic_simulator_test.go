@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -305,11 +306,20 @@ func (b *authRecorder) Save(attrs *types.KeyAttributes, data []byte, ext types.F
 	return b.KeyBackend.Save(attrs, data, ext, overwrite)
 }
 
-// unloadedStorageParent creates a storage key and returns it as a parent each
-// operation loads from its blobs and flushes at its end.
+// unloadedStorageParent creates a storage key under the shared SRK and returns
+// it as a parent each operation loads from its blobs and flushes at its end.
 func unloadedStorageParent(t *testing.T, h *simHarness, cn string) *types.KeyAttributes {
 	t.Helper()
+	srk, err := h.TPM.SSRKAttributes()
+	require.NoError(t, err)
+	return unloadedStorageParentUnder(t, h, srk, cn)
+}
+
+// unloadedStorageParentUnder is unloadedStorageParent under a given SRK.
+func unloadedStorageParentUnder(t *testing.T, h *simHarness, srk *types.KeyAttributes, cn string) *types.KeyAttributes {
+	t.Helper()
 	parent := sealedKeyAttrs(t, h, cn, false, mustPassword(t, []byte("storage-parent-pin")))
+	parent.Parent = srk
 	parent.KeyType = types.KeyTypeStorage
 	require.NoError(t, h.TPM.CreateStorageKey(parent, h.Backend))
 	private, err := h.Backend.Get(parent, store.FSEXT_PRIVATE_BLOB)
@@ -423,39 +433,297 @@ func TestSealOperations_PanicInParentFlush(t *testing.T) {
 
 // TestLockForKey_PanicInParentFlush panics while the end function of
 // lockForKey flushes the transient parent. The outputs must not be handed over,
-// the resolved passwords of the key and of its parent must be wiped, and the
-// operation lock must be free again.
+// the resolved passwords of the key, of its parent and of the parent's own
+// parent must be wiped, and the operation lock must be free again. The flush
+// reached the TPM and must not be sent again.
 func TestLockForKey_PanicInParentFlush(t *testing.T) {
 	h := newSimHarness(t, nil)
 	sim := h.TPM.transport
 	t.Cleanup(func() { h.TPM.transport = sim })
 
-	parent := unloadedStorageParent(t, h, "panic-storage-parent")
+	srk := createPlatformPolicySRK(t, h, mustPassword(t, []byte("srk-pin")))
+	srk.Password = tpmBackedPassword(t, h, "panic-srk-source", "srk-pin")
+	parent := unloadedStorageParentUnder(t, h, srk, "panic-storage-parent")
 	parent.Password = tpmBackedPassword(t, h, "panic-parent-source", "storage-parent-pin")
 	keyAttrs := sealedKeyAttrs(t, h, "panic-lock", false,
 		tpmBackedPassword(t, h, "panic-password-source", "tpm-backed-pin"))
 	keyAttrs.Parent = parent
 	keyAttrs.TPMAttributes = nil
+	baseline := loadedHandles(t, sim)
 
 	attrs, end, err := h.TPM.lockForKey(keyAttrs)
 	require.NoError(t, err)
 	require.Equal(t, []byte("tpm-backed-pin"), attrs.Password.Bytes())
 	require.Equal(t, []byte("storage-parent-pin"), attrs.Parent.Password.Bytes())
+	// The copy unloadedParent resolved, which only releaseParent clears.
+	srkPassword := attrs.Parent.Parent.Password
+	require.True(t, srkPassword != srk.Password, "the operation must run with a resolved copy of the SRK's password")
+	require.Equal(t, []byte("srk-pin"), srkPassword.Bytes())
 	attrs.TPMAttributes = &types.TPMAttributes{}
 	attrs.SealData = types.NewSealData([]byte(sealPanicSecret))
 
-	h.TPM.transport = &latePanicTransport{TPM: sim, panicAfter: 1}
+	late := &latePanicTransport{TPM: sim, panicAfter: 1}
+	h.TPM.transport = late
 	require.PanicsWithValue(t, "panic after a TPM command", end)
 	h.TPM.transport = sim
+	require.Equal(t, 1, late.sent, "the flush must be sent exactly once")
+	require.Equal(t, baseline, loadedHandles(t, sim), "the flush must leave only the parent unloaded")
 
 	require.True(t, keyAttrs.TPMAttributes == nil, "the panic handed over the TPM attributes")
 	require.True(t, keyAttrs.SealData == nil, "the panic handed over the sealed data")
 	require.Nil(t, attrs.Password.Bytes(), "the panic left the key's resolved password in memory")
 	require.Nil(t, attrs.Parent.Password.Bytes(), "the panic left the parent's resolved password in memory")
+	require.Nil(t, srkPassword.Bytes(), "the panic left the SRK's resolved password in memory")
 	require.NoError(t, runWithin(t, sealPanicTimeout, func() error {
 		h.TPM.lockSessions()()
 		return nil
 	}))
+}
+
+// flushHookTransport runs beforeFlush before it forwards a TPM2_FlushContext
+// and afterFlush once the TPM has answered it. Either may panic or be nil. All
+// other commands reach the TPM.
+type flushHookTransport struct {
+	transport.TPM
+	beforeFlush func()
+	afterFlush  func()
+}
+
+// Send implements transport.TPM.
+func (p *flushHookTransport) Send(input []byte) ([]byte, error) {
+	if len(input) < tpmCCOffset+4 {
+		return nil, errShortTPMCommand
+	}
+	flush := tpm2.TPMCC(binary.BigEndian.Uint32(input[tpmCCOffset:tpmCCOffset+4])) == tpm2.TPMCCFlushContext
+	if flush && p.beforeFlush != nil {
+		p.beforeFlush()
+	}
+	response, err := p.TPM.Send(input)
+	if flush && p.afterFlush != nil {
+		p.afterFlush()
+	}
+	return response, err
+}
+
+// TestLockForKey_PanicAfterParentFlushKeepsOtherObject panics once the flush
+// of the transient parent took effect and the TPM has given the freed handle
+// to an object created without the operation lock. That object must stay
+// loaded.
+func TestLockForKey_PanicAfterParentFlushKeepsOtherObject(t *testing.T) {
+	const panicValue = "panic after the parent flush"
+	h := newSimHarness(t, nil)
+	sim := h.TPM.transport
+	t.Cleanup(func() { h.TPM.transport = sim })
+
+	keyAttrs := sealedKeyAttrs(t, h, "panic-lock", false, mustPassword(t, []byte("object-password")))
+	keyAttrs.Parent = unloadedStorageParent(t, h, "panic-storage-parent")
+	attrs, end, err := h.TPM.lockForKey(keyAttrs)
+	require.NoError(t, err)
+	parentHandle := attrs.Parent.TPMAttributes.Handle
+	// The TPM hands out its lowest free handle. Loading the parent left the
+	// one below it free, so it is taken first.
+	filler, err := h.TPM.CreateActivationKey()
+	require.NoError(t, err)
+	require.Less(t, filler.Handle, parentHandle, "the parent's handle must be the lowest one once it is flushed")
+
+	var other *ActivationKey
+	var errOther error
+	h.TPM.transport = &flushHookTransport{TPM: sim, afterFlush: func() {
+		if other == nil && errOther == nil {
+			other, errOther = h.TPM.CreateActivationKey()
+			panic(panicValue)
+		}
+	}}
+	require.PanicsWithValue(t, panicValue, end)
+	h.TPM.transport = sim
+
+	require.NoError(t, errOther)
+	require.Equal(t, parentHandle, other.Handle, "the second object must get the freed handle")
+	require.True(t, loadedHandles(t, sim)[other.Handle], "the panic evicted the object of another operation")
+	name, _, err := h.TPM.ReadHandle(other.Handle)
+	require.NoError(t, err)
+	require.Equal(t, other.Name, name, "the handle must still name the second object")
+	h.TPM.Flush(other.Handle)
+	h.TPM.Flush(filler.Handle)
+}
+
+// TestLockForKey_PanicBeforeParentFlush panics before the flush of the
+// transient parent reaches the TPM. The flush must be tried once, under the
+// operation lock, and the panic must reach the caller with the passwords wiped
+// and the lock free. The parent stays loaded, and the next operation must
+// still succeed beside it.
+func TestLockForKey_PanicBeforeParentFlush(t *testing.T) {
+	const panicValue = "panic before the parent flush"
+	h := newSimHarness(t, nil)
+	sim := h.TPM.transport
+	t.Cleanup(func() { h.TPM.transport = sim })
+
+	keyAttrs := sealedKeyAttrs(t, h, "panic-lock", false,
+		tpmBackedPassword(t, h, "panic-password-source", "tpm-backed-pin"))
+	keyAttrs.Parent = unloadedStorageParent(t, h, "panic-storage-parent")
+	baseline := loadedHandles(t, sim)
+
+	attrs, end, err := h.TPM.lockForKey(keyAttrs)
+	require.NoError(t, err)
+	parentHandle := attrs.Parent.TPMAttributes.Handle
+	require.True(t, loadedHandles(t, sim)[parentHandle], "the parent must be loaded")
+
+	flushes, unlocked := 0, 0
+	h.TPM.transport = &flushHookTransport{TPM: sim, beforeFlush: func() {
+		flushes++
+		if h.TPM.operations.mu.TryLock() {
+			h.TPM.operations.mu.Unlock()
+			unlocked++
+		}
+		panic(panicValue)
+	}}
+	require.PanicsWithValue(t, panicValue, end)
+	h.TPM.transport = sim
+
+	require.Equal(t, 1, flushes, "the flush must be tried exactly once")
+	require.Zero(t, unlocked, "the flush must run under the operation lock")
+	require.Nil(t, attrs.Password.Bytes(), "the panic left the resolved password in memory")
+	require.True(t, loadedHandles(t, sim)[parentHandle], "the flush never reached the TPM")
+	require.NoError(t, runWithin(t, sealPanicTimeout, func() error {
+		_, err := h.TPM.SealKey(keyAttrs, h.Backend, true)
+		return err
+	}), "the operation after the recovered panic")
+	h.TPM.Flush(parentHandle)
+	require.Equal(t, baseline, loadedHandles(t, sim), "only the parent may have stayed loaded")
+}
+
+// readerFunc is a random source made of one function.
+type readerFunc func(data []byte) (int, error)
+
+// Read implements io.Reader.
+func (f readerFunc) Read(data []byte) (int, error) { return f(data) }
+
+// TestSealKey_FailedRandomReadWipesSecret ends the read of a generated secret
+// with a panic or an error once the random bytes are in the seal's buffer. That
+// very buffer must be wiped.
+func TestSealKey_FailedRandomReadWipesSecret(t *testing.T) {
+	errRead := errors.New("the random source failed after its last byte")
+	tests := []struct {
+		name       string
+		read       func(t *testing.T, h *simHarness, data []byte) (int, error)
+		panicValue string
+	}{
+		{
+			name: "the source panics",
+			read: func(_ *testing.T, _ *simHarness, data []byte) (int, error) {
+				copy(data, bytes.Repeat([]byte{0xA5}, len(data)))
+				panic("panic in the random source")
+			},
+			panicValue: "panic in the random source",
+		},
+		{
+			name: "the session of GetRandom panics as it closes",
+			read: func(t *testing.T, h *simHarness, data []byte) (int, error) {
+				sim := h.TPM.transport
+				counter := &latePanicTransport{TPM: sim}
+				h.TPM.transport = counter
+				_, err := h.TPM.readLocked(make([]byte, len(data)))
+				h.TPM.transport = sim
+				require.NoError(t, err)
+				require.Equal(t, tpm2.TPMCCFlushContext,
+					tpm2.TPMCC(binary.BigEndian.Uint32(counter.last[tpmCCOffset:tpmCCOffset+4])))
+				h.TPM.transport = &latePanicTransport{TPM: sim, panicAfter: counter.sent}
+				return h.TPM.readLocked(data)
+			},
+			panicValue: "panic after a TPM command",
+		},
+		{
+			name: "the source returns an error",
+			read: func(_ *testing.T, _ *simHarness, data []byte) (int, error) {
+				copy(data, bytes.Repeat([]byte{0xA5}, len(data)))
+				return len(data), errRead
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := newSimHarness(t, nil)
+			sim, random := h.TPM.transport, h.TPM.random
+			t.Cleanup(func() { h.TPM.transport, h.TPM.random = sim, random })
+
+			var secret, written []byte
+			h.TPM.random = readerFunc(func(data []byte) (int, error) {
+				secret = data
+				defer func() { written = bytes.Clone(data) }()
+				return tt.read(t, h, data)
+			})
+			attrs := sealedKeyAttrs(t, h, "panic-random", false, mustPassword(t, []byte("object-password")))
+			seal := func() error {
+				_, err := h.TPM.SealKey(attrs, h.Backend, true)
+				return err
+			}
+			if tt.panicValue != "" {
+				require.PanicsWithValue(t, tt.panicValue, func() { _ = seal() })
+			} else {
+				require.ErrorIs(t, seal(), errRead)
+			}
+
+			zero := make([]byte, 32)
+			require.Len(t, written, len(zero))
+			require.False(t, bytes.Equal(zero, written), "the source must have written the secret")
+			require.True(t, bytes.Equal(zero, secret), "the generated secret is left in memory")
+			require.True(t, attrs.SealData == nil, "the caller must receive no sealed data")
+		})
+	}
+}
+
+// TestReadChunk_WipesResponse reads random bytes and looks at the buffer of the
+// TPM's response while the session that encrypted them is closed. The buffer
+// must be wiped by then, so that a panic in the close leaves nothing in it.
+func TestReadChunk_WipesResponse(t *testing.T) {
+	const panicValue = "panic while the GetRandom session closes"
+	for _, panics := range []bool{false, true} {
+		t.Run(fmt.Sprintf("close panics %t", panics), func(t *testing.T) {
+			h := newSimHarness(t, nil)
+			sim := h.TPM.transport
+			t.Cleanup(func() { h.TPM.transport = sim })
+
+			var response, received []byte
+			getRandom := func(cmd tpm2.GetRandom, tr transport.TPM, sess ...tpm2.Session) (*tpm2.GetRandomResponse, error) {
+				rsp, err := cmd.Execute(tr, sess...)
+				if err == nil {
+					response = rsp.RandomBytes.Buffer
+					received = bytes.Clone(response)
+				}
+				return rsp, err
+			}
+			var atClose []byte
+			h.TPM.transport = &flushHookTransport{TPM: sim, afterFlush: func() {
+				if response == nil {
+					return
+				}
+				atClose = bytes.Clone(response)
+				if panics {
+					panic(panicValue)
+				}
+			}}
+
+			data := make([]byte, 32)
+			read := func() {
+				n, err := h.TPM.readChunkWith(getRandom, data, len(data))
+				require.NoError(t, err)
+				require.Equal(t, len(data), n)
+			}
+			if panics {
+				require.PanicsWithValue(t, panicValue, read)
+			} else {
+				read()
+			}
+
+			zero := make([]byte, len(data))
+			require.Len(t, received, len(data))
+			require.False(t, bytes.Equal(zero, received), "the TPM must have returned random bytes")
+			require.True(t, bytes.Equal(received, data), "the caller must receive the random bytes")
+			require.Len(t, atClose, len(data), "the session must be closed after the response arrived")
+			require.True(t, bytes.Equal(zero, atClose), "the response still held the random bytes while the session closed")
+			require.True(t, bytes.Equal(zero, response), "the random bytes are left in the response")
+		})
+	}
 }
 
 // saveHookBackend runs onSave in place of saving a blob.

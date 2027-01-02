@@ -182,7 +182,15 @@ func (tpm *TPM2) loadParentLocked(keyAttrs, parent *types.KeyAttributes) (*types
 	loadedParent.TPMAttributes = &parentTPM
 	bound := *keyAttrs
 	bound.Parent = &loadedParent
-	return &bound, func() { tpm.Flush(loaded.ObjectHandle) }, nil
+	return &bound, func() {
+		// Sent once, also when it panics. The panic does not tell whether the
+		// flush took effect, and the TPM gives a freed handle to the next
+		// object: one created without the operation lock (CreateActivationKey,
+		// a command on Transport) could hold it by now, and a second flush
+		// would evict that object. A parent whose flush never reached the TPM
+		// therefore stays loaded.
+		tpm.Flush(loaded.ObjectHandle)
+	}, nil
 }
 
 // resolveOwnAuth is resolveSealAuth for an operation that proves only the
