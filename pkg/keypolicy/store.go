@@ -254,6 +254,11 @@ func (s *Store) Load(ctx context.Context, tenant, backend, keyID string) (rec *R
 // the stored record.
 var errUsesLowered = errors.New("the record counts fewer uses than the stored one; load it again")
 
+// errStoredMeanwhile is the cause of a Put refused because another writer
+// stored the first record of its key: the same already-exists error the
+// datastore reports, so qrdbsdk.IsDatabaseErrorCode recognises it.
+var errStoredMeanwhile = qrdbsdk.ErrorAlreadyExists("put", "key policy record")
+
 // Put stores rec as the record of its key for tenant. A record whose
 // release condition does not validate (validRelease) is refused with an
 // *InvalidReleaseConditionError and the stored record is left as it was.
@@ -265,6 +270,10 @@ var errUsesLowered = errors.New("the record counts fewer uses than the stored on
 // record the release was counted in. Every write lands only over the record
 // it was judged against, so it neither takes off a use counted nor removes
 // or restores a condition another writer changed after the read.
+//
+// Of two writers that both found no record, the one that loses is refused
+// with a *StoreError of code qrdbsdk.ErrAlreadyExists, and the record the
+// other stored stays: the caller loads it and decides afresh.
 func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if rec == nil {
 		return ErrNilRecord
@@ -299,6 +308,9 @@ func (s *Store) putOver(ctx context.Context, name string, stored *Entity, rec *R
 			return false, err
 		}
 		written, err = s.records.SaveIfAbsent(ctx, next)
+		if err == nil && !written {
+			err = errStoredMeanwhile
+		}
 	default:
 		if err := validRelease(&stored.Record, rec); err != nil {
 			return false, err
