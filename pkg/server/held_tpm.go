@@ -24,7 +24,6 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	"github.com/jeremyhahn/go-xkms/pkg/preseal"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -175,17 +174,14 @@ func (r *presealReader) open() (*preseal.Store, func() error, error) {
 }
 
 // openPresealKeys opens the TPM key store of the pre-barrier store, the one
-// embeddednode.OpenPreseal seals with. Tests replace it to hold a read.
+// embeddednode.OpenPreseal seals with, under the directory lock its writers
+// take. Tests replace it to hold a read.
 var openPresealKeys = func(dir string, logger *slog.Logger) (store.KeyBackend, func() error, error) {
-	files, err := storage.NewFile(dir)
+	files, err := store.NewStorageFactory(logger, dir)
 	if err != nil {
 		return nil, nil, err
 	}
-	keys, err := store.NewBackendBlobStore(logger, files)
-	if err != nil {
-		return nil, nil, errors.Join(err, files.Close())
-	}
-	return keys, files.Close, nil
+	return files.KeyBackend(), files.Close, nil
 }
 
 // presealTPM is a TPM that looks up key records in keys, not in the key store
