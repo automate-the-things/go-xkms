@@ -333,10 +333,10 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **secret-sharing** — `xkmsctl shares split` and `join`: any secret split among holders, any M of N of whom rebuild it, each part locked for its holder — [#4612](../../issues/4612), [docs/plans/4612.md](docs/plans/4612.md) — open
 - **smartcard-hsm** — set up a SmartCard-HSM or Nitrokey HSM with a split backup key, and back up and restore its keys, wrapped, to a second device — [#4130](../../issues/4130), [docs/plans/4130.md](docs/plans/4130.md) — blocked: `backend-conformance`
 - **state-bound-device-key** — a tenant may require that a device's key signs only in a state the tenant approved: the tenant's own key as the policy's authority, the chip's proof at enrolment, and the approval on the device before an update — [#4785](../../issues/4785), [docs/plans/4785.md](docs/plans/4785.md) — open; its first three slices wait on nothing outside
+- **ele-cross-domain-lock** — A55-side lock of an ELE key store on an authenticated M7 request, power-off when the A55 is untrusted (trusted-firmware#50) — [#1802](../../issues/1802), [docs/plans/1802.md](docs/plans/1802.md), [Dev complete](../../milestone/14) — open; starts after the release candidates, and waits on `imx-edgelock` and `hsm-device-protocol`
 
 ## Future
 
-- **ele-cross-domain-lock** — A55-side lock of an ELE key store on an authenticated M7 request, power-off when the A55 is untrusted (trusted-firmware#50) — [#1802](../../issues/1802) — open
 - **secure-enclave** — key backend on the Apple Secure Enclave — [#2222](../../issues/2222) — open
 - **kmip-backend** — KMIP client key backend for third-party network HSMs, sharing the escrow KMIP client — [SPEC](docs/SPEC.md#features) — open
 - **kmip-server** — xkmsd serves KMIP TTLV over mTLS on the existing service layer — [SPEC](docs/SPEC.md#features) — open
