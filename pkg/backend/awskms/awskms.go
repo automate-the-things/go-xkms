@@ -665,17 +665,14 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 
 	// Create an alias for easier reference
 	aliasName := ref.alias()
-	if _, err := b.client.CreateAlias(ctx, &kms.CreateAliasInput{
+	if attrs.Custody.IsExternal() {
+		if err := b.nameExternalKey(ctx, aliasName, keyID); err != nil {
+			return "", err
+		}
+	} else if _, err := b.client.CreateAlias(ctx, &kms.CreateAliasInput{
 		AliasName:   aws.String(aliasName),
 		TargetKeyId: aws.String(keyID),
 	}); err != nil {
-		// A key in external custody is found again by its alias after its
-		// record is lost (AdoptKey); without the alias it could never be,
-		// so the create fails and the unnamed key is scheduled for deletion.
-		if attrs.Custody.IsExternal() {
-			b.scheduleOrphanDeletion(ctx, keyID)
-			return "", &errs.Wrapped{Msg: fmt.Sprintf("failed to create alias %s for a key in external custody", aliasName), Err: err}
-		}
 		// Log warning but continue - alias is optional for key functionality
 		// Alias might already exist or there may be permission issues
 		fmt.Printf("warning: failed to create alias %s for key %s: %v\n", aliasName, keyID, err)
@@ -687,8 +684,8 @@ func (b *Backend) CreateKey(attrs *types.KeyAttributes) (string, error) {
 	return keyID, nil
 }
 
-// scheduleOrphanDeletion schedules the deletion of a key CreateKey made but
-// could not name. It is best effort: the create has already failed, and a
+// scheduleOrphanDeletion schedules the deletion of a key that was just made
+// and that its alias does not name. It is best effort: the create has already failed, and a
 // failure here leaves a key no record or alias points to.
 func (b *Backend) scheduleOrphanDeletion(ctx context.Context, keyID string) {
 	if _, err := b.client.ScheduleKeyDeletion(ctx, &kms.ScheduleKeyDeletionInput{
@@ -739,7 +736,8 @@ var _ types.KeyAdopter = (*Backend)(nil)
 // no key under the alias it returns ErrKeyNotFound. A key whose record is
 // still present needs no adoption. An ML-DSA key of a set Capabilities does
 // not declare is refused with backend.ErrNotSupported, with a record or
-// without. AdoptKey never creates a KMS key.
+// without. An adopted symmetric key gets the AEAD limits GenerateSymmetricKey
+// gives a new one. AdoptKey never creates a KMS key.
 func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -759,13 +757,15 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 		return err
 	}
 	defer func() { _ = lease.Unlock(ctx) }()
-	_, _, _, found, err := b.readRecord(ctx, ref)
+	_, _, metadata, found, err := b.readRecord(ctx, ref)
 	if err != nil {
 		return err
 	}
 	if found {
-		_, err = b.signatureKeyID(ctx, attrs)
-		return err
+		if _, err := b.signatureKeyID(ctx, attrs); err != nil {
+			return err
+		}
+		return b.limitAdoptedKey(attrs, trackingKeyID(attrs, metadata))
 	}
 
 	wantSpec, err := b.getKeySpec(attrs)
@@ -798,7 +798,10 @@ func (b *Backend) AdoptKey(ctx context.Context, attrs *types.KeyAttributes) erro
 	if err := b.checkMLDSASet(attrs, mldsaSetOfSpec(md.KeySpec)); err != nil {
 		return err
 	}
-	return b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage)
+	if err := b.writeKeyRecord(ctx, ref, attrs, aws.ToString(md.KeyId), aliasName, wantSpec, wantUsage); err != nil {
+		return err
+	}
+	return b.limitAdoptedKey(attrs, attrs.ID())
 }
 
 // Sign signs a digest using the KMS key. An ML-DSA key signs the message
@@ -2358,4 +2361,108 @@ func (b *Backend) probeMLDSAKey(ctx context.Context, keyID string) (types.Quantu
 		return "", &errs.Joined{Lead: ErrSignatureFailed, Cause: err}
 	}
 	return set, nil
+}
+
+// limitAdoptedKey gives the symmetric key of attrs the AEAD limits
+// GenerateSymmetricKey gives a new one: without options the tracker counts
+// nothing. Options the tracker already holds stay, and so does its count.
+func (b *Backend) limitAdoptedKey(attrs *types.KeyAttributes, trackingID string) error {
+	if b.tracker == nil || !attrs.IsSymmetric() {
+		return nil
+	}
+	held, err := b.tracker.GetAEADOptions(trackingID)
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to read the AEAD options of adopted key " + trackingID, Err: err}
+	}
+	if held != nil {
+		return nil
+	}
+	opts := attrs.AEADOptions
+	if opts == nil {
+		opts = types.DefaultAEADOptions()
+	}
+	if err := b.tracker.SetAEADOptions(trackingID, opts); err != nil {
+		return &errs.Wrapped{Msg: "failed to set the AEAD options of adopted key " + trackingID, Err: err}
+	}
+	return nil
+}
+
+// aliasCheckTimeout bounds the calls nameExternalKey makes after CreateAlias
+// failed. They have their own limit because the caller's context may be what
+// ended the CreateAlias call.
+const aliasCheckTimeout = 10 * time.Second
+
+// nameExternalKey gives the new key keyID of external custody its alias. The
+// alias is the only way back to such a key once its record is lost (AdoptKey),
+// so a key without one is not handed out.
+//
+// A failed CreateAlias does not tell whether the alias was made: the answer
+// can be lost after AWS KMS carried out the call, and the SDK's retry then
+// reports the caller's own alias as taken. The alias itself decides:
+//
+//   - it names keyID: the key is named, and nil is returned;
+//   - it names another key: keyID is scheduled for deletion, and the error is
+//     backend.ErrKeyAlreadyExists;
+//   - there is no alias and AWS KMS plainly refused it: keyID is scheduled for
+//     deletion, and the refusal is returned;
+//   - in every other case the alias may still come to name keyID. The key is
+//     kept, and the error names the key and the alias. When AWS KMS reported
+//     the alias as taken, that error is a backend.ErrKeyAlreadyExists too.
+func (b *Backend) nameExternalKey(ctx context.Context, aliasName, keyID string) error {
+	_, createErr := b.client.CreateAlias(ctx, &kms.CreateAliasInput{
+		AliasName:   aws.String(aliasName),
+		TargetKeyId: aws.String(keyID),
+	})
+	if createErr == nil {
+		return nil
+	}
+
+	checkCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), aliasCheckTimeout)
+	defer cancel()
+	described, err := b.client.DescribeKey(checkCtx, &kms.DescribeKeyInput{KeyId: aws.String(aliasName)})
+	if err == nil && (described == nil || described.KeyMetadata == nil || described.KeyMetadata.KeyId == nil) {
+		err = &errs.Detail{Err: ErrMalformedResponse, Detail: "DescribeKey returned no key metadata"}
+	}
+	if err == nil {
+		if md := described.KeyMetadata; keyID == aws.ToString(md.KeyId) || keyID == aws.ToString(md.Arn) {
+			return nil
+		}
+		b.scheduleOrphanDeletion(checkCtx, keyID)
+		return &errs.Detail{Err: backend.ErrKeyAlreadyExists, Detail: aliasName}
+	}
+
+	kept := fmt.Sprintf("alias %s may name the new key %s, which is kept", aliasName, keyID)
+	var notFound *awstypes.NotFoundException
+	if !errors.As(err, &notFound) {
+		return &errs.Joined{Lead: &errs.Wrapped{Msg: kept, Err: createErr}, Detail: "failed to look up the alias", Cause: err}
+	}
+	if aliasRefused(createErr) {
+		b.scheduleOrphanDeletion(checkCtx, keyID)
+		return &errs.Wrapped{Msg: fmt.Sprintf("failed to create alias %s for a key in external custody", aliasName), Err: createErr}
+	}
+	var taken *awstypes.AlreadyExistsException
+	if errors.As(createErr, &taken) {
+		return &errs.Joined{Lead: backend.ErrKeyAlreadyExists, Detail: kept, Cause: createErr}
+	}
+	return &errs.Wrapped{Msg: kept, Err: createErr}
+}
+
+// aliasRefused reports whether err is an answer of AWS KMS that says the alias
+// was not made. A lost answer, a timeout, a throttled call and a fault inside
+// AWS KMS leave that open, and so does any code not listed here.
+func aliasRefused(err error) bool {
+	var answer interface {
+		error
+		ErrorCode() string
+	}
+	if !errors.As(err, &answer) {
+		return false
+	}
+	switch answer.ErrorCode() {
+	case "AccessDeniedException", "InvalidAliasNameException", "KMSInvalidStateException",
+		"LimitExceededException", "NotFoundException", "ValidationException":
+		return true
+	default:
+		return false
+	}
 }
