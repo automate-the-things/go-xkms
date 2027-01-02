@@ -25,13 +25,16 @@ import (
 	"crypto"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	xkmsjwt "github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -271,7 +274,23 @@ func (i *Issuer) Refresh(ctx context.Context, refreshToken string) (*Pair, error
 
 	// The successor is committed by mintPair's Save, which refuses a family
 	// that was revoked while this refresh was in flight.
-	return i.mintPair(ctx, identity, family)
+	pair, err := i.mintPair(ctx, identity, family)
+	if err != nil {
+		return nil, afterRotation(err)
+	}
+	return pair, nil
+}
+
+// afterRotation returns the error of a refresh that failed once its token was
+// marked rotated. A not-leader error loses its type here: a transport would
+// send the caller to the leader with the token this refresh used up, and the
+// leader would take it for a replay and revoke the family.
+func afterRotation(err error) error {
+	var notLeader *qrdbtransport.NotLeaderError
+	if !errors.As(err, &notLeader) {
+		return err
+	}
+	return &errs.Message{Msg: "token: the refresh token is used up and its successor was not saved, a new sign-in is needed: " + err.Error()}
 }
 
 // RevokeBySubject revokes every refresh-token family belonging to subject

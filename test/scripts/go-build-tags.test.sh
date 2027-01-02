@@ -42,12 +42,14 @@ PROBE=gbt_probe
 # codec_json is a tag every target already uses: adding it must not repeat it.
 EXTRA="$PROBE codec_json"
 
-# dry_run TARGET VAR=VALUE... prints `make -n TARGET`. BUILD_DATE is pinned:
-# it is the clock, so two runs a second apart would differ in -ldflags.
+# dry_run TARGET VAR=VALUE... prints `make -n TARGET`. BUILD_DATE and
+# PKCS11_LIB_ONCE_ID are pinned: one is the clock, the other a random id the
+# Makefile makes up when it is unset, so two runs would differ in both.
 dry_run() {
 	local target="$1"
 	shift
-	make -n -k --no-print-directory -C "$ROOT" "$target" BUILD_DATE=gbt-date "$@" 2>/dev/null
+	make -n -k --no-print-directory -C "$ROOT" "$target" BUILD_DATE=gbt-date \
+		PKCS11_LIB_ONCE_ID=gbt-id "$@" 2>/dev/null
 }
 
 # tag_values prints, one per line, every build-tag list in a dry run: each
