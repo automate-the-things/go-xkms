@@ -79,6 +79,8 @@ type AuthenticatedPhoneSender interface {
 // the static key the sender's Noise session authenticated
 // (AuthenticatedPhoneSender.RemoteStaticKey); otherwise the call fails with
 // ErrPhoneDeviceRefused.
+//
+// Once Shutdown has been called, the call fails with ErrServerShutdown.
 func (s *Server) RegisterPhoneBackend(sender AuthenticatedPhoneSender) error {
 	if sender == nil {
 		return ErrNilSender
@@ -86,6 +88,11 @@ func (s *Server) RegisterPhoneBackend(sender AuthenticatedPhoneSender) error {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// A shutdown no longer closes a phone registered this late.
+	if s.shutdownCalled.Load() {
+		return ErrServerShutdown
+	}
 
 	// Build phone backend config from server config.
 	phoneCfg := s.config.Backends.Phone
