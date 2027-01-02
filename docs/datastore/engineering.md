@@ -824,7 +824,7 @@ caller's behalf.
 ```go
 func OpenEmbeddedNode(ctx context.Context, opts EmbeddedNodeOptions) (*qrdbnode.Node, ResolvedNodeSeal, error)
 func EmbeddedNodeStorageConfig(cfg *config.Config, sealRes ResolvedNodeSeal) *qrdbsdk.DaemonConfig
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error)
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error)
 ```
 
 (`pkg/embeddednode/embedded_node.go`, moved out of `pkg/server` in this

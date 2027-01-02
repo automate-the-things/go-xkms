@@ -161,7 +161,7 @@ the node that issued the certificate.
 Every revocation reader goes through one read path, and every one of them
 fails closed (go-xkms#1116):
 
-- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1637`)
+- **Single serial** — `CA.lookupRevocation` (`pkg/ca/ca_extensions.go:1680`)
   checks this instance's in-memory map, then reads through to
   `revocationStore`. `IsRevoked` (`pkg/ca/ca.go:3975`) — and so `Verify`
   (`pkg/ca/ca.go:3838`) and `VerifyPeerCertificate` (`pkg/ca/tls.go:527`,
@@ -169,7 +169,7 @@ fails closed (go-xkms#1116):
   (`pkg/ca/ocsp.go:242`) all call it. A certificate revoked on one
   node is therefore refused by `Verify` on every node that shares the store.
 - **Full set** — `CA.loadPersistedRevocations`
-  (`pkg/ca/ca_extensions.go:1703`) scans every record in `revocationStore`
+  (`pkg/ca/ca_extensions.go:1746`) scans every record in `revocationStore`
   into the map. `Load` runs it at startup (`pkg/ca/ca.go:1490`), and
   `generateAndPersistCRL` runs it before building a CRL
   (`pkg/ca/crl_persistence.go:285`), so the shared `crl/<ski>` artifact
