@@ -594,13 +594,13 @@ func TestVerify_RemovesTheRecordItSet(t *testing.T) {
 			zone.records["_acme-challenge.other.example.com."] = &txtRecord{name: "_acme-challenge.other.example.com."}
 
 			resolver := &mockResolver{records: map[string][]string{
-				strings.TrimSuffix(ChallengeRecordFQDN(domain), "."): {value},
+				strings.TrimSuffix(challengeRecordFQDN(domain), "."): {value},
 			}}
 			if err := Verify(resolver, domain, "", "", keyAuth); err != nil {
 				t.Fatalf("Verify() failed: %v", err)
 			}
 
-			if _, exists := zone.records[ChallengeRecordFQDN(domain)]; exists {
+			if _, exists := zone.records[challengeRecordFQDN(domain)]; exists {
 				t.Error("Verify() left the TXT record Setup() created")
 			}
 			if len(zone.records) != 1 {

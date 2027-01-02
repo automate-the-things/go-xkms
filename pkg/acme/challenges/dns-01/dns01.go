@@ -149,7 +149,7 @@ func Verify(
 	}
 
 	// Remove the ACME TXT record under the name Setup gave it
-	zone.RemoveTXTRecord(ChallengeRecordFQDN(domain))
+	zone.RemoveTXTRecord(challengeRecordFQDN(domain))
 
 	// Save the zone to the datastore
 	return DNSService.Save(zone)
@@ -234,7 +234,7 @@ func Setup(challengeToken, authzValue string) error {
 	}
 
 	// Define the ACME TXT record
-	name := ChallengeRecordFQDN(authzValue)
+	name := challengeRecordFQDN(authzValue)
 	ttl := uint32(300) // 5 minutes
 	txt := NewTXTRecord(name, challengeToken, ttl)
 
