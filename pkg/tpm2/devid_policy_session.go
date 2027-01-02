@@ -54,7 +54,9 @@ func (tpm *TPM2) DevIDAdminSession(
 	command tpm2.TPMCC,
 	endorsementAuth []byte) (tpm2.Session, func() error, error) {
 	defer tpm.lockSessions()()
-	return tpm.devidAdminSessionLocked(kind, nameAlg, command, endorsementAuth)
+	return tpm.handOut(func() (tpm2.Session, func() error, error) {
+		return tpm.devidAdminSessionLocked(kind, nameAlg, command, endorsementAuth)
+	})
 }
 
 // devidAdminSessionLocked is DevIDAdminSession for a caller that holds the operation

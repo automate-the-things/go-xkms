@@ -17,6 +17,7 @@ import (
 	"crypto/rsa"
 	"crypto/tls"
 	"errors"
+	"maps"
 	"slices"
 
 	"github.com/google/go-tpm/tpm2"
@@ -40,22 +41,31 @@ type SignatureProfile struct {
 	// order.
 	RSAKeyBits []int
 
-	// RSAPSS is the result of the test signature: the TPM makes RSA-PSS
-	// signatures with a salt as long as the digest, the only salt TLS 1.3
-	// allows (RFC 9846, section 4.3.3). It is false for a TPM that does not
-	// list RSA-PSS, for one that lists it and makes another salt, and for one
-	// that accepts it with no TLS 1.3 hash on an RSA key of 2048 bits or more.
+	// RSAPSS is the result of the test signatures: with at least one TLS 1.3
+	// hash the TPM makes RSA-PSS signatures with a salt as long as the digest,
+	// the only salt TLS 1.3 allows (RFC 9846, section 4.3.3). TLS13 has the
+	// schemes of those hashes. It is false for a TPM that does not list
+	// RSA-PSS, for one that lists it and makes another salt with every hash,
+	// and for one that accepts it, or signs with it, with no TLS 1.3 hash on an
+	// RSA key of 2048 bits or more.
 	RSAPSS bool
 
 	// TLS13 are the TLS 1.3 signature schemes a key made on this TPM can
 	// serve: ECDSA with P-256, P-384 and P-521, then RSA-PSS with SHA-256,
 	// SHA-384 and SHA-512. The TPM accepted the curve and hash, or the RSA-PSS
-	// hash, of each one. It is a list of what is possible, not an order of
-	// preference, and is empty for a TPM that cannot sign a handshake.
+	// hash, of each one, and made a test signature with each RSA-PSS scheme. It
+	// is a list of what is possible, not an order of preference, and is empty
+	// for a TPM that cannot sign a handshake.
 	TLS13 []tls.SignatureScheme
+
+	// RSAPSSKeyBits are the RSA modulus sizes of 2048 bits or more the TPM
+	// accepted for each RSA-PSS scheme of TLS13, in ascending order. A scheme
+	// serves only a key of one of its sizes, and a size of RSAKeyBits need not
+	// be among them. It is nil when TLS13 has no RSA-PSS scheme.
+	RSAPSSKeyBits map[tls.SignatureScheme][]int
 }
 
-// minTLSRSAKeyBits is the smallest RSA key the test signature is made with. A
+// minTLSRSAKeyBits is the smallest RSA key RSA-PSS is tested with. A
 // TPM that makes only smaller keys is recorded as unable to sign RSA-PSS for
 // TLS 1.3.
 const minTLSRSAKeyBits = 2048
@@ -98,25 +108,32 @@ var tls13PSSSchemes = []struct {
 
 // SignatureProfile reads what this TPM can sign with: its hash algorithms, its
 // curves, its RSA sizes, the TLS 1.3 schemes it accepts and, on a TPM that
-// accepts one with RSA-PSS, whether a test signature carries the salt TLS 1.3
-// requires. A device can accept RSA-PSS and still make a salt a TLS 1.3 peer
+// accepts one with RSA-PSS, whether a test signature with it carries the salt TLS
+// 1.3 requires. A device can accept RSA-PSS and still make a salt a TLS 1.3 peer
 // refuses, so only a signature tells.
 //
 // The profile is read once for each transport and cached with the capabilities
 // it is built from (see cachedCaps); callers that find no profile wait for the
 // one that reads it. A device error is returned and leaves nothing cached: the
 // next call asks again. The caller owns the result.
+//
+// The test key takes an object slot, so the read is an operation like any other
+// and holds the operation lock until the key is flushed (see operationLock). A
+// call that finds the profile cached does not wait for that lock.
 func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
+	if cached, err := tpm.cachedProfile(); err != nil || cached != nil {
+		return cached, err
+	}
+	defer tpm.lockSessions()()
 	// Every command runs on one pinned transport: the profile never combines
-	// two TPMs, and the test key is flushed on the TPM that made it.
+	// two TPMs, and the test key is flushed on the TPM that made it. The pin is
+	// taken under the operation lock: an operation that waited for the lock
+	// with a pin would hold up whoever replaces the transport.
 	t, release := tpm.pinTransport()
 	defer release()
 	entry, err := tpm.capabilitiesOn(t)
 	if err != nil {
 		return nil, err
-	}
-	if cached := entry.profile.Load(); cached != nil {
-		return cached.clone(), nil
 	}
 	tpm.fillMu.Lock()
 	defer tpm.fillMu.Unlock()
@@ -137,17 +154,22 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 		if err != nil {
 			return nil, err
 		}
-		// One signature, with a hash and size the TPM accepts, tells how it
-		// chooses its salt.
-		if len(pss) > 0 {
-			if profile.RSAPSS, err = testRSAPSS(t, pss[0].hash, pss[0].keyBits); err != nil {
+		// The signature with one hash says nothing about another: the TPM may
+		// refuse that one, or choose its salt differently.
+		for _, s := range pss {
+			result, err := testRSAPSS(t, s.hash, s.keyBits[0])
+			if err != nil {
 				return nil, err
 			}
-		}
-		if profile.RSAPSS {
-			for _, s := range pss {
-				profile.TLS13 = append(profile.TLS13, s.scheme)
+			if result != pssDigestSalt {
+				continue
 			}
+			if profile.RSAPSSKeyBits == nil {
+				profile.RSAPSSKeyBits = make(map[tls.SignatureScheme][]int, len(pss))
+			}
+			profile.RSAPSS = true
+			profile.TLS13 = append(profile.TLS13, s.scheme)
+			profile.RSAPSSKeyBits[s.scheme] = s.keyBits
 		}
 	}
 
@@ -155,15 +177,38 @@ func (tpm *TPM2) SignatureProfile() (*SignatureProfile, error) {
 	return profile.clone(), nil
 }
 
-// clone returns a copy that shares no slice with p, so that a caller cannot
-// change the cached profile.
+// cachedProfile returns a copy of the profile cached for the current transport,
+// nil when there is none, and an error when there is no transport. It sends no
+// command.
+func (tpm *TPM2) cachedProfile() (*SignatureProfile, error) {
+	t, release := tpm.pinTransport()
+	defer release()
+	if t == nil {
+		return nil, ErrTransportNotInitialized
+	}
+	if entry := tpm.cachedCapabilities(); entry != nil {
+		if cached := entry.profile.Load(); cached != nil {
+			return cached.clone(), nil
+		}
+	}
+	return nil, nil
+}
+
+// clone returns a copy that shares no slice or map with p, so that a caller
+// cannot change the cached profile.
 func (p *SignatureProfile) clone() *SignatureProfile {
+	keyBits := maps.Clone(p.RSAPSSKeyBits)
+	for scheme, bits := range keyBits {
+		keyBits[scheme] = slices.Clone(bits)
+	}
 	return &SignatureProfile{
 		Hashes:     slices.Clone(p.Hashes),
 		Curves:     slices.Clone(p.Curves),
 		RSAKeyBits: slices.Clone(p.RSAKeyBits),
 		RSAPSS:     p.RSAPSS,
 		TLS13:      slices.Clone(p.TLS13),
+
+		RSAPSSKeyBits: keyBits,
 	}
 }
 
@@ -202,16 +247,17 @@ func acceptedECDSASchemes(t transport.TPM, caps *DeviceCapabilities) ([]tls.Sign
 }
 
 // acceptedPSSScheme is an RSA-PSS scheme of TLS 1.3 a TPM accepts, with its
-// hash and the smallest key size the TPM accepts it for.
+// hash and the key sizes the TPM accepts it for: one or more, in ascending
+// order.
 type acceptedPSSScheme struct {
 	scheme  tls.SignatureScheme
 	hash    tpm2.TPMAlgID
-	keyBits int
+	keyBits []int
 }
 
 // acceptedPSSSchemes returns the RSA-PSS schemes of TLS 1.3 the TPM on t
 // accepts for an RSA key of minTLSRSAKeyBits or more. Each hash is offered to
-// it by itself: a TPM that takes one need not take another.
+// it with each size: a TPM that takes one pair need not take another.
 func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []int) ([]acceptedPSSScheme, error) {
 	if !caps.SupportsAlgorithm(tpm2.TPMAlgRSAPSS) {
 		return nil, nil
@@ -221,6 +267,7 @@ func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []
 		if !caps.SupportsAlgorithm(s.hash) {
 			continue
 		}
+		var accepted []int
 		for _, keyBits := range rsaKeyBits {
 			if keyBits < minTLSRSAKeyBits {
 				continue
@@ -233,13 +280,32 @@ func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []
 				return nil, err
 			}
 			if ok {
-				schemes = append(schemes, acceptedPSSScheme{scheme: s.scheme, hash: s.hash, keyBits: keyBits})
-				break
+				accepted = append(accepted, keyBits)
 			}
+		}
+		if len(accepted) > 0 {
+			schemes = append(schemes, acceptedPSSScheme{scheme: s.scheme, hash: s.hash, keyBits: accepted})
 		}
 	}
 	return schemes, nil
 }
+
+// pssResult is what a TPM did with an RSA-PSS test signature.
+type pssResult int
+
+const (
+	// pssUnknown: the test failed and says nothing about RSA-PSS.
+	pssUnknown pssResult = iota
+	// pssRefused: the TPM refused the scheme with this hash. It may still sign
+	// with another one.
+	pssRefused
+	// pssOtherSalt: the TPM made a sound signature with a salt TLS 1.3 does
+	// not allow.
+	pssOtherSalt
+	// pssDigestSalt: the TPM made a sound signature with a salt as long as the
+	// digest.
+	pssDigestSalt
+)
 
 // testRSAPSS makes one RSA-PSS signature with a throwaway key and reports
 // whether its salt is as long as the digest.
@@ -249,14 +315,14 @@ func acceptedPSSSchemes(t transport.TPM, caps *DeviceCapabilities, rsaKeyBits []
 // by password, which takes no session slot. The key is flushed on every path.
 // It fixes no scheme, so a refusal to create it is never a refusal of RSA-PSS.
 //
-// The result is false when the TPM makes another salt, or refuses the scheme
-// although it lists it. Every other failure is an error.
+// A TPM can refuse the scheme although it lists it and TPM2_TestParms accepted
+// it, which is a result of its own. Every other failure is an error.
 //
 // All TPM commands that hold a transient object stand in this function.
-func testRSAPSS(t transport.TPM, hashAlg tpm2.TPMAlgID, keyBits int) (ok bool, err error) {
+func testRSAPSS(t transport.TPM, hashAlg tpm2.TPMAlgID, keyBits int) (result pssResult, err error) {
 	hash, err := hashAlg.Hash()
 	if err != nil {
-		return false, err
+		return pssUnknown, err
 	}
 	h := hash.New()
 	h.Write([]byte("go-xkms RSA-PSS test signature"))
@@ -286,18 +352,18 @@ func testRSAPSS(t transport.TPM, hashAlg tpm2.TPMAlgID, keyBits int) (ok bool, e
 		}),
 	}.Execute(t)
 	if err != nil {
-		return false, &errs.Joined{Lead: errPSSTestKey, Detail: "create", Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestKey, Detail: "create", Cause: err}
 	}
 	defer func() {
 		if flushErr := flushTestKey(t, key.ObjectHandle); flushErr != nil {
-			ok = false
+			result = pssUnknown
 			err = errors.Join(err, &errs.Joined{Lead: errPSSTestKey, Detail: "flush", Cause: flushErr})
 		}
 	}()
 
 	public, err := rsaPublicKey(key.OutPublic)
 	if err != nil {
-		return false, &errs.Joined{Lead: errPSSTestKey, Detail: "public area", Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestKey, Detail: "public area", Cause: err}
 	}
 
 	signed, err := tpm2.Sign{
@@ -314,27 +380,27 @@ func testRSAPSS(t transport.TPM, hashAlg tpm2.TPMAlgID, keyBits int) (ok bool, e
 		Validation: tpm2.TPMTTKHashCheck{Tag: tpm2.TPMSTHashCheck},
 	}.Execute(t)
 	if errors.Is(err, tpm2.TPMRCScheme) {
-		return false, nil
+		return pssRefused, nil
 	}
 	if err != nil {
-		return false, &errs.Joined{Lead: errPSSTestSign, Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestSign, Cause: err}
 	}
 	signature, err := signed.Signature.Signature.RSAPSS()
 	if err != nil {
-		return false, &errs.Joined{Lead: errPSSTestSign, Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestSign, Cause: err}
 	}
 
 	if rsa.VerifyPSS(public, hash, digest, signature.Sig.Buffer,
 		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}) == nil {
-		return true, nil
+		return pssDigestSalt, nil
 	}
 	// The signature is either sound with another salt, which is an answer
 	// about RSA-PSS, or it is not a signature at all, which is not.
 	if err := rsa.VerifyPSS(public, hash, digest, signature.Sig.Buffer,
 		&rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthAuto}); err != nil {
-		return false, &errs.Joined{Lead: errPSSTestVerify, Cause: err}
+		return pssUnknown, &errs.Joined{Lead: errPSSTestVerify, Cause: err}
 	}
-	return false, nil
+	return pssOtherSalt, nil
 }
 
 // flushTestKey flushes the key of the test signature, once. A TPM that declines

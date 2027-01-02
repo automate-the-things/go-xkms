@@ -403,6 +403,77 @@ func (tpm *TPM2) closeSession(closer func() error, what string) {
 	}
 }
 
+// handedOutSession is a session an exported method gave to its caller.
+type handedOutSession struct {
+	// flush is the closer the session was started with.
+	flush func() error
+	// ended is set once flush ran, and err is its result until the caller's
+	// closer returned it.
+	ended bool
+	err   error
+}
+
+// handOut starts a session for the caller of an exported method and records it
+// until it is flushed: by the closer it returns, or before that by Close or
+// Open, on the transport it was started on, which they end. Closing a session
+// that was flushed this way sends nothing and returns nil, or the error of that
+// flush once. The caller holds the operation lock.
+//
+// A session that is a password takes no slot and is not recorded. Nor is one
+// whose transport was replaced while it started.
+func (tpm *TPM2) handOut(
+	start func() (tpm2.Session, func() error, error)) (tpm2.Session, func() error, error) {
+
+	generation := tpm.transportGen.Load()
+	session, closer, err := start()
+	if err != nil || session == nil || session.Handle() == tpm2.TPMRSPW {
+		return session, closer, err
+	}
+	tpm.transportChange.Lock()
+	defer tpm.transportChange.Unlock()
+	if tpm.transportGen.Load() != generation {
+		return session, closer, nil
+	}
+	handedOut := &handedOutSession{flush: closer}
+	if tpm.handedOut == nil {
+		tpm.handedOut = make(map[*handedOutSession]struct{})
+	}
+	tpm.handedOut[handedOut] = struct{}{}
+	return session, func() error {
+		// Close and Open hold this from the flush of the sessions until the
+		// transport is gone, so the session is flushed by one of them or here.
+		tpm.transportChange.Lock()
+		defer tpm.transportChange.Unlock()
+		tpm.endHandedOut(handedOut)
+		err := handedOut.err
+		handedOut.err = nil
+		return err
+	}, nil
+}
+
+// endHandedOut flushes a session that was handed out, once, and forgets it. The
+// caller holds transportChange.
+func (tpm *TPM2) endHandedOut(handedOut *handedOutSession) {
+	if handedOut.ended {
+		return
+	}
+	handedOut.ended = true
+	delete(tpm.handedOut, handedOut)
+	handedOut.err = handedOut.flush()
+}
+
+// endAllHandedOut flushes every session that was handed out and is still
+// loaded. The caller holds transportChange.
+func (tpm *TPM2) endAllHandedOut() {
+	for handedOut := range tpm.handedOut {
+		tpm.endHandedOut(handedOut)
+		if handedOut.err != nil {
+			tpm.logger.Error("tpm: failed to flush a session that was handed out",
+				slog.String("error", handedOut.err.Error()))
+		}
+	}
+}
+
 // HMACSession starts a reusable HMAC session carrying auth, salted against
 // the Endorsement Key (see saltKey), so neither the auth value nor anything
 // derived from it can be recovered from the TPM bus. The caller must invoke
@@ -410,10 +481,13 @@ func (tpm *TPM2) closeSession(closer func() error, what string) {
 //
 // Like every exported method that hands out a session, it holds the operation
 // lock only while the session starts: the session is the caller's from then
-// on, and stays one of the TPM's three slots until the closer runs.
+// on, and stays one of the TPM's three slots until the closer runs, or until
+// Close or Open ends the transport it was started on (see handOut).
 func (tpm *TPM2) HMACSession(auth []byte) (s tpm2.Session, close func() error, err error) {
 	defer tpm.lockSessions()()
-	return tpm.saltedSession(encryptNone, tpm2.Auth(auth))
+	return tpm.handOut(func() (tpm2.Session, func() error, error) {
+		return tpm.saltedSession(encryptNone, tpm2.Auth(auth))
+	})
 }
 
 // HMACSaltedSession starts a reusable HMAC session carrying auth, salted
@@ -428,7 +502,9 @@ func (tpm *TPM2) HMACSaltedSession(
 	tpm.logger.Debug("tpm: creating salted HMAC session",
 		slog.String("salt_handle", fmt.Sprintf("0x%x", handle)))
 	defer tpm.lockSessions()()
-	return startHMACSession(tpm.transport, handle, pub, encryptNone, tpm2.Auth(auth))
+	return tpm.handOut(func() (tpm2.Session, func() error, error) {
+		return startHMACSession(tpm.transport, handle, pub, encryptNone, tpm2.Auth(auth))
+	})
 }
 
 // PlatformPolicySession creates a PolicyOR session supporting both PCR-based
@@ -451,7 +527,9 @@ func (tpm *TPM2) HMACSaltedSession(
 // The resulting policy digest is cached in tpm.policyDigest.
 func (tpm *TPM2) PlatformPolicySession(auth []byte) (tpm2.Session, func() error, error) {
 	defer tpm.lockSessions()()
-	return tpm.platformPolicySession(auth, nil)
+	return tpm.handOut(func() (tpm2.Session, func() error, error) {
+		return tpm.platformPolicySession(auth, nil)
+	})
 }
 
 // platformPolicySession is the single implementation behind
@@ -720,7 +798,14 @@ func (tpm *TPM2) NonceSession(hierarchyAuth types.Password) (tpm2.Session, func(
 	}
 
 	defer tpm.lockSessions()()
+	return tpm.handOut(func() (tpm2.Session, func() error, error) {
+		return tpm.nonceSessionLocked(auth)
+	})
+}
 
+// nonceSessionLocked is NonceSession for a caller that holds the operation
+// lock.
+func (tpm *TPM2) nonceSessionLocked(auth []byte) (tpm2.Session, func() error, error) {
 	session, closer, err := tpm.startPolicySession(tpm2.TPMAlgSHA256, nil)
 	if err != nil {
 		tpm.logger.Error("failed to create nonce policy session", slog.String("error", err.Error()))
@@ -734,6 +819,32 @@ func (tpm *TPM2) NonceSession(hierarchyAuth types.Password) (tpm2.Session, func(
 	}
 
 	return session, closer, nil
+}
+
+// UnderParent runs use as one operation of the TPM, with a session that proves
+// the authorization of keyAttrs' parent. The commands use sends on t are
+// covered by the operation lock: Close waits for them, and no other operation
+// takes the session and object slots they need.
+//
+// use flushes every object it loads and closes every session it starts. It must
+// not call a method of this TPM that takes the operation lock, CreateSession
+// for one. session is flushed when use returns. An error of use is returned
+// unchanged.
+func (tpm *TPM2) UnderParent(
+	keyAttrs *types.KeyAttributes,
+	use func(t transport.TPM, session tpm2.Session) error) error {
+
+	attrs, end, err := tpm.lockForAuth(keyAttrs)
+	if err != nil {
+		return err
+	}
+	defer end()
+	session, closer, err := tpm.createSessionLocked(attrs)
+	if err != nil {
+		return err
+	}
+	defer tpm.closeSession(closer, "parent authorization")
+	return use(tpm.transport, session)
 }
 
 // Returns an authorization session for a key based on the provided parent
@@ -762,7 +873,9 @@ func (tpm *TPM2) CreateSession(
 		return nil, noopCloser, err
 	}
 	defer end()
-	return tpm.createSessionLocked(keyAttrs)
+	return tpm.handOut(func() (tpm2.Session, func() error, error) {
+		return tpm.createSessionLocked(keyAttrs)
+	})
 }
 
 // createSessionLocked is CreateSession for a caller that holds the operation
@@ -950,7 +1063,9 @@ func (tpm *TPM2) CreateKeySession(
 		return nil, noopCloser, err
 	}
 	defer end()
-	return tpm.createKeySession(keyAttrs, nil)
+	return tpm.handOut(func() (tpm2.Session, func() error, error) {
+		return tpm.createKeySession(keyAttrs, nil)
+	})
 }
 
 // createKeySession is the implementation behind CreateKeySession, resolving

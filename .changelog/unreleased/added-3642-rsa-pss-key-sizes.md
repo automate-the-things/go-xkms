@@ -1,0 +1,1 @@
+- **The signature profile of a TPM states the RSA key sizes of each RSA-PSS scheme.** `SignatureProfile` in `pkg/tpm2` has a new field, `RSAPSSKeyBits`, with the sizes of 2048 bits or more the TPM accepted for each RSA-PSS scheme in `TLS13`. A TPM that takes RSA-PSS with 2048-bit keys only can now be told from one that takes it with 3072-bit keys only (#3642).

@@ -1,0 +1,1 @@
+- **Closing a TPM no longer flushes the keys of a running operation.** `Close` in `pkg/tpm2` flushes every transient object and did so without waiting, so an operation beside it lost its key, or its connection, halfway. It now waits until the running operation is done (#3642).

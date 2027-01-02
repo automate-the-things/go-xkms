@@ -75,6 +75,7 @@ func TestSignatureProfile_Simulator(t *testing.T) {
 	assert.Contains(t, profile.TLS13, tls.ECDSAWithP256AndSHA256)
 	assert.True(t, profile.RSAPSS, "the simulator makes a salt as long as the digest")
 	assert.Contains(t, profile.TLS13, tls.PSSWithSHA256)
+	assert.Contains(t, profile.RSAPSSKeyBits[tls.PSSWithSHA256], 2048)
 
 	transientAfter, err := transientHandles(original)
 	require.NoError(t, err)

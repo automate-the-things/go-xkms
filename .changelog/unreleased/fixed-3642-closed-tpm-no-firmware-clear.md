@@ -1,0 +1,1 @@
+- **Clearing a closed TPM for reprovisioning returns an error instead of scheduling a firmware clear.** `ClearForReprovision` took the missing transport for a refused hierarchy and went on to request a TPM clear at the next boot; it now returns `ErrTransportNotInitialized` and requests nothing (#3642).

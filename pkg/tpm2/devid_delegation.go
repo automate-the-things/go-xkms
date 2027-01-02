@@ -414,7 +414,9 @@ func (tpm *TPM2) DevIDDelegatedSession(
 	nameAlg tpm2.TPMAlgID,
 	delegation DevIDDelegation) (tpm2.Session, func() error, error) {
 	defer tpm.lockSessions()()
-	return tpm.devidDelegatedSessionLocked(kind, nameAlg, delegation)
+	return tpm.handOut(func() (tpm2.Session, func() error, error) {
+		return tpm.devidDelegatedSessionLocked(kind, nameAlg, delegation)
+	})
 }
 
 // devidDelegatedSessionLocked is DevIDDelegatedSession for a caller that holds the operation

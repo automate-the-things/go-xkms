@@ -230,6 +230,9 @@ type TrustedPlatformModule interface {
 	SupportedCommands() ([]string, error)
 	SupportedECCCurves() ([]string, error)
 	Transport() transport.TPM
+	UnderParent(
+		keyAttrs *types.KeyAttributes,
+		use func(t transport.TPM, session tpm2.Session) error) error
 	// Unseal implements types.Sealer - unseals data from the TPM
 	Unseal(ctx context.Context, sealed *types.SealedData, opts *types.UnsealOptions) ([]byte, error)
 	// UnsealKey unseals a keyed hash key (legacy API)
@@ -347,14 +350,26 @@ type TPM2 struct {
 	// defined size to TPM2_TestParms.
 	rsaKeyBits atomic.Pointer[cachedRSAKeyBits]
 	// fillMu lets one caller at a time read the TPM into the caches above; a
-	// caller that waited for it looks at the cache again. It is taken after
-	// the transport is pinned, and nothing that holds it replaces or closes
+	// caller that waited for it looks at the cache again. The order is the
+	// operation lock, for a reader that takes it, then the pin of the
+	// transport, then fillMu; nothing that holds fillMu replaces or closes
 	// the transport.
 	fillMu sync.Mutex
 	// transportGen counts the transports Open installed and Close ended; the
 	// capability caches are bound to it.
 	transportGen atomic.Uint64
-	device       *os.File
+	// transportChange is held by whoever replaces or ends the transport, from
+	// the last command it sends on the old one until the resources of that one
+	// are closed: Close flushes the transport it then detaches, and neither
+	// Close nor Open closes what the other installed. simulator, conn and device
+	// are read and written under it. The order is the operation lock, for Close,
+	// then transportChange, then liveTransport.mu; nothing that pinned the
+	// transport takes it.
+	transportChange sync.Mutex
+	// handedOut are the sessions exported methods gave to their callers and
+	// nobody flushed yet (see handOut). It is guarded by transportChange.
+	handedOut map[*handedOutSession]struct{}
+	device    *os.File
 	// conn is the network transport (TCP, Unix socket) the TPM opened,
 	// closed by Close.
 	conn        io.Closer
@@ -591,7 +606,7 @@ func (tpm *TPM2) Open() error {
 
 	// The simulator is process-wide: a second one cannot open while this
 	// TPM's is live, so a live one is kept rather than reopened.
-	if tpm.config.CommandAddress == "" && tpm.config.UseSimulator && simulatorLive(tpm.simulator) {
+	if tpm.config.CommandAddress == "" && tpm.config.UseSimulator && tpm.holdsLiveSimulator() {
 		return nil
 	}
 
@@ -601,6 +616,14 @@ func (tpm *TPM2) Open() error {
 	}
 	// serialise keeps the new transport's commands from overlapping.
 	return tpm.installTransport(serialise(t), sim, conn, device)
+}
+
+// holdsLiveSimulator reports whether this TPM's simulator is open. It waits for
+// a Close that is ending it.
+func (tpm *TPM2) holdsLiveSimulator() bool {
+	tpm.transportChange.Lock()
+	defer tpm.transportChange.Unlock()
+	return simulatorLive(tpm.simulator)
 }
 
 // installTransport makes t, held by sim, conn or device, this TPM's
@@ -619,9 +642,36 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	// (pinTransport), and the old connection is closed only after they
 	// finished, so none of them loses its connection mid-command or mixes
 	// answers from two TPMs.
+	tpm.swapTransport(t, sim, conn, device)
+	ekAuth := tpm.reopenEKAuth
+	if tpm.ekAttrs != nil && tpm.ekAttrs.TPMAttributes != nil && tpm.ekAttrs.TPMAttributes.HierarchyAuth != nil {
+		ekAuth = tpm.ekAttrs.TPMAttributes.HierarchyAuth
+	}
+	tpm.dropHierarchyCache()
+	tpm.reopenEKAuth = ekAuth
+	// An attached platform key store describes the old TPM's SRK and holds
+	// credentials confirmed against it: rebind it to the new TPM.
+	if pks, ok := tpm.platformKeyStore.(*PlatformKeyStore); ok {
+		if err := pks.rebind(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// swapTransport puts t and what holds it in place of the transport this TPM has
+// and closes what held the old one.
+func (tpm *TPM2) swapTransport(t transport.TPM, sim SimulatorInterface, conn io.Closer, device *os.File) {
+	tpm.transportChange.Lock()
+	defer tpm.transportChange.Unlock()
 	live, ok := tpm.transport.(*liveTransport)
+	if !ok || t != live {
+		// A session stays with the TPM it was started on: its handle must not
+		// be flushed on the new one, where it can be another's.
+		tpm.endAllHandedOut()
+	}
 	if !ok {
-		// No transport yet (Close released it), or a test installed its
+		// No transport yet, or a test installed its
 		// own: the new one is wrapped and installed in its place.
 		live = &liveTransport{}
 		tpm.transport = live
@@ -642,20 +692,6 @@ func (tpm *TPM2) installTransport(t transport.TPM, sim SimulatorInterface, conn 
 	live.mu.Unlock()
 
 	tpm.releaseReplaced(old, sim, conn, device)
-	ekAuth := tpm.reopenEKAuth
-	if tpm.ekAttrs != nil && tpm.ekAttrs.TPMAttributes != nil && tpm.ekAttrs.TPMAttributes.HierarchyAuth != nil {
-		ekAuth = tpm.ekAttrs.TPMAttributes.HierarchyAuth
-	}
-	tpm.dropHierarchyCache()
-	tpm.reopenEKAuth = ekAuth
-	// An attached platform key store describes the old TPM's SRK and holds
-	// credentials confirmed against it: rebind it to the new TPM.
-	if pks, ok := tpm.platformKeyStore.(*PlatformKeyStore); ok {
-		if err := pks.rebind(); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // liveTransport is the transport every command of a TPM2 goes through: Open
@@ -701,8 +737,40 @@ func (tpm *TPM2) pinTransport() (transport.TPM, func()) {
 	return live.inner, live.mu.RUnlock
 }
 
+// detachTransport takes the transport away from this TPM2 and drops what was
+// read through it. It waits for the commands in flight and for every pin
+// (pinTransport). An empty liveTransport stays behind, never nil, so a later
+// command is answered with ErrTransportNotInitialized. It returns what held the
+// transport, which is the caller's to close. The caller holds transportChange.
+func (tpm *TPM2) detachTransport() replacedResources {
+	live, ok := tpm.transport.(*liveTransport)
+	if !ok {
+		if tpm.transport == nil {
+			return tpm.takeResources()
+		}
+		live = &liveTransport{}
+		tpm.transport = live
+	}
+	live.mu.Lock()
+	defer live.mu.Unlock()
+	live.inner = nil
+	// The generation moves too, so that an answer read before this and stored
+	// after it is never served.
+	tpm.transportGen.Add(1)
+	tpm.deviceCaps.Store(nil)
+	tpm.rsaKeyBits.Store(nil)
+	return tpm.takeResources()
+}
+
+// takeResources takes the simulator, connection and device from this TPM2.
+func (tpm *TPM2) takeResources() replacedResources {
+	held := replacedResources{simulator: tpm.simulator, conn: tpm.conn, device: tpm.device}
+	tpm.simulator, tpm.conn, tpm.device = nil, nil, nil
+	return held
+}
+
 // replacedResources are the simulator, connection and device of a
-// transport installTransport replaced.
+// transport installTransport replaced or Close detached.
 type replacedResources struct {
 	simulator SimulatorInterface
 	conn      io.Closer
@@ -1057,7 +1125,7 @@ func (tpm *TPM2) capturePlatformPolicyPinOver(pcrs PCRSet) (*store.PlatformPolic
 
 	pcrDigest, err := tpm.platformPCRDigestOver(hashAlgID, pcrs)
 	if err != nil {
-		return nil, &errs.Detail{Err: ErrPlatformPolicyDigestCompute, Detail: fmt.Sprintf("%v", err)}
+		return nil, &errs.Joined{Lead: ErrPlatformPolicyDigestCompute, Cause: err}
 	}
 
 	return &store.PlatformPolicyPin{
@@ -1321,50 +1389,67 @@ func (tpm *TPM2) flushSilent(handle tpm2.TPMHandle) {
 			slog.String("error", err.Error()))
 	}
 }
+
+// Close flushes the sessions this TPM2 handed out and the transient objects left
+// in the TPM and closes what this TPM2 opened: the device, the connection or the simulator, then
+// Params.StorageCloser. A Params.Transport belongs to the caller and stays
+// open. Either way the TPM2 lets go of its transport: until Open gives it a new
+// one, what needs the TPM fails with ErrTransportNotInitialized and sends
+// nothing. Closing twice is allowed.
+//
+// It waits for a running operation first: the flush takes
+// every transient object, those of that operation included, and the operation
+// needs the transport to flush its own. An Open that runs at the same time takes
+// effect before or after Close, never in between: Close flushes and closes the
+// transport it found, and a transport installed after it stays open.
 func (tpm *TPM2) Close() error {
 	tpm.logger.Info(infoClosingConnection)
+	unlock := tpm.lockSessions()
+	defer unlock()
 
-	if tpm.transport != nil {
-		activeHandles := tpm.getActiveTransientHandles()
-		for _, handle := range activeHandles {
-			tpm.flushSilent(handle)
-		}
-	}
+	tpm.endTransport()
 
-	if tpm.device != nil {
-		if err := tpm.device.Close(); err != nil {
-			tpm.logger.Error("failed to close device", slog.String("error", err.Error()))
-		}
-		tpm.device = nil
-		tpm.transport = nil
-	}
-	// A TCP TPM (swtpm) serves one connection at a time: a connection left
-	// open blocks every other client of it until this process exits.
-	if tpm.conn != nil {
-		if err := tpm.conn.Close(); err != nil {
-			tpm.logger.Error("failed to close TPM connection", slog.String("error", err.Error()))
-		}
-		tpm.conn = nil
-		tpm.transport = nil
-	}
-	if tpm.simulator != nil {
-		if err := tpm.simulator.Close(); err != nil {
-			tpm.logger.Error("failed to close simulator", slog.String("error", err.Error()))
-		}
-		tpm.simulator = nil
-	}
-	// What was read from the TPM ends with its connection. The generation
-	// moves too, so that a query still running on the closed transport
-	// cannot publish an answer that is served later.
-	tpm.transportGen.Add(1)
-	tpm.deviceCaps.Store(nil)
-	tpm.rsaKeyBits.Store(nil)
 	if tpm.storageCloser != nil {
 		closer := tpm.storageCloser
 		tpm.storageCloser = nil
+		// The TPM is done with; the store needs none of its slots.
+		unlock()
 		return closer.Close()
 	}
 	return nil
+}
+
+// endTransport flushes the transient objects, detaches the transport they were
+// flushed on and closes what held it. The caller holds the operation lock.
+func (tpm *TPM2) endTransport() {
+	tpm.transportChange.Lock()
+	defer tpm.transportChange.Unlock()
+
+	if tpm.transport != nil {
+		tpm.endAllHandedOut()
+		for _, handle := range tpm.getActiveTransientHandles() {
+			tpm.flushSilent(handle)
+		}
+	}
+	held := tpm.detachTransport()
+
+	if held.device != nil {
+		if err := held.device.Close(); err != nil {
+			tpm.logger.Error("failed to close device", slog.String("error", err.Error()))
+		}
+	}
+	// A TCP TPM (swtpm) serves one connection at a time: a connection left
+	// open blocks every other client of it until this process exits.
+	if held.conn != nil {
+		if err := held.conn.Close(); err != nil {
+			tpm.logger.Error("failed to close TPM connection", slog.String("error", err.Error()))
+		}
+	}
+	if held.simulator != nil {
+		if err := held.simulator.Close(); err != nil {
+			tpm.logger.Error("failed to close simulator", slog.String("error", err.Error()))
+		}
+	}
 }
 
 // Returns the TPM configuration per the platform configuration file
