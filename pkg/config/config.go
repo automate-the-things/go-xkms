@@ -155,12 +155,12 @@ type CryptoConfig struct {
 // through a registered hardware seal strategy (tpm2/pkcs11) or the explicit
 // "none" strategy; software strategies (passphrase/shamir) never auto-unseal
 // from configuration — matching go-qrdb's own SealConfig, which carries no
-// passphrase field at all. An operator supplies the passphrase or Shamir
-// quorum at Initialize/Unseal time through `xkmsctl barrier unseal` (or
-// `unseal-shares`) or the equivalent API call, every time the process
-// restarts. This is the same barrier go-quicbaas uses; xkms provisions its
-// own instance through this config (config/CLI/env), the same shared
-// mechanism every product in the stack drives through its own front door.
+// passphrase field at all. An operator supplies the passphrase through
+// `POST /v1/barrier/unseal` or go-qrdb's `qrdb barrier unseal`, or the Shamir
+// quorum through `qrdb barrier quorum`, every time the process restarts.
+// This is the same barrier go-quicbaas uses; xkms provisions its own instance
+// through this config (config/CLI/env), the same shared mechanism every
+// product in the stack drives through its own front door.
 type BarrierConfig struct {
 	// Enabled turns the node barrier on. When false the node boots unsealed
 	// with a plaintext data plane, which ComplianceGaps reports and the daemon
@@ -752,6 +752,18 @@ type DatastoreConfig struct {
 	// all. Not used for datastore mode "remote".
 	Path string `yaml:"path"`
 
+	// MaxOpenHomes limits how many tenant homes a standalone node keeps open
+	// at once. A tenant home is the tenant's own store on this node, apart
+	// from every other tenant's; one that no request, lease or watch uses is
+	// closed and opened again on its next use. When every open home is in
+	// use, a request to another tenant fails until one is free. It is
+	// go-qrdb's storage.max_open_homes: 0, the default, keeps go-qrdb's own
+	// default (128 at the version go.mod requires), and the "memory" engine
+	// has no such limit. Only applies when Mode is "standalone"; Validate
+	// refuses any other value than 0 with Mode "remote", since no node runs
+	// in this process then.
+	MaxOpenHomes int `yaml:"max_open_homes"`
+
 	// Mode selects the datastore topology: "standalone" (default) hosts the
 	// qrdb engine in this process; "remote" dials an already-running qrdb
 	// cluster instead (see Remote).
@@ -1295,6 +1307,13 @@ type AWSKMSConfig struct {
 	// persists a new CMK (go-xkms#839, go-xkms#842).
 	KeyID string `yaml:"key_id,omitempty"`
 
+	// CredentialSource names where a cloud seal (barrier.strategy or
+	// credentials.seal_strategy awskms) takes its credential from: "instance",
+	// the identity AWS gives the machine, or "preseal", a credential in the
+	// node-local TPM-sealed store. A seal needs one of the two and has no
+	// default; the ordinary backend does not read it.
+	CredentialSource string `yaml:"credential_source"`
+
 	// MLDSAProbeKeys names one existing ML-DSA key for each parameter set to
 	// be used, each as a key ID, key ARN or alias. xkmsd signs with each key
 	// at start, and a key that fails stops the start. Optional -- when empty,
@@ -1309,6 +1328,13 @@ type GCPKMSConfig struct {
 	Location    string `yaml:"location"`
 	KeyRing     string `yaml:"key_ring"`
 	Credentials string `yaml:"credentials_file"`
+
+	// CredentialSource names where a cloud seal (barrier.strategy or
+	// credentials.seal_strategy gcpkms) takes its credential from: "instance",
+	// the identity Google Cloud gives the machine, or "preseal", a credential in the
+	// node-local TPM-sealed store. A seal needs one of the two and has no
+	// default; the ordinary backend does not read it.
+	CredentialSource string `yaml:"credential_source"`
 
 	// MLDSAProbeKeys names one existing key per ML-DSA parameter set the
 	// backend is to offer, each by the full resource name of a key version.
@@ -1335,6 +1361,13 @@ type AzureKVConfig struct {
 	// emulator or mock. Off by default; a local vault URL otherwise fails
 	// validation (#140).
 	AllowLocalVaultURL bool `yaml:"allow_local_vault_url"`
+
+	// CredentialSource names where a cloud seal (barrier.strategy or
+	// credentials.seal_strategy azurekv) takes its credential from: "instance",
+	// the identity Azure gives the machine, or "preseal", a credential in the
+	// node-local TPM-sealed store. A seal needs one of the two and has no
+	// default; the ordinary backend does not read it.
+	CredentialSource string `yaml:"credential_source"`
 }
 
 // VaultConfig contains HashiCorp Vault backend settings
@@ -1592,6 +1625,9 @@ func (c *Config) Validate() error {
 		mode = "standalone"
 	}
 	c.Datastore.Mode = mode
+	if c.Datastore.MaxOpenHomes < 0 {
+		return &errs.Message{Msg: fmt.Sprintf("invalid datastore.max_open_homes: %d (must not be negative; 0 keeps go-qrdb's default)", c.Datastore.MaxOpenHomes)}
+	}
 	switch mode {
 	case "standalone":
 		// A standalone datastore hosts the embedded qrdb node in this
@@ -1615,6 +1651,11 @@ func (c *Config) Validate() error {
 		case "rest", "grpc":
 		default:
 			return &errs.Message{Msg: fmt.Sprintf("invalid datastore.remote.transport: %s (must be rest or grpc)", c.Datastore.Remote.Transport)}
+		}
+		// The limit is a setting of the go-qrdb node this process hosts, and
+		// a remote datastore hosts none.
+		if c.Datastore.MaxOpenHomes != 0 {
+			return &errs.Message{Msg: fmt.Sprintf("datastore.max_open_homes requires datastore.mode \"standalone\" (it limits the tenant homes the embedded qrdb node keeps open); got %d with datastore.mode \"remote\"", c.Datastore.MaxOpenHomes)}
 		}
 		// The CA never issues without an entry in its transparency log
 		// (#2661), and that log is kept on the go-qrdb node this process

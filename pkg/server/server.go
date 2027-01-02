@@ -374,6 +374,9 @@ type Server struct {
 	// since the same open backs both the seal strategy and the tpm2 backend.
 	nodeSealClose func() error
 
+	// heldTPM is the TPM connection the reads of the pre-barrier store share.
+	heldTPM heldTPM
+
 	// clusterCAKeyStrategy is the cluster CA key custody strategy (barrier / hsm
 	// / tpm-kek) built during cluster ACME provisioning. It is stateful (the
 	// barrier strategy retains its bootstrap key-storage handle for promotion),
@@ -979,7 +982,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// builds the node's own seal subsystem and, when it
 	// cannot auto-unseal unattended ("passphrase"/"shamir"), serves the
 	// sealed-window listener and waits for an operator to complete
-	// `xkmsctl barrier unseal`/`unseal-shares` — go-qrdb's own
+	// `qrdb barrier unseal`/`quorum` — go-qrdb's own
 	// cmd/qrdbd pattern (initSealSubsystem -> awaitUnseal), driven here
 	// entirely through go-qrdb/sdk/go. By the time this call returns, the
 	// node's barrier (s.barrier) is unsealed and adopted.
@@ -991,18 +994,18 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 		// A boot-completion failure keeps its own path (the node is adopted
 		// for the failed-boot listener).
 		if _, completion := BootCompletionFailure(initErr); !completion && s.bootCtx != nil && s.bootCtx.Err() != nil {
-			return nil, releaseOnBootCancel(initErr, s.closeQRDBStorage)
+			return nil, releaseOnBootCancel(initErr, s.closeFailedStart)
 		}
-		return nil, releaseOnBootFailure(initErr, s.closeQRDBStorage)
+		return nil, releaseOnBootFailure(initErr, s.closeFailedStart)
 	}
 
-	// abortAfterStorage undoes initializeQRDBStorage when a later start-up
-	// step fails. A close error is logged, since the step's own error is the
-	// one returned.
+	// abortAfterStorage undoes initializeQRDBStorage and the PKCS#11 open
+	// before it when a later start-up step fails. A close error is logged,
+	// since the step's own error is the one returned.
 	abortAfterStorage := func(step string) {
 		cancel()
 		s.closePlatformStoreTPM()
-		if closeErr := s.closeQRDBStorage(); closeErr != nil {
+		if closeErr := s.closeFailedStart(); closeErr != nil {
 			s.logger.Error("failed to close qrdb storage after start-up failure", "step", step, "error", closeErr)
 		}
 	}
@@ -4922,8 +4925,13 @@ func (s *Server) shutdown() error {
 		}
 	}
 
-	// Close all backends
+	// Close all backends. A keystore closes the key provider under it, so the
+	// PKCS#11 one is left to closeBackends: the node still runs here and can
+	// sign a Raft handshake with a key on that token.
 	for name, ks := range s.backends {
+		if name == string(xkms.BackendPKCS11) {
+			continue
+		}
 		s.logger.Info("Closing backend...", "backend", name)
 		if err := ks.Close(); err != nil {
 			s.logger.Error("Error closing backend", slog.Any("error", err), "backend", name)
@@ -4967,24 +4975,34 @@ func (s *Server) shutdown() error {
 // server opened and, when in use, the shared qrdb storage backend.
 // closeQRDBStorage and closeOwnedAuditLogger are idempotent, so callers may
 // invoke closeBackends on any error path without double-close concerns.
+// The PKCS#11 provider closes after the node (closeFailedStart), every
+// other one before it.
 func (s *Server) closeBackends() {
 	s.closeOIDCCredentials()
 	s.closeTPMPolicies()
 	// Zeroize the held backend PIN first (#2262). Under manual this also
-	// closes the PKCS#11 provider and removes it from keyProviders, so the
-	// loop below never closes it a second time.
+	// closes the PKCS#11 provider and removes it from keyProviders, so
+	// closeFailedStart never closes it a second time. That is before the
+	// node, and no node can need it there: a Raft key on the token needs the
+	// token open before the node, and that open takes the tpm2 strategy only
+	// (resolvePreNodeBackendPIN refuses manual). The other strategies
+	// zeroize the held PIN here and leave the provider open.
 	if err := s.SealBackendPIN(); err != nil {
 		s.logger.Error("Error sealing the backend PIN", slog.Any("error", err))
 	}
 	for name, backend := range s.keyProviders {
+		if name == string(xkms.BackendPKCS11) {
+			continue
+		}
 		s.logger.Info("Closing key provider...", "key_provider", name)
+		s.heldTPM.release(backend)
 		if err := backend.Close(); err != nil {
 			s.logger.Error("Error closing backend", slog.Any("error", err), "backend", name)
 		}
 	}
 	s.closePlatformStoreTPM()
-	if err := s.closeQRDBStorage(); err != nil {
-		s.logger.Error("Error closing qrdb storage", slog.Any("error", err))
+	if err := s.closeFailedStart(); err != nil {
+		s.logger.Error("Error closing qrdb storage or the PKCS#11 provider", slog.Any("error", err))
 	}
 	// The singleton this server installed serves the backends closed
 	// above: release it, so a failed New or a shutdown leaves no service
@@ -4997,6 +5015,26 @@ func (s *Server) closeBackends() {
 	// Last, so whatever closes above can still audit. Shutdown has closed it
 	// by now; a failed New has not.
 	s.closeOwnedAuditLogger()
+}
+
+// closeFailedStart closes the node with its storage, then the PKCS#11
+// provider, which may have been opened before the node
+// (openPreNodePKCS11Backend). The provider goes last, because a clustered
+// node signs its Raft handshakes with a key on that token for as long as it
+// runs. It leaves keyProviders as it is closed, so no other path closes it
+// again. A start that fails before closeBackends takes over calls it
+// directly; every later failure and Shutdown reach it through closeBackends.
+func (s *Server) closeFailedStart() error {
+	err := s.closeQRDBStorage()
+	provider, ok := s.keyProviders["pkcs11"]
+	if !ok {
+		return err
+	}
+	delete(s.keyProviders, "pkcs11")
+	if closeErr := provider.Close(); closeErr != nil {
+		return errors.Join(err, fmt.Errorf("server: close the PKCS#11 provider: %w", closeErr))
+	}
+	return err
 }
 
 // closeOwnedAuditLogger closes the audit file this server opened itself (see
@@ -5024,6 +5062,7 @@ func (s *Server) closePlatformStoreTPM() {
 	}
 	closeFn := s.platformStoreTPMClose
 	s.platformStoreTPMClose = nil
+	s.heldTPM.release(s.platformStoreTPM)
 	if err := closeFn(); err != nil {
 		s.logger.Warn("platform store: failed to close the standalone TPM open", "error", err)
 	}

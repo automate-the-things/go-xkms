@@ -381,6 +381,9 @@ func (s *suite) keyAgreement(t *testing.T) {
 	}
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
+			if !s.runsHere(t, sh) {
+				return
+			}
 			attrs, id := s.generate(t, sh, "agree", backend.KEY_TYPE_ENCRYPTION)
 			if err := s.agree(t, sh, attrs, id); err != nil {
 				t.Fatalf("conformance: %v", err)

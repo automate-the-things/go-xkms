@@ -784,7 +784,8 @@ func (s *XKMSService) CRL(ctx context.Context) ([]byte, error) {
 	return crlDER, nil
 }
 
-// IsRevoked checks whether a certificate has been revoked.
+// IsRevoked checks whether a certificate has been revoked, and since when. A
+// revocation store that cannot answer is an error, never "not revoked".
 func (s *XKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (resp *transport.IsRevokedResponse, err error) {
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpGet, caMetricsBackend, start, err) }()
@@ -806,7 +807,7 @@ func (s *XKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedReq
 		return nil, err
 	}
 
-	revoked, err := ca.IsRevoked(serial)
+	revokedAt, revoked, err := ca.RevokedAt(ctx, &x509.Certificate{SerialNumber: serial})
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "is revoked", Err: err}
 	}
@@ -815,6 +816,7 @@ func (s *XKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedReq
 		Revoked: revoked,
 	}
 	if revoked {
+		resp.RevokedAt = &revokedAt
 		resp.Message = "certificate is revoked"
 	} else {
 		resp.Message = "certificate is not revoked"

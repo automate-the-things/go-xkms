@@ -20,7 +20,7 @@ import "github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 func init() {
 	credentialSourceCases = append(credentialSourceCases, credentialSourceCase{
 		backend:  BackendGCPKMS,
-		settings: map[string]interface{}{"project_id": "project", "location_id": "global", "key_ring_id": "ring"},
+		settings: map[string]interface{}{"project_id": "project", "location": "global", "key_ring": "ring"},
 		build: func(settings map[string]interface{}) (cloudidentity.Source, error) {
 			cfg, err := gcpKMSFactoryConfig(settings)
 			if err != nil {
