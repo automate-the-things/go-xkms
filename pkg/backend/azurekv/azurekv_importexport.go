@@ -321,7 +321,14 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	if err != nil {
 		return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: "invalid or expired import token"}
 	}
+	if err := b.importBound(ctx, attrs, wrapped, binding); err != nil {
+		return &importtoken.SpentError{Err: err}
+	}
+	return nil
+}
 
+// importBound is the part of ImportKey that runs once its token is taken.
+func (b *Backend) importBound(ctx context.Context, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial, binding *kekBinding) error {
 	if binding.algorithm != wrapped.Algorithm {
 		return &importtoken.AlgorithmMismatchError{Issued: binding.algorithm, Requested: wrapped.Algorithm}
 	}
