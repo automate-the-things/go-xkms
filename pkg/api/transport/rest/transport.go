@@ -24,13 +24,13 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaderaddr"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
@@ -305,7 +305,7 @@ func (t *Transport) DoRawRequest(ctx context.Context, method, path string, body 
 	}
 
 	if statusCode == http.StatusMisdirectedRequest {
-		if leaderAddr := header.Get("X-XKMS-Leader-API-Address"); leaderAddr != "" {
+		if leaderAddr := header.Get(leaderaddr.Header); leaderAddr != "" {
 			leaderBaseURL, addrErr := t.leaderBaseURL(leaderAddr)
 			if addrErr != nil {
 				return nil, addrErr
@@ -381,23 +381,11 @@ func (t *Transport) doRawRequestOnce(ctx context.Context, method, baseURL, path 
 // scheme+host change between the original request and the retry — the path,
 // query, and headers are untouched.
 func (t *Transport) leaderBaseURL(addr string) (string, error) {
-	if strings.Contains(addr, "://") {
-		return "", &ErrMalformedLeaderAddress{Address: addr, Err: errors.New("must be a bare host:port, not a URL")}
-	}
-	host, port, err := net.SplitHostPort(addr)
+	base, err := leaderaddr.BaseURL(t.baseURL, addr)
 	if err != nil {
 		return "", &ErrMalformedLeaderAddress{Address: addr, Err: err}
 	}
-	if host == "" || port == "" {
-		return "", &ErrMalformedLeaderAddress{Address: addr, Err: errors.New("host and port must both be present")}
-	}
-
-	u, err := url.Parse(t.baseURL)
-	if err != nil {
-		return "", &ErrMalformedLeaderAddress{Address: addr, Err: err}
-	}
-
-	return u.Scheme + "://" + addr, nil
+	return base, nil
 }
 
 // parseRESTErrorResponse renders a non-2xx REST response body into the

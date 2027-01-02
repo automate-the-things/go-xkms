@@ -453,6 +453,12 @@ where `truststore` is `sdk/go/truststore`. The SDK re-exports the CA's
   `tp-fips140` (.3), `tp-tenantID` (.20), `tp-networkZone` (.21); built by
   `CreateTPIssuerKeyStoreExtension`, `CreateTPKeyStoreExtension` and
   `CreateTPFIPS140Extension` (`tcg_oids.go:314`, `:300`, `:327`).
+  Planned ([plans/4761.md](../plans/4761.md)): `tp-fips140` carries the revision
+  of FIPS 140, the level, the plus flag and the number of the module's
+  certificate, how the level was established, and whether that certificate was
+  historical on the day of issue. The CA writes it and
+  `tp-keyStore` from evidence it has checked; a level that a client of ours
+  states for a software key of its own FIPS build is marked as declared.
   `CreateTPMSpecificationExtension` (`tcg_oids.go:200`) encodes the TCG TPM
   specification attribute.
 - The arc 1.3.6.1.4.1.29377.102 holds EAT profiles. 1.3.6.1.4.1.29377.102.1
