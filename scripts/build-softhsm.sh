@@ -81,13 +81,13 @@ fi
 tar -xzf "${archive}" -C "${work}"
 src="${work}/SoftHSMv2-${SOFTHSM_VERSION}"
 cd "${src}"
-# Release image builds use a random staging directory. Map it out of compiled
-# source references so it cannot affect the stripped shared library.
-if [ -n "${SOURCE_DATE_EPOCH:-}" ]; then
-    CFLAGS="${CFLAGS:--g -O2} -ffile-prefix-map=${work}=/usr/src"
-    CXXFLAGS="${CXXFLAGS:--g -O2} -ffile-prefix-map=${work}=/usr/src"
-    export CFLAGS CXXFLAGS
-fi
+# The staging directory is random. The debug information names it, and the
+# linker hashes that into the GNU build ID, which outlives the strip: map it to
+# a fixed path so that two builds install the same bytes. The softhsm stage of
+# the images passes no build argument, so no variable switches this on.
+CFLAGS="${CFLAGS:--g -O2} -ffile-prefix-map=${work}=/usr/src"
+CXXFLAGS="${CXXFLAGS:--g -O2} -ffile-prefix-map=${work}=/usr/src"
+export CFLAGS CXXFLAGS
 sh autogen.sh
 ./configure \
 	--prefix="${prefix}" \

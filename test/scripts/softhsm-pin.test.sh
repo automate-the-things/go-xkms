@@ -174,6 +174,62 @@ case "$out" in
 esac
 eq "nothing was extracted or built from the wget fallback" "" "$(cat "$WORK/called")"
 
+section "the random staging directory is mapped out of every build"
+# A PATH that gets past the pin without the release: sha256sum accepts any
+# archive, tar lays out a source tree whose configure records its directory and
+# compiler flags, and make installs a softhsm2-util that reports the version.
+BUILDBIN="$WORK/buildbin"
+mkdir -p "$BUILDBIN"
+printf '#!/bin/sh\nexit 0\n' >"$BUILDBIN/sha256sum"
+cat >"$BUILDBIN/tar" <<'EOF'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do
+	if [ "$1" = -C ]; then dir=$2; fi
+	shift
+done
+src="$dir/SoftHSMv2-$FAKE_VERSION"
+mkdir -p "$src"
+: >"$src/autogen.sh"
+cat >"$src/configure" <<'EOS'
+#!/bin/sh
+printf '%s\n' "${PWD%/*}" "${CFLAGS-}" "${CXXFLAGS-}" >"$CONFIGURE_LOG"
+EOS
+chmod +x "$src/configure"
+EOF
+cat >"$BUILDBIN/make" <<'EOF'
+#!/bin/sh
+for arg in "$@"; do
+	case "$arg" in
+	DESTDIR=*)
+		mkdir -p "${arg#DESTDIR=}/usr/bin"
+		printf '#!/bin/sh\necho %s\n' "$FAKE_VERSION" >"${arg#DESTDIR=}/usr/bin/softhsm2-util"
+		chmod +x "${arg#DESTDIR=}/usr/bin/softhsm2-util"
+		;;
+	esac
+done
+EOF
+chmod +x "$BUILDBIN/sha256sum" "$BUILDBIN/tar" "$BUILDBIN/make"
+export CONFIGURE_LOG="$WORK/configure-env"
+
+# mapped NAME CFLAGS CXXFLAGS [VAR=VALUE...] -- the script builds with the
+# given environment, and configure gets those flags and the prefix map.
+mapped() {
+	local name=$1 cflags=$2 cxxflags=$3 out rc dir
+	shift 3
+	: >"$CONFIGURE_LOG"
+	out=$(env -u SOURCE_DATE_EPOCH -u CFLAGS -u CXXFLAGS "$@" PATH="$BUILDBIN:$PATH" FAKE_VERSION="$version" \
+		DESTDIR="$WORK/stage" SOFTHSM_ARCHIVE="$WORK/bogus.tar.gz" sh "$SCRIPT" 2>&1)
+	rc=$?
+	eq "$name: the stand-in build succeeds" "0" "$rc${out##*installed under "$WORK/stage/usr"}"
+	dir=$(sed -n 1p "$CONFIGURE_LOG")
+	if [ -n "$dir" ]; then ok "$name: configure ran in a staging directory"; else no "$name: configure ran in a staging directory" "a directory" "none"; fi
+	eq "$name: CFLAGS" "$cflags -ffile-prefix-map=$dir=/usr/src" "$(sed -n 2p "$CONFIGURE_LOG")"
+	eq "$name: CXXFLAGS" "$cxxflags -ffile-prefix-map=$dir=/usr/src" "$(sed -n 3p "$CONFIGURE_LOG")"
+}
+mapped "without SOURCE_DATE_EPOCH" "-g -O2" "-g -O2"
+mapped "with SOURCE_DATE_EPOCH" "-g -O2" "-g -O2" SOURCE_DATE_EPOCH=1
+mapped "with the caller's flags" "-O1" "-O3" CFLAGS=-O1 CXXFLAGS=-O3
+
 section "usage"
 out=$(sh "$SCRIPT" /usr /extra 2>&1)
 rc=$?
