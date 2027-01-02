@@ -119,6 +119,7 @@ func TestTransients_WipedOnEveryPath(t *testing.T) {
 		require.Equal(t, make([]byte, len(key)), opened, name)
 		if in == ctx {
 			ctx, cancel = context.WithCancel(context.Background())
+			t.Cleanup(cancel)
 			in = ctx
 		}
 		_, err := p.Protect(in, key)
