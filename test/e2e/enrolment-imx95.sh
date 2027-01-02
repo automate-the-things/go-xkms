@@ -30,18 +30,24 @@
 #   ATTESTED_TPM the TPM 2.0 it enrols: the path of its unix socket (*.sock)
 #                or its TCP address host:port. There is no default, and the
 #                in-memory simulator is refused: with neither the attested
-#                steps are not reached, with one of them they stop. They also need ADMIN_CERT and ADMIN_KEY, whose
-#                admin approves the endorsement of that TPM
+#                steps are not reached, with one of them they stop. They also
+#                need ADMIN_CERT and ADMIN_KEY, whose admin approves the
+#                endorsement of that TPM
 #   ATTESTED_IDENTIFIER  name or address at which the board reaches this host
 #                for enroll-01 (default: ACME_IDENTIFIER)
 #   ENROLL01_HOST  address the enroll-01 listener binds (default: all)
-#   ENROLL01_PORT  its port (default 8080)
+#   ENROLL01_PORT  its port (default 8080: xkmsd validates enroll-01 on port
+#                8080, so another port needs a redirect from 8080 on this host)
 #   ENDORSE01_EAB_KID  key ID of the external account binding the board
-#                issued for endorse-01, and
+#                issued for endorse-01: it names the tenant (TENANT:...) in
+#                which the admin approves the endorsement, and
 #   ENDORSE01_EAB_KEY_FILE  the file of its base64url HMAC key: a board asks
 #                for one unless acme.endorse_eab_required is false
 #   WORK         scratch directory (default: a new mktemp -d): each run
-#                writes into a new private subdirectory of it
+#                writes into a new private subdirectory of it. The account key
+#                of the attested steps and the endorsement request sent for
+#                approval stay in its attested-state: a run that failed after
+#                the approval is repeated with the same WORK
 #   STRICT=1     treat the first step that does not work as a failure:
 #                print FAIL and exit 1 there. A run that does not reach both
 #                "OK step endorse" and "OK step enroll" exits 1, whatever
@@ -66,7 +72,8 @@
 # last working step with exit 0; it exits 1 when the board is unreachable,
 # when a call that must be refused succeeds ("FAIL step N"), or, with
 # STRICT=1, at the first STOP. It never runs init, never changes the board's
-# configuration (the approval of the endorsement is a record it adds) and never prints a token, key or secret.
+# configuration (the approval of the endorsement is a record it adds) and never
+# prints a token, key or secret.
 set -euo pipefail
 
 : "${BOARD:?export BOARD=host:port of the board}"
@@ -88,7 +95,8 @@ ENROLLED=0
 # The scripted ACME account is new and has no external account binding, so
 # the board issues for the system tenant (docs/SPEC.md: tenant in OU[0]).
 # Fixed, not taken from the environment: an override would let step 6 accept
-# a certificate scoped to another tenant.
+# a certificate scoped to another tenant. The attested steps have an account
+# of their own: attested_tenant.
 ACME_TENANT=system
 
 ok() {
@@ -667,6 +675,36 @@ attested_certificate() {
 	echo "issued ${what}: $(openssl x509 -in "$crt" -noout -subject -serial | tr '\n' ' ')"
 }
 
+# attested_tenant prints the tenant of the account the attested steps use: the
+# one that issued its external account binding. A board writes the key ID as
+# TENANT:RANDOM; one without a tenant, or no binding, is the system tenant's.
+# It returns 1 for a tenant that is no plain path segment.
+attested_tenant() {
+	local kid="${ENDORSE01_EAB_KID:-}" tenant=system
+	if [[ "$kid" == *:* ]]; then tenant="${kid%%:*}"; fi
+	[[ "$tenant" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] || return 1
+	printf '%s\n' "$tenant"
+}
+
+# attested_state sets STATE, the directory that outlives this run, and puts
+# the program's account key there. The board takes a binding once and holds
+# one approval for a TPM, of one request: a repeat needs the same key and the
+# same request. Another board or binding is another account, with its own
+# directory. It returns 1 when others can reach the directory.
+attested_state() {
+	local base="${WORK%/}/attested-state" id mode
+	mkdir -m 700 "$base" 2>/dev/null || true
+	[[ -d "$base" && ! -L "$base" && -O "$base" ]] || return 1
+	mode=$(stat -c %a "$base") || return 1
+	[[ "$mode" == "700" ]] || return 1
+	base=$(cd -- "$base" && pwd -P) || return 1
+	id=$(printf '%s\n%s\n' "$ACME_DIR" "${ENDORSE01_EAB_KID:-}" | openssl dgst -sha256 -r) || return 1
+	STATE="$base/${id%% *}"
+	[[ -d "$STATE" ]] || mkdir -m 700 "$STATE" || return 1
+	# The program makes the key at its first use, through this link.
+	ln -s "$STATE/account.key" "$ATTESTED/account.key"
+}
+
 # step_attested is the attested enrolment of ATTESTED_TPM: endorse, then
 # enroll. It is apart from the http-01 order: neither needs the other.
 step_attested() {
@@ -696,6 +734,11 @@ step_attested() {
 	fi
 	ATTESTED="$RUN/attested"
 	mkdir -m 700 "$ATTESTED"
+	if ! attested_state; then
+		stop endorse "${WORK%/}/attested-state is not a private directory of this user: no account key goes there"
+		attested_not_reached enroll "the endorse step stopped"
+		return 0
+	fi
 	step_endorse
 	if ((ENDORSED != 1)); then
 		attested_not_reached enroll "the TPM has no endorsement key certificate of the board"
@@ -704,31 +747,60 @@ step_attested() {
 	step_enroll
 }
 
-# step_endorse: the TPM's endorsement request, the admin's approval of it for
-# the tenant of the scripted account, then endorse-01.
+# step_endorse: the TPM's endorsement request, the admin's approval of it in
+# the tenant of the attested account, then endorse-01. A request is kept from
+# before its approval until the board issued with it, so a repeat of a failed
+# run sends the same one: the board approves it, or answers 409 when its
+# approval of it still waits for the order.
 step_endorse() {
-	local request code route="/api/v1/tenants/${ACME_TENANT}/endorsements"
+	local request code tenant route ek kept repeated=0
+	if ! tenant=$(attested_tenant); then
+		stop endorse "ENDORSE01_EAB_KID names no usable tenant before its colon"
+		return 0
+	fi
+	route="/api/v1/tenants/${tenant}/endorsements"
 	if ! attested_program request; then
 		stop endorse "endorsement request -> $(tail -n 1 "$ATTESTED/request.log")"
 		return 0
+	fi
+	if ! ek=$(openssl dgst -sha256 -r "$ATTESTED/ek.pub" 2>/dev/null); then
+		stop endorse "ATTESTED_ENROL wrote no endorsement key"
+		return 0
+	fi
+	kept="$STATE/request-${ek%% *}.txt"
+	if [[ -s "$kept" ]]; then
+		repeated=1
+		cp "$kept" "$ATTESTED/endorsement-request.txt"
+		echo "the endorsement request of an earlier run is used again"
 	fi
 	request=$(tr -d '\n' <"$ATTESTED/endorsement-request.txt" 2>/dev/null) || request=""
 	if [[ -z "$request" || "$request" == *[\"\\]* ]]; then
 		stop endorse "ATTESTED_ENROL wrote no endorsement request"
 		return 0
 	fi
+	if ((repeated == 0)); then
+		cp "$ATTESTED/endorsement-request.txt" "$kept.new"
+		mv "$kept.new" "$kept"
+	fi
 	printf '{"request":"%s"}' "$request" >"$ATTESTED/approve.json"
 	code=$(curl_board --cert "$ADMIN_CERT" --key "$ADMIN_KEY" -o "$ATTESTED/approved.json" -w '%{http_code}' \
 		-H 'Content-Type: application/json' --data @"$ATTESTED/approve.json" "https://${BOARD}${route}" || true)
 	echo "POST ${route} with the admin client certificate: HTTP ${code}"
-	if [[ "$code" != "201" ]]; then
+	if [[ "$code" == "409" ]] && ((repeated == 1)); then
+		echo "the approval of the earlier run still waits for its order"
+	elif [[ "$code" != "201" ]]; then
+		# 409 to a new request: the approval that waits is of another one.
+		if [[ "$code" == "409" ]]; then rm -f -- "$kept"; fi
 		stop endorse "POST ${route} -> HTTP ${code} $(body "$ATTESTED/approved.json" 2>/dev/null || true)"
 		return 0
 	fi
 	if ! attested_program endorse; then
+		echo "the approved request is kept: repeat the run with WORK=${WORK}"
 		stop endorse "endorse-01 -> $(tail -n 1 "$ATTESTED/endorse.log")"
 		return 0
 	fi
+	# The certificate used the approval up.
+	rm -f -- "$kept"
 	attested_certificate endorse EK ek.crt ek-chain.pem ek.pub || return 0
 	ok endorse
 	ENDORSED=1
