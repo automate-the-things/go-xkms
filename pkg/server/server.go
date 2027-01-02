@@ -972,6 +972,7 @@ func New(cfg *config.Config, opts ...Option) (*Server, error) {
 	// registers this same open.
 	if err := s.openPreNodePKCS11Backend(); err != nil {
 		cancel()
+		s.releaseNodeSeal()
 		return nil, err
 	}
 

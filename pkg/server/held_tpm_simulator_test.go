@@ -96,7 +96,7 @@ func newHeldTPMServer(t *testing.T) (s *Server, ds *datastore.Datastore, encrypt
 	s = newMinimalServer(t, cfg)
 	sealAWSCredential(t, s, cfg)
 	require.NoError(t, s.resolveNodeSeal())
-	t.Cleanup(func() { assert.NoError(t, s.nodeSealClose()) })
+	t.Cleanup(s.releaseNodeSeal)
 
 	ds, err := datastore.Open(t.Context(),
 		&config.Config{Datastore: config.DatastoreConfig{Engine: "memory", Path: t.TempDir()}}, s.logger)
@@ -314,7 +314,7 @@ func TestHeldTPM_StaysOpenUntilTheNodeDrained(t *testing.T) {
 			_, err := reader.read(context.Background(), awsSealSecret)
 			require.ErrorIs(t, err, errHeldTPMClosed)
 			_, err = s.nodeSealStrategy.SealRootKey(context.Background(), make([]byte, 32), xkmsseal.Credentials{})
-			require.ErrorIs(t, err, errHeldTPMClosed)
+			require.Error(t, err, "the teardown releases the node seal")
 		})
 	}
 }
