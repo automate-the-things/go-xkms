@@ -43,10 +43,19 @@ func (*noSource) Credential(context.Context, string) (*cloudidentity.Credential,
 	return nil, cloudidentity.ErrNoSource
 }
 
+// sourceFunc is a credential source backed by a function.
+type sourceFunc func(ctx context.Context, scope string) (*cloudidentity.Credential, error)
+
+func (f sourceFunc) Credential(ctx context.Context, scope string) (*cloudidentity.Credential, error) {
+	return f(ctx, scope)
+}
+
 // TestCloudFactories_TakeCredentialSource proves each KMS factory hands the
 // "credential_source" setting to its backend's configuration, needs none, and
 // refuses a value that is not a source instead of leaving it out, which would
-// make the backend use another credential.
+// make the backend use another credential. A nil pointer or function of a
+// source type is refused too: it would panic at the first request. A null is
+// the setting left out, as in an xkmsd block.
 func TestCloudFactories_TakeCredentialSource(t *testing.T) {
 	require.NotEmpty(t, credentialSourceCases)
 	for _, tc := range credentialSourceCases {
@@ -62,9 +71,18 @@ func TestCloudFactories_TakeCredentialSource(t *testing.T) {
 			require.NoError(t, err)
 			require.Same(t, source, got)
 
+			own["credential_source"] = nil
+			got, err = tc.build(own)
+			require.NoError(t, err)
+			require.Nil(t, got)
+
 			factory, err := RequireBackend(tc.backend)
 			require.NoError(t, err)
-			for name, value := range map[string]interface{}{"wrong type": "AKIA", "nil": nil} {
+			for name, value := range map[string]interface{}{
+				"wrong type":   "AKIA",
+				"nil pointer":  (*noSource)(nil),
+				"nil function": sourceFunc(nil),
+			} {
 				own["credential_source"] = value
 				kp, err := factory(own)
 				require.ErrorIs(t, err, ErrInvalidBackendConfigValue, name)

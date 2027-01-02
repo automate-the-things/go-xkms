@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"fmt"
 	"testing"
 	"time"
@@ -258,7 +259,7 @@ func TestXKMSVerifier_VerifyWithAutoKeyID_NoKID(t *testing.T) {
 		"sub": "test-user",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
-	tokenString, err := standardSigner.Sign(privateKey, claims)
+	tokenString, err := standardSigner.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Try to verify with auto kid (should fail)
@@ -285,7 +286,7 @@ func TestXKMSVerifier_VerifyWithJWK(t *testing.T) {
 		"sub": "test-user",
 		"exp": time.Now().Add(time.Hour).Unix(),
 	}
-	tokenString, err := standardSigner.Sign(privateKey, claims)
+	tokenString, err := standardSigner.SignWithSigner(privateKey, claims, testKeyAttrs(x509.SHA256WithRSA))
 	require.NoError(t, err)
 
 	// Verify with JWK

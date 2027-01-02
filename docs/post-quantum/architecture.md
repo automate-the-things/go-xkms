@@ -102,7 +102,7 @@ reuses the stdlib primitive directly rather than importing `pkg/crypto/aead`.
 
 ## The PKCS#11 module: ML-DSA and ML-KEM implemented, the rest declared and refused
 
-`pkg/pkcs11/module` implements the OASIS PKCS#11 v3.2 CSD01 standard
+`pkg/pkcs11/module` implements the OASIS PKCS#11 v3.2 standard
 mechanism range for PQC (`pkg/pkcs11/module/mechanism_v32.go:14-37`), backed
 by the same `pkg/quantum/*` primitives: `dilithium2`, `mldsa65`, `mldsa87`,
 `mlkem512`, `kyber768`, `mlkem1024`

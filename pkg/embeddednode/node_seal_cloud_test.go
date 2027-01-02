@@ -18,8 +18,15 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -28,7 +35,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/cloudidentity"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
+	"github.com/jeremyhahn/go-xkms/pkg/preseal"
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -275,7 +284,7 @@ func TestResolveCloudNodeSeal_NotCompiledInFailsClosed(t *testing.T) {
 		}
 	})
 
-	_, err := resolveCloudNodeSeal(context.Background(), cloudNodeSealConfig(t, seal.StrategyAWSKMS), "awskms", testLogger())
+	_, err := resolveCloudNodeSeal(context.Background(), cloudNodeSealConfig(t, seal.StrategyAWSKMS), "awskms", testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.Contains(t, nodeErr.Reason, "build tag awskms")
@@ -284,14 +293,14 @@ func TestResolveCloudNodeSeal_NotCompiledInFailsClosed(t *testing.T) {
 // TestResolveCloudNodeSeal_RequiresDatastorePath proves the seal key
 // metadata is never written relative to the working directory.
 func TestResolveCloudNodeSeal_RequiresDatastorePath(t *testing.T) {
-	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger) (types.KeyProvider, error) {
+	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger, presealRead) (types.KeyProvider, error) {
 		t.Fatal("the backend must not be built without a datastore path")
 		return nil, nil
 	})
 	cfg := cloudNodeSealConfig(t, seal.StrategyAWSKMS)
 	cfg.Datastore.Path = ""
 
-	_, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger())
+	_, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger(), nil)
 	var pathErr *ErrDatastorePathRequired
 	require.ErrorAs(t, err, &pathErr)
 }
@@ -299,7 +308,7 @@ func TestResolveCloudNodeSeal_RequiresDatastorePath(t *testing.T) {
 // TestResolveCloudNodeSeal_UnusableMetadataDirFailsClosed proves seal key
 // metadata that cannot be stored refuses the seal before any backend is built.
 func TestResolveCloudNodeSeal_UnusableMetadataDirFailsClosed(t *testing.T) {
-	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger) (types.KeyProvider, error) {
+	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger, presealRead) (types.KeyProvider, error) {
 		t.Fatal("the backend must not be built without its metadata store")
 		return nil, nil
 	})
@@ -307,7 +316,7 @@ func TestResolveCloudNodeSeal_UnusableMetadataDirFailsClosed(t *testing.T) {
 	cfg.Datastore.Path = filepath.Join(cfg.Datastore.Path, "file")
 	require.NoError(t, os.WriteFile(cfg.Datastore.Path, nil, 0o600))
 
-	res, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger())
+	res, err := resolveCloudNodeSeal(context.Background(), cfg, "awskms", testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.Contains(t, nodeErr.Reason, "seal key metadata")
@@ -318,11 +327,11 @@ func TestResolveCloudNodeSeal_UnusableMetadataDirFailsClosed(t *testing.T) {
 // cannot be built is a NodeSealError carrying the cause.
 func TestResolveCloudNodeSeal_BackendErrorFailsClosed(t *testing.T) {
 	cause := errors.New("no ambient credentials")
-	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger) (types.KeyProvider, error) {
+	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger, presealRead) (types.KeyProvider, error) {
 		return nil, cause
 	})
 
-	res, err := resolveCloudNodeSeal(context.Background(), cloudNodeSealConfig(t, seal.StrategyAWSKMS), "awskms", testLogger())
+	res, err := resolveCloudNodeSeal(context.Background(), cloudNodeSealConfig(t, seal.StrategyAWSKMS), "awskms", testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.ErrorIs(t, err, cause)
@@ -388,7 +397,7 @@ func (c *closeRecorder) Close() error {
 // resolved seal's Close releases the provider.
 func TestResolveNodeSeal_CloudProvisionsTheSealKeyOnce(t *testing.T) {
 	provider := &kmsProvider{kmsSealer: newKMSSealer(t)}
-	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger) (types.KeyProvider, error) {
+	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(context.Context, *config.Config, storage.Backend, *slog.Logger, presealRead) (types.KeyProvider, error) {
 		return provider, nil
 	})
 	cfg := cloudNodeSealConfig(t, seal.StrategyAWSKMS)
@@ -420,4 +429,179 @@ func TestCloudNodeSealFromProvider_NonSealerReleasesEverything(t *testing.T) {
 	require.False(t, res.Enabled)
 	require.True(t, provider.closed, "the provider must be closed")
 	require.True(t, metadata.closed, "the seal key metadata must be closed")
+}
+
+// cloudSealCredentialCase is one provider's part of the tests of a cloud
+// seal's credential source. The file built under the provider's own tag adds
+// it.
+type cloudSealCredentialCase struct {
+	provider cloudidentity.Provider
+	// scope is what the provider's key service is asked for.
+	scope string
+	// configure adds the provider's backends section, static credentials
+	// included, with setting as its credential_source.
+	configure func(cfg *config.Config, setting string)
+	// source returns the credential source of the node seal's backend
+	// configuration, once it has checked that no static credential is in it.
+	source func(t *testing.T, cfg *config.Config) (cloudidentity.Source, error)
+}
+
+var cloudSealCredentialCases = map[seal.StrategyID]cloudSealCredentialCase{}
+
+// staticSource is a credential source with one bearer token.
+type staticSource struct {
+	provider cloudidentity.Provider
+	account  string
+}
+
+func (s *staticSource) Credential(context.Context, string) (*cloudidentity.Credential, error) {
+	return &cloudidentity.Credential{
+		Provider: s.provider, Account: s.account, KeyID: "instance-key",
+		Secret: []byte("instance-secret"), Token: []byte("instance-token"),
+	}, nil
+}
+
+// withInstanceSource puts a static source in place of the machine's identity.
+func withInstanceSource(t *testing.T) {
+	t.Helper()
+	real := newCloudSealInstance
+	newCloudSealInstance = func(provider cloudidentity.Provider, account string) (cloudidentity.Source, error) {
+		return &staticSource{provider: provider, account: account}, nil
+	}
+	t.Cleanup(func() { newCloudSealInstance = real })
+}
+
+// withPresealed puts secrets in place of the pre-barrier store.
+func withPresealed(t *testing.T, secrets map[string]string) {
+	t.Helper()
+	real := readCloudSealPreseal
+	readCloudSealPreseal = func(_ context.Context, _ *config.Config, name string, _ *slog.Logger) ([]byte, error) {
+		secret, ok := secrets[name]
+		if !ok {
+			return nil, &preseal.NotFoundError{Name: name}
+		}
+		return []byte(secret), nil
+	}
+	t.Cleanup(func() { readCloudSealPreseal = real })
+}
+
+// tokenEndpoints answers in place of the providers' token endpoints and
+// records the hosts asked.
+type tokenEndpoints struct{ hosts []string }
+
+func (e *tokenEndpoints) RoundTrip(req *http.Request) (*http.Response, error) {
+	e.hosts = append(e.hosts, req.URL.Host)
+	w := httptest.NewRecorder()
+	_, _ = io.WriteString(w, `{"access_token":"preseal-token","token_type":"Bearer","expires_in":3600}`)
+	return w.Result(), nil
+}
+
+// presealedCredentials returns the stored document of every provider under
+// the name its seal reads.
+func presealedCredentials(t *testing.T) map[string]string {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	require.NoError(t, err)
+	keyFile, err := json.Marshal(map[string]string{
+		"type": "service_account", "client_email": "seal@project.iam.gserviceaccount.com", "private_key_id": "1",
+		"private_key": string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+	})
+	require.NoError(t, err)
+	return map[string]string{
+		"platform/awskms-credential":  `{"access_key_id":"preseal-key","secret_access_key":"preseal-secret","session_token":"preseal-token"}`,
+		"platform/gcpkms-credential":  string(keyFile),
+		"platform/azurekv-credential": `{"tenant_id":"tenant","client_id":"client","client_secret":"preseal-secret"}`,
+	}
+}
+
+// TestCloudNodeSeal_TakesCredentialFromSource proves the node seal's backend
+// gets the credential of the source credential_source names, and none of the
+// section's static ones.
+func TestCloudNodeSeal_TakesCredentialFromSource(t *testing.T) {
+	withInstanceSource(t)
+	withPresealed(t, presealedCredentials(t))
+	endpoints := &tokenEndpoints{}
+	transport := http.DefaultTransport
+	http.DefaultTransport = endpoints
+	t.Cleanup(func() { http.DefaultTransport = transport })
+
+	for id, tc := range cloudSealCredentialCases {
+		for _, setting := range []string{"instance", "preseal"} {
+			t.Run(string(id)+"/"+setting, func(t *testing.T) {
+				endpoints.hosts = nil
+				cfg := cloudNodeSealConfig(t, id)
+				tc.configure(cfg, setting)
+				source, err := tc.source(t, cfg)
+				require.NoError(t, err)
+
+				cred, err := source.Credential(context.Background(), tc.scope)
+				require.NoError(t, err)
+				require.Equal(t, tc.provider, cred.Provider)
+				require.Equal(t, "backends."+string(id), cred.Account)
+				require.Equal(t, setting+"-token", string(cred.Token))
+				if tc.provider == cloudidentity.ProviderAWS {
+					require.Equal(t, setting+"-key", cred.KeyID)
+					require.Equal(t, setting+"-secret", string(cred.Secret))
+				}
+				traded := setting == "preseal" && tc.provider != cloudidentity.ProviderAWS
+				require.Equal(t, traded, len(endpoints.hosts) == 1, "asked %v", endpoints.hosts)
+			})
+		}
+	}
+}
+
+// TestCloudNodeSeal_NoSourceNamedRefusesStart proves a seal section that names
+// neither source stops the start with an error that names the setting, before
+// any source is made.
+func TestCloudNodeSeal_NoSourceNamedRefusesStart(t *testing.T) {
+	for id, tc := range cloudSealCredentialCases {
+		for _, setting := range []string{"", "default", "Instance", "instance,preseal"} {
+			t.Run(string(id)+"/"+setting, func(t *testing.T) {
+				cfg := cloudNodeSealConfig(t, id)
+				tc.configure(cfg, setting)
+
+				node, _, err := OpenEmbeddedNode(context.Background(), EmbeddedNodeOptions{Config: cfg, Logger: testLogger()})
+				require.Nil(t, node)
+				var nodeErr *NodeSealError
+				require.ErrorAs(t, err, &nodeErr)
+				require.ErrorContains(t, err, "backends."+string(id)+".credential_source must be")
+			})
+		}
+	}
+}
+
+// TestCloudNodeSeal_PresealedCredentialMissing proves a preseal source without
+// its secret is an error that names the secret, with no other source tried.
+func TestCloudNodeSeal_PresealedCredentialMissing(t *testing.T) {
+	withPresealed(t, nil)
+	for id, tc := range cloudSealCredentialCases {
+		t.Run(string(id), func(t *testing.T) {
+			cfg := cloudNodeSealConfig(t, id)
+			tc.configure(cfg, "preseal")
+			source, err := tc.source(t, cfg)
+			require.NoError(t, err)
+
+			cred, err := source.Credential(context.Background(), tc.scope)
+			require.Nil(t, cred)
+			var notFound *preseal.NotFoundError
+			require.ErrorAs(t, err, &notFound)
+			var nodeErr *NodeSealError
+			require.ErrorAs(t, err, &nodeErr)
+			require.Contains(t, nodeErr.Reason, "platform/"+string(id)+"-credential")
+		})
+	}
+}
+
+// TestCloudNodeSealFailure_NamesTheRefusedAccount proves the one line a
+// failed seal prints names the account the provider refused.
+func TestCloudNodeSealFailure_NamesTheRefusedAccount(t *testing.T) {
+	refused := &cloudidentity.AuthError{
+		Provider: cloudidentity.ProviderAWS, Account: "backends.awskms", Err: errors.New("status 403"),
+	}
+	err := cloudNodeSealFailure("provisioning the awskms seal key", refused, nil)
+	require.ErrorIs(t, err, cloudidentity.ErrAuthentication)
+	require.Contains(t, err.Error(), "provisioning the awskms seal key: ")
+	require.Contains(t, err.Error(), "backends.awskms")
 }
