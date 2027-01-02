@@ -15,10 +15,15 @@
 
 package server
 
-// initGCPKMSBackend is a stub when GCP KMS support is not compiled in
+import "github.com/jeremyhahn/go-xkms/pkg/xkms"
+
+// initGCPKMSBackend refuses an enabled GCP KMS backend with
+// *xkms.FeatureNotCompiledError: GCP KMS support is not compiled in, and a
+// node does not start without a backend it is configured for.
 func (s *Server) initGCPKMSBackend() error {
-	if s.config.Backends.GCPKMS != nil && s.config.Backends.GCPKMS.Enabled {
-		s.logger.Warn("GCP KMS backend enabled in config but not compiled in (use -tags gcpkms)")
+	if s.config.Backends.GCPKMS == nil || !s.config.Backends.GCPKMS.Enabled {
+		return nil
 	}
-	return nil
+	_, err := xkms.RequireBackend(xkms.BackendGCPKMS)
+	return err
 }

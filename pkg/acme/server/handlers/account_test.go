@@ -24,7 +24,10 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -828,4 +831,401 @@ func TestAccountHandler_BothStatusAndContact(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, common.StatusDeactivated, updatedAccount.Status)
 	assert.Equal(t, payload.Contact, updatedAccount.Contact)
+}
+
+func TestAccountHandler_UpdateContacts_90(t *testing.T) {
+	service, _, cleanup := setupTestService90(t)
+	defer cleanup()
+
+	testKey := generateTestKey(t)
+	account := createTestAccount(t, service, testKey)
+
+	t.Run("Update contacts with valid email", func(t *testing.T) {
+		url := fmt.Sprintf("https://acme.test.example.com/acme/account/%d", account.ID)
+		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
+			"contact": []string{"mailto:newemail@example.com"},
+		}, true, account.ID)
+
+		rr := httptest.NewRecorder()
+		service.AccountHandler(rr, req)
+
+		assert.Equal(t, http.StatusOK, rr.Code)
+	})
+
+	t.Run("Empty update returns current account", func(t *testing.T) {
+		url := fmt.Sprintf("https://acme.test.example.com/acme/account/%d", account.ID)
+		// Empty payload - just returns current account info
+		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{}, true, account.ID)
+
+		rr := httptest.NewRecorder()
+		service.AccountHandler(rr, req)
+
+		assert.Equal(t, http.StatusOK, rr.Code)
+	})
+}
+
+// MockAccountDAOFailingSave returns errors on Save operations
+type MockAccountDAOFailingSave struct {
+	qrdbsdk.GenericDAO[*entities.ACMEAccount]
+	account  *entities.ACMEAccount
+	saveErr  error
+	getCalls int
+}
+
+func (m *MockAccountDAOFailingSave) Get(ctx context.Context, id uint64) (*entities.ACMEAccount, error) {
+	m.getCalls++
+	return m.account, nil
+}
+
+func (m *MockAccountDAOFailingSave) Save(ctx context.Context, account *entities.ACMEAccount) error {
+	return m.saveErr
+}
+
+func (m *MockAccountDAOFailingSave) Exists(ctx context.Context, id uint64) (bool, error) {
+	return true, nil
+}
+
+func (m *MockAccountDAOFailingSave) Delete(ctx context.Context, entity *entities.ACMEAccount) error {
+	return nil
+}
+
+func (m *MockAccountDAOFailingSave) List(ctx context.Context, prefix string) ([]*entities.ACMEAccount, error) {
+	return []*entities.ACMEAccount{m.account}, nil
+}
+
+func TestAccountHandler_AccountDAOCreationFailure(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Replace factory with failing one after account creation
+	mockFactory := &MockStorageFactoryWithAccountDAO{
+		Factory:       service.storageFactory,
+		failAccountDA: true,
+	}
+	service.storageFactory = mockFactory
+
+	url := fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AccountHandler(resp, req)
+
+	// parseKID calls AccountDAO first, so when it fails, we get MalformedError not ServerInternal
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestAccountHandler_SaveFailure(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create mock DAO that fails on save
+	mockAccountDAO := &MockAccountDAOFailingSave{
+		account: account,
+		saveErr: caerrors.StorageFailureError("mock save error"),
+	}
+	mockFactory := &MockStorageFactoryWithAccountDAO{
+		Factory:    service.storageFactory,
+		accountDAO: mockAccountDAO,
+	}
+	service.storageFactory = mockFactory
+
+	// Send status update to trigger save
+	payload := AccountRequest{
+		Status: common.StatusDeactivated,
+	}
+
+	url := fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AccountHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestAccountHandler_ContactUpdateSaveFailure(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockAccountDAO := &MockAccountDAOFailingSave{
+		account: account,
+		saveErr: caerrors.StorageFailureError("mock save error on contact update"),
+	}
+	mockFactory := &MockStorageFactoryWithAccountDAO{
+		Factory:    service.storageFactory,
+		accountDAO: mockAccountDAO,
+	}
+	service.storageFactory = mockFactory
+
+	payload := AccountRequest{
+		Contact: []string{"mailto:updated@example.com"},
+	}
+
+	url := fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AccountHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestAccountHandler_NonceGenerationFailure(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Set failing nonce generator
+	service.SetNonceGenerator(func() (string, error) {
+		return "", caerrors.InternalServerError("mock nonce generation failure")
+	})
+
+	url := fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AccountHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+// TestAccountHandlerDeactivated tests accessing a deactivated account
+func TestAccountHandlerDeactivated(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Deactivate the account
+	ctx := context.Background()
+	accountDAO, _ := service.storageFactory.AccountDAO()
+	account.Status = "deactivated"
+	accountDAO.Save(ctx, account)
+
+	// Try to access account
+	url := "https://acme.test.example.com/acme/account/" + formatAccountID(account.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.AccountHandler(rr, req)
+
+	// AccountHandler returns 400 (MalformedError) for deactivated accounts
+	// because parseKID returns ErrAccountDeactivated which triggers a generic error
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestAccountHandlerInvalidStatus(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Try to set invalid status
+	accountReq := map[string]interface{}{
+		"status": "invalid-status",
+	}
+	reqBody, _ := json.Marshal(accountReq)
+
+	url := "https://acme.test.example.com/acme/account/" + fmt.Sprintf("%d", account.ID)
+	req := createJWSRequest(t, service, key, url, reqBody, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.AccountHandler(rr, req)
+
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestAccountHandlerInvalidContact(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Try to set invalid contact URL (not mailto:)
+	accountReq := map[string]interface{}{
+		"contact": []string{"http://invalid-contact.com"},
+	}
+	reqBody, _ := json.Marshal(accountReq)
+
+	url := "https://acme.test.example.com/acme/account/" + fmt.Sprintf("%d", account.ID)
+	req := createJWSRequest(t, service, key, url, reqBody, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.AccountHandler(rr, req)
+
+	// Should reject invalid contact URL format
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestAccountHandlerAlreadyDeactivated(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// First deactivate
+	ctx := context.Background()
+	accountDAO, _ := service.storageFactory.AccountDAO()
+	account.Status = common.StatusDeactivated
+	accountDAO.Save(ctx, account)
+
+	// Try to deactivate again - parseKID will return error since account is deactivated
+	accountReq := map[string]interface{}{
+		"status": common.StatusDeactivated,
+	}
+	reqBody, _ := json.Marshal(accountReq)
+
+	url := "https://acme.test.example.com/acme/account/" + fmt.Sprintf("%d", account.ID)
+	req := createJWSRequest(t, service, key, url, reqBody, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.AccountHandler(rr, req)
+
+	// Should fail since account is deactivated (parseKID returns error)
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+func TestAccountHandlerPostAsGet(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Post-as-get (empty payload)
+	url := "https://acme.test.example.com/acme/account/" + fmt.Sprintf("%d", account.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.AccountHandler(rr, req)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
+}
+
+func TestAccountHandlerInvalidJSON(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := "https://acme.test.example.com/acme/account/" + fmt.Sprintf("%d", account.ID)
+	req := createJWSRequest(t, service, key, url, []byte("not json"), true, account.ID)
+
+	rr := httptest.NewRecorder()
+	service.AccountHandler(rr, req)
+
+	assert.Equal(t, http.StatusBadRequest, rr.Code)
+}
+
+// TestAccountHandler_InvalidStatusValue tests AccountHandler with invalid status value
+func TestAccountHandler_InvalidStatusValue(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	accountUpdatePayload := AccountRequest{
+		Status: "invalid-status",
+	}
+
+	url := fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, accountUpdatePayload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AccountHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+// TestAccountHandler_ContactUpdateWithInvalidURL tests AccountHandler with invalid contact URL
+func TestAccountHandler_ContactUpdateWithInvalidURL(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	accountUpdatePayload := AccountRequest{
+		Contact: []string{"not-a-valid-mailto-url"},
+	}
+
+	url := fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, accountUpdatePayload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AccountHandler(resp, req)
+
+	assert.Equal(t, http.StatusBadRequest, resp.Code)
+}
+
+// TestAccountHandler_DeactivateSuccess tests successful account deactivation
+func TestAccountHandler_DeactivateSuccess(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	accountUpdatePayload := AccountRequest{
+		Status: common.StatusDeactivated,
+	}
+
+	url := fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, account.ID)
+	req := createJWSRequest(t, service, key, url, accountUpdatePayload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AccountHandler(resp, req)
+
+	assert.Equal(t, http.StatusOK, resp.Code)
+
+	var respAccount entities.ACMEAccount
+	err := json.NewDecoder(resp.Body).Decode(&respAccount)
+	require.NoError(t, err)
+	assert.Equal(t, common.StatusDeactivated, respAccount.Status)
+}
+
+// TestCov92_AccountHandler_AccountDAOCreationError tests the AccountHandler
+// path where AccountDAO creation fails.
+func TestCov92_AccountHandler_AccountDAOCreationError(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Replace factory with one that fails AccountDAO on 2nd call (1st is parseKID)
+	mockFactory := &MockStorageFactory92AccountDAOFail{
+		realFactory: service.storageFactory,
+		failOnCall:  2,
+	}
+	service.storageFactory = mockFactory
+
+	payload := AccountRequest{
+		Contact: []string{"mailto:updated@example.com"},
+	}
+
+	url := service.baseRESTURI + "/acme/account/" + string(rune(account.ID))
+	req := createJWSRequest(t, service, key, url, payload, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AccountHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
 }

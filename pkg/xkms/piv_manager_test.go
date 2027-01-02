@@ -28,9 +28,12 @@ import (
 	"testing"
 	"time"
 
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
+
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
 	"github.com/jeremyhahn/go-xkms/pkg/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/audit/audittest"
+	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
@@ -1834,6 +1837,34 @@ func TestSelfSignExistingPIVKey_SigningIsAGatedKeyUse(t *testing.T) {
 	events := keyUseEvents(rec, cn)
 	require.Len(t, events, 1, "the self-signature is one recorded use of the slot key")
 	assert.Equal(t, audit.OutcomeAllow, events[0].Outcome)
+}
+
+// TestSelfSignExistingPIVKey_EventIsUnderTheSlotKeyTenant pins that the event
+// of a self-signature is stored under the tenant that owns the slot key, the
+// system tenant, and names the caller, whose own tenant is another one.
+func TestSelfSignExistingPIVKey_EventIsUnderTheSlotKeyTenant(t *testing.T) {
+	_, software := setupPIVAndServiceForSelfSign(t)
+	svc, err := Get()
+	require.NoError(t, err)
+	slot, err := pivcert.ParseSlot("9a")
+	require.NoError(t, err)
+	cn := PivSlotCN(slot)
+	_, err = software.GenerateECDSA(context.Background(), &types.KeyAttributes{CN: cn, KeyAlgorithm: x509.ECDSA})
+	require.NoError(t, err)
+	rec := &audittest.Recorder{}
+	svc.SetKeyUseAuditLogger(rec)
+
+	ctx := identityCtx("acme")
+	_, err = SelfSignExistingPIVKey(ctx, "software", "9a", "Caller", 30)
+	require.NoError(t, err)
+
+	records := rec.Records()
+	require.Len(t, records, 1)
+	assert.Equal(t, KeyUseAuditAction, records[0].Action)
+	assert.Equal(t, qrdbsdk.SystemTenantID, records[0].TenantID)
+	assert.Equal(t, qrdbsdk.SystemTenantID, records[0].Attributes["tenant"])
+	assert.Equal(t, "caller", records[0].Actor)
+	assert.Equal(t, "acme", auth.GetIdentity(ctx).TenantID, "the caller's identity is not changed")
 }
 
 func TestSelfSignExistingPIVKey_DefaultCommonNameWhenEmpty(t *testing.T) {

@@ -212,10 +212,11 @@ func generateSelfSignedCert() (tls.Certificate, error) {
 	}, nil
 }
 
-// generateSystemTenantClientCert creates a self-signed client certificate
-// naming the go-qrdb system tenant the way qrdbsdk.TenantFromClientCert
-// reads one: its first Subject OU and its SPIFFE ID's trust domain agree.
-func generateSystemTenantClientCert(t *testing.T) tls.Certificate {
+// generateSystemTenantClientCert creates a client certificate, issued by
+// issuer or self-signed when issuer is nil, naming the go-qrdb system tenant
+// the way qrdbsdk.TenantFromClientCert reads one: its first Subject OU and its
+// SPIFFE ID's trust domain agree.
+func generateSystemTenantClientCert(t *testing.T, issuer *testAuthority) tls.Certificate {
 	t.Helper()
 	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -233,9 +234,20 @@ func generateSystemTenantClientCert(t *testing.T) tls.Certificate {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		URIs:        []*url.URL{spiffeID},
 	}
-	certDER, err := x509.CreateCertificate(rand.Reader, &template, &template, &priv.PublicKey, priv)
+	if issuer == nil {
+		issuer = &testAuthority{cert: &template, key: priv}
+	}
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, issuer.cert, &priv.PublicKey, issuer.key)
 	require.NoError(t, err)
 	return tls.Certificate{Certificate: [][]byte{certDER}, PrivateKey: priv}
+}
+
+// holdListenerCert makes mockCA hold a listener certificate for every host,
+// as Serve requires. The key behind it is the software store's.
+func holdListenerCert(mockCA *mocks.MockCertificateAuthority) {
+	mockCA.On("Config").Return(nil).Maybe()
+	mockCA.On("KeyStore").Return(nil).Maybe()
+	mockCA.On("Certificate", mock.Anything, mock.Anything).Return(testRoot().cert, nil).Maybe()
 }
 
 // newMockCA creates a mock CA for testing with sensible defaults
@@ -243,6 +255,8 @@ func newMockCA() *mocks.MockCertificateAuthority {
 	mockCA := &mocks.MockCertificateAuthority{}
 	mockCA.On("Identity").Return("test-ca").Maybe()
 	mockCA.On("IsInitialized").Return(true).Maybe()
+	mockCA.On("TrustedRoot").Return(testRoot().cert, nil).Maybe()
+	holdListenerCert(mockCA)
 
 	// Generate a self-signed cert for TLS tests
 	cert, _ := generateSelfSignedCert()
@@ -1497,6 +1511,7 @@ func TestTrustedCA_Serve_TLSConfigError(t *testing.T) {
 	mockCA := &mocks.MockCertificateAuthority{}
 	mockCA.On("Identity").Return("test-ca").Maybe()
 	mockCA.On("IsInitialized").Return(true).Maybe()
+	holdListenerCert(mockCA)
 	mockCA.On("TLSConfig", mock.Anything).Return(nil, tlsConfigErr)
 
 	tca, err := New(
@@ -1740,6 +1755,7 @@ func TestTrustedCA_Serve_ShutdownDuringStartupPublishesNothing(t *testing.T) {
 	blockingCA := &mocks.MockCertificateAuthority{}
 	blockingCA.On("Identity").Return("test-ca").Maybe()
 	blockingCA.On("IsInitialized").Return(true).Maybe()
+	holdListenerCert(blockingCA)
 	blockingCA.On("TLSConfig", mock.Anything).Run(func(mock.Arguments) {
 		close(entered)
 		<-release
@@ -2047,7 +2063,7 @@ func TestTrustedCA_Serve_AdminWithAuditQuerierRegistersOption(t *testing.T) {
 	}()
 	waitForListener(t, cfg.Admin.HTTPSAddr)
 
-	// The querier is local to the Serve run and handed only to its admin
+	// The querier belongs to the Serve run and is handed only to its admin
 	// goroutine (#3118); it has no exported getter. An authenticated GET
 	// /admin/audit is the observable proof: without WithAuditQuerier the
 	// handler answers 501, and with it the event already in the trail is
@@ -2071,7 +2087,9 @@ func newMockCAWithTLSConfig(cfg *tls.Config) *mocks.MockCertificateAuthority {
 	mockCA := &mocks.MockCertificateAuthority{}
 	mockCA.On("Identity").Return("test-ca").Maybe()
 	mockCA.On("IsInitialized").Return(true).Maybe()
+	holdListenerCert(mockCA)
 	mockCA.On("TLSConfig", mock.Anything).Return(cfg, nil).Maybe()
+	mockCA.On("TrustedRoot").Return(testRoot().cert, nil).Maybe()
 	return mockCA
 }
 
@@ -2116,7 +2134,7 @@ func seedAuditTrail(t *testing.T, logPath string) *audit.AuditEvent {
 // status and, for a 200, the actor of every event listed.
 func getAdminAudit(t *testing.T, addr string, serverCert tls.Certificate) (int, []string) {
 	t.Helper()
-	clientCert := generateSystemTenantClientCert(t)
+	clientCert := generateSystemTenantClientCert(t, testRoot())
 	leaf, err := x509.ParseCertificate(serverCert.Certificate[0])
 	require.NoError(t, err)
 	roots := x509.NewCertPool()
@@ -2422,12 +2440,12 @@ func TestTrustedCA_ShutdownGeneration_SparesReplacementRun(t *testing.T) {
 	entered := make(chan struct{})
 	release := make(chan struct{})
 	var first sync.Once
-	tca.serveStopHook = func() {
+	setServeStopHook(tca, func() {
 		first.Do(func() {
 			close(entered)
 			<-release
 		})
-	}
+	})
 
 	serve := func(ctx context.Context) chan error {
 		done := make(chan error, 1)
