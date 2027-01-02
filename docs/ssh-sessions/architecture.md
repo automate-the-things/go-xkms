@@ -1,6 +1,6 @@
 # SSH Connect & Console Sessions — Architecture
 
-> **Status: NORMATIVE** · Feature: `ssh-sessions` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh-sessions` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Scope of this folder
 
@@ -42,9 +42,9 @@ the reason directly, at the point it refuses:
 > interactive shell through them. The client (xkey) runs the SSH protocol
 > itself and asks the server only to sign the authentication challenge
 > with the stored key, which never leaves the vault."
-> (`sdk/go/client/ssh/grpc.go:103-108`)
+> (`sdk/go/client/ssh/grpc.go:129-135`)
 
-`sdk/go/client/ssh/console.go:105-108`'s `NewConsoleWSHandler` doc comment
+`sdk/go/client/ssh/console.go:104-107`'s `NewConsoleWSHandler` doc comment
 states the same boundary from the other side, for anyone tempted to mount
 the bridge on the daemon: "Do not mount this on the xkms server. The
 process serving the handler is the one that dials the target host, so
@@ -60,7 +60,7 @@ only to produce a signature or hand out an `ssh.Signer`.
 
 | Mechanism | What it needs from xkms | Client transports it works over |
 |---|---|---|
-| `SessionClient.Dial` (`pkg/ssh/session.Dial`) — non-interactive `Run`/upload | One `ssh:sign` call + one known-hosts verify, both already-existing `ssh-keys` endpoints | embedded, REST, gRPC, MCP (QUIC reuses REST — `sdk/go/client/ssh/quic.go:44-64`) |
+| `SessionClient.Dial` (`pkg/ssh/session.Dial`) — non-interactive `Run`/upload | One sign call (`ssh:write`) + one known-hosts verify (`ssh:read`), both already-existing `ssh-keys` endpoints | embedded, REST, gRPC, MCP (QUIC reuses REST — `sdk/go/client/ssh/quic.go:48-64`) |
 | `Client.Console` (`pkg/ssh/console.Dial`) — interactive PTY | A resolved `ssh.Signer` | embedded only; every network client (REST, gRPC, MCP, QUIC) returns `*ConsoleUnsupportedError` |
 | `pkg/ssh/connect.Start` — spawn the system `ssh` binary | A resolved `ssh.Signer`, served over an in-process agent socket | Not an SDK transport at all — a process launcher used by the `xkey` CLI/GUI |
 
@@ -69,12 +69,12 @@ only to produce a signature or hand out an `ssh.Signer`.
 `SessionClient.Dial` needs exactly two things from the server: a
 signature over the SSH auth challenge (the same `POST
 /xkms/v1/ssh/keys/{scope}/{owner}/{name}/sign` route `ssh-keys` already
-documents) and a known-hosts pin (the same `GET/POST
-/xkms/v1/ssh/known-hosts` routes). `restSessionClient.Dial`'s doc comment
+documents) and a known-hosts pin check (the same `POST
+/xkms/v1/ssh/known-hosts/{host}/verify` route). `restSessionClient.Dial`'s doc comment
 is explicit that this is composition, not a new endpoint: "resolves the
 authentication key to a forward-signing proxy and the target host to a
 wire-verified callback, both over REST, then dials the SSH connection
-directly from this process" (`sdk/go/client/ssh/rest.go:577-583`). Once
+directly from this process" (`sdk/go/client/ssh/rest.go:618-624`). Once
 the signer and the pin are in hand, dialing the target is a pure
 client-side operation — the same reasoning applies unchanged to the gRPC
 and MCP clients, so all three implement it, and grepping
@@ -90,21 +90,27 @@ lifetime of the shell. There is no request/response endpoint that
 expresses that, and building one server-side would mean the *xkms server*
 dials the target host and proxies the shell — exactly the capability the
 grpc.go comment above refuses to add. So `Client.Console` is implemented
-exactly once, in `sdk/go/client/ssh/embedded.go:108`, which calls
-`pkg/ssh/console.Dial` directly in the caller's own process. Every other
-transport's `Console` method — `restClient` (`rest.go:103`), `grpcClient`
-(`grpc.go:111`), `mcpClient` (`mcp.go:157`) — is a two-line stub that
+exactly once, in `sdk/go/client/ssh/embedded.go:102`, which reaches
+`pkg/ssh/console.Dial` through `OpenConsole` in the caller's own process. Every other
+transport's `Console` method — `restClient` (`rest.go:104`), `grpcClient`
+(`grpc.go:136`), `mcpClient` (`mcp.go:163`) — is a two-line stub that
 returns `&ConsoleUnsupportedError{Transport: "..."}`
-(`sdk/go/client/ssh/errors.go:66-73`). QUIC inherits the REST behavior
+(`sdk/go/client/ssh/errors.go:87-95`). QUIC inherits the REST behavior
 (`quic.go`). Note the error message's parenthetical ("use embedded/gRPC,
 or the WebSocket bridge for REST/QUIC") overstates gRPC's support — the
-gRPC client returns the identical unsupported error; only the embedded
-client and the WebSocket bridge below ever construct a working
-`ConsoleSession`.
+gRPC client returns the identical unsupported error.
+
+A working `ConsoleSession` comes from three places, all in the caller's own
+process: the embedded client, the WebSocket bridge below, and the package
+functions `OpenConsole` and `OpenConsoleWithSigners`
+(`sdk/go/client/ssh/console.go:154,184`). The two functions take any
+`ssh.Signer` and a `HostKeyStore`. The signer may come from a REST or gRPC
+client's `Keys().Signer`, so a key held by a remote server can open a local
+console.
 
 ### The WebSocket bridge is real, but it is not an xkms server route
 
-`pkg/ssh/console/handler.go:146`'s `NewWSHandler` (re-exported as
+`pkg/ssh/console/handler.go:148`'s `NewWSHandler` (re-exported as
 `sdk/go/client/ssh.NewConsoleWSHandler`, `console.go:108`) is a reusable
 `http.Handler` that bridges a WebSocket connection to an interactive SSH
 session. It exists to give a **local** process that renders a terminal in
@@ -118,14 +124,14 @@ already documents the other side of this boundary: [`web/app`](https://github.co
 `xkmsd` itself serves at `/ui/`, in xkms-console) imports none of `ssh-console.ts` and the
 SSH screen there manages stored keys only — grepping [`web/app/src`](https://github.com/automate-the-things/xkms-console/tree/main/web/app/src) for
 `ssh-console` or `WebSocket` returns nothing
-(`docs/web-console/api.md:6-13`). No `pkg/api/rest` route ever calls
-`NewWSHandler` on the `xkmsd` process; searching the whole repository for
-`ConsoleWSHandler` finds exactly the definition, the REST client's doc
-comment referencing it, and the xkey GUI's one call site.
+(`docs/web-console/api.md:5-9`). No `pkg/api/rest` route ever calls
+`NewWSHandler` on the `xkmsd` process. In this repository `ConsoleWSHandler`
+appears only in its definition, in comments, in tests and in documentation;
+the one GUI call site is in go-xkey.
 
 ## `pkg/ssh/connect` — launching the system `ssh` client
 
-`connect.Start` (`pkg/ssh/connect/connect.go:177`) takes a different
+`connect.Start` (`pkg/ssh/connect/connect.go:184`) takes a different
 approach again: rather than speaking the SSH protocol itself, it starts
 an in-process signing agent — built on the same primitive
 `ssh-agent-sessions` exposes, per that folder's own note that "`pkg/ssh/connect`
@@ -133,12 +139,12 @@ is now a **consumer of this session**, not a second copy of it"
 (`docs/ssh-agent-sessions/architecture.md:44`) — seeds a temporary
 `known_hosts` file from the caller's pins, and returns the argv/env for
 the operator's *own* `ssh` binary
-(`connect.Request`/`connect.Session`, `pkg/ssh/connect/connect.go:41-90`).
+(`connect.Request`/`connect.Session`, `pkg/ssh/connect/connect.go:44-151`).
 The caller (the `xkey` CLI or GUI) execs that command in a real terminal;
 hardware-backed keys never leave the agent socket because the native
 `ssh` client authenticates through it exactly as it would through any
 other `SSH_AUTH_SOCK`. `Session.Sync`/`SyncAndStop`
-(`connect.go:309,514`) merge any newly-accepted host keys back into the
+(`connect.go:330,554`) merge any newly-accepted host keys back into the
 configured `known_hosts.Store` once the native client exits.
 
 ## `pkg/ssh/local` — reading, never writing, the operator's own SSH setup
@@ -147,7 +153,7 @@ configured `known_hosts.Store` once the native client exits.
 of `$HOME/.ssh/config`, `/etc/ssh/ssh_config`, the conventional default
 identity files, and a running `ssh-agent` (`$SSH_AUTH_SOCK`). It exists so
 a `profile.Profile` can set `KeySource: "local"`
-(`pkg/ssh/profile/types.go:60-63`) and resolve a signer from whatever the
+(`pkg/ssh/profile/types.go:59-64`) and resolve a signer from whatever the
 operator already has configured, instead of requiring every connection to
 go through an xkey-managed key. The package "never writes to `$HOME/.ssh`
 or `/etc/ssh`" (`pkg/ssh/local/doc.go`) — every exported entry point
@@ -164,7 +170,7 @@ an `SSHConfigAlias` resolved through `pkg/ssh/local` instead. It never
 stores key material — the doc comment on the package draws the parallel
 directly: "mirroring the static-password manager (`pkg/staticpw`)"
 (`pkg/ssh/profile/profile.go` package doc). `profile.Store`
-(`store.go:43`) is a full folder tree (`ListByFolder`, `MoveToFolder`,
+(`store.go:44`) is a full folder tree (`ListByFolder`, `MoveToFolder`,
 `CreateFolder`/`RemoveFolder`/`RenameFolder`, `Search`) whose profiles and
 folders are go-qrdb DAO entities in the `ssh` database.
 
@@ -183,7 +189,7 @@ An earlier shape considered for the web console screen was a server-side
 proxy — `xkmsd` dials the target host and relays bytes to a browser
 WebSocket, the same shape `NewConsoleWSHandler` implements for xkey's
 *local* loopback server. This was rejected for the reason both doc
-comments above state: it would let any caller holding an `ssh:use` grant
+comments above state: it would let any caller with access to it
 turn the appliance into an open SSH relay to any host it can reach,
 collapsing the "vault signs, never dials" boundary this whole folder is
 built to preserve. The rejection is not a temporary gap — see

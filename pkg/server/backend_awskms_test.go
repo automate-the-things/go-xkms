@@ -24,6 +24,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
 // TestAWSKMSBackendConfig_PassesValidate proves the configuration xkmsd builds
@@ -52,4 +53,41 @@ func TestAWSKMSBackendConfig_PassesValidate(t *testing.T) {
 	cert, err := shared.Get(ctx, "awskms-certs/id")
 	require.NoError(t, err)
 	assert.Equal(t, []byte("cert"), cert)
+}
+
+// TestInitAWSKMSBackend requires an enabled AWS KMS backend to come up from
+// the server's own configuration. The backend refuses a configuration
+// without key or certificate storage, so a storage the server does not pass
+// stops xkmsd at start-up (go-xkms#3061).
+func TestInitAWSKMSBackend(t *testing.T) {
+	s := newMinimalServer(t, &config.Config{
+		Backends: config.BackendsConfig{AWSKMS: &config.AWSKMSConfig{
+			Enabled:  true,
+			Region:   "us-east-1",
+			Endpoint: "http://127.0.0.1:1",
+		}},
+	})
+	openInMemoryDatastore(t, s)
+	s.keyProviders = map[string]types.KeyProvider{}
+
+	require.NoError(t, s.initAWSKMSBackend())
+	require.Contains(t, s.keyProviders, "awskms")
+}
+
+// TestAWSKMSBackendConfig_MLDSAProbeKeys proves backends.awskms.mldsa_probe_keys
+// reaches the backend, which probes the keys at start.
+func TestAWSKMSBackendConfig_MLDSAProbeKeys(t *testing.T) {
+	keys := []string{"alias/mldsa-65", "1234abcd-12ab-34cd-56ef-1234567890ab"}
+	s := newMinimalServer(t, &config.Config{})
+	s.config.Backends.AWSKMS = &config.AWSKMSConfig{
+		Enabled:        true,
+		Region:         "us-east-1",
+		MLDSAProbeKeys: keys,
+	}
+	s.setSharedStorage(storage.New())
+
+	cfg, err := s.awsKMSBackendConfig()
+	require.NoError(t, err)
+	assert.Equal(t, keys, cfg.MLDSAProbeKeys)
+	require.NoError(t, cfg.Validate())
 }

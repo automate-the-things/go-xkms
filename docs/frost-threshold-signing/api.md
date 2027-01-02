@@ -1,6 +1,6 @@
 # FROST Threshold Signing — API
 
-> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-09-28 (#1231)
+> **Status: NORMATIVE** · Feature: `frost-threshold-signing` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Transport model: [`../key-management/api.md`](../key-management/api.md)
 §"How the six transports are shaped". **Read
@@ -93,9 +93,29 @@ request/response body.
  "created_at": "2026-09-24T00:00:00Z"}
 ```
 
+`participant_id` is required unless `dealer_mode` is true. The two modes
+differ in what they keep:
+
+- `dealer_mode: true` returns every participant's package, secret share
+  included, and stores nothing. Import each package to use the group.
+- Otherwise the server runs the trusted dealer, stores the package of
+  `participant_id` and discards the others. The response carries no packages.
+
+### `POST /api/v1/frost/keys/import` — `FrostImportKeyRequest` / `Response`
+
+```jsonc
+// request: one entry of the "packages" array above
+{"package": {"key_id": "demo", "algorithm": "FROST-Ed25519-SHA512", "threshold": 2,
+  "total": 3, "participant_id": 1, "secret_share": "<hex>",
+  "group_public_key": "<hex>", "verification_shares": {"1": "<hex>", "2": "<hex>", "3": "<hex>"}}}
+// response, 201
+{"success": true, "message": "...", "key_id": "demo", "participant_id": 1,
+ "group_public_key": "<hex>"}
+```
+
 ### `POST /api/v1/frost/keys/{id}/nonces` — Round 1
 
-Request: `{"key_id": "demo"}`. Response
+The key comes from the path; no request body is read. Response
 (`FrostGenerateNoncesResponse`) carries the participant's secret
 `hiding_nonce`/`binding_nonce` alongside the public
 `hiding_commitment`/`binding_commitment` and a `session_id` — the caller is
@@ -113,7 +133,8 @@ participant's own nonces/commitments from round 1, and the full
 
 Carries `key_id`, hex `message`, the full `commitments` and `shares` arrays,
 and a `verify` bool (verify the result before returning it). Response is
-`{"signature": "<hex>", "verified": true}`.
+`{"signature": "<hex>", "verified": true}`; `verified` is `false` when
+`verify` was not set or the signature does not verify.
 
 ### `POST /api/v1/frost/verify` — `FrostVerifyRequest` / `Response`
 
@@ -134,7 +155,7 @@ service injected, every RPC answers `Unavailable`.
 ## MCP (`pkg/api/mcp/handlers_frost.go`)
 
 Nine dotted methods, registered in the `rpcMethods` table like every other
-method (`pkg/api/mcp/server.go:247`), each with its `frost` permission; a
+method (`pkg/api/mcp/server.go:250`), each with its `frost` permission; a
 build without `-tags frost` registers the stub handlers of
 `pkg/api/mcp/handlers_frost_stub.go`, which refuse with "not compiled": `frost.generateKey`,
 `frost.importKey`, `frost.listKeys`, `frost.getKey`, `frost.deleteKey`,

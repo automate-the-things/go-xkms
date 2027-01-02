@@ -16,12 +16,10 @@
 package integration
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -95,14 +93,7 @@ func (s *CLITestSuite) runCLI(serverURL string, args ...string) (string, string,
 	}
 
 	args = append(prefixArgs, args...)
-	cmd := exec.Command(s.cfg.CLIBinPath, args...)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-	return stdout.String(), stderr.String(), err
+	return runCLIBinary(s.t, s.cfg, args...)
 }
 
 // TestCLICompleteBackendsCommands tests all backends commands

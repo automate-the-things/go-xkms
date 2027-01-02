@@ -27,6 +27,11 @@ var templateHarnessRuns = []string{
 	"python3 -I .github/workflows/testdata/ci-v186-tests.py",
 }
 
+// queueOnlyTerm opens the runs-on of a made-up job that takes a queue runner
+// without preflight's pick: in merge_group, with the label set, alone. No job
+// of ci.yml has it since v1.89.1.
+const queueOnlyTerm = `github.event_name == 'merge_group' && vars.CI_QUEUE_RUNNER_LABEL == 'merge-queue' && fromJSON('` + queueList + `') || `
+
 var (
 	// pyImport reads the modules of an import statement, one after a
 	// semicolon included.
@@ -81,7 +86,9 @@ func importsYAML(src string, scripts map[string]string, seen map[string]bool) bo
 }
 
 // githubRunsOn evaluates a job's runs-on on github.com, with preflight's pick
-// on the merge queue runners.
+// on the merge queue runners. The variables that place preflight on a pull
+// request unit (v1.95.0) are unset: those units have PyYAML, and
+// TestCIPreflightPlacement covers that placement.
 func githubRunsOn(expr, event, label string) (string, error) {
 	if !strings.HasPrefix(expr, "${{") {
 		return expr, nil
@@ -89,6 +96,10 @@ func githubRunsOn(expr, event, label string) (string, error) {
 	v, err := pushEval(expr, map[string]any{
 		"github.server_url":                          "https://github.com",
 		"github.event_name":                          event,
+		"github.repository":                          "o/r",
+		"github.run_attempt":                         float64(1),
+		"vars.CI_RUNNER_POOL":                        "",
+		"vars.CI_LIGHT_RUNNER":                       "",
 		"vars.CI_QUEUE_RUNNER_LABEL":                 label,
 		"needs.preflight.outputs.runner":             queueList,
 		"needs.preflight.outputs.runner_docker":      queueDockerList,
@@ -351,12 +362,21 @@ func TestCITemplateHarnessJobCatches(t *testing.T) {
 		})
 	}
 
-	// The two suites back in preflight are the failure the job exists for.
+	// A suite back in preflight is refused while preflight is hosted, and is
+	// the failure the job exists for once preflight takes a queue runner.
 	back := strings.Replace(src, "      - name: Docs-only push tests\n", step+"      - name: Docs-only push tests\n", 1)
 	if back == src {
 		t.Fatal("the edit changed nothing")
 	}
-	got := strings.Join(queueYAMLProblems(back, readTestdataScripts(t)), "\n")
+	got := strings.Join(templateHarnessProblems(back), "\n")
+	if want := preflightJob + " runs " + templateHarnessRuns[1]; !strings.Contains(got, want) {
+		t.Errorf("problems = %q, want %q", got, want)
+	}
+	queued := strings.Replace(back, "    runs-on: "+preflightRunsOn+"   # a light job\n", "    runs-on: ${{ "+queueOnlyTerm+"'ubuntu-latest' }}\n", 1)
+	if queued == back {
+		t.Fatal("the edit changed nothing")
+	}
+	got = strings.Join(queueYAMLProblems(queued, readTestdataScripts(t)), "\n")
 	if !strings.Contains(got, "preflight step \"Scoped pull request tests\" runs ci-v186-tests.py") {
 		t.Errorf("problems = %q, want preflight refused", got)
 	}

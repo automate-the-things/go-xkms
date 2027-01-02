@@ -376,22 +376,28 @@ func TestConformance_Attributes(t *testing.T) {
 
 // TestConformance_CheckAttestation proves Target.CheckAttestation replaces
 // the default check: a statement of the backend's own type, which the default
-// refuses, passes under the check that reads it.
+// refuses, passes under the check that reads it. Whether the check was called
+// is a subtest beside the suite's, so a run that selects one case of the suite
+// does not require the call.
 func TestConformance_CheckAttestation(t *testing.T) {
 	called := false
-	conformance.Run(t, conformance.Target{
-		New: func(t *testing.T) types.KeyProvider { return newAttribute(t, "attest-other-type") },
-		CheckAttestation: func(statement any, key crypto.PublicKey, nonce []byte) error {
-			called = true
-			if statement != "statement" || key == nil || len(nonce) == 0 {
-				return fmt.Errorf("got statement %v, key %T, nonce of %d bytes", statement, key, len(nonce))
-			}
-			return nil
-		},
+	t.Run("Suite", func(t *testing.T) {
+		conformance.Run(t, conformance.Target{
+			New: func(t *testing.T) types.KeyProvider { return newAttribute(t, "attest-other-type") },
+			CheckAttestation: func(statement any, key crypto.PublicKey, nonce []byte) error {
+				called = true
+				if statement != "statement" || key == nil || len(nonce) == 0 {
+					return fmt.Errorf("got statement %v, key %T, nonce of %d bytes", statement, key, len(nonce))
+				}
+				return nil
+			},
+		})
 	})
-	if !called {
-		t.Fatal("the suite did not call Target.CheckAttestation")
-	}
+	t.Run("Called", func(t *testing.T) {
+		if !called {
+			t.Fatal("the suite did not call Target.CheckAttestation")
+		}
+	})
 }
 
 const attributeModeEnv = "XKMS_CONFORMANCE_ATTRIBUTE_MODE"

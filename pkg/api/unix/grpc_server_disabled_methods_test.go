@@ -33,7 +33,7 @@ import (
 // TestGRPCServer_DisabledIssueAKCertificateAnsweredAsUnknown serves the Unix
 // listener itself behind an interceptor that denies every call it sees. The
 // disabled IssueAKCertificate RPC never reaches the interceptor and is
-// answered Unimplemented, as an unknown RPC is, while IssueEKCertificate
+// answered Unimplemented, as an unknown RPC is, while SignTCGCSR
 // reaches it: the listener registers the same filtered KeystoreService
 // descriptor as the TCP one (#3140).
 func TestGRPCServer_DisabledIssueAKCertificateAnsweredAsUnknown(t *testing.T) {
@@ -76,11 +76,11 @@ func TestGRPCServer_DisabledIssueAKCertificateAnsweredAsUnknown(t *testing.T) {
 	assert.Equal(t, codes.Unimplemented, invoke(unknown), "an unknown RPC")
 	assert.Equal(t, codes.Unimplemented, invoke(pb.KeystoreService_IssueAKCertificate_FullMethodName),
 		"the disabled IssueAKCertificate RPC must be answered as an unknown one")
-	assert.Equal(t, codes.PermissionDenied, invoke(pb.KeystoreService_IssueEKCertificate_FullMethodName),
+	assert.Equal(t, codes.PermissionDenied, invoke(pb.KeystoreService_SignTCGCSR_FullMethodName),
 		"a registered RPC must reach the interceptor")
 
 	mu.Lock()
 	defer mu.Unlock()
-	assert.Equal(t, []string{pb.KeystoreService_IssueEKCertificate_FullMethodName}, seen,
+	assert.Equal(t, []string{pb.KeystoreService_SignTCGCSR_FullMethodName}, seen,
 		"only the registered RPC may reach the interceptor")
 }

@@ -1,19 +1,19 @@
 # Key Escrow — CLI
 
-> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-09-15
+> **Status: NORMATIVE** · Feature: `escrow` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 **No CLI surface yet.** `xkmsctl` has no `escrow` command group.
 
 This is not a design choice the way it is for
 [`ssh-agent-sessions`](../ssh-agent-sessions/cli.md) — it is a blocked one.
-`xkmsctl` verbs for key operations (`xkmsctl keys sign`, `xkmsctl certs
-generate`, …) work by calling the REST API, which enforces RBAC on the
+`xkmsctl` verbs for key operations (`xkmsctl key sign`, `xkmsctl cert
+issue`, …) work by calling the REST API, which enforces RBAC on the
 server side; the CLI itself carries no permission logic. Escrow's REST route
 is not registered for the reason in
 [`architecture.md`](architecture.md#what-is-not-wired-yet-and-why): every
-existing key-material route is gated by an RBAC `resource:action` pair drawn
-from go-qrdb's canonical permission registry, and that registry has no
-`escrow` family. Adding CLI verbs ahead of that decision would either ship
+existing key-material route is gated by an RBAC `resource:action` pair, and
+neither go-qrdb's canonical permission registry nor `pkg/auth/permissions.go`
+has an `escrow` family. Adding CLI verbs ahead of that decision would either ship
 them with no server-side authorization at all, or require guessing which
 existing permission to reuse — both are choices [`architecture.md`](architecture.md)
 explains this change does not make unilaterally.

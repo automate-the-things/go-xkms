@@ -126,7 +126,7 @@ func (w *secretsWorkflow) family(category commands.CommandCategory, run func(*te
 }
 
 // command returns the matrix command name.
-func (w *secretsWorkflow) command(t *testing.T, name string) commands.CommandDefinition {
+func (w *secretsWorkflow) command(t testing.TB, name string) commands.CommandDefinition {
 	t.Helper()
 	cmd, ok := commands.SecretsCommand(name)
 	if !ok {
@@ -136,7 +136,7 @@ func (w *secretsWorkflow) command(t *testing.T, name string) commands.CommandDef
 }
 
 // exec runs a command outside a cell: a setup or cleanup step.
-func (w *secretsWorkflow) exec(t *testing.T, cmd commands.CommandDefinition, overrides map[string]string) *commands.TestResult {
+func (w *secretsWorkflow) exec(t testing.TB, cmd commands.CommandDefinition, overrides map[string]string) *commands.TestResult {
 	t.Helper()
 	result := w.runner.RunCommandTest(t, w.protocol, cmd, overrides)
 	if !result.Passed {
@@ -177,9 +177,13 @@ func (w *secretsWorkflow) cell(t *testing.T, name string, variants ...map[string
 }
 
 // skipKnown skips a failed cell whose failure is one of the named
-// environment limits rather than a defect.
-func (w *secretsWorkflow) skipKnown(t *testing.T, cmd commands.CommandDefinition, result *commands.TestResult) {
+// environment limits rather than a defect. A command that ended without an
+// answer of its own names none, whatever it printed before.
+func (w *secretsWorkflow) skipKnown(t testing.TB, cmd commands.CommandDefinition, result *commands.TestResult) {
 	t.Helper()
+	if result.NoAnswer() {
+		return
+	}
 	output := strings.ToLower(result.Stdout + result.Stderr)
 	if cmd.Category == commands.CategoryPassword && w.protocol == commands.ProtocolEmbedded &&
 		strings.Contains(output, "locked") {
@@ -202,7 +206,7 @@ func (w *secretsWorkflow) skipKnown(t *testing.T, cmd commands.CommandDefinition
 // enrollment, which shows the recovery code once and opens the session, so
 // the session is locked again. A cleanup locks the session the workflow
 // opens, so the next transport or run starts locked too.
-func (w *secretsWorkflow) vaultSetup(t *testing.T) {
+func (w *secretsWorkflow) vaultSetup(t testing.TB) {
 	t.Helper()
 	lock := w.command(t, "password-lock")
 	lockQuietly := func() {
@@ -216,7 +220,7 @@ func (w *secretsWorkflow) vaultSetup(t *testing.T) {
 	unlock := w.exec(t, w.command(t, "password-unlock"), nil)
 	switch {
 	case unlock.Passed:
-	case commands.VaultNotInitialized(unlock.Stdout + unlock.Stderr):
+	case !unlock.NoAnswer() && commands.VaultNotInitialized(unlock.Stdout+unlock.Stderr):
 		result := w.exec(t, w.command(t, "password-vault-enroll"), map[string]string{
 			"passphrase": commands.SecretsVaultPassphrase,
 			"label":      "it-matrix-first",
@@ -332,14 +336,14 @@ func (w *secretsWorkflow) password(t *testing.T) {
 func (w *secretsWorkflow) pin(t *testing.T) {
 	soChange := w.command(t, "pin-so-change")
 	userChange := w.command(t, "pin-user-change")
-	restoreSO := func(t *testing.T) bool {
+	restoreSO := func(t testing.TB) bool {
 		t.Helper()
 		return w.exec(t, soChange, map[string]string{
 			"current-pin": commands.SecretsSOPINAlt,
 			"new-pin":     commands.SecretsSOPIN,
 		}).Passed
 	}
-	restoreUser := func(t *testing.T) bool {
+	restoreUser := func(t testing.TB) bool {
 		t.Helper()
 		// A run that stopped after failed verifies can leave the user PIN
 		// locked out; the SO PIN, now the matrix PIN, clears that first.
@@ -377,36 +381,39 @@ func (w *secretsWorkflow) pin(t *testing.T) {
 // the PIN must then verify as the matrix PIN, after restore moves it back
 // from the alternate PIN a change cell of an interrupted run leaves. Any
 // other outcome fails the cell.
-func (w *secretsWorkflow) pinSet(t *testing.T, set, verify string, restore func(*testing.T) bool) bool {
+func (w *secretsWorkflow) pinSet(t *testing.T, set, verify string, restore func(testing.TB) bool) bool {
+	t.Helper()
+	ok := false
+	t.Run(set, func(t *testing.T) { ok = w.pinSetCell(t, set, verify, restore) })
+	return ok
+}
+
+// pinSetCell is the cell pinSet runs.
+func (w *secretsWorkflow) pinSetCell(t testing.TB, set, verify string, restore func(testing.TB) bool) bool {
 	t.Helper()
 	cmd := w.command(t, set)
 	check := w.command(t, verify)
-	ok := false
-	t.Run(set, func(t *testing.T) {
-		result := w.exec(t, cmd, nil)
-		if result.Passed {
-			ok = true
-			return
-		}
-		output := result.Stdout + result.Stderr
-		if authRefusal(output) {
-			t.Fatalf("[%s] %s was refused as unauthenticated or unauthorized: %s\nstderr: %s",
-				w.protocol, set, result.Message, result.Stderr)
-		}
-		if !commands.PINAlreadySet(output) {
-			w.skipKnown(t, cmd, result)
-			t.Fatalf("[%s] %s failed: %s\nstdout: %s\nstderr: %s",
-				w.protocol, set, result.Message, commands.RedactOutput(result.Stdout), commands.RedactOutput(result.Stderr))
-		}
-		if w.exec(t, check, nil).Passed || (restore(t) && w.exec(t, check, nil).Passed) {
-			t.Logf("[%s] %s: the PIN was already set and the set was refused as already set; it verifies as the matrix PIN", w.protocol, set)
-			ok = true
-			return
-		}
-		t.Fatalf("[%s] %s: the PIN is already set to neither the matrix PIN nor the alternate PIN a change cell leaves; "+
-			"the PIN service has no reset, so the workflow needs a stack whose PIN store it set", w.protocol, set)
-	})
-	return ok
+	result := w.exec(t, cmd, nil)
+	if result.Passed {
+		return true
+	}
+	output := result.Stdout + result.Stderr
+	if authRefusal(output) {
+		t.Fatalf("[%s] %s was refused as unauthenticated or unauthorized: %s\nstderr: %s",
+			w.protocol, set, result.Message, result.Stderr)
+	}
+	if result.NoAnswer() || !commands.PINAlreadySet(output) {
+		w.skipKnown(t, cmd, result)
+		t.Fatalf("[%s] %s failed: %s\nstdout: %s\nstderr: %s",
+			w.protocol, set, result.Message, commands.RedactOutput(result.Stdout), commands.RedactOutput(result.Stderr))
+	}
+	if w.exec(t, check, nil).Passed || (restore(t) && w.exec(t, check, nil).Passed) {
+		t.Logf("[%s] %s: the PIN was already set and the set was refused as already set; it verifies as the matrix PIN", w.protocol, set)
+		return true
+	}
+	t.Fatalf("[%s] %s: the PIN is already set to neither the matrix PIN nor the alternate PIN a change cell leaves; "+
+		"the PIN service has no reset, so the workflow needs a stack whose PIN store it set", w.protocol, set)
+	return false
 }
 
 func (w *secretsWorkflow) piv(t *testing.T) {
