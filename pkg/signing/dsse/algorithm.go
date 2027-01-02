@@ -19,11 +19,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	_ "crypto/sha256" // registers SHA-256
 	_ "crypto/sha512" // registers SHA-384 and SHA-512
 	"encoding/json"
 	"fmt"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -37,6 +39,13 @@ import (
 // its signature algorithm.
 const algorithmMember = "signatureAlgorithm"
 
+// ML-DSA-65 (FIPS 204) signs the message itself with an empty context. Its
+// name is its key algorithm too: a key has one parameter set.
+const (
+	nameMLDSA65 = cryptoagility.Name(types.QuantumAlgorithmMLDSA65)
+	keyMLDSA65  = types.KeyAlgorithmString(types.QuantumAlgorithmMLDSA65)
+)
+
 // algorithm is how one signature algorithm name signs.
 type algorithm struct {
 	key  types.KeyAlgorithmString
@@ -47,10 +56,12 @@ type algorithm struct {
 // algorithms are the names this package signs and verifies with. A name it
 // does not hold is refused: a hybrid pair is never read as one of its parts.
 var algorithms = map[cryptoagility.Name]algorithm{
-	cryptoagility.Name(types.SigECDSAWithSHA256):  {key: types.AlgorithmECDSA, hash: crypto.SHA256},
-	cryptoagility.Name(types.SigECDSAWithSHA384):  {key: types.AlgorithmECDSA, hash: crypto.SHA384},
-	cryptoagility.Name(types.SigECDSAWithSHA512):  {key: types.AlgorithmECDSA, hash: crypto.SHA512},
-	cryptoagility.Name(types.SigEd25519):          {key: types.AlgorithmEd25519},
+	cryptoagility.Name(types.SigECDSAWithSHA256): {key: types.AlgorithmECDSA, hash: crypto.SHA256},
+	cryptoagility.Name(types.SigECDSAWithSHA384): {key: types.AlgorithmECDSA, hash: crypto.SHA384},
+	cryptoagility.Name(types.SigECDSAWithSHA512): {key: types.AlgorithmECDSA, hash: crypto.SHA512},
+	cryptoagility.Name(types.SigEd25519):         {key: types.AlgorithmEd25519},
+
+	nameMLDSA65: {key: keyMLDSA65},
 	cryptoagility.Name(types.SigSHA256WithRSA):    {key: types.AlgorithmRSA, hash: crypto.SHA256},
 	cryptoagility.Name(types.SigSHA384WithRSA):    {key: types.AlgorithmRSA, hash: crypto.SHA384},
 	cryptoagility.Name(types.SigSHA512WithRSA):    {key: types.AlgorithmRSA, hash: crypto.SHA512},
@@ -59,19 +70,68 @@ var algorithms = map[cryptoagility.Name]algorithm{
 	cryptoagility.Name(types.SigSHA512WithRSAPSS): {key: types.AlgorithmRSA, hash: crypto.SHA512, pss: true},
 }
 
-// keyAlgorithm returns the key algorithm of publicKey.
+// standardKey returns publicKey as the standard library's type. Only an
+// ML-DSA key has another form, that of the backend that holds it, which the
+// policies do not read. Any other key is returned as it is.
+func standardKey(publicKey crypto.PublicKey) (crypto.PublicKey, error) {
+	backendKey, ok := publicKey.(interface {
+		MLDSA() (*mldsa.PublicKey, error)
+	})
+	if !ok {
+		return publicKey, nil
+	}
+	key, err := backendKey.MLDSA()
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrUnsupportedKey, Detail: "ml-dsa: malformed public key", Cause: err}
+	}
+	return key, nil
+}
+
+// ecdsaPoint is an ecdsa.PublicKey whose coordinates can be tested for nil:
+// the standard library deprecates reading them, and none of its methods
+// returns an error for a missing one.
+type ecdsaPoint struct {
+	elliptic.Curve
+	X, Y *big.Int
+}
+
+// keyAlgorithm returns the key algorithm of publicKey, a standardKey. A key
+// that is nil, or that no signature can verify under, is ErrUnsupportedKey,
+// so nothing after this check meets one.
 func keyAlgorithm(publicKey crypto.PublicKey) (types.KeyAlgorithmString, error) {
 	switch key := publicKey.(type) {
 	case *rsa.PublicKey:
+		if key == nil || key.N == nil || key.N.Sign() <= 0 || key.E < 2 {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "rsa: malformed public key"}
+		}
 		return types.AlgorithmRSA, nil
 	case *ecdsa.PublicKey:
+		if key == nil {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: malformed public key"}
+		}
 		switch key.Curve {
 		case elliptic.P224(), elliptic.P256(), elliptic.P384(), elliptic.P521():
-			return types.AlgorithmECDSA, nil
+		default:
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: unknown curve"}
 		}
-		return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: unknown curve"}
+		// Bytes panics on a missing coordinate.
+		if point := ecdsaPoint(*key); point.X == nil || point.Y == nil {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ecdsa: malformed public key"}
+		}
+		if _, err := key.Bytes(); err != nil {
+			return "", &errs.Joined{Lead: ErrUnsupportedKey, Detail: "ecdsa: malformed public key", Cause: err}
+		}
+		return types.AlgorithmECDSA, nil
 	case ed25519.PublicKey:
+		if len(key) != ed25519.PublicKeySize {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ed25519: public key of " + strconv.Itoa(len(key)) + " bytes"}
+		}
 		return types.AlgorithmEd25519, nil
+	case *mldsa.PublicKey:
+		if key == nil || *key == (mldsa.PublicKey{}) {
+			return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: "ml-dsa: malformed public key"}
+		}
+		return types.KeyAlgorithmString(key.Parameters().String()), nil
 	}
 	return "", &errs.Detail{Err: ErrUnsupportedKey, Detail: fmt.Sprintf("%T", publicKey)}
 }
@@ -121,10 +181,10 @@ func (a algorithm) signerOpts() crypto.SignerOpts {
 	return a.hash
 }
 
-// verify checks one signature over message.
-func (a algorithm) verify(publicKey crypto.PublicKey, message, signature []byte) error {
+// verify checks one signature over digest, what a.digest returned.
+func (a algorithm) verify(publicKey crypto.PublicKey, digest, signature []byte) error {
 	return types.NewVerifier(&types.VerifyOpts{Hash: a.hash, PSSOptions: a.pssOptions()}).
-		Verify(publicKey, a.digest(message), signature)
+		Verify(publicKey, digest, signature)
 }
 
 // namedAlgorithm reads the algorithm name of a payload that is not verified

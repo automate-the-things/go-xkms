@@ -565,7 +565,7 @@ func (s *Server) handleAuthRefresh(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		writeErrorWithMessage(w, ErrUnauthorized, "invalid refresh token", http.StatusUnauthorized)
+		writeErrorWithMessage(w, ErrUnauthorized, "invalid refresh token, sign in again", http.StatusUnauthorized)
 		return
 	}
 

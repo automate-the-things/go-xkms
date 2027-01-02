@@ -340,8 +340,9 @@ unrecoverable token error; 2.7.0 returns `CKR_ENCRYPTED_DATA_INVALID`. This
 backend reports a ciphertext refusal as sealed-data authentication only for
 a code that names the ciphertext, never for `CKR_GENERAL_ERROR`, so PKCS#11
 tamper is classified only on SoftHSM ≥ 2.7.0 (or a token that answers with
-`CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE` or
-`CKR_AEAD_DECRYPT_FAILED`). Unchanged between the two releases: RSA-OAEP is
+`CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE`,
+`CKR_AEAD_DECRYPT_FAILED` or, from `C_Decrypt`, `CKR_SIGNATURE_INVALID`; the
+table is `ckr.NamesCiphertext` in `pkg/pkcs11/ckr`). Unchanged between the two releases: RSA-OAEP is
 still SHA-1 only (see `docs/password-vault/engineering.md`).
 
 `TestSupportedSoftHSM_ReportsTamperAsSealedDataAuthentication`
@@ -413,6 +414,16 @@ needs no KVM and no Arm hardware.
   with its key sizes and flags. When a new OP-TEE release changes the list,
   `TestMechanismList_OnOPTEE` prints each line that differs, in the form the
   file has.
+- **An altered ciphertext.** By its source, the token answers
+  `CKR_SIGNATURE_INVALID` from `C_Decrypt` when an AES-GCM ciphertext, its tag
+  or its additional data was altered, and `CKR_ENCRYPTED_DATA_LEN_RANGE` when
+  the input is shorter than the tag. Both are `ErrCiphertextRejected`, and
+  `types.ErrSealedDataAuthentication` through `Unseal`. The backend refuses a
+  tag of the wrong length itself, so the second value is not expected through
+  it. From `C_Verify`, `CKR_SIGNATURE_INVALID` remains
+  `backend.ErrSignatureInvalid`. `TestDecrypt_AlteredOnOPTEE` and
+  `TestUnseal_AlteredOnOPTEE` make each alteration in the machine and log the
+  value the token gave.
 
 The boot and the tests take two to four minutes on a busy host without KVM.
 The first run also downloads the image, which is several GB.

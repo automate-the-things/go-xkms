@@ -45,6 +45,7 @@ type cloudFactoryConfig struct {
 type cloudFactoryCase struct {
 	backend  BackendType
 	settings map[string]interface{}
+	secrets  []string // settings the test adds, each a sealed value
 	build    func(settings map[string]interface{}) (cloudFactoryConfig, error)
 }
 
@@ -58,6 +59,10 @@ var cloudFactoryCases []cloudFactoryCase
 // a storage entry that is not one.
 func TestCloudFactories_ConfigPassesValidate(t *testing.T) {
 	for _, tc := range cloudFactoryCases {
+		tc.settings = maps.Clone(tc.settings)
+		for _, key := range tc.secrets {
+			tc.settings[key] = testSecret(t, "test-secret")
+		}
 		build := func(t *testing.T, config *AutoConfig) (map[string]interface{}, cloudFactoryConfig) {
 			t.Helper()
 			settings, err := resolveBackendConfig(config, tc.backend)

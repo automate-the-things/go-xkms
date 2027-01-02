@@ -30,6 +30,9 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/audit"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 )
 
 // testHook is a Hook whose answers the test gives.
@@ -524,9 +527,32 @@ func TestDecide_HookCannotChangeTheOrder(t *testing.T) {
 				b.DeviceInfo.DeviceID = "other"
 			},
 		},
-		"array": {
-			func() any { return [1][]byte{{1}} },
-			func(binding any) { binding.([1][]byte)[0][0] = 0 },
+		"pointer to a stored binding": {
+			func() any {
+				return &entities.ExternalAccountBinding{
+					ID: "k1", UsedAt: new(time.Time), ExpiresAt: new(time.Time),
+					DeviceInfo: &entities.EABDeviceInfo{Metadata: map[string]string{"a": "b"}},
+				}
+			},
+			func(binding any) {
+				b := binding.(*entities.ExternalAccountBinding)
+				b.ID = "other"
+				*b.UsedAt = time.Unix(1, 0)
+				*b.ExpiresAt = time.Unix(1, 0)
+				b.DeviceInfo.Metadata["a"] = "other"
+			},
+		},
+		"nil pointer to a stored binding": {
+			func() any { return (*entities.ExternalAccountBinding)(nil) },
+			func(any) {},
+		},
+		"key ID": {func() any { return "k1" }, func(any) {}},
+		"one object twice": {
+			func() any {
+				shared := map[string]any{"a": "b"}
+				return map[string]any{"first": shared, "second": []any{shared, shared}, "empty": []any{[]any{}}}
+			},
+			func(binding any) { binding.(map[string]any)["first"].(map[string]any)["a"] = "other" },
 		},
 		"unbound": {func() any { return nil }, func(any) {}},
 	} {
@@ -580,6 +606,73 @@ func hookCannotChange(t *testing.T, binding func() any, change func(binding any)
 	require.NoError(t, err)
 	assert.Equal(t, want, second)
 	assert.Equal(t, full(), req)
+}
+
+// hiddenState is a binding with mutable data behind an unexported field.
+type hiddenState struct{ state map[string]string }
+
+// TestDecide_BindingThatCannotBeCopied: an order whose account has a binding
+// of a type the copy does not know is refused, and no hook sees it.
+func TestDecide_BindingThatCannotBeCopied(t *testing.T) {
+	hidden := hiddenState{state: map[string]string{"a": "b"}}
+	object := map[string]any{"kid": "k1"}
+	object["self"] = object
+	list := []any{"a", nil}
+	list[1] = list
+	inner := map[string]any{}
+	outer := map[string]any{"list": []any{inner}}
+	inner["outer"] = outer
+	for name, binding := range map[string]any{
+		"unexported field": hidden,
+		"pointer":          &hidden,
+		"array":            [1][]byte{{1}},
+		"in an object":     map[string]any{"nested": map[string]any{"a": hidden}},
+		"in a list":        map[string]any{"list": []any{"a", &hidden}},
+		"object in itself": object,
+		"list in itself":   list,
+		"longer cycle":     outer,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var asked int
+			trail := &memoryTrail{}
+			req := requestAt(PointNewOrder)
+			req.Account.ExternalAccountBinding = binding
+
+			outcome, err := registryOf(t, answering("a", Decision{Answer: Allow}, &asked)).Decide(context.Background(), trail, req)
+
+			require.ErrorIs(t, err, ErrInvalidRequest)
+			assert.Zero(t, outcome)
+			assert.Zero(t, asked)
+			assert.Empty(t, trail.events)
+		})
+	}
+}
+
+// TestDecide_BindingFromTheAccountStore: an account's binding as the store
+// returns it is one that can be copied.
+func TestDecide_BindingFromTheAccountStore(t *testing.T) {
+	kv, err := kvadapter.New(storage.NewMemory())
+	require.NoError(t, err)
+	factory, err := objstore.NewFactoryFromKVStore(kv)
+	require.NoError(t, err)
+	accounts, err := factory.AccountDAO()
+	require.NoError(t, err)
+	account := requestAt(PointNewOrder).Account
+	require.NoError(t, json.Unmarshal([]byte(`{"protected":"p","n":1,"list":[true,null,{"a":"b"}]}`), &account.ExternalAccountBinding))
+	require.NoError(t, accounts.Save(context.Background(), account))
+
+	req := requestAt(PointNewOrder)
+	req.Account, err = accounts.Get(context.Background(), account.ID)
+	require.NoError(t, err)
+	var seen any
+	hook := &testHook{name: "a", version: "v1", admit: func(_ context.Context, req Request) (Decision, error) {
+		seen = req.Account.ExternalAccountBinding
+		return Decision{Answer: Allow}, nil
+	}}
+	_, err = registryOf(t, hook).Decide(context.Background(), &memoryTrail{}, req)
+
+	require.NoError(t, err)
+	assert.Equal(t, account.ExternalAccountBinding, seen)
 }
 
 func TestDeniedError_ProblemIsSendable(t *testing.T) {
