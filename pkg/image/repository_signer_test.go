@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
+	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 	"github.com/jeremyhahn/go-xkms/pkg/signing"
+	"github.com/jeremyhahn/go-xkms/pkg/signing/dsse"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil/releasesigningtest"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -247,22 +249,6 @@ func (s *fixedPSSSigner) Sign(r io.Reader, digest []byte, _ crypto.SignerOpts) (
 
 func (s *fixedPSSSigner) SignsPKCS1v15() bool { return false }
 
-func TestNewRepositorySigner_RefusesAFixedPSSKey(t *testing.T) {
-	f := newSignerFixture(t, registryConfig{referrers: true})
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	pss := &fixedPSSSigner{key: key}
-	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"team/app": pss}}
-
-	_, err = NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
-		Certificate: f.pki.codeSigning(t, pss.Public()),
-		Chain:       []*x509.Certificate{f.pki.certificate},
-		Registry:    f.client,
-		Log:         &tlogRecorder{},
-	})
-	require.ErrorIs(t, err, ErrUnsupportedKey, "an RSA key that cannot sign PKCS#1 v1.5 publishes no unverifiable image")
-}
-
 // fixedHashSigner is an RSA key that signs PKCS#1 v1.5 only over one hash,
 // as a Cloud KMS RSA_SIGN_PKCS1_4096_SHA512 key does.
 type fixedHashSigner struct {
@@ -288,32 +274,79 @@ func (s *fixedHashSigner) SignsPKCS1v15() bool { return true }
 
 func (s *fixedHashSigner) SignsPKCS1v15With(h crypto.Hash) bool { return h == s.hash }
 
-func TestNewRepositorySigner_RefusesAFixedHashKeyOfAnotherHash(t *testing.T) {
-	f := newSignerFixture(t, registryConfig{referrers: true})
-	key, err := rsa.GenerateKey(rand.Reader, 2048)
-	require.NoError(t, err)
-	sha512Key := &fixedHashSigner{key: key, hash: crypto.SHA512}
-	source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"team/app": sha512Key}}
+// TestNewRepositorySigner_SignsWithAFixedSchemeKey signs an image with a key
+// whose backend fixes a padding or a hash, and verifies it: the repository
+// signer picks the algorithm the key signs, within the crypto policies.
+func TestNewRepositorySigner_SignsWithAFixedSchemeKey(t *testing.T) {
+	key := newRSAKey(t)
+	tests := map[string]struct {
+		key    crypto.Signer
+		policy *cryptoagility.Policy
+		want   cryptoagility.Name
+	}{
+		"PKCS#1 v1.5 with SHA-256":  {key: &fixedHashSigner{key: key, hash: crypto.SHA256}, want: nameRSA256},
+		"PKCS#1 v1.5 with SHA-512":  {key: &fixedHashSigner{key: key, hash: crypto.SHA512}, want: nameRSA512},
+		"RSA-PSS with SHA-256":      {key: &fixedPSSKMSSigner{fixedPSSSigner{key: key}}, want: namePSS256},
+		"policy permits SHA384-RSA": {key: kms(key), policy: allows(nameRSA384), want: nameRSA384},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newSignerFixture(t, registryConfig{referrers: true})
+			source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"team/app": tt.key}}
+			signer, err := NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
+				Certificate:  f.pki.codeSigning(t, tt.key.Public()),
+				Chain:        []*x509.Certificate{f.pki.certificate},
+				Registry:     f.client,
+				Log:          &tlogRecorder{},
+				TenantPolicy: tt.policy,
+			})
+			require.NoError(t, err)
+			result, err := signer.SignImage(t.Context(), f.ref, nil)
+			require.NoError(t, err)
+			env, err := dsse.Parse(result.Envelope, dsse.PayloadTypeInToto)
+			require.NoError(t, err)
+			statement, err := dsse.ParseStatement(env.Payload)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, statement.SignatureAlgorithm)
 
-	_, err = NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
-		Certificate: f.pki.codeSigning(t, sha512Key.Public()),
-		Chain:       []*x509.Certificate{f.pki.certificate},
-		Registry:    f.client,
-		Log:         &tlogRecorder{},
-	})
-	var unsupported *UnsupportedRSAKeyError
-	require.ErrorAs(t, err, &unsupported, "an RSA key fixed to another hash publishes no unverifiable image")
-	assert.Equal(t, crypto.SHA256, unsupported.Hash)
-	require.ErrorIs(t, err, ErrUnsupportedKey)
+			verified, err := f.verifier(t, VerifierConfig[purpose]{TenantPolicy: tt.policy}).VerifyImage(t.Context(), f.ref)
+			require.NoError(t, err)
+			assert.Equal(t, f.digest, verified.Digest)
+		})
+	}
+}
 
-	// The same key fixed to SHA-256 signs.
-	sha256Key := &fixedHashSigner{key: key, hash: crypto.SHA256}
-	source.signers["team/app"] = sha256Key
-	_, err = NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
-		Certificate: f.pki.codeSigning(t, sha256Key.Public()),
-		Chain:       []*x509.Certificate{f.pki.certificate},
-		Registry:    f.client,
-		Log:         &tlogRecorder{},
-	})
-	require.NoError(t, err)
+// TestNewRepositorySigner_RefusesAKeyNothingFits checks a key that makes
+// none of the signatures an envelope may have, and one whose only signature
+// a crypto policy does not permit.
+func TestNewRepositorySigner_RefusesAKeyNothingFits(t *testing.T) {
+	key := newRSAKey(t)
+	tests := map[string]struct {
+		key    crypto.Signer
+		policy *cryptoagility.Policy
+		want   []error
+	}{
+		"fixed to SHA-224": {key: &fixedHashSigner{key: key, hash: crypto.SHA224}, want: []error{ErrUnsupportedKey, dsse.ErrAlgorithm}},
+		"fixed outside the policy": {
+			key: &fixedHashSigner{key: key, hash: crypto.SHA512}, policy: allows(nameRSA256),
+			want: []error{ErrUnsupportedKey, cryptoagility.ErrNoAllowedAlgorithm},
+		},
+		"policy permits no RSA": {key: kms(key), policy: allows(nameEd25519), want: []error{cryptoagility.ErrNoAllowedAlgorithm}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := newSignerFixture(t, registryConfig{referrers: true})
+			source := &fakeRepositorySigners{signers: map[string]crypto.Signer{"team/app": tt.key}}
+			_, err := NewRepositorySigner(t.Context(), source, "team/app", &SignerConfig{
+				Certificate:    f.pki.codeSigning(t, tt.key.Public()),
+				Chain:          []*x509.Certificate{f.pki.certificate},
+				Registry:       f.client,
+				Log:            &tlogRecorder{},
+				OperatorPolicy: tt.policy,
+			})
+			for _, want := range tt.want {
+				require.ErrorIs(t, err, want)
+			}
+		})
+	}
 }

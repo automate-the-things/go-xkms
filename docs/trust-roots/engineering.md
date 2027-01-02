@@ -24,9 +24,10 @@
 | `(*DAOStore).ApplyRootList(ctx, RootListAuthority, signed)` | `rootlist_dao.go:93` | verifies a signed list and replaces the roots of its purpose; see [architecture.md](architecture.md#signed-trust-root-lists) |
 | `(*DAOStore).RootListPosition`, `RootListPositions` | `rootlist_dao.go:244`, `:257` | the position of the held list of one purpose, or of every held list |
 | `(*DAOStore).RemovedFingerprints` | `dao_store.go:1023` | the fingerprints of withdrawn roots |
-| `RootListAuthority`, `RootList`, `RootListEnvelope`, `RootListPosition` | `rootlist.go:75-113` | the authority with the crypto policies its signature must satisfy, the payload, the DSSE envelope and the held position |
-| `RootListPAE`, `RootListPayloadType` | `rootlist.go:124`, `:35` | the bytes an authority signs, and the payload type |
-| `ErrRootListUnsigned`, `ErrRootListAuthority`, `ErrRootListStale`, `ErrRootListInvalid` | `rootlist.go:43-57` | no signature; another key or purpose than the authority's; not newer than the held list; malformed |
+| `RootListAuthority`, `RootList`, `RootListPosition` | `rootlist.go:76`, `:87`, `:103` | the authority with the crypto policies its signature must satisfy, the payload and the held position |
+| `RootListPayloadType` | `rootlist.go:39` | the payload type of a signed list |
+| `dsse.Envelope`, `dsse.PAE` | `pkg/signing/dsse/envelope.go:32`, `:56` | the DSSE envelope of a signed list, and the bytes an authority signs |
+| `ErrRootListUnsigned`, `ErrRootListAuthority`, `ErrRootListStale`, `ErrRootListInvalid` | `rootlist.go:47-61` | no signature; another key or purpose than the authority's; not newer than the held list; malformed |
 
 `pkg/xkms`: `SetTrustRootStore`, `TrustRootStore` and the five
 `TrustRoot*` methods (`servicer_trust_roots.go:34-158`), the

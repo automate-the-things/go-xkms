@@ -17,6 +17,7 @@ import (
 	"crypto"
 	"crypto/rand"
 	"encoding/json"
+	"reflect"
 	"strconv"
 	"time"
 
@@ -56,7 +57,7 @@ type Signer struct {
 // algorithm the key or its backend does not sign with is ErrAlgorithm, one
 // outside a policy cryptoagility.ErrNoAllowedAlgorithm.
 func NewSigner(handle crypto.Signer, opts SignOptions) (*Signer, error) {
-	if handle == nil {
+	if isNil(handle) {
 		return nil, &errs.Detail{Err: ErrUnsupportedKey, Detail: "no signer"}
 	}
 	publicKey, err := standardKey(handle.Public())
@@ -76,15 +77,32 @@ func NewSigner(handle crypto.Signer, opts SignOptions) (*Signer, error) {
 	return &Signer{handle: handle, publicKey: publicKey, name: opts.Algorithm, algorithm: alg, keyID: opts.KeyID}, nil
 }
 
+// isNil reports a handle that is nil, or that holds the nil value of its
+// type, such as a nil *ecdsa.PrivateKey: its methods may panic.
+func isNil(handle crypto.Signer) bool {
+	if handle == nil {
+		return true
+	}
+	switch value := reflect.ValueOf(handle); value.Kind() {
+	case reflect.Pointer, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return value.IsNil()
+	}
+	return false
+}
+
 // backendSigns is false for a handle that says its backend fixes another
-// padding or another hash than alg's. A handle that says nothing, and one
-// that fixes RSA-PSS but cannot say with which hash, is found out by Sign,
-// which checks what it returns.
+// padding or another hash than alg's: SignsPSSWith says it for RSA-PSS, and
+// SignsPKCS1v15 and SignsPKCS1v15With for PKCS#1 v1.5. A handle that says
+// nothing, and one that fixes RSA-PSS but has no SignsPSSWith, is found out
+// by Sign, which checks what it returns.
 func backendSigns(handle crypto.Signer, alg algorithm) bool {
 	if alg.key != types.AlgorithmRSA {
 		return true
 	}
 	if alg.pss {
+		if p, ok := handle.(interface{ SignsPSSWith(crypto.Hash) bool }); ok {
+			return p.SignsPSSWith(alg.hash)
+		}
 		return !fixesPKCS1v15(handle)
 	}
 	if p, ok := handle.(interface{ SignsPKCS1v15() bool }); ok && !p.SignsPKCS1v15() {

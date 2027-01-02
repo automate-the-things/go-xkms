@@ -353,7 +353,9 @@ func (s *XKMSSigner) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([
 // is instead of hashing it a second time. A pure Ed25519 caller passes the
 // message with a zero hash, which the service signs unchanged. A digest
 // whose length is not opts.HashFunc().Size() is refused before it is sent,
-// so it is never signed as a digest it is not.
+// so it is never signed as a digest it is not. For an RSA key,
+// *rsa.PSSOptions ask for RSA-PSS with their salt length; any other opts ask
+// for PKCS#1 v1.5.
 func newSignRequest(backend, keyID string, pub crypto.PublicKey, digest []byte, opts crypto.SignerOpts) (*transport.SignRequest, error) {
 	hashStr := ""
 	if opts != nil {
@@ -369,13 +371,31 @@ func newSignRequest(backend, keyID string, pub crypto.PublicKey, digest []byte, 
 	if dataIsDigest && len(digest) != opts.HashFunc().Size() {
 		return nil, fmt.Errorf("%w: digest is %d bytes, %s needs %d", errDigestLength, len(digest), hashStr, opts.HashFunc().Size())
 	}
-	return &transport.SignRequest{
+	req := &transport.SignRequest{
 		Backend:      backend,
 		KeyID:        keyID,
 		Data:         digest,
 		Hash:         hashStr,
 		DataIsDigest: dataIsDigest,
-	}, nil
+	}
+	pss, isPSS := opts.(*rsa.PSSOptions)
+	if _, isRSA := pub.(*rsa.PublicKey); !isRSA || !isPSS {
+		return req, nil
+	}
+	if !dataIsDigest {
+		return nil, fmt.Errorf("%w: hash %d is not supported", errPSSOptions, uint(pss.Hash))
+	}
+	req.Padding = "pss"
+	switch {
+	case pss.SaltLength == rsa.PSSSaltLengthEqualsHash:
+		// The service reads a length in bytes, and zero as automatic.
+		req.SaltLength = pss.Hash.Size()
+	case pss.SaltLength >= rsa.PSSSaltLengthAuto:
+		req.SaltLength = pss.SaltLength
+	default:
+		return nil, fmt.Errorf("%w: salt length %d", errPSSOptions, pss.SaltLength)
+	}
+	return req, nil
 }
 
 // XKMSSigner signs images when its KMSKey names a KMS store.
@@ -384,6 +404,11 @@ var _ ImageKMSSigner = (*XKMSSigner)(nil)
 // errDigestLength is wrapped in the ErrSignerSign XKMSSigner.Sign returns when an RSA or ECDSA
 // caller passes a digest whose length does not match opts.HashFunc().
 var errDigestLength = errors.New("xkms signer: digest length does not match the hash")
+
+// errPSSOptions is wrapped in the ErrSignerSign XKMSSigner.Sign returns for
+// RSA-PSS options the service could not follow: no supported hash, or a
+// negative salt length that is not one of crypto/rsa's.
+var errPSSOptions = errors.New("xkms signer: invalid RSA-PSS options")
 
 // XKMSDecrypter wraps an XKMS SDK client key into the crypto.Decrypter interface.
 // This allows XKMS-managed keys to be used with standard Go TLS for RSA key

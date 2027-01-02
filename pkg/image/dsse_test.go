@@ -36,6 +36,17 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
+const (
+	nameRSA384 = cryptoagility.Name(types.SigSHA384WithRSA)
+	nameRSA512 = cryptoagility.Name(types.SigSHA512WithRSA)
+	namePSS256 = cryptoagility.Name(types.SigSHA256WithRSAPSS)
+)
+
+// allows returns a policy that permits only names for an image envelope.
+func allows(names ...cryptoagility.Name) *cryptoagility.Policy {
+	return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, Allowed: names}}}
+}
+
 func TestEnvelopeAlgorithm_ECDSAHashFollowsCurve(t *testing.T) {
 	tests := map[string]struct {
 		curve elliptic.Curve
@@ -84,11 +95,6 @@ func (s *fixedPSSKMSSigner) KMSKey() kmsprovenance.Key {
 // the key's backend makes and both policies permit, SHA-256 with PKCS#1 v1.5
 // where nothing says another, and that the image then verifies.
 func TestSigner_SignImage_RSAAlgorithm(t *testing.T) {
-	nameRSA384, nameRSA512 := cryptoagility.Name(types.SigSHA384WithRSA), cryptoagility.Name(types.SigSHA512WithRSA)
-	namePSS256 := cryptoagility.Name(types.SigSHA256WithRSAPSS)
-	allows := func(names ...cryptoagility.Name) *cryptoagility.Policy {
-		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{{Use: cryptoagility.UseSignedDocument, Allowed: names}}}
-	}
 	key := newRSAKey(t)
 	fixedSHA512 := &fixedHashSigner{key: key, hash: crypto.SHA512}
 	tests := map[string]struct {

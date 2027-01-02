@@ -287,6 +287,43 @@ func TestOpaqueSigner_SignsPKCS1v15With(t *testing.T) {
 	}
 }
 
+// A key fixed to RSASSA-PSS says which hash, so an image envelope names the
+// algorithm the key signs.
+func TestOpaqueSigner_SignsPSSWith(t *testing.T) {
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	tests := map[string]struct {
+		pub    crypto.PublicKey
+		sigAlg x509.SignatureAlgorithm
+		store  types.StoreType
+		signs  []crypto.Hash
+	}{
+		"fixed PSS SHA-256":          {rsaKey.Public(), x509.SHA256WithRSAPSS, types.StoreGCPKMS, []crypto.Hash{crypto.SHA256}},
+		"fixed PSS SHA-512":          {rsaKey.Public(), x509.SHA512WithRSAPSS, types.StoreGCPKMS, []crypto.Hash{crypto.SHA512}},
+		"fixed PKCS#1 v1.5":          {rsaKey.Public(), x509.SHA256WithRSA, types.StoreGCPKMS, nil},
+		"GCP key of unknown alg":     {rsaKey.Public(), x509.UnknownSignatureAlgorithm, types.StoreGCPKMS, nil},
+		"software key follows opts":  {rsaKey.Public(), x509.SHA256WithRSA, types.StoreSoftware, []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}},
+		"TPM fixed PSS SHA-384":      {rsaKey.Public(), x509.SHA384WithRSAPSS, types.StoreTPM2, []crypto.Hash{crypto.SHA384}},
+		"TPM fixed PKCS#1 v1.5":      {rsaKey.Public(), x509.SHA256WithRSA, types.StoreTPM2, nil},
+		"TPM without a fixed scheme": {rsaKey.Public(), x509.UnknownSignatureAlgorithm, types.StoreTPM2, []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}},
+		"non-RSA key":                {ecKey.Public(), x509.ECDSAWithSHA256, types.StoreGCPKMS, []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			o := opaqueSigner{pub: tt.pub, sigAlg: tt.sigAlg, store: tt.store}
+			var signs []crypto.Hash
+			for _, h := range []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512} {
+				if o.SignsPSSWith(h) {
+					signs = append(signs, h)
+				}
+			}
+			assert.Equal(t, tt.signs, signs)
+		})
+	}
+}
+
 // TestRepositorySigner_IsOpaque checks that the signer exposes only Public
 // and Sign: a caller cannot type-assert it back to the backend's private key
 // (a software backend's signer is the *ecdsa.PrivateKey itself).

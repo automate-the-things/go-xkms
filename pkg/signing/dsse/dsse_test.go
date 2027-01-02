@@ -23,8 +23,10 @@ import (
 	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
+	"hash"
 	"io"
 	"math/big"
 	"slices"
@@ -124,6 +126,16 @@ type fixedSigner struct {
 func (s *fixedSigner) SignsPKCS1v15() bool { return s.hash != 0 }
 
 func (s *fixedSigner) SignsPKCS1v15With(hash crypto.Hash) bool { return s.hash == hash }
+
+// fixedPSSSigner is an RSA handle whose backend signs RSA-PSS with one hash
+// only, and says so.
+type fixedPSSSigner struct{ fixedSigner }
+
+func (s *fixedPSSSigner) SignsPKCS1v15() bool { return false }
+
+func (s *fixedPSSSigner) SignsPKCS1v15With(crypto.Hash) bool { return false }
+
+func (s *fixedPSSSigner) SignsPSSWith(hash crypto.Hash) bool { return s.hash == hash }
 
 // pssSigner signs RSA-PSS whatever it is asked for, and does not say so.
 type pssSigner struct{ *rsa.PrivateKey }
@@ -287,6 +299,7 @@ func TestNewSigner_Refuses(t *testing.T) {
 	p256, rsaKey := newECDSAKey(t, elliptic.P256()), newRSAKey(t)
 	fixedPSS := &fixedSigner{countingSigner: countingSigner{Signer: rsaKey}}
 	fixedSHA512 := &fixedSigner{countingSigner: countingSigner{Signer: rsaKey}, hash: crypto.SHA512}
+	fixedPSS512 := &fixedPSSSigner{fixedSigner{countingSigner: countingSigner{Signer: rsaKey}, hash: crypto.SHA512}}
 
 	tests := map[string]struct {
 		handle crypto.Signer
@@ -303,6 +316,8 @@ func TestNewSigner_Refuses(t *testing.T) {
 		"backend fixes PSS":    {fixedPSS, signOptions(nameRS256), ErrAlgorithm},
 		"backend fixes a hash": {fixedSHA512, signOptions(nameRS256), ErrAlgorithm},
 		"backend fixes PKCS1":  {fixedSHA512, signOptions(namePS512), ErrAlgorithm},
+		"backend's PSS hash":   {fixedPSS512, signOptions(namePS256), ErrAlgorithm},
+		"PSS hash, PKCS1":      {fixedPSS512, signOptions(nameRS512), ErrAlgorithm},
 		"no use":               {p256, SignOptions{Algorithm: nameES256}, cryptoagility.ErrNoAllowedAlgorithm},
 		"outside the operator policy": {p256, SignOptions{Algorithm: nameES256, Use: cryptoagility.UseSignedDocument,
 			Operator: documentPolicy(cryptoagility.UsePolicy{Allowed: []cryptoagility.Name{nameES384}})}, cryptoagility.ErrNoAllowedAlgorithm},
@@ -318,17 +333,42 @@ func TestNewSigner_Refuses(t *testing.T) {
 			assert.Nil(t, signer)
 		})
 	}
-	assert.Zero(t, fixedPSS.uses+fixedSHA512.uses, "a refused handle does not sign")
+	assert.Zero(t, fixedPSS.uses+fixedSHA512.uses+fixedPSS512.uses, "a refused handle does not sign")
 
-	signer, err := NewSigner(fixedSHA512, signOptions(nameRS512))
-	require.NoError(t, err, "the hash the backend fixes is the algorithm's")
-	env, err := signer.SignStatement(testStatement())
-	require.NoError(t, err)
-	require.NoError(t, verify(env, rsaKey.Public()))
+	for name, handle := range map[cryptoagility.Name]crypto.Signer{nameRS512: fixedSHA512, namePS512: fixedPSS512} {
+		signer, err := NewSigner(handle, signOptions(name))
+		require.NoError(t, err, "the hash the backend fixes is the algorithm's")
+		env, err := signer.SignStatement(testStatement())
+		require.NoError(t, err)
+		require.NoError(t, verify(env, rsaKey.Public()))
+	}
 }
 
 // TestMalformedKey checks that signing and verification refuse a public key
 // that is nil, of a wrong length or not a point, and do not panic on it.
+func TestNewSigner_RefusesNilOfAType(t *testing.T) {
+	tests := map[string]struct {
+		handle crypto.Signer
+		name   cryptoagility.Name
+	}{
+		"ECDSA":          {(*ecdsa.PrivateKey)(nil), nameES256},
+		"RSA":            {(*rsa.PrivateKey)(nil), nameRS256},
+		"Ed25519":        {ed25519.PrivateKey(nil), nameEd25519},
+		"ML-DSA":         {(*mldsa.PrivateKey)(nil), nameMLDSA65},
+		"backend ML-DSA": {(*quantum.MLDSAPrivateKey)(nil), nameMLDSA65},
+		"backend handle": {(*fixedSigner)(nil), nameRS256},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			var signer *Signer
+			var err error
+			require.NotPanics(t, func() { signer, err = NewSigner(tt.handle, signOptions(tt.name)) })
+			require.ErrorIs(t, err, ErrUnsupportedKey)
+			assert.Nil(t, signer)
+		})
+	}
+}
+
 func TestMalformedKey(t *testing.T) {
 	offCurve := ecdsa.PublicKey(ecdsaPoint{Curve: elliptic.P256(), X: big.NewInt(1), Y: big.NewInt(1)})
 	onlyX := ecdsa.PublicKey(ecdsaPoint{Curve: elliptic.P256(), X: big.NewInt(1)})
@@ -354,6 +394,9 @@ func TestMalformedKey(t *testing.T) {
 		"RSA key, no modulus":    {&rsa.PublicKey{E: 65537}, nameRS256},
 		"RSA key, zero modulus":  {&rsa.PublicKey{N: new(big.Int), E: 65537}, nameRS256},
 		"RSA key, no exponent":   {&rsa.PublicKey{N: newRSAKey(t).N}, nameRS256},
+		"RSA key, even modulus":  {&rsa.PublicKey{N: new(big.Int).Lsh(newRSAKey(t).N, 1), E: 65537}, nameRS256},
+		"RSA key, exponent 2":    {&rsa.PublicKey{N: newRSAKey(t).N, E: 2}, nameRS256},
+		"RSA key, even exponent": {&rsa.PublicKey{N: newRSAKey(t).N, E: 65536}, nameRS256},
 		"nil Ed25519 key":        {ed25519.PublicKey(nil), nameEd25519},
 		"Ed25519 key, too short": {ed[:len(ed)-1], nameEd25519},
 		"Ed25519 key, too long":  {append(slices.Clone(ed), 0), nameEd25519},
@@ -557,6 +600,30 @@ func TestVerify_UnnamedTriesEachThatFits(t *testing.T) {
 			require.ErrorIs(t, err, ErrAlgorithm, "a name the payload gives is not passed over")
 		})
 	}
+}
+
+// TestVerify_RepeatedCandidateIsHashedOnce counts the digests Verify makes. It
+// is not parallel: it replaces the process's SHA-384 while it runs.
+func TestVerify_RepeatedCandidateIsHashedOnce(t *testing.T) {
+	key := newRSAKey(t)
+	env := signWith(t, key, nameRS384, []byte("{}"))
+	wrong := Signature{Sig: []byte("signature")}
+	env.Signatures = []Signature{wrong, wrong, env.Signatures[0]}
+
+	digests := 0
+	crypto.RegisterHash(crypto.SHA384, func() hash.Hash {
+		digests++
+		return sha512.New384()
+	})
+	t.Cleanup(func() { crypto.RegisterHash(crypto.SHA384, sha512.New384) })
+
+	require.NoError(t, verify(env, key.Public(), nameRS384, nameRS384, nameES384, nameRS384))
+	assert.Equal(t, 1, digests, "one digest for one algorithm")
+
+	err := verify(env, key.Public(), nameES384, nameES384)
+	require.ErrorIs(t, err, ErrSignatureInvalid)
+	require.ErrorIs(t, err, ErrAlgorithm, "a repeated name that does not fit the key is still a misfit")
+	assert.Equal(t, 1, digests, "nothing is hashed for a key no name fits")
 }
 
 func TestVerify_Errors(t *testing.T) {

@@ -16,8 +16,10 @@ package truststore
 import (
 	"context"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/x509"
@@ -47,6 +49,12 @@ func newTestListAuthority(t *testing.T, name string) testListAuthority {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
+	return newTestListAuthorityOf(t, name, key)
+}
+
+// newTestListAuthorityOf is the authority whose key is key.
+func newTestListAuthorityOf(t *testing.T, name string, key crypto.Signer) testListAuthority {
+	t.Helper()
 	template := &x509.Certificate{
 		SerialNumber: big.NewInt(time.Now().UnixNano()),
 		Subject:      pkix.Name{CommonName: name},
@@ -54,7 +62,7 @@ func newTestListAuthority(t *testing.T, name string) testListAuthority {
 		NotAfter:     time.Now().Add(24 * time.Hour),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	der, err := x509.CreateCertificate(rand.Reader, template, template, key.Public(), key)
 	require.NoError(t, err)
 	cert, err := x509.ParseCertificate(der)
 	require.NoError(t, err)
@@ -475,6 +483,58 @@ func TestVerifyRootList_ThroughDSSE(t *testing.T) {
 // TestApplyRootList_PolicyRefusesSignature checks that a list whose signature
 // the operator's or the tenant's policy refuses changes nothing: neither the
 // roots nor the position.
+func TestVerifyRootList_MLDSA65Authority(t *testing.T) {
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	require.NoError(t, err)
+	auth := newTestListAuthorityOf(t, "authority", key)
+	root := generateTestCert(t, "Root")
+	signed := func(name cryptoagility.Name) []byte {
+		payload, err := json.Marshal(RootList{Purpose: PurposeTPMManufacturer, Sequence: 1, Roots: [][]byte{root.Raw}, SignatureAlgorithm: name})
+		require.NoError(t, err)
+		sig, err := key.Sign(rand.Reader, dsse.PAE(RootListPayloadType, payload), crypto.Hash(0))
+		require.NoError(t, err)
+		out, err := json.Marshal(dsse.Envelope{
+			PayloadType: RootListPayloadType,
+			Payload:     payload,
+			Signatures:  []dsse.Signature{{KeyID: Fingerprint(auth.cert), Sig: sig}},
+		})
+		require.NoError(t, err)
+		return out
+	}
+
+	list, err := verifyRootList(auth.authority(PurposeTPMManufacturer), signed(cryptoagility.Name(types.QuantumAlgorithmMLDSA65)))
+	require.NoError(t, err)
+	assert.Equal(t, []string{Fingerprint(root)}, fingerprints(list.roots))
+
+	list, err = verifyRootList(auth.authority(PurposeTPMManufacturer), signed(""))
+	require.ErrorIs(t, err, ErrRootListAuthority)
+	require.ErrorIs(t, err, dsse.ErrAlgorithm, "no list by an ML-DSA key goes without a name")
+	assert.Nil(t, list)
+}
+
+func TestVerifyRootList_UnsupportedAuthorityKey(t *testing.T) {
+	p224, err := ecdsa.GenerateKey(elliptic.P224(), rand.Reader)
+	require.NoError(t, err)
+	exchange, err := ecdh.X25519().GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	signer := newTestListAuthority(t, "authority")
+	payload, err := json.Marshal(RootList{Purpose: PurposeTPMManufacturer, Sequence: 1, SignatureAlgorithm: cryptoagility.Name(types.SigECDSAWithSHA256)})
+	require.NoError(t, err)
+
+	for want, publicKey := range map[string]crypto.PublicKey{
+		"unsupported authority curve P-224":         p224.Public(),
+		"unsupported authority key *ecdh.PublicKey": exchange.Public(),
+	} {
+		t.Run(want, func(t *testing.T) {
+			authority := signer.authority(PurposeTPMManufacturer)
+			authority.Certificate = &x509.Certificate{Raw: signer.cert.Raw, PublicKey: publicKey}
+			_, err := verifyRootList(authority, signer.sign(t, payload))
+			require.ErrorIs(t, err, ErrRootListAuthority)
+			require.ErrorContains(t, err, want)
+		})
+	}
+}
+
 func TestApplyRootList_PolicyRefusesSignature(t *testing.T) {
 	store := newTestDAOTrustStore(t)
 	ctx := context.Background()

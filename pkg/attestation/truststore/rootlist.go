@@ -18,6 +18,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
@@ -195,10 +196,10 @@ func verifyRootList(authority RootListAuthority, signed []byte) (*verifiedRootLi
 // verifyAuthoritySignature checks that one of env's signatures whose keyid is
 // the fingerprint of cert verifies under its key, with the algorithm the list
 // names. A list that names none, as lists made before the member did, is
-// verified with the key's own algorithm (unnamedListAlgorithm).
+// verified with the key's own algorithm (unnamedListAlgorithms).
 func verifyAuthoritySignature(authority RootListAuthority, env *dsse.Envelope) error {
 	cert := authority.Certificate
-	unnamed, err := unnamedListAlgorithm(cert.PublicKey)
+	unnamed, err := unnamedListAlgorithms(cert.PublicKey)
 	if err != nil {
 		return err
 	}
@@ -217,30 +218,33 @@ func verifyAuthoritySignature(authority RootListAuthority, env *dsse.Envelope) e
 		Use:      cryptoagility.UseSignedDocument,
 		Operator: authority.Operator,
 		Tenant:   authority.Tenant,
-		Unnamed:  []cryptoagility.Name{unnamed},
+		Unnamed:  unnamed,
 	})
 	return err
 }
 
-// unnamedListAlgorithm returns the algorithm of a list that names none:
+// unnamedListAlgorithms returns the algorithm of a list that names none:
 // ECDSA with SHA-256 on P-256, SHA-384 on P-384 and SHA-512 on P-521,
-// Ed25519, or RSA-PSS over SHA-256. Any other key is no authority's.
-func unnamedListAlgorithm(publicKey crypto.PublicKey) (cryptoagility.Name, error) {
+// Ed25519, or RSA-PSS over SHA-256. An ML-DSA key has none: its lists always
+// name their algorithm. Any other key is no authority's.
+func unnamedListAlgorithms(publicKey crypto.PublicKey) ([]cryptoagility.Name, error) {
 	switch key := publicKey.(type) {
 	case *ecdsa.PublicKey:
 		switch key.Curve {
 		case elliptic.P256():
-			return cryptoagility.Name(types.SigECDSAWithSHA256), nil
+			return []cryptoagility.Name{cryptoagility.Name(types.SigECDSAWithSHA256)}, nil
 		case elliptic.P384():
-			return cryptoagility.Name(types.SigECDSAWithSHA384), nil
+			return []cryptoagility.Name{cryptoagility.Name(types.SigECDSAWithSHA384)}, nil
 		case elliptic.P521():
-			return cryptoagility.Name(types.SigECDSAWithSHA512), nil
+			return []cryptoagility.Name{cryptoagility.Name(types.SigECDSAWithSHA512)}, nil
 		}
-		return "", fmt.Errorf("truststore: unsupported authority curve %s", key.Curve.Params().Name)
+		return nil, fmt.Errorf("truststore: unsupported authority curve %s", key.Curve.Params().Name)
 	case ed25519.PublicKey:
-		return cryptoagility.Name(types.SigEd25519), nil
+		return []cryptoagility.Name{cryptoagility.Name(types.SigEd25519)}, nil
 	case *rsa.PublicKey:
-		return cryptoagility.Name(types.SigSHA256WithRSAPSS), nil
+		return []cryptoagility.Name{cryptoagility.Name(types.SigSHA256WithRSAPSS)}, nil
+	case *mldsa.PublicKey:
+		return nil, nil
 	}
-	return "", fmt.Errorf("truststore: unsupported authority key %T", publicKey)
+	return nil, fmt.Errorf("truststore: unsupported authority key %T", publicKey)
 }
