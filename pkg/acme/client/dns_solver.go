@@ -41,8 +41,9 @@ var (
 	ErrDNSSolverClosed       = errors.New("acme-client: DNS solver has been closed")
 )
 
-// errUnknownOwner is returned by Cleanup for a resolver's setup that no
-// DNSSolver has seen, while there are records that may be its own.
+// errUnknownOwner is returned by Cleanup when it cannot tell which setup it is
+// for, or which record that setup has, while there are records that may be
+// another caller's.
 var errUnknownOwner = errors.New("acme-client: dns-01: cannot tell whose the TXT record is: " +
 	"a wrapping solver passed on neither the context nor the challenge it was given")
 
@@ -432,7 +433,9 @@ func (s *DNSSolver) lockName(ctx context.Context, fqdn string) (func(), error) {
 // A solver that wraps this one has to pass on the context or the challenge it
 // got from the resolver, for Solve and for Cleanup. A record made with neither
 // counts as one of no setup. The resolver's Cleanup then fails instead of
-// releasing a record that may be another caller's.
+// releasing a record that may be another caller's. So does any Cleanup that
+// names no setup while a resolver is calling a wrapping solver for the same
+// domain and token, because it may come from that solver.
 func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
 	if domain == "" {
 		return ErrEmptyDomain
@@ -451,6 +454,9 @@ func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.
 		}
 		return nil
 	}
+	if setup == nil && (len(records) > 0 || others) && wrapperCalledFor(key) {
+		return errUnknownOwner
+	}
 	if s.closed.Load() {
 		return ErrDNSSolverClosed
 	}
@@ -463,6 +469,28 @@ func (s *DNSSolver) Cleanup(ctx context.Context, domain string, challenge *acme.
 		errs = append(errs, s.release(ctx, record))
 	}
 	return errors.Join(errs...)
+}
+
+// wrapperCalledFor reports whether a resolver is calling a solver that may wrap
+// a DNSSolver for recordKey right now. A DNSSolver that is called without a mark
+// of the setup cannot tell whether that solver is its caller.
+func wrapperCalledFor(recordKey string) bool {
+	found := false
+	setupsByChallenge.Range(func(_, value any) bool {
+		solved, ok := value.(*solvedChallenge)
+		if !ok || solved.key.challengeType != string(ChallengeTypeDNS01) ||
+			buildRecordKey(solved.domain, solved.key.token) != recordKey {
+			return true
+		}
+		switch solved.solver.(type) {
+		case *DNSSolver, *PreCheckDNSSolver:
+			// These pass the marks on.
+			return true
+		}
+		found = true
+		return false
+	})
+	return found
 }
 
 // cleanUpUntracked asks the provider to clean up a record that this solver
