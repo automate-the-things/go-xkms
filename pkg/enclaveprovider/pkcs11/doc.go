@@ -64,7 +64,7 @@
 // Open seals one value too, to see that the token takes the nonce.
 //
 // Only what is about the blob matches [enclave.ErrSealedAuthentication]: its
-// form, the key it names, and the three answers of C_Decrypt that name the
+// form, the key it names, and the four answers of C_Decrypt that name the
 // ciphertext. SoftHSM before 2.7.0 answers CKR_GENERAL_ERROR to an altered
 // ciphertext, which is a [TokenError] here.
 //

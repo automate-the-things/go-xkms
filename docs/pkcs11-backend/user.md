@@ -98,7 +98,7 @@ you do, with the token's own tool. With OpenSC's, for example:
 ```bash
 pkcs11-tool --module /path/to/vendor.so --token-label sealer --login \
   --keygen --key-type AES:32 --id 2026 --label sealer-2026 \
-  --sensitive --usage-decrypt
+  --private --sensitive --usage-decrypt
 ```
 
 Tools and tokens differ in the attributes they set by themselves, so compare the
@@ -110,15 +110,15 @@ the attribute; one the token does not disclose counts as not matching.
 | `CKA_CLASS`, `CKA_KEY_TYPE` | `CKO_SECRET_KEY`, `CKK_AES` |
 | `CKA_VALUE_LEN` | 32, or 16 or 24 if the program sets `KeyBits` |
 | `CKA_TOKEN` | true: the key stays when the session ends |
+| `CKA_PRIVATE` | true: the key cannot be used without a login |
 | `CKA_SENSITIVE` | true |
 | `CKA_EXTRACTABLE` | false |
 | `CKA_ENCRYPT`, `CKA_DECRYPT` | true |
 | `CKA_ID` | 1 to 255 bytes that no other secret key in the token has |
 
-Set `CKA_PRIVATE` to true as well, so that the key does not show without a
-login. A key that was imported is accepted if it matches the table, but it was
-outside the token once: its `CKA_ALWAYS_SENSITIVE` and `CKA_NEVER_EXTRACTABLE`
-are false.
+A key that was imported is accepted if it matches the table, but it was outside
+the token once: its `CKA_ALWAYS_SENSITIVE` and `CKA_NEVER_EXTRACTABLE` are
+false.
 
 **Make the next key before 2^32 values are sealed under this one.** That is the
 limit of NIST SP 800-38D for random nonces, for all programs that use the key

@@ -427,7 +427,7 @@ Errors (`errors.go`):
 | `ErrKeySize` | `Protect` given a key that is not 1 to 128 bytes |
 | `ErrTokenFailed` (`*TokenError`: function and return value) | any answer of the token that is not about the blob, `CKR_GENERAL_ERROR` included |
 | `ErrLoginLost` | the token was reset or removed, or another part of the program logged out; every later call answers it too, and the program calls `Open` anew |
-| `enclave.ErrSealedAuthentication` | the blob is malformed, its destination has another length, or `C_Decrypt` answered `CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE` or `CKR_AEAD_DECRYPT_FAILED` |
+| `enclave.ErrSealedAuthentication` | the blob is malformed, its destination has another length, or `C_Decrypt` answered `CKR_ENCRYPTED_DATA_INVALID`, `CKR_ENCRYPTED_DATA_LEN_RANGE`, `CKR_AEAD_DECRYPT_FAILED` or `CKR_SIGNATURE_INVALID` (OP-TEE's token) |
 | `enclave.ErrSealedAuthentication` with `ErrKeyNotFound`, `ErrKeyAmbiguous` or `ErrKeyRefused` | the key the blob names is gone, not the only one, or not fit; the text has its `CKA_ID` |
 
 ### Process hardening — `sdk/go/secure.HardenProcess`
