@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	// ExporterLabel is the TLS exporter label (RFC 5705, RFC 8446 section 7.5)
+	// ExporterLabel is the TLS exporter label (RFC 5705, RFC 9846 section 7.5)
 	// of this binding. It is its own, so a value exported for another protocol
 	// on the same session is never accepted here.
 	ExporterLabel = "EXPORTER-xkms-session-binding"
