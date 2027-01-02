@@ -995,8 +995,9 @@ func (w *rootClassWorld) rootClassOf(t *testing.T, req *AppraiseQuoteRequest) cl
 	if err != nil {
 		t.Fatalf("AppraiseQuote: %v", err)
 	}
-	if !result.Verified {
-		t.Fatalf("the quote did not verify: %+v", result.Checks)
+	// The key of a virtual TPM is refused and keeps its class.
+	if virtual := result.RootClass == claims.RootVirtual; result.Verified == virtual {
+		t.Fatalf("root class %q: verified = %v: %+v", result.RootClass, result.Verified, result.Checks)
 	}
 	return result.RootClass
 }

@@ -714,6 +714,8 @@ func checkBinding(ev *Evidence, vtpmAK crypto.PublicKey, stored appraisal.QuoteC
 
 // appraiseVMQuote is the VM quote part of step 5. It returns the VM
 // quote appraisal's identifier, the appraisal identifier of the vm result.
+// The quote's own result is signed and kept here, so it runs only after
+// checkBinding passed.
 func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain []*x509.Certificate) (string, error) {
 	if ev.ReferenceValues == "" {
 		return "", ErrReferenceValuesMissing
@@ -735,7 +737,7 @@ func (a *Appraiser) appraiseVMQuote(ctx context.Context, ev *Evidence, akChain [
 		}
 		pcrs[uint32(i)] = v
 	}
-	result, err := a.Quotes.AppraiseQuote(ctx, ev.Tenant, &appraisal.AppraiseQuoteRequest{
+	result, err := a.Quotes.AppraiseBoundVirtualQuote(ctx, ev.Tenant, &appraisal.AppraiseQuoteRequest{
 		AKCertificatePEM: pemChain(ev.VTPMAKCertificate, akChain),
 		Quote:            ev.Quote.Attest,
 		Signature:        ev.Quote.Signature,
