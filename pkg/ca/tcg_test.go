@@ -79,7 +79,7 @@ func (m *mockCertStoreForTCG) GetCertificate(cn string) (*x509.Certificate, erro
 	if cert, ok := m.certs[cn]; ok {
 		return cert, nil
 	}
-	return nil, errors.New("certificate not found")
+	return nil, certstore.ErrCertNotFound
 }
 
 func (m *mockCertStoreForTCG) DeleteCertificate(string) error { return nil }

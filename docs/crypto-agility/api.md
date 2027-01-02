@@ -57,7 +57,11 @@ Use names: `key-release-wrap`, `evidence-binding-digest`,
 `unit-certificate-curve`, `certificate-issuer-signature`,
 `service-account-token`, `transparency-log-signature`, `luks2-cipher`,
 `luks2-key-size`, `luks2-kdf`, `luks2-integrity`, `stored-secret`,
-`key-service-wrap`.
+`key-service-wrap`, `channel-key-exchange`, `seed-signature`,
+`device-policy-statement`, `reference-value`, `key-service-signature`,
+`dpop-proof`, `access-token-signature`, `id-token-signature`,
+`image-signature`, `provenance-signature`, `package-signature`,
+`ipsec-key-exchange`, `ipsec-authentication`.
 
 ## Errors
 

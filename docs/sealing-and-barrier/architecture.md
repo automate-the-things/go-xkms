@@ -172,9 +172,11 @@ Transit token, before the barrier, or anything stored behind it, is open.
 These secrets live in the pre-barrier secret store
 (`pkg/preseal`). The store is a platform store (`seal.PlatformStore`) over
 a go-qrdb file engine in `<datastore>/preseal`, beside the barriered
-datastore and never inside it. Every record is sealed by
-`seal.PlatformPolicySealer` under the Platform SRK and the built-in platform
-PCR policy. The TPM releases a secret only on the machine that sealed it, and
+datastore and never inside it. A TPM object holds at most 128 bytes, and a
+cloud credential is longer, so every record holds its secret under a random
+wrapping key of its own (AES-256-GCM, bound to the entry's name).
+`seal.PlatformPolicySealer` seals that key under the Platform SRK and the
+built-in platform PCR policy. The TPM releases a secret only on the machine that sealed it, and
 only while the platform PCRs match. No operator is involved, so a `pkcs11` or
 `vault` node boots unattended exactly as a `tpm2` node does.
 
@@ -211,7 +213,9 @@ Rejected alternatives:
   resolves through the credential service, which needs the open barrier.
   Using it would be a cycle.
 - **A second sealed store.** Rejected: `pkg/preseal` composes the existing
-  platform store and platform-policy sealer instead of adding a new format.
+  platform store, platform-policy sealer and `pkg/crypto/aesgcm`.
+- **A short secret in the TPM object, a long one under a wrapping key.**
+  Rejected: two formats to read for no gain. Every entry has the same form.
 
 ## Trust boundaries
 
@@ -261,7 +265,8 @@ Rules that shape it:
   also returns it for an AES-GCM tag mismatch, and nothing in the failed
   operation tells the two apart. The PKCS#11 backend therefore classifies
   only the codes that name the ciphertext (`CKR_ENCRYPTED_DATA_INVALID`,
-  `_LEN_RANGE`, `CKR_AEAD_DECRYPT_FAILED`): on those SoftHSM versions a
+  `_LEN_RANGE`, `CKR_AEAD_DECRYPT_FAILED`, and `CKR_SIGNATURE_INVALID` from
+  `C_Decrypt`): on those SoftHSM versions a
   tampered ciphertext fails with the token's own code and without the
   sentinel, and SoftHSM 2.7.0, which answers `CKR_ENCRYPTED_DATA_INVALID`, is
   classified. The sentinel's presence is conclusive; its absence is not. Repeating the decrypt or
