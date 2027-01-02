@@ -67,6 +67,12 @@ Use names: `key-release-wrap`, `evidence-binding-digest`,
 parameter set, or `P-384+ML-KEM-768`, the hybrid that runs both; any other name
 makes the policy invalid.
 
+**`channel-key-exchange` is stored but not enforced yet.** A policy for it is
+checked and kept like any other, but no TLS or QUIC handshake reads it: server
+and clients select key-exchange groups as they do without a policy. A peer that
+offers only classical groups still connects when the policy requires the
+`hybrid` class.
+
 ## Errors
 
 | Condition | Class |
@@ -98,6 +104,9 @@ used:
 Setting a device-share policy is checked under `device-policy-statement`, and
 signing or verifying a reference value under `reference-value`. A policy on
 `signed-document` limits none of these.
+
+A `channel-key-exchange` policy does not change a handshake yet; see
+[the policy document](#the-policy-document).
 
 A name outside a policy is refused as an invalid argument. A retired name still verifies, decrypts and
 unwraps until its `verify_until`, and is refused after it. A server keeps the
