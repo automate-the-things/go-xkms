@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for scripts/lint-scope.sh (go-xkms#2801): a pull request's
-# golangci-lint scope, the unit-test selector's packages (touched-packages.sh)
+# golangci-lint and go vet scope, the unit-test selector's packages
+# (touched-packages.sh) and the test/integration packages that import a change,
 # plus the nested modules the diff reaches, or ALL wherever that is not a
 # complete lint scope. Needs git and go; no network.
 set -uo pipefail
@@ -38,8 +39,13 @@ eq "the golangci config prints ALL" "ALL" "$(run "$MK" "$GC" sub)"
 SM=$(commit_file sub/go.mod '// sub')
 eq "a nested go.mod prints ALL" "ALL" "$(run "$GC" "$SM" sub)"
 
-IT=$(commit_file test/integration/alpha/alpha_test.go '// more')
-eq "a Go file the selector leaves out (test/integration) prints ALL" "ALL" "$(run "$SM" "$IT" sub)"
+AT=$(commit_file test/integration/alpha/alpha_test.go '// more')
+eq "an integration test file prints its own directory" "pkg:test/integration/alpha" "$(run "$SM" "$AT" sub)"
+PT=$(commit_file pkg/a/a.go '// with a test')
+eq "an integration test file beside a package change adds its directory" \
+	"$(printf 'pkg:pkg/a\npkg:pkg/b\npkg:test/integration/alpha')" "$(run "$SM" "$PT" sub)"
+IT=$(commit_file test/integration/alpha/helper.go 'package alpha')
+eq "a non-test Go file the selector leaves out (test/integration) prints ALL" "ALL" "$(run "$PT" "$IT" sub)"
 
 PU=$(commit_file pkg/u/u.go '// u')
 eq "a root package a listed nested module imports prints the module" \
@@ -61,6 +67,28 @@ func Broken() int { return nosuch.N() }'
 BR=$(commit_all broken)
 PA2=$(commit_file pkg/a/a.go '// broken')
 eq "a package-load error prints ALL" "ALL" "$(run "$BR" "$PA2" sub)"
+
+# The test/integration/correlation shape: an integration test with no build
+# tag imports a package, so the lint and vet passes compile it.
+g rm -q -r pkg/broken
+put test/integration/plain/plain_test.go 'package plain
+
+import (
+	"testing"
+
+	"example.com/m/pkg/d"
+)
+
+func TestPlain(t *testing.T) { _ = d.D() }'
+PL=$(commit_all plain)
+PD=$(commit_file pkg/d/d.go '// d')
+eq "a changed package prints the integration directory that imports it" \
+	"$(printf 'pkg:pkg/d\npkg:test/integration/plain')" "$(run "$PL" "$PD" sub)"
+eq "the unit-test selection leaves that integration directory out" "pkg/d" \
+	"$(cd "$REPO" && bash "$WORK/bin/touched-packages.sh" "$PL" "$PD")"
+PH=$(commit_file test/integration/plain/helper.go 'package plain')
+eq "a changed helper in an integration directory printed as an importer prints ALL" \
+	"ALL" "$(run "$PL" "$PH" sub)"
 
 run "$BASE" no-such-revision >/dev/null
 eq "a bad revision exits 2" "2" "$?"

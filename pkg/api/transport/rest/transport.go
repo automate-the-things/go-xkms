@@ -24,12 +24,12 @@ import (
 	"fmt"
 	"io"
 	"log"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
 
+	"github.com/jeremyhahn/go-xkms/internal/leaderaddr"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	wire "github.com/jeremyhahn/go-xkms/pkg/api/rest/wire"
@@ -303,7 +303,7 @@ func (t *Transport) DoRawRequest(ctx context.Context, method, path string, body 
 	}
 
 	if statusCode == http.StatusMisdirectedRequest {
-		if leaderAddr := header.Get("X-XKMS-Leader-API-Address"); leaderAddr != "" {
+		if leaderAddr := header.Get(leaderaddr.Header); leaderAddr != "" {
 			leaderBaseURL, addrErr := t.leaderBaseURL(leaderAddr)
 			if addrErr != nil {
 				return nil, addrErr
@@ -379,23 +379,11 @@ func (t *Transport) doRawRequestOnce(ctx context.Context, method, baseURL, path 
 // scheme+host change between the original request and the retry — the path,
 // query, and headers are untouched.
 func (t *Transport) leaderBaseURL(addr string) (string, error) {
-	if strings.Contains(addr, "://") {
-		return "", &ErrMalformedLeaderAddress{Address: addr, Err: errors.New("must be a bare host:port, not a URL")}
-	}
-	host, port, err := net.SplitHostPort(addr)
+	base, err := leaderaddr.BaseURL(t.baseURL, addr)
 	if err != nil {
 		return "", &ErrMalformedLeaderAddress{Address: addr, Err: err}
 	}
-	if host == "" || port == "" {
-		return "", &ErrMalformedLeaderAddress{Address: addr, Err: errors.New("host and port must both be present")}
-	}
-
-	u, err := url.Parse(t.baseURL)
-	if err != nil {
-		return "", &ErrMalformedLeaderAddress{Address: addr, Err: err}
-	}
-
-	return u.Scheme + "://" + addr, nil
+	return base, nil
 }
 
 // parseRESTErrorResponse renders a non-2xx REST response body into the
@@ -1763,32 +1751,6 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 }
 
 // TCG CA Operations
-
-// IssueEKCertificate issues an Endorsement Key certificate via the TCG CA.
-func (t *Transport) IssueEKCertificate(ctx context.Context, req *transport.IssueEKCertificateRequest) (*transport.IssueEKCertificateResponse, error) {
-	body := map[string]interface{}{
-		"common_name":   req.CommonName,
-		"ek_public_key": req.EKPublicKey,
-	}
-	if req.Organization != "" {
-		body["organization"] = req.Organization
-	}
-	if req.TenantID != "" {
-		body["tenant_id"] = req.TenantID
-	}
-
-	data, err := t.DoRawRequest(ctx, http.MethodPost, "/api/v1/ca/tcg/ek", body)
-	if err != nil {
-		return nil, err
-	}
-
-	var resp transport.IssueEKCertificateResponse
-	if err := json.Unmarshal(data, &resp); err != nil {
-		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
-	}
-
-	return &resp, nil
-}
 
 // IssueAKCertificate issues an Attestation Key certificate via the TCG CA.
 func (t *Transport) IssueAKCertificate(ctx context.Context, req *transport.IssueAKCertificateRequest) (*transport.IssueAKCertificateResponse, error) {

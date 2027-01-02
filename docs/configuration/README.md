@@ -1,11 +1,15 @@
 # Configuration Documentation
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Index of configuration topics; each feature folder is normative for its own keys.
 
 This directory contains configuration guides for various aspects of go-xkms.
 
 ## Configuration Topics
+
+### Daemon Configuration
+- [xkmsd configuration](../xkmsd-configuration/user.md) - Where a setting comes from, environment names, reload, settings xkmsd insists on
+- [`xkmsd init`](../init-ceremony/cli.md) - Flags and variables of the first bootstrap
 
 ### Build Configuration
 - [Build toggles](../crypto-backends/engineering.md#build-toggles) - Build tags and the `WITH_*` Makefile toggles
@@ -20,11 +24,11 @@ This directory contains configuration guides for various aspects of go-xkms.
 
 The barrier encrypts the node's data plane at rest; the PIN manager governs
 the user PIN. Both are top-level sections of the `xkmsd` configuration
-(`pkg/config/config.go:56-57`).
+(`pkg/config/config.go:58-59`).
 
 #### Barrier Configuration
 
-Keys of `BarrierConfig` (`pkg/config/config.go:161`):
+Keys of `BarrierConfig` (`pkg/config/config.go:164`):
 
 ```yaml
 barrier:
@@ -44,20 +48,20 @@ barrier:
   shamir_threshold: 0
   shamir_total: 0
 
-  # Order in which configured hardware backends are tried for sealing.
+  # Parsed, but read by nothing: strategy alone selects the seal.
   preference_order: [tpm2, pkcs11]
 
   # Let the pre-unseal listener bind a non-loopback server.host (default false).
   sealed_window_allow_remote: false
 
-  # How long the pre-unseal listener waits; empty = DefaultSealedWindowTimeout,
+  # How long the pre-unseal listener waits; empty = 15 minutes,
   # "0"/"none"/"disabled" = wait indefinitely, otherwise a Go duration.
   sealed_window_timeout: "10m"
 ```
 
 #### PIN Configuration
 
-Keys of `PINConfig` (`pkg/config/config.go:262`):
+Keys of `PINConfig` (`pkg/config/config.go:265`):
 
 ```yaml
 pin:
@@ -69,7 +73,7 @@ pin:
 ```
 
 PIN state is stored under `<datastore.path>/pin`, so `datastore.path` must be
-set when the PIN manager is enabled (`pkg/server/pin_manager.go:61-67`).
+set when the PIN manager is enabled (`pkg/server/pin_manager.go:61-68`).
 `max_attempts` and `lockout_duration` are parsed but not read by the server.
 
 **Related documentation:**
@@ -79,7 +83,7 @@ set when the PIN manager is enabled (`pkg/server/pin_manager.go:61-67`).
 
 ### Attested-Caller Gate
 
-`attestation.peer_gate` (`pkg/config/attestation.go:59`) installs go-qrdb's
+`attestation.peer_gate` (`pkg/config/attestation.go:66`) installs go-qrdb's
 attested-caller gate on the embedded node:
 
 ```yaml
@@ -91,12 +95,68 @@ attestation:
 ```
 
 Any value but `off` requires `datastore.mode: standalone`, and an unknown value
-fails validation (`pkg/config/config.go:1801-1806`). The policy (anchors, PCR
+fails validation (`pkg/config/config.go:1914-1920`). The policy (anchors, PCR
 baseline, gated permissions, maximum evidence age) is not configuration: the
 embedder passes it with `server.WithAttestedCallerPolicy`. See
 [Attested Peer](../attested-peer/api.md#installing-the-gate).
 
+### GCP Cloud KMS: ML-DSA
+
+`backends.gcpkms.mldsa_probe_keys` names one existing key per ML-DSA parameter
+set the backend is to offer, each by the full resource name of a key version in
+the configured `location`:
+
+```yaml
+backends:
+  gcpkms:
+    enabled: true
+    project_id: my-project
+    location: us-east1
+    key_ring: xkms
+    mldsa_probe_keys:
+      - projects/my-project/locations/us-east1/keyRings/probe/cryptoKeys/ml-dsa-65/cryptoKeyVersions/1
+```
+
+- The algorithm of a key is `PQ_SIGN_ML_DSA_44`, `PQ_SIGN_ML_DSA_65` or
+  `PQ_SIGN_ML_DSA_87`. Use keys of the configured project: the backend creates
+  its own keys there.
+- `xkmsd` signs with each key when it starts, verifies the signature, and offers
+  the parameter sets of these keys. It creates no key for this.
+- A key that cannot be read, is no ML-DSA key or whose signature does not verify
+  stops the start with an error that names the key.
+- With no key named, the backend offers no post-quantum parameter set.
+- An ML-DSA key already in Cloud KMS signs only when a key of its parameter set
+  is named here. Otherwise signing with it is refused as not supported; its
+  public key can still be read and its signatures verified.
+- Cloud KMS signs an ML-DSA message of at most 64 KiB; the backend refuses a
+  longer one.
+
 ### Backend-Specific Configuration
+
+`backends.awskms.mldsa_probe_keys` (`AWSKMSConfig`,
+`pkg/config/config.go:1275`) lets the AWS KMS backend use ML-DSA:
+
+```yaml
+backends:
+  awskms:
+    # One existing key for each ML-DSA parameter set to be used, each a key ID,
+    # a key ARN or an alias. Empty (default): the backend offers no ML-DSA.
+    mldsa_probe_keys:
+      - alias/xkms-mldsa-65
+```
+
+At start xkmsd signs with each key and verifies the signature, and the backend
+then offers the parameter sets of these keys. It creates no key to find out. A
+key that cannot be read, is no ML-DSA key or fails the round trip stops the
+start. The credentials need `kms:GetPublicKey` and `kms:Sign` on each key. AWS
+KMS signs ML-DSA messages of at most 4096 bytes; a longer one is refused.
+
+The setting also decides over ML-DSA keys that already exist. When no probe key
+of a parameter set is named any more, the backend refuses to sign, verify or
+adopt with the keys of that set after the next start. The keys stay in AWS KMS
+and work again once a probe key of their set is named. A request that names
+another parameter set than the key has is refused.
+
 - [TPM2 Session Encryption](../tpm2/engineering.md#bus-protection) - TPM 2.0 session encryption (always on, not configurable)
 
 ### TPM Dashboard GUI
@@ -113,6 +173,6 @@ in [xkey GUI](https://github.com/automate-the-things/go-xkey/blob/main/docs/gui/
 
 ## See Also
 
-- [Architecture Overview](../architecture/overview.md)
+- [Architecture Overview](../architecture/architecture.md)
 - [Backend Documentation](../crypto-backends/)
 - [Getting Started Guide](https://github.com/automate-the-things/go-xkey/blob/main/docs/usage/getting-started.md)

@@ -100,7 +100,8 @@ func TestReleaseCondition_DecodesLaunchMeasurements(t *testing.T) {
 }
 
 // A release condition has no field that lets a policy exception through
-// (section 5): a stored "allow_exceptions" is neither read nor written.
+// (section 5): a stored "allow_exceptions" is an unknown field, so the
+// condition releases nothing, also after it is encoded and read again.
 func TestReleaseCondition_HasNoExceptionSwitch(t *testing.T) {
 	typ := reflect.TypeFor[ReleaseCondition]()
 	for i := range typ.NumField() {
@@ -113,7 +114,10 @@ func TestReleaseCondition_HasNoExceptionSwitch(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(`{"platform_classes":["tpm"],"reference_values":["golden"],"allow_exceptions":true}`), &c))
 	enc, err := json.Marshal(&c)
 	require.NoError(t, err)
-	assert.NotContains(t, string(enc), "exception", "a stored switch is not kept")
+	requireInvalidCondition(t, &c)
+	var back ReleaseCondition
+	require.NoError(t, json.Unmarshal(enc, &back))
+	requireInvalidCondition(t, &back)
 }
 
 // A condition read with launch measurements in the old form is written back
@@ -136,7 +140,7 @@ func TestReleaseCondition_ChangedLegacyLaunchWritesCurrentForm(t *testing.T) {
 	assert.NotContains(t, string(out), `"name"`)
 
 	undecodable := c
-	undecodable.legacyLaunch = json.RawMessage(`[7]`)
+	undecodable.legacyLaunch = json.RawMessage(`{"launch_measurements":[7]}`)
 	out, err = json.Marshal(&undecodable)
 	require.NoError(t, err)
 	assert.Contains(t, string(out), `"launch_measurements":["AQID"]`)

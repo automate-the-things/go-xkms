@@ -49,6 +49,7 @@ type defaultProfileRegistry struct {
 //   - client: TLS client authentication
 //   - tls-peer: TLS server and client authentication in one certificate, never a CA
 //   - code-signing: Code signing operations
+//   - document-signing: Document signing (RFC 9336)
 //   - email: S/MIME email protection
 //   - ocsp-responder: OCSP response signing
 //   - timestamping: Timestamp authority
@@ -77,6 +78,7 @@ func (r *defaultProfileRegistry) registerBuiltinProfiles() {
 		NewClientProfile(),
 		NewTLSPeerProfile(),
 		NewCodeSigningProfile(),
+		NewDocumentSigningProfile(),
 		NewPublisherProfile(),
 		NewEmailProfile(),
 		NewOCSPResponderProfile(),
@@ -468,7 +470,7 @@ const ProfileNameTPMEndorsementCA = "tpm-endorsement-ca"
 // NewTPMEndorsementCAProfile creates the profile of the TPM endorsement
 // intermediate, the CA that issues EK certificates only. Its key usage is the
 // CA profile's; its extended key usage is tcg-kp-EKCertificate (2.23.133.8.1)
-// alone: TCG EK Credential Profile v2.6 §3.2.16 lets an issuing CA that
+// alone: TCG EK Credential Profile v2.7 §3.2.16 lets an issuing CA that
 // signs only EK certificates carry the OID. Issuer.Sign refuses any non-EK
 // certificate under such an issuer (ErrEndorsementIssuerEKOnly).
 func NewTPMEndorsementCAProfile() ProfileProvider {
@@ -478,6 +480,27 @@ func NewTPMEndorsementCAProfile() ProfileProvider {
 			keyUsage:           x509.KeyUsageCertSign | x509.KeyUsageCRLSign | x509.KeyUsageDigitalSignature,
 			unknownExtKeyUsage: tcgEKCertificateExtKeyUsage(),
 			defaultValidity:    1825, // 5 years
+		},
+	}
+}
+
+// ProfileNameInspectionAuthority names the profile of a tenant's inspection
+// authority. It is never registered, so SignCSR and
+// IssueCertificateWithProfile cannot select it.
+const ProfileNameInspectionAuthority = "inspection-authority"
+
+// NewInspectionAuthorityProfile creates the profile of a tenant's inspection
+// authority, a CA whose only use is to issue signing certificates that answer
+// a TLS client in the name of an outside host. Its extended key usage is
+// server authentication alone, which a verifier applies to every certificate
+// below it: nothing it signs passes as a TLS client.
+func NewInspectionAuthorityProfile() ProfileProvider {
+	return &caProfile{
+		baseProfile: baseProfile{
+			name:            ProfileNameInspectionAuthority,
+			keyUsage:        x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+			extKeyUsage:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			defaultValidity: 1825, // 5 years
 		},
 	}
 }
@@ -646,7 +669,7 @@ func tcgAIKCertificateExtKeyUsage() []asn1.ObjectIdentifier {
 const tcgValidityDays = 0
 
 // NewTCGEndorsementKeyProfile creates the profile for TPM endorsement key
-// certificates per the TCG EK Credential Profile v2.6.
+// certificates per the TCG EK Credential Profile v2.7.
 //
 // Key usage follows the endorsement key's algorithm (§3.2.15): keyAgreement
 // only for an ECC EK, which is used in an ECDH key exchange, and
@@ -673,7 +696,7 @@ type tcgEndorsementKeyProfile struct {
 }
 
 // Apply sets the EK certificate's key usage from the template's public key
-// (TCG EK Credential Profile v2.6 §3.2.15) and its extended key usage to
+// (TCG EK Credential Profile v2.7 §3.2.15) and its extended key usage to
 // tcg-kp-EKCertificate only (§3.2.16). A template with no public key, or with a
 // key that is neither RSA nor ECC, is refused with ErrInvalidProfile: an EK
 // certificate is never issued with a guessed key usage.
@@ -693,7 +716,7 @@ func (p *tcgEndorsementKeyProfile) Apply(template *x509.Certificate, request *Ce
 	return nil
 }
 
-// tcgEndorsementKeyUsage is the key usage TCG EK Credential Profile v2.6
+// tcgEndorsementKeyUsage is the key usage TCG EK Credential Profile v2.7
 // §3.2.15 assigns an endorsement key of the given algorithm.
 func tcgEndorsementKeyUsage(pub any) (x509.KeyUsage, error) {
 	switch pub.(type) {

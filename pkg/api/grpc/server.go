@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -203,7 +204,9 @@ func (s *Server) Start() error {
 			slog.String("auth", s.authenticator.Name()))
 	}
 
-	if err := s.grpcSrv.Serve(listener); err != nil {
+	// ErrServerStopped means Stop ran before Serve: a clean shutdown, like a
+	// Stop that comes once the server is serving.
+	if err := s.grpcSrv.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return &errs.Wrapped{Msg: "failed to serve", Err: err}
 	}
 

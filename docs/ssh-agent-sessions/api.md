@@ -1,6 +1,6 @@
 # SSH Agent Sessions — API
 
-> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-09-06
+> **Status: NORMATIVE** · Feature: `ssh-agent-sessions` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Transport coverage
 
@@ -97,7 +97,9 @@ looks like a guarantee and is not is worse than no option.
 What moves with `SocketDir` is the **parent**, and the parent is checked for
 exactly what a parent can still do — hold a directory another user renames away
 and replaces. It must exist and be private to this user: not a symlink, owned
-by this user, not writable by group or other.
+by this user, not writable by group or other. On a platform that is not Unix
+this cannot be checked, so `SocketDir` is refused there with
+`*AgentInsecureSocketDirError`; leave it empty.
 
 ### `AgentSession`
 
@@ -106,6 +108,7 @@ by this user, not writable by group or other.
 | `SockPath string` | The socket path — the value of `SSH_AUTH_SOCK`. Absolute, and connectable when `StartAgent` returns, so a child with its own `Cmd.Dir` reaches the same socket. |
 | `Env []string` | `{"SSH_AUTH_SOCK=<SockPath>"}`, ready to append to a child process's environment. |
 | `Done() <-chan struct{}` | Closed once the agent has stopped and the socket (and an owned work dir) is gone. |
+| `Err() error` | The errors of serving and teardown: a failed connection handler, a failed close, a work dir that could not be removed. Nil until `Done` is closed, and nil after a clean shutdown. |
 | `Stop(ctx) AgentShutdownReport` | Ends the session. Closes the listener and disconnects every attached client unconditionally, then joins the connection handlers within `ctx` and reports how many signing operations it had to abandon. Idempotent. |
 
 ### `AgentShutdownReport`
@@ -113,7 +116,8 @@ by this user, not writable by group or other.
 | Member | Meaning |
 |---|---|
 | `Abandoned int` | signature operations still **executing** when `Stop`'s context elapsed. Not connected clients and not parked handlers — an idle client holding the socket is not a signing operation, and reporting it as one would raise a security warning about work that never happened |
-| `Clean() bool` | true when every handler finished within the bound |
+| `Joined bool` | true when every connection handler finished within the bound. It can be false with `Abandoned` 0: an idle handler had not finished yet |
+| `Clean() bool` | true when `Joined` is true and `Abandoned` is 0 |
 
 A non-zero count is not an error and not a leak: those handlers hold no
 connection. One may still complete a signature for a client that attached
@@ -126,9 +130,9 @@ attach. See [`architecture.md`](architecture.md) for the full residual.
 |---|---|
 | `*AgentInputError` | `Signers` empty or containing a nil entry, or the parent of `SocketDir` is not an existing directory; `Field` names it |
 | `*AgentSocketDirExistsError` | `SocketDir` already exists — a directory, a file, or a socket. Nothing at the path is created, adopted or removed. `Path` names it; unwraps to `fs.ErrExist` |
-| `*AgentInsecureSocketDirError` | the parent of `SocketDir` is a symlink, owned by another user, or writable by group or other |
+| `*AgentInsecureSocketDirError` | the parent of `SocketDir` is a symlink, owned by another user, or writable by group or other; or the platform is not Unix |
 | `*AgentWorkDirError` | the session's directory could not be created |
-| `*AgentListenError` | the socket could not be bound. `errors.Is` the cause against `ErrAgentSocketInUse` (a live agent already listening — usually a reused `WorkDir`) or `ErrAgentPathOccupied` (the path holds something that is not a socket; it is never deleted) |
+| `*AgentListenError` | the socket could not be bound. `errors.Is` the cause against `ErrAgentSocketInUse` (a live agent already listening) or `ErrAgentPathOccupied` (the path holds a file that is not a socket, or a socket nobody answers; it is never deleted). `StartAgent` always binds in a directory it has just created, so a path that is too long is the usual cause |
 | `context.Canceled` / `context.DeadlineExceeded` | `ctx` was already dead at the call; no session is returned |
 
 Match the typed errors with `errors.As` and the context errors with

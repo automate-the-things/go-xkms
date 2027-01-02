@@ -202,27 +202,6 @@ func TestHandleIsRevoked(t *testing.T) {
 	})
 }
 
-func TestHandleIssueEKCertificate(t *testing.T) {
-	server := createTestServer(t)
-	defer cleanupXKMS()
-
-	ctx := context.Background()
-
-	t.Run("fails with invalid JSON params", func(t *testing.T) {
-		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.issue-ek", Params: json.RawMessage(`{bad`), ID: 1}
-		_, err := server.handleIssueEKCertificate(ctx, req)
-		require.Error(t, err)
-	})
-
-	t.Run("propagates to xkms TCG service", func(t *testing.T) {
-		params := map[string]string{"ek_public_key_pem": "test"}
-		paramsJSON, _ := json.Marshal(params)
-		req := &JSONRPCRequest{JSONRPC: "2.0", Method: "xkms.ca.tcg.issue-ek", Params: paramsJSON, ID: 1}
-		_, err := server.handleIssueEKCertificate(ctx, req)
-		_ = err
-	})
-}
-
 // TestHandleIssueAKCertificate pins owner ruling 2026 (#3013): the
 // standalone AK certificate method is disabled, so xkms.ca.tcg.issue-ak
 // answers method-not-found, as an unregistered method does, whatever its

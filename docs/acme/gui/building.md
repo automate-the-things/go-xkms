@@ -1,9 +1,11 @@
 # Building
 
-> **Status: REFERENCE** · Last verified: 2026-10-12
+> **Status: REFERENCE** · Last verified: 2026-12-27
 > Legacy, unabsorbed notes on building the ACME SPAs (`pkg/acme/web`) and the `trusted-acme-client` desktop GUI.
 
-No Makefile target builds `pkg/acme/web` or `cmd/acme-client`. The `xkmsd`
+No Makefile target builds `pkg/acme/web` or `cmd/acme-client`.
+`make build-cli-gui` builds `xkmsctl` with the admin desktop GUI, and
+`make test-web` runs the admin SPA's unit tests. The `xkmsd`
 web console is a separate frontend built in
 [automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console),
 not these SPAs.
@@ -35,12 +37,19 @@ Scripts in `pkg/acme/web/package.json`:
 # CLI only, no cgo or WebKit needed
 go build -o bin/trusted-acme-client ./cmd/acme-client
 
-# With the desktop GUI (cgo, Wails v2, WebKit2GTK)
-go build -tags gui -o bin/trusted-acme-client ./cmd/acme-client
+# With the desktop GUI and `serve` (cgo, Wails v2, WebKit2GTK 4.1)
+CGO_ENABLED=1 go build -tags "gui production webkit2_41" -o bin/trusted-acme-client ./cmd/acme-client
+
+# xkmsctl with the admin desktop GUI, `xkmsctl acme gui`
+make build-cli-gui
 
 # xkmsd embeds the admin SPA for /admin-ui
 make build-servers
 ```
+
+`-tags gui` alone compiles, but the resulting binary has no webview: Wails
+links its stub without the `production` tag. `webkit2_41` selects WebKit2GTK
+4.1. Leave it out on a system that has only 4.0.
 
 `cmd/acme-client/wails.json` is also present, so `wails build` works from
 `cmd/acme-client`. Its frontend build command is `npm run build:client` in
@@ -51,7 +60,8 @@ make build-servers
 ```
 pkg/acme/web (npm run build)
       |
-      +--> packages/admin/dist  --embed--> xkmsd (/admin-ui), pkg/acme/gui/webui.AdminAssets
+      +--> packages/admin/dist  --embed--> xkmsd (/admin-ui), pkg/acme/gui/webui.AdminAssets,
+      |                                      xkmsctl acme gui (gui tag)
       +--> packages/client/dist --embed--> pkg/acme/gui/webui.ClientAssets --> trusted-acme-client -tags gui
 ```
 
