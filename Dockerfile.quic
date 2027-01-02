@@ -120,12 +120,13 @@ USER appuser
 # Set working directory
 WORKDIR /app
 
-# Expose QUIC port (UDP)
-EXPOSE 8444/udp
+# Expose the REST port: HTTP/3 over UDP, HTTP/1.1 and HTTP/2 over TCP
+EXPOSE 8443 8443/udp
 
-# Health check - check if QUIC server is listening
+# Health check - the UDP port of HTTP/3 is bound. UDP has no connection to try
+# without an HTTP/3 client. A sealed node passes this check too.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD netstat -anu | grep 8444 || exit 1
+    CMD netstat -lnu | grep -q ':8443 ' || exit 1
 
 # Volume for persistent data
 VOLUME ["/var/lib/xkms", "/etc/xkms"]

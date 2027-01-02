@@ -185,16 +185,19 @@ When running multiple services, ports are mapped to avoid conflicts:
 
 | Service | External Port | Internal Port |
 |---------|--------------|---------------|
-| Unified Server (REST, TCP only) | 8443 | 8443 |
+| Unified Server (REST) | 8443 TCP | 8443 TCP |
+| Unified Server (HTTP/3) | 8443 UDP | 8443 UDP |
 | Unified Server (gRPC) | 9443 | 9443 |
 | Unified Server (MCP)  | 9444 | 9444 |
-| REST-only | 8445 | 8443 |
+| REST-only | 8445 TCP and UDP | 8443 TCP and UDP |
 | gRPC-only | 9445 | 9443 |
+| QUIC-only | 8446 TCP and UDP | 8443 TCP and UDP |
 | MCP-only  | 9446 | 9444 |
 
-The compose file also publishes `8444/udp` (unified server) and `8446` to
-`8444/udp` (`xkms-quic`). Nothing listens on 8444: HTTP/3 uses the REST port,
-which the compose file publishes for TCP only.
+HTTP/3 uses the REST port over UDP, so each service with REST publishes that
+port for TCP and for UDP. On `xkms-rest` and `xkms-quic` the host port differs
+from the port the `Alt-Svc` header names (8443), so a client outside the
+container has to be told to use HTTP/3 on 8445 or 8446.
 
 ## Configuration
 
@@ -308,13 +311,16 @@ Published release images are built by `.github/workflows/release.yml`; see
 
 ## Health Checks
 
-Every server image declares a `HEALTHCHECK`. The unified and REST images
-probe `curl -fsSk https://localhost:8443/health` (`Dockerfile.server:137`,
-`Dockerfile.rest:128`); the gRPC, QUIC and MCP images look for their port in
-`netstat` output (`Dockerfile.grpc:124`, `Dockerfile.quic:124`,
-`Dockerfile.mcp:124`). A sealed node answers `/health` with 503, so the unified
-and REST containers are `unhealthy` until the node is unsealed. The QUIC image
-looks for UDP port 8444, which nothing opens, so it always reports `unhealthy`.
+Every server image declares a `HEALTHCHECK`, and the compose services repeat it.
+The unified and REST images open a TCP connection to port 8443
+(`Dockerfile.server:135`, `Dockerfile.rest:127`); the gRPC, QUIC and MCP images
+look for their port in `netstat` output (`Dockerfile.grpc:124`,
+`Dockerfile.quic:125`, `Dockerfile.mcp:124`).
+
+The check needs no credential, so it gives the same answer for every
+`tls.client_auth`. It proves that the port is open. It does not prove that the
+barrier is open: a sealed container is `healthy` too. To learn whether the node
+is ready, use the command under [REST health endpoint](#rest-health-endpoint).
 
 ```bash
 # Check container health
@@ -324,9 +330,21 @@ docker inspect xkms-server | grep -A 10 Health
 
 ### REST Health Endpoint
 
+`/health` answers 200 when the node is unsealed and 503 while it is sealed. With
+`client_auth: require_and_verify` the request needs a client certificate. After an
+unseal it answers before the XKMS API does, so this command asks for a route of
+that API. It proves readiness for a node that runs a file of `examples/config/`, with
+the administrator certificate that `init` wrote to the data volume:
+
 ```bash
-curl -k https://localhost:8443/health
+docker exec xkms-server curl -fsS \
+  --cacert /var/lib/xkms/metadata/unified-tls/ca-bundle.pem \
+  --cert /var/lib/xkms/admin-cert.pem --key /var/lib/xkms/admin-key.pem \
+  https://localhost:8443/api/v1/backends
 ```
+
+`ca-bundle.pem` is in `unified-tls` below `datastore.path`, and exists only after
+the first unseal.
 
 ## Security Considerations
 
@@ -356,8 +374,8 @@ tls:
 With a CA configured, which `xkmsd` requires, the daemon serves the certificate
 its CA issued for `tls.server_cn`; `cert_file` and `key_file` are only the
 fallback. With `require_and_verify` a client without a certificate cannot
-connect, the image's health probe included; `verify` checks a certificate when
-one is given.
+connect; the image's health check needs none, because it only opens the port.
+`verify` checks a certificate when one is given.
 
 ### Secrets Management
 
@@ -411,10 +429,16 @@ docker run --rm go-xkms-server:latest --version   # reports "dev"; see Build Arg
 ### Check Health
 
 ```bash
-# REST health check
-curl -k https://localhost:8443/health
+# Readiness of a node with the configuration of the Quick Start, which has
+# datastore.path /var/lib/xkms. For another path put <datastore.path>/unified-tls
+# in the place of /var/lib/xkms/unified-tls: the files of examples/config/ have
+# /var/lib/xkms/metadata/unified-tls
+docker exec xkms-server curl -fsS \
+  --cacert /var/lib/xkms/unified-tls/ca-bundle.pem \
+  --cert /var/lib/xkms/admin-cert.pem --key /var/lib/xkms/admin-key.pem \
+  https://localhost:8443/api/v1/backends
 
-# Container health status
+# Container health status: the port is open, sealed or not
 docker inspect --format='{{.State.Health.Status}}' xkms-server
 ```
 
@@ -493,7 +517,8 @@ docker run -d --name xkms \
   -v xkms-data:/var/lib/xkms \
   go-xkms-server:latest
 
-# Check health (503 until the node is unsealed)
+# Check health (503 until the node is unsealed; with client_auth:
+# require_and_verify add --cert and --key)
 curl -k https://localhost:8443/health
 
 # View logs
@@ -506,7 +531,7 @@ docker logs -f xkms
 make docker-build-rest
 docker compose -f docker-compose.production.yml up -d xkms-rest
 
-# Access REST API
+# Access REST API (with client_auth: require_and_verify add --cert and --key)
 curl -k https://localhost:8445/health
 ```
 
