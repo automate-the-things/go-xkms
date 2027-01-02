@@ -15,15 +15,33 @@
 // It integrates ACME server functionality with multi-tenant support, using
 // go-qrdb for storage, and go-qrdb for authentication.
 //
-// Usage:
+// Usage, with ds an open datastore, myCA a loaded ca.TCGCA, authClient an
+// auth.Client of pkg/acme/auth and config a *client.TrustedCAConfig. New
+// refuses a configuration without a CA or a storage factory.
 //
+// The authorizer, from pkg/auth, asks go-qrdb's role-based access control
+// whether a caller of the admin API holds the permission a route needs; it is
+// made from the RBAC client of the datastore's go-qrdb client. Without
+// WithAuthorizer the admin API checks no permission:
+//
+//	storageFactory, err := objstore.NewTenantAwareFactory(ds.DAOFactory())
+//	if err != nil {
+//	    return err
+//	}
+//	authorizer := auth.NewAuthorizer(ds.Client().RBAC())
 //	tca, err := client.New(
-//	    client.WithQRDB(datastore.Client()),
+//	    client.WithCA(myCA),
+//	    client.WithStorageFactory(storageFactory),
+//	    client.WithQRDB(ds.Client()),
 //	    client.WithAuthClient(authClient),
+//	    client.WithAuthorizer(authorizer),
 //	    client.WithConfig(config),
 //	    client.WithMultiTenant(),
 //	)
-//	tca.Serve(ctx)
+//	if err != nil {
+//	    return err
+//	}
+//	return tca.Serve(ctx)
 package client
 
 import (

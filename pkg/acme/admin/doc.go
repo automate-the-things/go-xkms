@@ -24,12 +24,22 @@ one of two AuthHandler implementations:
 
   - AuthMiddleware reads a JWT from the "Authorization: Bearer <jwt>" header,
     validates it and binds it to the go-qrdb user it names.
-  - MTLSAuthHandler resolves the TLS client certificate to the go-qrdb user it
-    is bound to, within the tenant the certificate names.
+  - MTLSAuthHandler authenticates the TLS client certificate. What it checks
+    depends on whether the TrustedCA was given a go-qrdb client.
 
-In both cases the caller's tenant and roles are those of the go-qrdb user,
-never a token claim or a certificate field. A caller that cannot be
-authenticated is answered 401.
+With client.WithQRDB, MTLSAuthHandler resolves the certificate to the go-qrdb
+user it is bound to, within the tenant the certificate names. It refuses a
+certificate bound to no user, a disabled user, a user whose permitted
+authentication methods leave out mTLS, and a user of another tenant. With
+either handler the caller's tenant and roles are then those of the go-qrdb
+user, never a token claim or a certificate field.
+
+The binding needs that option. A TrustedCA configured without it has no user
+store: the TLS handshake still verifies the client certificate, but the
+caller's name and tenant are read from the certificate and the caller has no
+roles. AuthMiddleware refuses every token without it.
+
+A caller that cannot be authenticated is answered 401.
 
 # Authorization
 
@@ -37,6 +47,12 @@ The package has no roles of its own. Each route names the go-qrdb permission
 it needs, and PermissionGate asks go-qrdb whether the caller holds it. A
 caller that does not is answered 403. When RBAC is disabled, every
 authenticated caller is allowed.
+
+The tenant routes make one exception. A tenant-scoped caller who names another
+tenant is answered 404, the same answer as for a tenant that does not exist,
+so the answer does not tell whether the other tenant exists. Except on the two
+tenant update routes, the route's own permission is checked first, and a
+caller without it is answered 403 whichever tenant the path names.
 
 # Endpoints
 
@@ -130,11 +146,22 @@ application/problem+json:
 
 # Pagination
 
-List endpoints support pagination via query parameters:
+The /admin list endpoints (certificates, certificates/expiring, accounts,
+orders and audit) and the tenant EAB list support pagination via query
+parameters:
 
   - page: Page number (default: 1)
   - per_page: Results per page (default: 20, or 25 for the audit trail;
     max: 100)
+
+The tenant role and user lists name the page size differently and do not read
+per_page:
+
+  - page: Page number (default: 1)
+  - page_size: Results per page (default: 20)
+
+GET /intermediate-cas is not paginated: it reads none of these parameters and
+returns the whole list as a JSON array.
 
 # Filtering
 

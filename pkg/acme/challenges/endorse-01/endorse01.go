@@ -37,14 +37,28 @@ import (
 // - EK public key exportable for certificate issuance
 //
 // Challenge Flow:
-// 1. Client creates CSR with EK public key as permanent identifier
-// 2. Client submits CSR to ACME server
-// 3. Server validates request (optionally via EAB)
-// 4. Client proves it holds the EK by credential activation: it posts its
+// 1. Client opens an order whose permanent identifier is the EK public key.
+//    That identifier belongs to the order, not to the CSR: it names the key
+//    the CA certifies
+// 2. Client proves it holds the EK by credential activation: it posts its
 //    activation key to the challenge URL, then posts back the secret its TPM
-//    recovered from the server's credential challenge
-// 5. Server issues EK certificate
-// 6. Client receives EK certificate for subsequent enroll-01 challenges
+//    recovered from the server's credential challenge. The server checks on
+//    each request that the account may enroll this EK (via EAB, unless the
+//    operator waived it)
+// 3. Client waits until the order is ready
+// 4. Device obtains the approval of an administrator of the account's tenant:
+//    it shows an endorsement request (its EK, its MAC address and a nonce,
+//    encoded by endorsement.Request.Encode), and the administrator approves
+//    that request. This may be done before the order is opened
+// 5. Client creates the CSR and sends it to the order's finalize URL, with the
+//    same encoded request in the field endorsementRequest beside the field
+//    csr. The account key signs the CSR, because an EK cannot sign; the CSR
+//    carries the subject and the TPM's manufacturer, model, version and
+//    specification. Finalize refuses a missing request and one that was not
+//    approved. Only a server whose host configured no endorsement approval
+//    store accepts the CSR alone; it needs no step 4. xkmsd always has a store
+// 6. Server issues the EK certificate for the key the order names
+// 7. Client receives EK certificate for subsequent enroll-01 challenges
 //
 // Security Properties:
 // - Can be combined with ACME External Account Binding (EAB) for authorized enrollment
