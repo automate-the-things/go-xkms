@@ -1147,6 +1147,46 @@ func TestHideTarget_Redirect(t *testing.T) {
 }
 
 // escapedTimes returns an "A" that is percent encoded layers times.
+// TestHideTarget_RedirectFromPlainTarget: a target without credentials is held
+// to the same rules, because a redirect brings a path or a query of its own.
+func TestHideTarget_RedirectFromPlainTarget(t *testing.T) {
+	refused := errors.New("refused")
+	const health = "https://host:9444/health"
+	redirect := func(location string) error { return redirectFailure(t, health, location, refused) }
+	tooLong := strings.Repeat("x", maxRedactedLength+1)
+	for _, tt := range []struct {
+		name, target string
+		err          error
+		want         string
+	}{
+		{"another path", "quic://host:9444", redirect("/moved/opened"), `Get "https://host:9444/(hidden)": refused`},
+		{"a query", "quic://host:9444", redirect("/health?token=opened"), `Get "https://host:9444/health": refused`},
+		{"a user", "quic://host:9444", redirect("https://alice@host:9444/health"), `Get "https://host:9444/health": refused`},
+		{"another host", "quic://host:9444", redirect("https://other/opened"), `Get "https://(hidden)": refused`},
+		{"no scheme", "host:9444", redirect("/moved/opened"), `Get "https://host:9444/(hidden)": refused`},
+		{"no redirect", "quic://host:9444", getFailure(t, health, refused), `Get "https://host:9444/health": refused`},
+		{"the target itself", "host:9444", &url.Error{Op: "parse", URL: "host:9444", Err: refused}, `parse "host:9444": refused`},
+		{"a path too long", "quic://host:9444", redirect("/" + tooLong), hiddenErrorText},
+		{"a path escaped too often", "quic://host:9444", redirect("/" + escapedTimes(maxSpellingLayers+1)), hiddenErrorText},
+		{"text too long", "quic://host:9444", errors.New(tooLong), hiddenErrorText},
+		{"text escaped too often", "quic://host:9444", errors.New("at " + escapedTimes(maxSpellingLayers+1)), hiddenErrorText},
+		{"target too long", "quic://host:9444/" + tooLong, refused, hiddenErrorText},
+		{"file path", "/run/a@b?c.sock", errors.New("dial unix /run/a@b?c.sock: refused"), "dial unix /run/a@b?c.sock: refused"},
+		{"short file path", "/a", errors.New("dial unix /a: refused"), "dial unix /a: refused"},
+		{"no address", "quic://", errors.New("no address"), "no address"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := hideTarget(tt.target, tt.err)
+			if got.Error() != tt.want {
+				t.Errorf("hideTarget() = %q, want %q", got, tt.want)
+			}
+			if !errors.Is(got, tt.err) {
+				t.Error("hideTarget() lost the cause")
+			}
+		})
+	}
+}
+
 func escapedTimes(layers int) string {
 	return "%" + strings.Repeat("25", layers-1) + "41"
 }
