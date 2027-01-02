@@ -1606,7 +1606,8 @@ func TestDestroyInspectionCA_CloudKeyFinishes(t *testing.T) {
 // things its deletion releases, and returns how many of each are left.
 func (f *inspectionFixture) inspectedHoldings(t *testing.T, svc *TenantAwareAdminService) (left func() (roles, keys int)) {
 	t.Helper()
-	_, err := svc.CreateTenantRole(platformCtx(), inspectedTenant, &db.CreateRoleRequest{Name: "inspected-role", Permissions: []string{"keys:get"}})
+	// The fixture's go-qrdb holds no built-in roles, so no caller could grant one.
+	_, err := f.qrdb.Roles().CreateRole(qrdbsdk.ContextWithTenant(context.Background(), inspectedTenant), &db.CreateRoleRequest{TenantID: inspectedTenant, Name: "inspected-role", Permissions: []string{"keys:get"}})
 	require.NoError(t, err)
 	_, err = svc.CreateTenantRootCA(platformCtx(), inspectedTenant, CreateTenantRootCARequest{CommonName: "Inspected Root", KeyAlgorithm: "ECDSA"})
 	require.NoError(t, err)
