@@ -2884,6 +2884,9 @@ type errXKMSBackend struct {
 
 func (b *errXKMSBackend) Close() error { return b.closeErr }
 
+// KeyProvider reports none: Shutdown asks each keystore for its provider.
+func (b *errXKMSBackend) KeyProvider() types.KeyProvider { return nil }
+
 // TestServer_Shutdown_BackendCloseError verifies that Shutdown logs but does not
 // return an error when an xkms backend fails to close.
 func TestServer_Shutdown_BackendCloseError(t *testing.T) {
