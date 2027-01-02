@@ -262,9 +262,9 @@ var errUsesLowered = errors.New("the record counts fewer uses than the stored on
 // release back: a rec that counts fewer uses than are stored may be a copy
 // read before the last release was counted, and is refused, with a
 // *StoreError when its own condition validates. Only CompareAndPut names the
-// record the release was counted in. The write then lands only over the
-// record it was judged against, so it neither takes off a use counted nor
-// restores a condition replaced after the read.
+// record the release was counted in. Every write lands only over the record
+// it was judged against, so it neither takes off a use counted nor removes
+// or restores a condition another writer changed after the read.
 func (s *Store) Put(ctx context.Context, tenant string, rec *Record) error {
 	if rec == nil {
 		return ErrNilRecord
@@ -299,13 +299,11 @@ func (s *Store) putOver(ctx context.Context, name string, stored *Entity, rec *R
 			return false, err
 		}
 		written, err = s.records.SaveIfAbsent(ctx, next)
-	case !hasRelease(rec) && !hasRelease(&stored.Record):
-		written, err = true, s.records.Save(ctx, next)
 	default:
 		if err := validRelease(&stored.Record, rec); err != nil {
 			return false, err
 		}
-		if rec.Usage.Uses < stored.Usage.Uses {
+		if (hasRelease(rec) || hasRelease(&stored.Record)) && rec.Usage.Uses < stored.Usage.Uses {
 			if hasRelease(rec) {
 				if err := rec.Policy.Release.validateWrite(); err != nil {
 					return false, err
