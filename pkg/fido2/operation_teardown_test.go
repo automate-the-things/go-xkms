@@ -16,6 +16,7 @@ package fido2_test
 import (
 	"encoding/binary"
 	"errors"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -307,6 +308,22 @@ func TestSendCBOR_AfterCloseWritesNothing(t *testing.T) {
 			refused(t, key, device)
 		})
 	})
+	t.Run("the first Close still waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			key := newScriptedHID(cancelAnswering)
+			key.closing = make(chan struct{})
+			device := key.open(t)
+			closed := make(chan error)
+			go func() { closed <- device.Close() }()
+
+			// Not synctest.Wait: it would order the two calls for the race detector.
+			time.Sleep(cancelBound / 2)
+			refused(t, key, device)
+
+			close(key.closing)
+			require.NoError(t, <-closed)
+		})
+	})
 	t.Run("a write is stalled", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			key := newScriptedHID(cancelAnswering)
@@ -322,6 +339,30 @@ func TestSendCBOR_AfterCloseWritesNothing(t *testing.T) {
 			assert.Equal(t, []byte{fido2.CTAPHID_CBOR, fido2.CTAPHID_CANCEL}, key.commands())
 		})
 	})
+}
+
+// TestSendCBOR_RacesClose proves a command and a Close that start together have
+// an order: the command is refused and writes nothing, or it came first.
+func TestSendCBOR_RacesClose(t *testing.T) {
+	for range 200 {
+		key := newScriptedHID(cancelAnswering)
+		device := key.open(t)
+		start, closed := make(chan struct{}), make(chan error)
+		go func() {
+			<-start
+			closed <- device.Close()
+		}()
+
+		close(start)
+		_, err := device.SendCBOR(fido2.CmdGetInfo, nil)
+		require.NoError(t, <-closed)
+
+		if err != nil && strings.Contains(err.Error(), "has been closed") {
+			assert.Empty(t, key.commands(), "a refused command must not reach the key")
+		} else {
+			assert.Equal(t, []byte{fido2.CTAPHID_CBOR}, key.commands())
+		}
+	}
 }
 
 // TestClose_HealthyKeyIsGivenTime proves a deadline that has passed is not held

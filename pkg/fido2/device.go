@@ -149,15 +149,20 @@ type CTAPHIDDevice struct {
 	// that ended before its timeout.
 	closeBy time.Time
 
-	// closeOnce starts the one close of device, whichever call asks first.
-	// closeErr is its result, valid once closed is closed.
-	closeOnce sync.Once
-	closed    chan struct{}
-	closeErr  error
+	// mu makes the admission of a command and the start of the close exclude
+	// each other. It guards closing and closed, and also closeBy and writing,
+	// which the running command alone sets and a close reads. It is never held
+	// across a call on device.
+	mu sync.Mutex
 
-	// closing refuses every later command. It is set when the close starts, and
-	// a cancel that a stalled writer still owes the key goes out regardless.
+	// closing refuses every later command. It is set when the one close of
+	// device starts, whichever call asks first, and a cancel that a stalled
+	// writer still owes the key goes out regardless.
 	closing bool
+
+	// closeErr is the result of that close, valid once closed is closed.
+	closed   chan struct{}
+	closeErr error
 
 	// closeLog starts the one log entry for a close that fails after a call
 	// has stopped waiting for it.
@@ -232,15 +237,16 @@ func (d *CTAPHIDDevice) init() error {
 // defines CTAPHID_CANCEL for the processing of a CTAPHID_CBOR request only,
 // and CTAPHID_INIT has no channel of its own to cancel on.
 func (d *CTAPHIDDevice) sendCommand(cid uint32, cmd byte, data []byte, timeout time.Duration) ([]byte, error) {
-	if err := d.claimChannel(); err != nil {
+	deadline := time.Now().Add(timeout)
+	if err := d.claimChannel(deadline.Add(cancelWait)); err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(timeout)
-	d.closeBy = deadline.Add(cancelWait)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	defer func() {
 		if ctx.Err() == nil {
+			d.mu.Lock()
+			defer d.mu.Unlock()
 			d.closeBy = time.Time{} // no timeout, so no deadline follows from it
 		}
 	}()
@@ -278,8 +284,11 @@ func (d *CTAPHIDDevice) sendCommand(cid uint32, cmd byte, data []byte, timeout t
 
 // claimChannel starts a command, or refuses it once the close has started, and
 // while the response of an earlier command is outstanding: nothing in a response
-// tells which command it answers.
-func (d *CTAPHIDDevice) claimChannel() error {
+// tells which command it answers. closeBy is the deadline a close shares with
+// the command.
+func (d *CTAPHIDDevice) claimChannel(closeBy time.Time) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.closing {
 		return errDeviceClosed
 	}
@@ -300,6 +309,7 @@ func (d *CTAPHIDDevice) claimChannel() error {
 		return errChannelOutOfStep
 	}
 	d.late, d.unanswered = nil, true
+	d.closeBy = closeBy
 	return nil
 }
 
@@ -347,6 +357,8 @@ func (d *CTAPHIDDevice) startWriter(ctx context.Context, packets [][]byte, lateC
 func (d *CTAPHIDDevice) abandon(w *writer) {
 	close(w.abandoned)
 	d.retired = errChannelInUse
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.writing = w.ended
 }
 
@@ -741,20 +753,7 @@ func (d *CTAPHIDDevice) Close() error {
 // bounds the wait until the device's own Close has returned. With afterWriter
 // the close starts only once the writer has ended, otherwise at once.
 func (d *CTAPHIDDevice) closeDevice(afterWriter bool) error {
-	writing := d.writing
-	d.closeOnce.Do(func() {
-		d.closing = true
-		d.closed = make(chan struct{})
-		go func() {
-			defer close(d.closed)
-			if afterWriter && writing != nil {
-				<-writing
-			}
-			d.closeErr = d.device.Close()
-		}()
-	})
-
-	bound := time.NewTimer(d.closeWait())
+	bound := time.NewTimer(d.startClose(afterWriter))
 	defer bound.Stop()
 	select {
 	case <-d.closed:
@@ -767,10 +766,32 @@ func (d *CTAPHIDDevice) closeDevice(afterWriter bool) error {
 	default:
 	}
 	d.logLateClose()
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	if d.writeStalled() {
 		return errWriteStalled
 	}
 	return errCloseStalled
+}
+
+// startClose refuses every later command and starts the close of the device,
+// unless an earlier call has, and returns how long the caller may wait for it.
+func (d *CTAPHIDDevice) startClose(afterWriter bool) time.Duration {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if !d.closing {
+		d.closing = true
+		d.closed = make(chan struct{})
+		writing := d.writing
+		go func() {
+			defer close(d.closed)
+			if afterWriter && writing != nil {
+				<-writing
+			}
+			d.closeErr = d.device.Close()
+		}()
+	}
+	return d.closeWait()
 }
 
 // logLateClose logs the error of the close once it has ended, for a call that
@@ -792,6 +813,7 @@ func (d *CTAPHIDDevice) logLateClose() {
 // when no command timed out, or once it has passed and the writer has ended: a
 // key that closes at once would be reported as stalled. The close then gets
 // cancelWait of its own. A write that is still stalled at closeBy gets no more.
+// The caller holds mu.
 func (d *CTAPHIDDevice) closeWait() time.Duration {
 	wait := time.Until(d.closeBy)
 	if wait <= 0 && !d.writeStalled() {
@@ -800,7 +822,8 @@ func (d *CTAPHIDDevice) closeWait() time.Duration {
 	return wait
 }
 
-// writeStalled reports whether an abandoned writer still uses the device.
+// writeStalled reports whether an abandoned writer still uses the device. The
+// caller holds mu.
 func (d *CTAPHIDDevice) writeStalled() bool {
 	if d.writing == nil {
 		return false
