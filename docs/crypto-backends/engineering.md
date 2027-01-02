@@ -238,7 +238,7 @@ source of truth for both fields, as of the fix for #932.
 | software / pkcs8 / symmetric | Per-key metadata record (`keyMetadata.Exportable`/`.Sensitive`), written once at creation and never widened | Same record, `keyMetadata.Sensitive` | `pkg/keyprovider/symmetric/metadata.go:74` (`newKeyMetadata`), `pkg/backend/software/software.go:951` (`SaveKeyMetadata` for the C_UnwrapKey path) |
 | pkcs11 | The token's own `CKA_EXTRACTABLE`, read per-key by `ListKeys` — never a parallel copy. A generated key pair is always `CKA_EXTRACTABLE=CK_FALSE` (`generatedKeyExtractable`), regardless of the caller's `Exportable` request; only `ImportKey`'s `buildImportKeyTemplate` honours the caller's policy, writing it straight to `CKA_EXTRACTABLE` | The token's own `CKA_SENSITIVE`, read the same way. Every private key this backend creates, generated or imported, is `CKA_SENSITIVE=CK_TRUE` | `pkg/backend/pkcs11/pkcs11.go` `ListKeys` (reads both via `readBoolAttribute`); `pkg/backend/pkcs11/signer_rsa.go:373` (`generatedKeySensitive`/`generatedKeyExtractable`); `pkg/backend/pkcs11/pkcs11_importexport.go:701` (`buildImportKeyTemplate` doc comment) |
 | tpm2 | Unconditionally `false` for every key `ListKeys` enumerates. `KeyTemplateSpec.Template` sets `FixedTPM=true`/`FixedParent=true` on every generated key (TCG TPM 2.0 Library Part 2 §12.2.3.5's "may never leave this TPM/parent"), and `ExportKey` refuses every key — generated or `ImportKey`'s duplicable sealed-keyedhash objects alike — unconditionally with `ErrExportNotSupported` | Unconditionally `true`: `ExportKeyMaterial` refuses every key unconditionally too, so plaintext is never released for any key this backend manages | `pkg/tpm2/template.go:169` (`FixedTPM`/`FixedParent` in `KeyTemplateSpec.Template`); `pkg/backend/tpm2/importexport.go:266` (`ExportKey`); `pkg/backend/tpm2/backend.go` `ListKeys` |
-| awskms | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally, and `ExportKey`/`ExportKeyMaterial` refuse every key regardless of policy — AWS KMS never releases key material outside the service boundary | Unconditionally `true`, for the same reason | `pkg/backend/awskms/awskms.go:1295` (`Capabilities`), `:2016` (`ExportKey`), `:2052` (`ExportKeyMaterial`), `ListKeys` |
+| awskms | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally, and `ExportKey`/`ExportKeyMaterial` refuse every key regardless of policy — AWS KMS never releases key material outside the service boundary | Unconditionally `true`, for the same reason | `pkg/backend/awskms/awskms.go:1416` (`Capabilities`), `:2183` (`ExportKey`), `:2219` (`ExportKeyMaterial`), `ListKeys` |
 | gcpkms | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally; GCP KMS exposes no API to release private key material for any protection level or import method | Unconditionally `true`, for the same reason | `pkg/backend/gcpkms/gcpkms.go:278` (`Capabilities`); `pkg/backend/gcpkms/gcpkms_importexport.go:265` (`ExportKey`), `:293` (`ExportKeyMaterial`); `ListKeys` |
 | azurekv | Unconditionally `false`. `Capabilities().Export` is `false` unconditionally; Azure Key Vault exposes no API to release private key material | Unconditionally `true`, for the same reason | `pkg/backend/azurekv/azurekv.go:341` (`Capabilities`); `pkg/backend/azurekv/azurekv_importexport.go:467` (`ExportKey`), `:491` (`ExportKeyMaterial`); `ListKeys` |
 | vault | Per-key metadata record (`"exportable"`), written by `GenerateKey` (unconditionally `false` — H8, an asymmetric private key's public half is already available through the ordinary read-key endpoint), `GenerateSymmetricKey` and `ImportKey` (both carry the caller's `Exportable`). `ExportKeyMaterial` is genuine for a symmetric key created exportable, via Transit's own `transit/export` endpoint; `ExportKey` (the wrapped-for-a-third-party form) has no Vault-native equivalent and always refuses | Per-key metadata record (`"sensitive"`), mirroring the caller's own `Sensitive`, consulted by the service layer the same way every backend's is | `pkg/backend/vault/vault.go:188` (`GenerateKey`, H8), `ListKeys`; `pkg/backend/vault/vault_symmetric.go:69` (`GenerateSymmetricKey`); `pkg/backend/vault/vault_importexport.go:322` (`ExportKey`), `:347` (`ExportKeyMaterial`) |
@@ -867,23 +867,23 @@ them), and a refusal is returned from the operation instead of trying them or th
 chain (`sourceProvider`, `pkg/backend/awskms/credentials.go`). Without a source,
 the access keys are used as static credentials when both are set, with
 `session_token` optional. Otherwise the AWS SDK default chain is used, through
-`awsconfig.LoadDefaultConfig` (`pkg/backend/awskms/awskms.go:186`).
+`awsconfig.LoadDefaultConfig` (`pkg/backend/awskms/awskms.go:200`).
 
-**Generation.** `asymmetricKeySpec` (`awskms.go:1212-1237`) maps the requested
+**Generation.** `asymmetricKeySpec` (`awskms.go:1319-1351`) maps the requested
 RSA size to `RSA_2048`, `RSA_3072` or `RSA_4096` and the requested curve to
-`ECC_NIST_P256`, `ECC_NIST_P384` or `ECC_NIST_P521` (`awskms.go:1179-1191`),
+`ECC_NIST_P256`, `ECC_NIST_P384` or `ECC_NIST_P521` (`awskms.go:1271-1283`),
 defaulting to RSA-2048 and P-256. Any other size or curve is rejected with
 `ErrInvalidKeySpec`. Symmetric and HMAC keys use `SYMMETRIC_DEFAULT`.
 
 **Signing.** Supported schemes are RSASSA-PSS and PKCS#1 v1.5 with
 SHA-256/384/512, and ECDSA with SHA-256/384/512 (`awsSigningAlgorithm`,
-`awskms.go:1732`). The signer options choose the scheme and are required; any
+`awskms.go:1899`). The signer options choose the scheme and are required; any
 other hash is refused with `ErrInvalidAlgorithm`.
 
-**Decryption** (`awskms.go:1784`) is RSA-OAEP with SHA-256 by default, or with
+**Decryption** (`awskms.go:1951`) is RSA-OAEP with SHA-256 by default, or with
 SHA-1 when the OAEP options ask for it. AWS KMS has no PKCS#1 v1.5 decryption.
 
-**Import.** The wrapping key spec is RSA-2048 (`awskms.go:1851`).
+**Import.** The wrapping key spec is RSA-2048 (`awskms.go:2018`).
 
 #### gcpkms
 
