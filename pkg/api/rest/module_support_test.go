@@ -14,9 +14,11 @@
 package rest
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -69,6 +71,76 @@ func TestBindRoute_AuthenticationIsUpstream(t *testing.T) {
 	h.ServeHTTP(w, req)
 	assert.NotEqual(t, http.StatusUnauthorized, w.Code,
 		"upstream-authenticated request must be served")
+}
+
+// TestBindRoute_AnswersBeforeWriteTimeout serves a route whose work takes
+// longer than the server's WriteTimeout over TLS. Its request context must end
+// while the response can still be sent: the client gets an answer, not a
+// record it cannot authenticate (#4159).
+func TestBindRoute_AnswersBeforeWriteTimeout(t *testing.T) {
+	const writeTimeout = 3 * time.Second
+	s := newBindRouteServer(t)
+	h := s.BindRoute(RouteSpec{
+		Method:  http.MethodPost,
+		Pattern: "/api/v1/probe",
+		Group:   GroupRoot,
+		Handler: func(*Server) http.HandlerFunc {
+			return func(w http.ResponseWriter, r *http.Request) {
+				select {
+				case <-r.Context().Done():
+					writeError(w, r.Context().Err(), http.StatusInternalServerError)
+				case <-time.After(writeTimeout * 3 / 2):
+					w.WriteHeader(http.StatusOK)
+				}
+			}
+		},
+	})
+
+	for _, proto := range []string{"HTTP/1.1", "HTTP/2.0"} {
+		t.Run(proto, func(t *testing.T) {
+			t.Parallel()
+			ts := httptest.NewUnstartedServer(h)
+			ts.Config.WriteTimeout = writeTimeout
+			ts.EnableHTTP2 = proto == "HTTP/2.0"
+			ts.StartTLS()
+			t.Cleanup(ts.Close)
+
+			resp, err := ts.Client().Post(ts.URL+"/api/v1/probe", "application/json", nil)
+			require.NoError(t, err, "the client must be answered within the WriteTimeout")
+			defer func() { _ = resp.Body.Close() }()
+			assert.Equal(t, proto, resp.Proto)
+			assert.Equal(t, http.StatusInternalServerError, resp.StatusCode)
+		})
+	}
+}
+
+// TestBindRoute_NoWriteTimeoutNoDeadline proves that a server without a
+// WriteTimeout, and a request no http.Server serves, get no deadline.
+func TestBindRoute_NoWriteTimeoutNoDeadline(t *testing.T) {
+	s := newBindRouteServer(t)
+	for name, srv := range map[string]*http.Server{"no server": nil, "no WriteTimeout": {}} {
+		t.Run(name, func(t *testing.T) {
+			h := s.BindRoute(RouteSpec{
+				Method:  http.MethodGet,
+				Pattern: "/api/v1/probe",
+				Group:   GroupRoot,
+				Handler: func(*Server) http.HandlerFunc {
+					return func(w http.ResponseWriter, r *http.Request) {
+						_, bounded := r.Context().Deadline()
+						assert.False(t, bounded)
+						w.WriteHeader(http.StatusNoContent)
+					}
+				},
+			})
+			req := httptest.NewRequest(http.MethodGet, "/api/v1/probe", nil)
+			if srv != nil {
+				req = req.WithContext(context.WithValue(req.Context(), http.ServerContextKey, srv))
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			assert.Equal(t, http.StatusNoContent, w.Code)
+		})
+	}
 }
 
 // TestServer_AuthenticateHTTP_FallbackContract proves the module fallback

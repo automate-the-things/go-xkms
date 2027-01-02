@@ -14,6 +14,7 @@
 package rest
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 
@@ -65,10 +66,33 @@ func (s *Server) BindRoute(spec RouteSpec) http.Handler {
 		}
 	}
 
+	h = answerInTime(h)
+
 	// Outermost on the route chain: binds the request to the ResponseWriter
 	// so writeError can log an internal error it withholds from the client
 	// (go-xkms#1118), matching setupRouter on the legacy router.
 	return s.errorLogMiddleware()(h)
+}
+
+// answerInTime ends the request context while the serving http.Server can
+// still send a response: after five sixths of its WriteTimeout (25 s of
+// go-qrdb's 30 s). A handler that runs on past the WriteTimeout has its work
+// done and its answer lost, and over TLS the client is not even told so: the
+// server numbers and encrypts the response record, cannot write it, and then
+// sends its close_notify alert under the next sequence number (RFC 9846,
+// section 5.3), which the client reports as "bad record MAC" (#4159). A
+// server without a WriteTimeout, or one that is not net/http's, sets no bound.
+func answerInTime(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		srv, ok := r.Context().Value(http.ServerContextKey).(*http.Server)
+		if !ok || srv.WriteTimeout <= 0 {
+			next.ServeHTTP(w, r)
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), srv.WriteTimeout*5/6)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
 }
 
 // AuthenticateHTTP authenticates a request with xkms's configured
