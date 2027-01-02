@@ -86,6 +86,10 @@ var WithAttestationResultIssuer = appraisal.WithResultIssuer
 // each, and without them a submitted log proves no launch.
 var WithAttestationLaunchRegisters = appraisal.WithLaunchRegisters
 
+// WithAttestationPlacementKeys sets the cached provider keys a request's
+// ProviderDocument is verified with.
+var WithAttestationPlacementKeys = appraisal.WithPlacementKeys
+
 // WithAttestationFormats sets the format registry whose entries' root
 // purposes are, beside reference-signer, the endorsement kinds the
 // appraiser stores; without it the shipped formats' root purposes are.
@@ -227,6 +231,9 @@ type (
 	// AttestationPCRDivergence is a quoted PCR the reference values do not
 	// admit.
 	AttestationPCRDivergence = appraisal.PCRDivergence
+	// AttestationPlacement is what a request's ProviderDocument says about
+	// where the instance runs.
+	AttestationPlacement = appraisal.Placement
 )
 
 const (

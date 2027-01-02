@@ -137,12 +137,12 @@ application).
 
 A quote request may carry the TPM's EK certificate. It is not a check of its
 own: with the AK certificate it decides the result's `root_class`
-(`pkg/attestation/appraisal/verifier.go:1534`). An EK certificate the AK
+(`pkg/attestation/appraisal/verifier.go:1557`). An EK certificate the AK
 certificate does not name is not used.
 
 ### Appraise request
 
-`AppraiseQuoteRequest` (`pkg/attestation/appraisal/verifier.go:211-262`):
+`AppraiseQuoteRequest` (`pkg/attestation/appraisal/verifier.go:212-270`):
 
 | JSON | Required | Meaning |
 | --- | --- | --- |
