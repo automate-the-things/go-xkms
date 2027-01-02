@@ -688,6 +688,7 @@ func TestHeldKey(t *testing.T) {
 		held, err := svc.HeldKey(ctx, "acme", fmt.Sprintf("%s%d", inspectionID, i))
 		require.NoError(t, err)
 		assert.Equal(t, softwareIdentity, held.Backend)
+		assert.Equal(t, "software", held.Unplaced)
 		assert.Equal(t, algorithm, held.Algorithm)
 		assert.Equal(t, made[algorithm], held.Public)
 		assert.Equal(t, 1, views, "the key and its backend come from one view")

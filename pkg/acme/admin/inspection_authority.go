@@ -29,6 +29,7 @@ import (
 	"log/slog"
 	"math/big"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -242,10 +243,14 @@ func (s *TenantAwareAdminService) CreateInspectionCA(ctx context.Context, tenant
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return nil, caerrors.InternalServerError("admin: failed to generate the inspection authority's identifier: %s", err)
 	}
+	caID := kms.TenantInspectionCAIDPrefix + hex.EncodeToString(suffix[:])
+	if err := requireNamedKeyServer(ctx, keys, tenantID, caID); err != nil {
+		return nil, err
+	}
 	now := time.Now().UTC()
 	until := now.Add(inspectionKeyWindow)
 	reserved := &entities.TenantInspectionCA{
-		ID:            kms.TenantInspectionCAIDPrefix + hex.EncodeToString(suffix[:]),
+		ID:            caID,
 		CommonName:    req.CommonName,
 		KeyAlgorithm:  algorithm,
 		KeyBackend:    backend,
@@ -565,6 +570,24 @@ func issueInspectionCA(signer crypto.Signer, tenantID string, now time.Time, req
 	})
 }
 
+// ErrInspectionKeyServerUnknown refuses an inspection authority on a server that
+// keeps its keys in a device or in files of its own and cannot name itself in
+// the record: once the key was deleted no server could confirm that it is gone.
+var ErrInspectionKeyServerUnknown = errors.New("admin: this server has no name of its own to record as the holder of the inspection authority's key")
+
+// requireNamedKeyServer refuses, before anything is reserved for caID, a key
+// backend that would be recorded without the server its keys are on.
+func requireNamedKeyServer(ctx context.Context, keys kms.InspectionCAKeys, tenantID, caID string) error {
+	at, err := keys.HeldKey(ctx, tenantID, caID)
+	if err != nil && !errors.Is(err, kms.ErrKeyNotFound) {
+		return inspectionKeyError("look for a key of", err)
+	}
+	if at.Unplaced != "" && at.Unplaced == at.Backend {
+		return fmt.Errorf("%w: key backend %q; a server with datastore.mode \"remote\" keeps its name under datastore.path", ErrInspectionKeyServerUnknown, at.Backend)
+	}
+	return nil
+}
+
 // mayStillMakeKey reports whether the key backend may still make the key of
 // caID although its creation failed with err: it was asked and did not answer.
 // Once the key is there no other follows, so the creation has ended.
@@ -753,6 +776,8 @@ func (s *TenantAwareAdminService) destroyInspectionCA(ctx context.Context, tenan
 		if left, err = s.bindInspectionKey(ctx, keys, tenantID, left); err != nil {
 			return keptInspectionKeyError(err)
 		}
+	} else if left, err = s.placeInspectionKey(ctx, keys, tenantID, left); err != nil {
+		return keptInspectionKeyError(err)
 	}
 	finished, err := s.finishedCreation(ctx, keys, tenantID, left)
 	if err != nil {
@@ -932,6 +957,53 @@ func (s *TenantAwareAdminService) bindInspectionKey(ctx context.Context, keys km
 	if !ok || !public.Equal(cert.PublicKey) {
 		return nil, unbound("the key backend at hand holds another key under the name")
 	}
+	return s.recordKeyBackend(ctx, tenantID, left, held)
+}
+
+// placeInspectionKey names, in the record, the server that holds the key of
+// left, when the record names the key backend without it: that server alone can
+// confirm later that the key is gone, and only while it still finds the key can
+// it tell that it is the one. The key found must be of the recorded algorithm
+// and, where the authority has a certificate, the certificate's; another one
+// is refused with kms.ErrKeyBackendChanged. Nothing is written when the key is
+// not found here, or its public key cannot be read. It returns the authority
+// as recorded now.
+func (s *TenantAwareAdminService) placeInspectionKey(ctx context.Context, keys kms.InspectionCAKeys, tenantID string, left *entities.TenantInspectionCA) (*entities.TenantInspectionCA, error) {
+	if strings.Contains(left.KeyBackend, "@") {
+		return left, nil
+	}
+	held, err := keys.HeldKey(ctx, tenantID, left.ID)
+	if err != nil || held.Unplaced != left.KeyBackend || held.Backend == held.Unplaced {
+		// Not found, unreadable, or nothing to add: what follows answers.
+		return left, nil
+	}
+	other := func(reason string) error {
+		return fmt.Errorf("%w: the record of tenant %s CA %s names no server, and %s", kms.ErrKeyBackendChanged, tenantID, left.ID, reason)
+	}
+	if left.KeyAlgorithm != "" && left.KeyAlgorithm != held.Algorithm {
+		return nil, other("the key under the name is " + held.Algorithm + ", not " + left.KeyAlgorithm)
+	}
+	if left.CertificatePEM != "" {
+		block, _ := pem.Decode([]byte(left.CertificatePEM))
+		if block == nil {
+			return nil, other("its certificate cannot be read")
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, other("its certificate cannot be read: " + err.Error())
+		}
+		public, ok := held.Public.(interface{ Equal(crypto.PublicKey) bool })
+		if !ok || !public.Equal(cert.PublicKey) {
+			return nil, other("this one holds another key under the name")
+		}
+	}
+	return s.recordKeyBackend(ctx, tenantID, left, held)
+}
+
+// recordKeyBackend names held, the key found of left, in the record, unless the
+// record has changed its key backend since left was read, and returns the
+// authority as recorded now.
+func (s *TenantAwareAdminService) recordKeyBackend(ctx context.Context, tenantID string, left *entities.TenantInspectionCA, held kms.HeldKey) (*entities.TenantInspectionCA, error) {
 	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
 		if err := requireOwnRecord(tenant, tenantID); err != nil {
 			return err
@@ -940,7 +1012,7 @@ func (s *TenantAwareAdminService) bindInspectionKey(ctx context.Context, keys km
 		if authority == nil || authority.ID != left.ID {
 			return ErrInspectionCANotFound
 		}
-		if authority.KeyBackend == "" {
+		if authority.KeyBackend == left.KeyBackend {
 			authority.KeyBackend = held.Backend
 			authority.KeyAlgorithm = held.Algorithm
 			tenant.UpdatedAt = time.Now().UTC()

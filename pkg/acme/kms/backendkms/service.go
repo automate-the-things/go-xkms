@@ -720,16 +720,21 @@ func (s *Service) HeldKey(ctx context.Context, tenantID, caID string) (kms.HeldK
 	if err != nil {
 		return kms.HeldKey{}, err
 	}
+	held := kms.HeldKey{Backend: b.identity}
+	if !oneStore(b.base.KeyProvider().Type()) {
+		held.Unplaced = b.unowned
+	}
 	signer, err := signerIn(ctx, b, tenantID, caID)
 	if err != nil {
-		return kms.HeldKey{Backend: b.identity}, err
+		return held, err
 	}
 	public := signer.Public()
 	spec, err := specOf(public)
 	if err != nil {
-		return kms.HeldKey{Backend: b.identity}, fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
+		return held, fmt.Errorf("backendkms: tenant %s CA %s: %w", tenantID, caID, err)
 	}
-	return kms.HeldKey{Backend: b.identity, Algorithm: spec.String(), Public: public}, nil
+	held.Algorithm, held.Public = spec.String(), public
+	return held, nil
 }
 
 // specOf returns the algorithm of public, with its size or curve.

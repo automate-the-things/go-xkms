@@ -19,6 +19,9 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -119,6 +122,39 @@ func TestTenantCAKeys_KeyOwner(t *testing.T) {
 	assert.Equal(t, "node-7", owner("standalone", true))
 	assert.Empty(t, owner("remote", false))
 	assert.Empty(t, namedKeyBackend{server: &Server{}}.KeyOwner())
+}
+
+// Servers that share a remote datastore each keep a name of their own: the same
+// after a restart, another one on another server, and none where it cannot be
+// kept or read back.
+func TestTenantCAKeys_KeyOwnerRemote(t *testing.T) {
+	owner := func(dir string) string {
+		return namedKeyBackend{server: &Server{config: &config.Config{
+			Datastore: config.DatastoreConfig{Mode: "remote", Path: dir},
+		}}}.KeyOwner()
+	}
+	dir := filepath.Join(t.TempDir(), "data")
+	names := make([]string, 8)
+	var starts sync.WaitGroup
+	for i := range names {
+		starts.Go(func() { names[i] = owner(dir) })
+	}
+	starts.Wait()
+	require.NotEmpty(t, names[0])
+	for _, name := range names {
+		assert.Equal(t, names[0], name, "every process of the server uses the first name")
+	}
+	assert.Equal(t, names[0], owner(dir), "the name outlives the process")
+	assert.NotEqual(t, names[0], owner(t.TempDir()), "another server has another name")
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1, "only the name is left in the directory")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, serverNameFile), []byte("cut"), 0o600))
+	assert.Empty(t, owner(dir), "a damaged name is not replaced by a new one")
+	blocked := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocked, nil, 0o600))
+	assert.Empty(t, owner(blocked))
 }
 
 // The key service is offered the TPM a tenant's keys are made in, and none

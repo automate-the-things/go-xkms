@@ -2511,6 +2511,96 @@ func TestPrepareTenantCreation_NeedsAnAbsentTenant(t *testing.T) {
 	assert.Equal(t, 1, countAll(t, accounts), "writing the record removes nothing")
 }
 
+// unplacedRecord rewrites the record as a server did that did not name itself.
+func unplacedRecord(t *testing.T, svc *TenantAwareAdminService, change func(*entities.TenantInspectionCA)) {
+	t.Helper()
+	_, err := svc.updateTenantRecord(context.Background(), inspectedTenant, nil, func(tenant *entities.Tenant) error {
+		tenant.InspectionCA.KeyBackend = "software"
+		if change != nil {
+			change(tenant.InspectionCA)
+		}
+		return nil
+	})
+	require.NoError(t, err)
+}
+
+// A record that does not name the server holding the key gets that name while
+// the key is there, so that a destruction stopped after the key's deletion can
+// still be finished: for an authority in use, and for one whose creator
+// stopped.
+func TestInspectionCA_RecordWithoutServer(t *testing.T) {
+	for name, createdBy := range map[string]func(){"in use": nil, "creator stopped": runtime.Goexit} {
+		t.Run(name, func(t *testing.T) {
+			ctx := callerCtx(inspectedTenant)
+			f := newInspectionFixture(t)
+			creator := f.replica(t)
+			creator.SetTenantCAKeys(&faultyKeys{Service: f.keys, afterCreate: createdBy})
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				_, _ = creator.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			}()
+			<-stopped
+			require.Equal(t, 1, f.keyCount(t))
+			unplacedRecord(t, creator, nil)
+
+			svc := f.replica(t)
+			dao := svc.tenantDAO
+			svc.SetTenantCAKeys(&interruptedKeys{Service: f.keys, deleted: func() {
+				svc.tenantDAO = unwritableTenantDAO{dao}
+			}})
+			require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), errRecordUnwritable)
+			require.Zero(t, f.keyCount(t))
+			fresh := f.replica(t)
+			assert.Equal(t, "software@here", tenantRecord(t, fresh, inspectedTenant).InspectionCA.KeyBackend)
+
+			require.NoError(t, fresh.DestroyInspectionCA(ctx, inspectedTenant))
+			assert.Nil(t, tenantRecord(t, fresh, inspectedTenant).InspectionCA)
+		})
+	}
+}
+
+// The name of a server is not stored for a key that is not the recorded one,
+// and that key stays.
+func TestInspectionCA_RecordWithoutServerOtherKey(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	elsewhere, err := newInspectionFixture(t).replica(t).CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.NoError(t, err)
+	for name, change := range map[string]func(*entities.TenantInspectionCA){
+		"algorithm":   func(ca *entities.TenantInspectionCA) { ca.KeyAlgorithm = "RSA-3072" },
+		"certificate": func(ca *entities.TenantInspectionCA) { ca.CertificatePEM = elsewhere.CertificatePEM },
+		"no PEM":      func(ca *entities.TenantInspectionCA) { ca.CertificatePEM = "x" },
+		"unreadable certificate": func(ca *entities.TenantInspectionCA) {
+			ca.CertificatePEM = "-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newInspectionFixture(t)
+			svc := f.replica(t)
+			_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+			require.NoError(t, err)
+			unplacedRecord(t, svc, change)
+			require.ErrorIs(t, svc.DestroyInspectionCA(ctx, inspectedTenant), kms.ErrKeyBackendChanged)
+			assert.Equal(t, 1, f.keyCount(t))
+			assert.Equal(t, "software", tenantRecord(t, svc, inspectedTenant).InspectionCA.KeyBackend)
+		})
+	}
+}
+
+// A server that cannot name itself makes no authority: nobody could tell later
+// whether the key is gone.
+func TestInspectionCA_ServerWithoutName(t *testing.T) {
+	ctx := callerCtx(inspectedTenant)
+	f := newInspectionFixture(t)
+	svc := f.replica(t)
+	svc.SetTenantCAKeys(keysOver(f.base))
+	_, err := svc.CreateInspectionCA(ctx, inspectedTenant, CreateInspectionCARequest{CommonName: "x"})
+	require.ErrorIs(t, err, ErrInspectionKeyServerUnknown)
+	assert.Zero(t, f.keyCount(t))
+	_, err = svc.GetInspectionCA(ctx, inspectedTenant)
+	require.ErrorIs(t, err, ErrInspectionCANotFound)
+}
+
 // lateKeys runs afterHeld between the answer of HeldKey and its return.
 type lateKeys struct {
 	*backendkms.Service

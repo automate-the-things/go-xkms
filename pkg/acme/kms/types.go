@@ -129,8 +129,9 @@ type InspectionCAKeys interface {
 	// HeldKey returns the key of a tenant CA that the key backend at hand
 	// holds, or an error wrapping ErrKeyNotFound. Any key held there is
 	// returned, also one the backend would not generate today. With
-	// ErrKeyNotFound the result still names the backend that was asked, so
-	// that the caller can tell whether its answer counts.
+	// ErrKeyNotFound the result still names the backend that was asked
+	// (Backend and Unplaced), so that the caller can tell whether its answer
+	// counts.
 	HeldKey(ctx context.Context, tenantID, caID string) (HeldKey, error)
 }
 
@@ -139,6 +140,11 @@ type HeldKey struct {
 	// Backend is the identity of the backend. For one that may keep its keys
 	// in a device of the server it names the server too, when that is known.
 	Backend string
+	// Unplaced is how Backend is written in a record that names no server.
+	// Equal to Backend it says that this server cannot name itself. It is
+	// empty for a backend every server reaches the same keys through, which
+	// needs no server named.
+	Unplaced string
 	// Algorithm is the full name of the key's algorithm, with its size or
 	// curve.
 	Algorithm string
