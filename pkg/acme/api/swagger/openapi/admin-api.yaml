@@ -419,6 +419,176 @@ paths:
         '500':
           $ref: '#/components/responses/ProblemInternalError'
 
+  /api/v1/tenants/{tenantId}/kubernetes/clusters:
+    post:
+      tags:
+        - Tenant CA
+      summary: Create a Kubernetes cluster's CAs
+      description: |
+        Creates the cluster CA and the front-proxy CA of one Kubernetes
+        cluster, each with its own key, signed by the tenant's root CA.
+        Neither becomes the tenant's default issuer. Requires ca:create.
+      operationId: createTenantKubernetesClusterCAs
+      parameters:
+        - $ref: '#/components/parameters/TenantIdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKubernetesClusterCAsRequest'
+      responses:
+        '201':
+          description: The cluster's CAs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesClusterCAs'
+        '400':
+          $ref: '#/components/responses/ProblemBadRequest'
+        '401':
+          $ref: '#/components/responses/ProblemUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '404':
+          $ref: '#/components/responses/ProblemNotFound'
+        '409':
+          description: The cluster already has CAs, or a deletion came between
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '500':
+          $ref: '#/components/responses/ProblemInternalError'
+        '501':
+          description: The host makes no Kubernetes cluster CAs
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+
+  /api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster}:
+    get:
+      tags:
+        - Tenant CA
+      summary: Get a Kubernetes cluster's CAs
+      description: |
+        Returns the cluster's CAs and the unexpired CAs that rotations
+        replaced. Requires ca:read.
+      operationId: getTenantKubernetesClusterCAs
+      parameters:
+        - $ref: '#/components/parameters/TenantIdParam'
+        - $ref: '#/components/parameters/KubernetesClusterParam'
+      responses:
+        '200':
+          description: The cluster's CAs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesClusterCAs'
+        '400':
+          $ref: '#/components/responses/ProblemBadRequest'
+        '401':
+          $ref: '#/components/responses/ProblemUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '404':
+          $ref: '#/components/responses/ProblemNotFound'
+        '500':
+          $ref: '#/components/responses/ProblemInternalError'
+        '501':
+          description: The host makes no Kubernetes cluster CAs
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+    delete:
+      tags:
+        - Tenant CA
+      summary: Delete a Kubernetes cluster's CAs
+      description: |
+        Revokes the cluster's CAs and destroys their keys. Requires ca:update.
+      operationId: deleteTenantKubernetesClusterCAs
+      parameters:
+        - $ref: '#/components/parameters/TenantIdParam'
+        - $ref: '#/components/parameters/KubernetesClusterParam'
+      responses:
+        '200':
+          description: The CAs are deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message:
+                    type: string
+                    example: "Kubernetes cluster CAs deleted successfully"
+        '400':
+          $ref: '#/components/responses/ProblemBadRequest'
+        '401':
+          $ref: '#/components/responses/ProblemUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '404':
+          $ref: '#/components/responses/ProblemNotFound'
+        '500':
+          $ref: '#/components/responses/ProblemInternalError'
+        '501':
+          description: The host makes no Kubernetes cluster CAs
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+
+  /api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster}/rotate:
+    post:
+      tags:
+        - Tenant CA
+      summary: Rotate a Kubernetes cluster's CAs
+      description: |
+        Replaces the cluster CA and the front-proxy CA with new ones on new
+        keys. The replaced CAs issue nothing more and stay listed until they
+        expire. Requires ca:update.
+      operationId: rotateTenantKubernetesClusterCAs
+      parameters:
+        - $ref: '#/components/parameters/TenantIdParam'
+        - $ref: '#/components/parameters/KubernetesClusterParam'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotateKubernetesClusterCAsRequest'
+      responses:
+        '200':
+          description: The cluster's new CAs
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KubernetesClusterCAs'
+        '400':
+          $ref: '#/components/responses/ProblemBadRequest'
+        '401':
+          $ref: '#/components/responses/ProblemUnauthorized'
+        '403':
+          $ref: '#/components/responses/ProblemForbidden'
+        '404':
+          $ref: '#/components/responses/ProblemNotFound'
+        '409':
+          description: A deletion or another rotation came between
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+        '500':
+          $ref: '#/components/responses/ProblemInternalError'
+        '501':
+          description: The host makes no Kubernetes cluster CAs
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetail'
+
   # ============================================================================
   # External Account Binding (EAB) Endpoints
   # ============================================================================
@@ -1570,6 +1740,18 @@ components:
         type: string
       example: "eab-abc123"
 
+    KubernetesClusterParam:
+      name: cluster
+      in: path
+      required: true
+      description: Name of a Kubernetes cluster of the tenant
+      schema:
+        type: string
+        pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+        minLength: 1
+        maxLength: 49
+      example: "prod-eu"
+
     DeviceConfigurationIdParam:
       name: configId
       in: path
@@ -2037,6 +2219,99 @@ components:
           type: string
           enum: [active, pending-rotation, revoked]
           description: New CA status
+
+    # Kubernetes Cluster CA Schemas
+    CreateKubernetesClusterCAsRequest:
+      type: object
+      required:
+        - cluster_name
+      properties:
+        cluster_name:
+          type: string
+          description: Name of the cluster within the tenant
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+          minLength: 1
+          maxLength: 49
+          example: "prod-eu"
+        validity_years:
+          type: integer
+          description: Life of both CAs in years; 0 means 5. Neither outlives the tenant's root CA
+          minimum: 0
+          maximum: 100
+          default: 0
+
+    RotateKubernetesClusterCAsRequest:
+      type: object
+      properties:
+        cluster_name:
+          type: string
+          description: The cluster of the path, when named
+          pattern: '^[a-z0-9]([a-z0-9-]*[a-z0-9])?$'
+          minLength: 1
+          maxLength: 49
+          example: "prod-eu"
+        validity_years:
+          type: integer
+          description: Life of both CAs in years; 0 means 5. Neither outlives the tenant's root CA
+          minimum: 0
+          maximum: 100
+          default: 0
+
+    KubernetesCAInfo:
+      type: object
+      properties:
+        id:
+          type: string
+          description: ID of the CA
+        purpose:
+          type: string
+          enum: [kubernetes-cluster, kubernetes-front-proxy]
+          description: What the CA issues for
+        common_name:
+          type: string
+          description: Common name of the CA certificate
+        serial_number:
+          type: string
+          description: Serial number of the CA certificate
+        key_algorithm:
+          type: string
+          description: Key algorithm
+          example: "ECDSA-P256"
+        not_before:
+          type: string
+          format: date-time
+          description: Start of the CA certificate's validity
+        not_after:
+          type: string
+          format: date-time
+          description: End of the CA certificate's validity
+        status:
+          type: string
+          description: Status of the CA
+          example: "active"
+        certificate_pem:
+          type: string
+          description: The CA certificate in PEM
+        created_at:
+          type: string
+          format: date-time
+          description: When the CA was created
+
+    KubernetesClusterCAs:
+      type: object
+      properties:
+        cluster_name:
+          type: string
+          description: Name of the cluster within the tenant
+        cluster_ca:
+          $ref: '#/components/schemas/KubernetesCAInfo'
+        front_proxy_ca:
+          $ref: '#/components/schemas/KubernetesCAInfo'
+        previous:
+          type: array
+          description: The unexpired CAs that rotations replaced; they issue nothing
+          items:
+            $ref: '#/components/schemas/KubernetesCAInfo'
 
     # EAB Schemas
     EABInfo:

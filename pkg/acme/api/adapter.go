@@ -82,6 +82,14 @@ type TenantCAAdapter interface {
 	GetTenantIntermediateCA(ctx context.Context, tenantID string, caID string) (*admin.TenantIntCAInfo, error)
 	// UpdateTenantIntermediateCAStatus updates an intermediate CA's status.
 	UpdateTenantIntermediateCAStatus(ctx context.Context, tenantID string, caID string, status string) error
+	// CreateKubernetesClusterCAs makes the CAs of one of the tenant's Kubernetes clusters.
+	CreateKubernetesClusterCAs(ctx context.Context, tenantID string, req *admin.KubernetesClusterCAsRequest) (*admin.KubernetesClusterCAs, error)
+	// GetKubernetesClusterCAs returns the CAs of one of the tenant's clusters.
+	GetKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*admin.KubernetesClusterCAs, error)
+	// RotateKubernetesClusterCAs replaces the CAs of one of the tenant's clusters.
+	RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req *admin.KubernetesClusterCAsRequest) (*admin.KubernetesClusterCAs, error)
+	// DeleteKubernetesClusterCAs revokes the CAs of one of the tenant's clusters and destroys their keys.
+	DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error
 }
 
 // OrderAdapter provides a protocol-agnostic interface for order operations.

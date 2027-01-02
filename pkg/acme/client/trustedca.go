@@ -252,6 +252,10 @@ func (tca *TrustedCA) initialize() error {
 		if keys, ok := tca.kmsService.(kms.TenantCAKeys); ok {
 			tenantAwareAdminSvc.SetTenantCAKeys(keys)
 		}
+		// The injected CA checks its Kubernetes issuers against these tenant
+		// records. The library has no issuer signature policy, so it creates
+		// no cluster CAs (admin.ErrIssuerPolicyNotConfigured).
+		tenantAwareAdminSvc.ServeKubernetesIssuers(tca.ca)
 		tca.adminService = tenantAwareAdminSvc
 	} else {
 		// Single-tenant mode

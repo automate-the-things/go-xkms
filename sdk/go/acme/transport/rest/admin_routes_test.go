@@ -79,6 +79,10 @@ func TestAdminRoutes_AllRegistered(t *testing.T) {
 		"admin.tenant.ca/listIntermediateCAs",
 		"admin.tenant.ca/getIntermediateCA",
 		"admin.tenant.ca/updateIntermediateCAStatus",
+		"admin.tenant.ca/createKubernetesClusterCAs",
+		"admin.tenant.ca/getKubernetesClusterCAs",
+		"admin.tenant.ca/rotateKubernetesClusterCAs",
+		"admin.tenant.ca/deleteKubernetesClusterCAs",
 	}
 
 	for _, key := range adminRouteKeys {
@@ -120,6 +124,10 @@ func TestAdminRoutes_HTTPMethods(t *testing.T) {
 		{"admin.tenant.ca/createRootCA", MethodPOST},
 		{"admin.tenant.ca/status", MethodGET},
 		{"admin.tenant.ca/updateIntermediateCAStatus", MethodPUT},
+		{"admin.tenant.ca/createKubernetesClusterCAs", MethodPOST},
+		{"admin.tenant.ca/getKubernetesClusterCAs", MethodGET},
+		{"admin.tenant.ca/rotateKubernetesClusterCAs", MethodPOST},
+		{"admin.tenant.ca/deleteKubernetesClusterCAs", MethodDELETE},
 	}
 
 	for _, tt := range tests {
@@ -251,6 +259,12 @@ func TestAdminRoutes_PathBuilders(t *testing.T) {
 				CAID     string `json:"caId"`
 			}{TenantID: "tenant-2", CAID: "ca-1"},
 			wantPath: baseURL + "/api/v1/tenants/tenant-2/intermediate-cas/ca-1",
+		},
+		{
+			name:     "Kubernetes cluster CA rotate",
+			routeKey: "admin.tenant.ca/rotateKubernetesClusterCAs",
+			request:  map[string]interface{}{"tenantId": "tenant-2", "cluster_name": "prod-1"},
+			wantPath: baseURL + "/api/v1/tenants/tenant-2/kubernetes/clusters/prod-1/rotate",
 		},
 	}
 

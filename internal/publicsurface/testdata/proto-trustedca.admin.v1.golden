@@ -47,6 +47,9 @@ field trustedca.admin.v1.CreateEABResponse 1 id json=id singular string
 field trustedca.admin.v1.CreateEABResponse 2 mac_key json=macKey singular string
 field trustedca.admin.v1.CreateEABResponse 3 algorithm json=algorithm singular string
 field trustedca.admin.v1.CreateEABResponse 4 expires_at json=expiresAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.CreateKubernetesClusterCAsRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.CreateKubernetesClusterCAsRequest 2 cluster_name json=clusterName singular string
+field trustedca.admin.v1.CreateKubernetesClusterCAsRequest 3 validity_years json=validityYears singular int32
 field trustedca.admin.v1.CreateTenantRequest 1 id json=id singular string
 field trustedca.admin.v1.CreateTenantRequest 2 name json=name singular string
 field trustedca.admin.v1.CreateTenantRequest 3 settings json=settings singular trustedca.admin.v1.TenantSettings
@@ -60,6 +63,8 @@ field trustedca.admin.v1.CreateTenantUserRequest 2 username json=username singul
 field trustedca.admin.v1.CreateTenantUserRequest 3 role_ids json=roleIds repeated string
 field trustedca.admin.v1.DeleteEABRequest 1 tenant_id json=tenantId singular string
 field trustedca.admin.v1.DeleteEABRequest 2 kid json=kid singular string
+field trustedca.admin.v1.DeleteKubernetesClusterCAsRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.DeleteKubernetesClusterCAsRequest 2 cluster_name json=clusterName singular string
 field trustedca.admin.v1.DeleteTenantRequest 1 tenant_id json=tenantId singular string
 field trustedca.admin.v1.DeleteTenantRoleRequest 1 tenant_id json=tenantId singular string
 field trustedca.admin.v1.DeleteTenantRoleRequest 2 role_id json=roleId singular string
@@ -89,6 +94,8 @@ field trustedca.admin.v1.GetAccountRequest 1 account_id json=accountId singular 
 field trustedca.admin.v1.GetCertificateRequest 1 serial json=serial singular string
 field trustedca.admin.v1.GetEABRequest 1 tenant_id json=tenantId singular string
 field trustedca.admin.v1.GetEABRequest 2 kid json=kid singular string
+field trustedca.admin.v1.GetKubernetesClusterCAsRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.GetKubernetesClusterCAsRequest 2 cluster_name json=clusterName singular string
 field trustedca.admin.v1.GetOrderRequest 1 order_id json=orderId singular uint64
 field trustedca.admin.v1.GetOrderRequest 2 account_id json=accountId singular uint64
 field trustedca.admin.v1.GetTenantRequest 1 tenant_id json=tenantId singular string
@@ -96,6 +103,20 @@ field trustedca.admin.v1.GetTenantRoleRequest 1 tenant_id json=tenantId singular
 field trustedca.admin.v1.GetTenantRoleRequest 2 role_id json=roleId singular string
 field trustedca.admin.v1.GetTenantUserRequest 1 tenant_id json=tenantId singular string
 field trustedca.admin.v1.GetTenantUserRequest 2 user_id json=userId singular string
+field trustedca.admin.v1.KubernetesCAInfo 1 id json=id singular string
+field trustedca.admin.v1.KubernetesCAInfo 10 created_at json=createdAt singular google.protobuf.Timestamp
+field trustedca.admin.v1.KubernetesCAInfo 2 purpose json=purpose singular string
+field trustedca.admin.v1.KubernetesCAInfo 3 common_name json=commonName singular string
+field trustedca.admin.v1.KubernetesCAInfo 4 serial_number json=serialNumber singular string
+field trustedca.admin.v1.KubernetesCAInfo 5 key_algorithm json=keyAlgorithm singular string
+field trustedca.admin.v1.KubernetesCAInfo 6 not_before json=notBefore singular google.protobuf.Timestamp
+field trustedca.admin.v1.KubernetesCAInfo 7 not_after json=notAfter singular google.protobuf.Timestamp
+field trustedca.admin.v1.KubernetesCAInfo 8 status json=status singular string
+field trustedca.admin.v1.KubernetesCAInfo 9 certificate_pem json=certificatePem singular string
+field trustedca.admin.v1.KubernetesClusterCAs 1 cluster_name json=clusterName singular string
+field trustedca.admin.v1.KubernetesClusterCAs 2 cluster_ca json=clusterCa singular trustedca.admin.v1.KubernetesCAInfo
+field trustedca.admin.v1.KubernetesClusterCAs 3 front_proxy_ca json=frontProxyCa singular trustedca.admin.v1.KubernetesCAInfo
+field trustedca.admin.v1.KubernetesClusterCAs 4 previous json=previous repeated trustedca.admin.v1.KubernetesCAInfo
 field trustedca.admin.v1.ListAccountsRequest 1 page json=page singular int32
 field trustedca.admin.v1.ListAccountsRequest 2 per_page json=perPage singular int32
 field trustedca.admin.v1.ListAccountsRequest 3 status json=status singular string
@@ -159,6 +180,9 @@ field trustedca.admin.v1.Role 4 permissions json=permissions repeated string
 field trustedca.admin.v1.Role 5 system json=system singular bool
 field trustedca.admin.v1.Role 6 created_at json=createdAt singular string
 field trustedca.admin.v1.Role 7 updated_at json=updatedAt singular string
+field trustedca.admin.v1.RotateKubernetesClusterCAsRequest 1 tenant_id json=tenantId singular string
+field trustedca.admin.v1.RotateKubernetesClusterCAsRequest 2 cluster_name json=clusterName singular string
+field trustedca.admin.v1.RotateKubernetesClusterCAsRequest 3 validity_years json=validityYears singular int32
 field trustedca.admin.v1.TenantInfo 1 id json=id singular string
 field trustedca.admin.v1.TenantInfo 10 created_by json=createdBy singular string
 field trustedca.admin.v1.TenantInfo 2 name json=name singular string
@@ -223,10 +247,12 @@ message trustedca.admin.v1.CAStatus
 message trustedca.admin.v1.CertificateInfo
 message trustedca.admin.v1.CreateEABRequest
 message trustedca.admin.v1.CreateEABResponse
+message trustedca.admin.v1.CreateKubernetesClusterCAsRequest
 message trustedca.admin.v1.CreateTenantRequest
 message trustedca.admin.v1.CreateTenantRoleRequest
 message trustedca.admin.v1.CreateTenantUserRequest
 message trustedca.admin.v1.DeleteEABRequest
+message trustedca.admin.v1.DeleteKubernetesClusterCAsRequest
 message trustedca.admin.v1.DeleteTenantRequest
 message trustedca.admin.v1.DeleteTenantRoleRequest
 message trustedca.admin.v1.DeleteTenantUserRequest
@@ -236,10 +262,13 @@ message trustedca.admin.v1.EABInfo
 message trustedca.admin.v1.GetAccountRequest
 message trustedca.admin.v1.GetCertificateRequest
 message trustedca.admin.v1.GetEABRequest
+message trustedca.admin.v1.GetKubernetesClusterCAsRequest
 message trustedca.admin.v1.GetOrderRequest
 message trustedca.admin.v1.GetTenantRequest
 message trustedca.admin.v1.GetTenantRoleRequest
 message trustedca.admin.v1.GetTenantUserRequest
+message trustedca.admin.v1.KubernetesCAInfo
+message trustedca.admin.v1.KubernetesClusterCAs
 message trustedca.admin.v1.ListAccountsRequest
 message trustedca.admin.v1.ListAccountsResponse
 message trustedca.admin.v1.ListCertificatesRequest
@@ -258,6 +287,7 @@ message trustedca.admin.v1.OrderInfo
 message trustedca.admin.v1.Pagination
 message trustedca.admin.v1.RevokeCertificateRequest
 message trustedca.admin.v1.Role
+message trustedca.admin.v1.RotateKubernetesClusterCAsRequest
 message trustedca.admin.v1.TenantInfo
 message trustedca.admin.v1.TenantIntermediateCAInfo
 message trustedca.admin.v1.TenantRootCAInfo
@@ -270,10 +300,12 @@ message trustedca.admin.v1.User
 reserved trustedca.admin.v1.CertificateInfo name id
 reserved trustedca.admin.v1.CertificateInfo numbers 1-1
 rpc trustedca.admin.v1.AdminService.CreateEAB(trustedca.admin.v1.CreateEABRequest) returns (trustedca.admin.v1.CreateEABResponse)
+rpc trustedca.admin.v1.AdminService.CreateKubernetesClusterCAs(trustedca.admin.v1.CreateKubernetesClusterCAsRequest) returns (trustedca.admin.v1.KubernetesClusterCAs)
 rpc trustedca.admin.v1.AdminService.CreateTenant(trustedca.admin.v1.CreateTenantRequest) returns (trustedca.admin.v1.TenantInfo)
 rpc trustedca.admin.v1.AdminService.CreateTenantRole(trustedca.admin.v1.CreateTenantRoleRequest) returns (trustedca.admin.v1.Role)
 rpc trustedca.admin.v1.AdminService.CreateTenantUser(trustedca.admin.v1.CreateTenantUserRequest) returns (trustedca.admin.v1.User)
 rpc trustedca.admin.v1.AdminService.DeleteEAB(trustedca.admin.v1.DeleteEABRequest) returns (google.protobuf.Empty)
+rpc trustedca.admin.v1.AdminService.DeleteKubernetesClusterCAs(trustedca.admin.v1.DeleteKubernetesClusterCAsRequest) returns (google.protobuf.Empty)
 rpc trustedca.admin.v1.AdminService.DeleteTenant(trustedca.admin.v1.DeleteTenantRequest) returns (google.protobuf.Empty)
 rpc trustedca.admin.v1.AdminService.DeleteTenantRole(trustedca.admin.v1.DeleteTenantRoleRequest) returns (google.protobuf.Empty)
 rpc trustedca.admin.v1.AdminService.DeleteTenantUser(trustedca.admin.v1.DeleteTenantUserRequest) returns (google.protobuf.Empty)
@@ -281,6 +313,7 @@ rpc trustedca.admin.v1.AdminService.DisableAccount(trustedca.admin.v1.DisableAcc
 rpc trustedca.admin.v1.AdminService.GetAccount(trustedca.admin.v1.GetAccountRequest) returns (trustedca.admin.v1.AccountInfo)
 rpc trustedca.admin.v1.AdminService.GetCertificate(trustedca.admin.v1.GetCertificateRequest) returns (trustedca.admin.v1.CertificateInfo)
 rpc trustedca.admin.v1.AdminService.GetEAB(trustedca.admin.v1.GetEABRequest) returns (trustedca.admin.v1.EABInfo)
+rpc trustedca.admin.v1.AdminService.GetKubernetesClusterCAs(trustedca.admin.v1.GetKubernetesClusterCAsRequest) returns (trustedca.admin.v1.KubernetesClusterCAs)
 rpc trustedca.admin.v1.AdminService.GetOrder(trustedca.admin.v1.GetOrderRequest) returns (trustedca.admin.v1.OrderInfo)
 rpc trustedca.admin.v1.AdminService.GetStats(google.protobuf.Empty) returns (trustedca.admin.v1.CAStats)
 rpc trustedca.admin.v1.AdminService.GetStatus(google.protobuf.Empty) returns (trustedca.admin.v1.CAStatus)
@@ -295,6 +328,7 @@ rpc trustedca.admin.v1.AdminService.ListTenantRoles(trustedca.admin.v1.ListTenan
 rpc trustedca.admin.v1.AdminService.ListTenantUsers(trustedca.admin.v1.ListTenantUsersRequest) returns (trustedca.admin.v1.ListTenantUsersResponse)
 rpc trustedca.admin.v1.AdminService.ListTenants(trustedca.admin.v1.ListTenantsRequest) returns (trustedca.admin.v1.ListTenantsResponse)
 rpc trustedca.admin.v1.AdminService.RevokeCertificate(trustedca.admin.v1.RevokeCertificateRequest) returns (google.protobuf.Empty)
+rpc trustedca.admin.v1.AdminService.RotateKubernetesClusterCAs(trustedca.admin.v1.RotateKubernetesClusterCAsRequest) returns (trustedca.admin.v1.KubernetesClusterCAs)
 rpc trustedca.admin.v1.AdminService.UpdateTenant(trustedca.admin.v1.UpdateTenantRequest) returns (trustedca.admin.v1.TenantInfo)
 rpc trustedca.admin.v1.AdminService.UpdateTenantRole(trustedca.admin.v1.UpdateTenantRoleRequest) returns (trustedca.admin.v1.Role)
 rpc trustedca.admin.v1.AdminService.UpdateTenantStatus(trustedca.admin.v1.UpdateTenantStatusRequest) returns (google.protobuf.Empty)

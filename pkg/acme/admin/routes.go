@@ -204,6 +204,14 @@ func tenantRoutes() []route[*TenantHandlers] {
 		tenantPermissionRoute("PUT", "/{id}/default-intermediate-ca", qrdbsdk.PermissionCAUpdate, (*TenantHandlers).SetTenantDefaultIntermediateCA),
 		tenantPermissionRoute("GET", "/{id}/ca-status", qrdbsdk.PermissionCARead, (*TenantHandlers).GetTenantCAStatus),
 
+		// CAs of a Kubernetes cluster (row kubernetes-pki). go-qrdb names no
+		// permission to delete a CA, so a deletion asks for ca:update, as a
+		// revocation of an intermediate CA does.
+		tenantPermissionRoute("POST", "/{id}/kubernetes/clusters", qrdbsdk.PermissionCACreate, (*TenantHandlers).CreateTenantKubernetesClusterCAs),
+		tenantPermissionRoute("GET", "/{id}/kubernetes/clusters/{cluster}", qrdbsdk.PermissionCARead, (*TenantHandlers).GetTenantKubernetesClusterCAs),
+		tenantPermissionRoute("DELETE", "/{id}/kubernetes/clusters/{cluster}", qrdbsdk.PermissionCAUpdate, (*TenantHandlers).DeleteTenantKubernetesClusterCAs),
+		tenantPermissionRoute("POST", "/{id}/kubernetes/clusters/{cluster}/rotate", qrdbsdk.PermissionCAUpdate, (*TenantHandlers).RotateTenantKubernetesClusterCAs),
+
 		// External Account Bindings. acme_eab:create is the "endorser"
 		// authority; a deployment that needs an endorse-only principal
 		// creates a qrdb role holding exactly that permission.

@@ -22,6 +22,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"errors"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/tenantca"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/spiffe"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/pkg/xkms"
@@ -81,6 +83,81 @@ func TestListSigningKeys_OwnTenantOnly(t *testing.T) {
 		ids = append(ids, k.KeyID)
 	}
 	assert.ElementsMatch(t, []string{kms.TenantRootCAID, "issuing-1"}, ids)
+}
+
+// Google Cloud KMS takes key names of at most 63 characters, whatever the
+// tenant ID; the longest one admitted is a SPIFFE trust domain of 255 bytes.
+func TestKeyName_FitsEveryBackend(t *testing.T) {
+	longest := strings.Repeat("t", 255)
+	require.NoError(t, spiffe.ValidateTrustDomain(longest))
+	require.Error(t, spiffe.ValidateTrustDomain(longest+"t"))
+	admitted := regexp.MustCompile(`^[a-zA-Z0-9_-]{1,63}$`)
+	suffix := strings.Repeat("0123456789abcdef", 2)
+	seen := map[string]string{}
+	for _, tenant := range []string{"a", "6f1c1f5e-0d52-4c3f-9a53-0f0a4e6f2b11", "6f1c1f5e-0d52-4c3f-9a53-0f0a4e6f2b12", longest, longest[1:]} {
+		for _, caID := range []string{
+			kms.TenantRootCAID, "intermediate", kms.TenantInspectionCAIDPrefix + suffix,
+			"int-kubernetes-cluster-" + suffix, "int-kubernetes-front-proxy-" + suffix, "int-kubernetes-front-proxy-" + suffix[1:],
+		} {
+			name := KeyName(tenant, caID)
+			assert.Regexp(t, admitted, name, "tenant of %d characters, CA %s", len(tenant), caID)
+			assert.True(t, tenantca.IsKeyName(name), "%s must stay reserved", name)
+			assert.Equal(t, name, KeyName(tenant, caID))
+			pair := tenant + "/" + caID
+			assert.Empty(t, seen[name], "%s shares its name", pair)
+			seen[name] = pair
+		}
+	}
+	assert.Equal(t, "tenant-ca-1-a-root", KeyName("a", kms.TenantRootCAID), "a name that fits is kept")
+	fits := strings.Repeat("c", maxKeyNameLen-len(KeyName("a", "")))
+	assert.Equal(t, KeyName("a", "")+fits, KeyName("a", fits))
+	assert.NotContains(t, KeyName("a", fits+"c"), fits)
+}
+
+// CAs with hashed key names are found by a new service over the same backend,
+// listed for their own tenant only, and deleted by the KeyID of the listing.
+func TestListSigningKeys_HashedNames(t *testing.T) {
+	ctx := context.Background()
+	base := newSoftwareBase(t)
+	tenant := strings.Repeat("t", 255)
+	inspection := kms.TenantInspectionCAIDPrefix + "0123456789abcdef"
+	public := map[string]crypto.PublicKey{}
+	for _, caID := range []string{kms.TenantRootCAID, "int-1", inspection} {
+		signer, err := NewForBackend(base).CreateCAKey(ctx, tenant, caID, x509.ECDSA)
+		require.NoError(t, err)
+		public[caID] = signer.Public()
+	}
+	_, err := NewForBackend(base).CreateCAKey(ctx, tenant[1:], "int-1", x509.ECDSA)
+	require.NoError(t, err)
+
+	svc := NewForBackend(base)
+	for caID, want := range public {
+		signer, err := svc.CASigner(ctx, tenant, caID)
+		require.NoError(t, err)
+		assert.True(t, samePublicKey(want, signer.Public()), caID)
+	}
+	keys, err := svc.ListSigningKeys(ctx, tenant)
+	require.NoError(t, err)
+	purposes := map[kms.KeyPurpose]string{}
+	for _, k := range keys {
+		purposes[k.Purpose] = k.KeyID
+	}
+	assert.Equal(t, map[kms.KeyPurpose]string{
+		kms.KeyPurposeTenantRootCA:         kms.TenantRootCAID,
+		kms.KeyPurposeTenantIntermediateCA: KeyName(tenant, "int-1"),
+		kms.KeyPurposeTenantInspectionCA:   KeyName(tenant, inspection),
+	}, purposes)
+	require.Len(t, keys, len(purposes))
+
+	for _, k := range keys {
+		require.NoError(t, svc.DeleteSigningKey(ctx, tenant, k.KeyID))
+	}
+	keys, err = svc.ListSigningKeys(ctx, tenant)
+	require.NoError(t, err)
+	assert.Empty(t, keys)
+	keys, err = svc.ListSigningKeys(ctx, tenant[1:])
+	require.NoError(t, err)
+	assert.Len(t, keys, 1)
 }
 
 // A backend with a fixed key slot puts every generated key in one slot, so a

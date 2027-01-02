@@ -121,6 +121,36 @@ func adminPathWithFields(pathTemplate string, fieldNames ...string) PathBuilder 
 	}
 }
 
+// kubernetesPath is adminPathWithFields for a Kubernetes cluster CA route. It
+// returns "" for a field that kubernetesPathSegment refuses.
+func kubernetesPath(pathTemplate string, fieldNames ...string) PathBuilder {
+	withFields := adminPathWithFields(pathTemplate, fieldNames...)
+	return func(baseURL string, req interface{}) string {
+		for _, field := range fieldNames {
+			if !kubernetesPathSegment(field, extractField(req, field)) {
+				return ""
+			}
+		}
+		return withFields(baseURL, req)
+	}
+}
+
+// kubernetesPathSegment reports whether value may stand for field in the path
+// of a Kubernetes cluster CA route: a cluster name the server admits, or a
+// tenant ID that is one plain path segment. Escaping is not enough here: a
+// router cleans the decoded path and redirects to the result, and an HTTP
+// client follows a redirected DELETE with a GET.
+func kubernetesPathSegment(field, value string) bool {
+	if field != "cluster_name" {
+		return value != "." && value != ".." && url.PathEscape(value) == value
+	}
+	valid := value != "" && len(value) <= 49 && value[0] != '-' && value[len(value)-1] != '-'
+	for _, c := range value {
+		valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')
+	}
+	return valid
+}
+
 // buildAdminRouteMap creates the map-based dispatch table for admin API endpoints.
 func buildAdminRouteMap() map[string]RouteInfo {
 	return map[string]RouteInfo{
@@ -312,6 +342,26 @@ func buildAdminRouteMap() map[string]RouteInfo {
 		"admin.tenant.ca/updateIntermediateCAStatus": {
 			Method:      MethodPUT,
 			PathBuilder: adminPathWithFields("/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", "tenantId", "caId"),
+			ExtractID:   true,
+		},
+		"admin.tenant.ca/createKubernetesClusterCAs": {
+			Method:      MethodPOST,
+			PathBuilder: kubernetesPath("/api/v1/tenants/{tenantId}/kubernetes/clusters", "tenantId"),
+			ExtractID:   true,
+		},
+		"admin.tenant.ca/getKubernetesClusterCAs": {
+			Method:      MethodGET,
+			PathBuilder: kubernetesPath("/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", "tenantId", "cluster_name"),
+			ExtractID:   true,
+		},
+		"admin.tenant.ca/rotateKubernetesClusterCAs": {
+			Method:      MethodPOST,
+			PathBuilder: kubernetesPath("/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate", "tenantId", "cluster_name"),
+			ExtractID:   true,
+		},
+		"admin.tenant.ca/deleteKubernetesClusterCAs": {
+			Method:      MethodDELETE,
+			PathBuilder: kubernetesPath("/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", "tenantId", "cluster_name"),
 			ExtractID:   true,
 		},
 	}

@@ -471,6 +471,11 @@ type CA struct {
 
 	// Mutex for write operations that modify CA state
 	mu sync.RWMutex
+
+	// kubernetesIssuers answers for the tenant root and the CA record behind
+	// a Kubernetes issuer (SetKubernetesIssuerLookup). Without one no
+	// Kubernetes certificate is issued.
+	kubernetesIssuers KubernetesIssuerLookup
 }
 
 // Compile-time interface compliance check

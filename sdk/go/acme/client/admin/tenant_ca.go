@@ -44,6 +44,22 @@ type TenantCAClient interface {
 	// UpdateIntermediateCAStatus updates an intermediate CA's status.
 	UpdateIntermediateCAStatus(ctx context.Context, tenantID string, caID string, status string) error
 
+	// CreateKubernetesClusterCAs makes the cluster CA and the front-proxy CA
+	// of one of the tenant's Kubernetes clusters, under the tenant's root. A
+	// server built without the kubernetes tag answers unimplemented.
+	CreateKubernetesClusterCAs(ctx context.Context, tenantID string, req *KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+
+	// GetKubernetesClusterCAs returns the CAs of one of the tenant's clusters.
+	GetKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error)
+
+	// RotateKubernetesClusterCAs replaces the CAs of one of the tenant's
+	// clusters. The answer lists the CAs it replaced as Previous.
+	RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req *KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error)
+
+	// DeleteKubernetesClusterCAs revokes the CAs of one of the tenant's
+	// clusters and destroys their keys.
+	DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error
+
 	// UpdateTenantStatus moves a tenant to a go-qrdb tenant status (active,
 	// suspended or disabled) through admin.tenant updateStatus. The server
 	// refuses an unknown status (invalid input), a move go-qrdb does not
@@ -261,12 +277,18 @@ func (c *tenantCAClient) UpdateTenantStatus(ctx context.Context, tenantID string
 // tenant ID it holds carries any of them; the check keeps an ID from
 // changing which route an authenticated request reaches.
 func checkTenantIDSegment(tenantID string) error {
-	if tenantID == "." || tenantID == ".." {
-		return fmt.Errorf("tenant ID %q is not a valid tenant ID", tenantID)
+	return checkPathSegment("tenant ID", tenantID)
+}
+
+// checkPathSegment refuses a value that cannot stand as one URL path segment;
+// kind names the value in the error.
+func checkPathSegment(kind, value string) error {
+	if value == "." || value == ".." {
+		return fmt.Errorf("%s %q is not a valid %s", kind, value, kind)
 	}
-	for _, r := range tenantID {
+	for _, r := range value {
 		if r == '/' || r == '\\' || r == '?' || r == '#' || r == '%' || unicode.IsSpace(r) || unicode.IsControl(r) {
-			return fmt.Errorf("tenant ID %q carries %q, which no tenant ID may carry", tenantID, r)
+			return fmt.Errorf("%s %q carries %q, which no %s may carry", kind, value, r, kind)
 		}
 	}
 	return nil

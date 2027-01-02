@@ -127,6 +127,10 @@ func buildAdminRouteMap() map[routeKey]*routeConfig {
 		{service: "admin.tenant.ca", method: "listIntermediateCAs"}:        adminDynamicPath(http.MethodGet, "/api/v1/tenants/{tenantId}/intermediate-cas", "tenantId"),
 		{service: "admin.tenant.ca", method: "getIntermediateCA"}:          adminDynamicFields(http.MethodGet, "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", "tenantId", "caId"),
 		{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"}: adminDynamicFields(http.MethodPut, "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", "tenantId", "caId"),
+		{service: "admin.tenant.ca", method: "createKubernetesClusterCAs"}: adminDynamicPath(http.MethodPost, "/api/v1/tenants/{tenantId}/kubernetes/clusters", "tenantId"),
+		{service: "admin.tenant.ca", method: "getKubernetesClusterCAs"}:    adminDynamicFields(http.MethodGet, "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", "tenantId", "cluster_name"),
+		{service: "admin.tenant.ca", method: "rotateKubernetesClusterCAs"}: adminDynamicFields(http.MethodPost, "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate", "tenantId", "cluster_name"),
+		{service: "admin.tenant.ca", method: "deleteKubernetesClusterCAs"}: adminDynamicFields(http.MethodDelete, "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", "tenantId", "cluster_name"),
 	}
 }
 
@@ -213,6 +217,10 @@ var adminPathTemplates = map[routeKey]adminPathInfo{
 	{service: "admin.tenant.ca", method: "listIntermediateCAs"}:        {template: "/api/v1/tenants/{tenantId}/intermediate-cas", fields: []string{"tenantId"}},
 	{service: "admin.tenant.ca", method: "getIntermediateCA"}:          {template: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", fields: []string{"tenantId", "caId"}},
 	{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"}: {template: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", fields: []string{"tenantId", "caId"}},
+	{service: "admin.tenant.ca", method: "createKubernetesClusterCAs"}: {template: "/api/v1/tenants/{tenantId}/kubernetes/clusters", fields: []string{"tenantId"}},
+	{service: "admin.tenant.ca", method: "getKubernetesClusterCAs"}:    {template: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", fields: []string{"tenantId", "cluster_name"}},
+	{service: "admin.tenant.ca", method: "rotateKubernetesClusterCAs"}: {template: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate", fields: []string{"tenantId", "cluster_name"}},
+	{service: "admin.tenant.ca", method: "deleteKubernetesClusterCAs"}: {template: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", fields: []string{"tenantId", "cluster_name"}},
 }
 
 // adminPathInfo holds template, field and query info for dynamic admin URL
@@ -245,6 +253,9 @@ func resolveAdminURL(baseURL string, key routeKey, req interface{}) string {
 		if id == "" {
 			return ""
 		}
+		if strings.Contains(info.template, "/kubernetes/clusters") && !kubernetesPathSegment(field, id) {
+			return ""
+		}
 		// Each value is one path segment: a "/", "?" or "#" in it cannot
 		// change the route the request reaches.
 		path = strings.Replace(path, "{"+field+"}", url.PathEscape(id), 1)
@@ -254,6 +265,22 @@ func resolveAdminURL(baseURL string, key routeKey, req interface{}) string {
 		return ""
 	}
 	return baseURL + path + query
+}
+
+// kubernetesPathSegment reports whether value may stand for field in the path
+// of a Kubernetes cluster CA route: a cluster name the server admits, or a
+// tenant ID that is one plain path segment. Escaping is not enough here: a
+// router cleans the decoded path and redirects to the result, and an HTTP
+// client follows a redirected DELETE with a GET.
+func kubernetesPathSegment(field, value string) bool {
+	if field != "cluster_name" {
+		return value != "." && value != ".." && url.PathEscape(value) == value
+	}
+	valid := value != "" && len(value) <= 49 && value[0] != '-' && value[len(value)-1] != '-'
+	for _, c := range value {
+		valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')
+	}
+	return valid
 }
 
 // isAdminRoute returns true if the service name is an admin service.

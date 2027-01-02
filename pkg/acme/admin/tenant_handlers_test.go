@@ -59,6 +59,8 @@ type mockTenantService struct {
 	updateTenantUserFunc                 func(ctx context.Context, tenantID string, req *db.UpdateUserRequest) (*db.User, error)
 	deleteTenantUserFunc                 func(ctx context.Context, tenantID string, userID string) error
 	listTenantUsersFunc                  func(ctx context.Context, tenantID string, req *db.ListUsersRequest) (*db.ListUsersResponse, error)
+
+	kubernetes mockKubernetesClusters
 }
 
 func (m *mockTenantService) CreateTenant(ctx context.Context, req CreateTenantRequest) (*TenantInfo, error) {

@@ -208,6 +208,9 @@ func finalizeAdminModule(srv *server.Server, acme *acmeServer, logger *slog.Logg
 	// other issuer signs under.
 	adminSvc.SetIssuerSignaturePolicy(xkmsService.PermitIssuerSignature)
 	adminSvc.SetFirstAdminBinder(xkmsService.FirstAdminBinder)
+	// The CA issues a Kubernetes certificate only under a cluster CA the
+	// tenant's own record holds active.
+	adminSvc.ServeKubernetesIssuers(acme.CA())
 
 	handlers := admin.NewHandlers(adminSvc, logger)
 	tenantHandlers := newTenantHandlers(adminSvc, acme, logger)

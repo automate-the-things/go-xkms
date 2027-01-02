@@ -361,6 +361,10 @@ func TestRouteMapCompleteness(t *testing.T) {
 		{"admin.tenant.ca", "listIntermediateCAs"},
 		{"admin.tenant.ca", "getIntermediateCA"},
 		{"admin.tenant.ca", "updateIntermediateCAStatus"},
+		{"admin.tenant.ca", "createKubernetesClusterCAs"},
+		{"admin.tenant.ca", "getKubernetesClusterCAs"},
+		{"admin.tenant.ca", "rotateKubernetesClusterCAs"},
+		{"admin.tenant.ca", "deleteKubernetesClusterCAs"},
 	}
 
 	for _, rt := range expectedRoutes {
