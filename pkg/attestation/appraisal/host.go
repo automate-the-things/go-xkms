@@ -80,17 +80,17 @@ type HostEvidence struct {
 	LaunchLog []MeasurementLogEntry
 
 	// launchPCRsFromLog is set when LaunchPCRs were read off the submitted
-	// launch log rather than named by a trusted caller or the Appraiser's
-	// launch registers: a quoted launch register the log omits is then
-	// never examined, so the log proves no launches.
+	// launch log, not named by a trusted caller or the Appraiser. They steer
+	// that log's replay alone, not the boot replay or the baseline, and the
+	// log proves no launches: a launch register it omits is not examined.
 	launchPCRsFromLog bool
 
 	// launchLogSubmitted is set when the evidence was built from a request's
-	// submitted launch log (AppraiseQuote), whether or not the Appraiser's
-	// launch registers were added to it: a register the log alone names is
-	// then left out of the boot replay unproven, and its boot events are
-	// reported hidden. A trusted caller's LaunchPCRs (AppraiseHost,
-	// AppraiseContainer) hide nothing.
+	// submitted launch log (AppraiseQuote). A launch register left out of
+	// the boot replay without being configured is then reported hidden; one
+	// the log alone names stays in that replay, so it is not hidden. A
+	// trusted caller's LaunchPCRs (AppraiseHost, AppraiseContainer) hide
+	// nothing.
 	launchLogSubmitted bool
 }
 
@@ -114,6 +114,10 @@ type HostAppraisal struct {
 	// a replayed launch log proves, and those admitted by an exception.
 	LaunchEntries    []LaunchEntry
 	PolicyExceptions []PolicyException
+
+	// LaunchCoverage is the result's: how much launch history the log
+	// proves (AttestationResult.LaunchCoverage).
+	LaunchCoverage string
 }
 
 // HostAppraisalFailure is one appraisal check that did not pass.
@@ -181,11 +185,22 @@ func (a *Appraiser) ReferencePCRs(ctx context.Context, tenant, name string, bank
 	return pcrs, nil
 }
 
+// virtualAKCheck is the ak-certificate check of host evidence quoted with the
+// attestation key of a virtual TPM.
+func virtualAKCheck() AppraisalCheck {
+	return absentCheck(AppraisalCheckAKCertificate, "the attestation key is a virtual TPM's: host evidence needs the platform TPM's key")
+}
+
 // AppraiseHost appraises host evidence against the tenant's reference values
 // it names, as AppraiseQuote does, and reports every check that did not pass,
 // with the divergent PCRs on the baseline. A returned error means the
 // appraisal could not run; evidence that fails is reported in the
 // HostAppraisal.
+//
+// The host quotes with its platform's own TPM. The attestation key of a
+// virtual TPM, by its certificate or by the EK certificate it names, does not
+// pass the ak-certificate check: a virtual TPM is appraised together with the
+// quote that binds it to its host, which HostEvidence does not carry.
 func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvidence) (*HostAppraisal, error) {
 	if ev == nil {
 		return nil, ErrNilRequest
@@ -199,6 +214,7 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		PCRs:            ev.PCRs,
 		EventLog:        ev.EventLog,
 		ReferenceValues: ev.ReferenceValues,
+		platformTPM:     true,
 	}
 	chainPEM, err := akChainPEM(ev.AKCertificate, ev.AKIntermediates)
 	if err != nil {
@@ -223,6 +239,7 @@ func (a *Appraiser) AppraiseHost(ctx context.Context, tenant string, ev *HostEvi
 		ResultID:             result.ID,
 		LaunchEntries:        result.LaunchEntries,
 		PolicyExceptions:     result.PolicyExceptions,
+		LaunchCoverage:       result.LaunchCoverage,
 	}
 	for _, check := range result.Checks {
 		if check.Outcome != AppraisalForged && check.Outcome != AppraisalAbsent {

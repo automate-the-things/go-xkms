@@ -29,6 +29,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -923,4 +926,55 @@ func TestSignWithSignerAndKID_InvalidKeyAttrs(t *testing.T) {
 
 	_, err = s.SignWithSignerAndKID(key, claims, keyAttrs, "kid")
 	assert.Error(t, err)
+}
+
+// TestSignWithSigner_BackendHandle signs with the handles a software backend
+// returns and verifies under the public half alone.
+func TestSignWithSigner_BackendHandle(t *testing.T) {
+	be, err := software.NewBackend(&software.Config{
+		KeyStorage: storage.New(),
+		Tracker:    backend.NewMemoryAEADTracker(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, be.Close()) })
+
+	for _, tc := range []struct {
+		alg   Algorithm
+		attrs types.KeyAttributes
+	}{
+		{RS256, types.KeyAttributes{KeyAlgorithm: x509.RSA, SignatureAlgorithm: x509.SHA256WithRSA, Hash: crypto.SHA256, RSAAttributes: &types.RSAAttributes{KeySize: 2048}}},
+		{PS256, types.KeyAttributes{KeyAlgorithm: x509.RSA, SignatureAlgorithm: x509.SHA256WithRSAPSS, Hash: crypto.SHA256, RSAAttributes: &types.RSAAttributes{KeySize: 2048}}},
+		{ES256, types.KeyAttributes{KeyAlgorithm: x509.ECDSA, SignatureAlgorithm: x509.ECDSAWithSHA256, Hash: crypto.SHA256, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}}},
+		{ES384, types.KeyAttributes{KeyAlgorithm: x509.ECDSA, SignatureAlgorithm: x509.ECDSAWithSHA384, Hash: crypto.SHA384, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P384()}}},
+		{EdDSA, types.KeyAttributes{KeyAlgorithm: x509.Ed25519, SignatureAlgorithm: x509.PureEd25519}},
+	} {
+		t.Run(string(tc.alg), func(t *testing.T) {
+			attrs := tc.attrs
+			attrs.CN = "jwt-" + strings.ToLower(string(tc.alg))
+			attrs.KeyType = types.KeyTypeSigning
+			attrs.StoreType = types.StoreSoftware
+			_, err := be.GenerateKey(t.Context(), &attrs)
+			require.NoError(t, err)
+			handle, err := be.Signer(t.Context(), &attrs)
+			require.NoError(t, err)
+
+			claims := jwt.MapClaims{"sub": "backend-user", "exp": time.Now().Add(time.Hour).Unix()}
+			plain, err := NewSigner().SignWithSigner(handle, claims, &attrs)
+			require.NoError(t, err)
+			withKID, err := NewSigner().SignWithSignerAndKID(handle, claims, &attrs, attrs.CN)
+			require.NoError(t, err)
+
+			for _, tokenString := range []string{plain, withKID} {
+				token, err := NewVerifier().Verify(tokenString, handle.Public())
+				require.NoError(t, err)
+				assert.Equal(t, string(tc.alg), token.Header["alg"])
+				sub, err := token.Claims.GetSubject()
+				require.NoError(t, err)
+				assert.Equal(t, "backend-user", sub)
+			}
+			kid, err := ExtractKID(withKID)
+			require.NoError(t, err)
+			assert.Equal(t, attrs.CN, kid)
+		})
+	}
 }

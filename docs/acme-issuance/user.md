@@ -41,7 +41,15 @@ accounts:
       store: software
       ecc:
         curve: P-384
+    trusted_roots:              # PEM text of the CA that signed the server's TLS certificate
+      - |
+        -----BEGIN CERTIFICATE-----
+        ...
+        -----END CERTIFICATE-----
 ```
+
+`trusted_roots` is needed for an `https://` directory: the client does not use
+the system's trusted roots.
 
 `trusted-acme-client account add` checks the same settings given as flags, but
 it does not save them. `trusted-acme-client account list` shows the accounts the
@@ -61,11 +69,10 @@ parameters and challenge type live there, so the commands stay short:
 ```
 trusted-acme-client cert show    web-prod
 trusted-acme-client cert request web-prod
+trusted-acme-client cert show    web-prod   # now with the issued certificate
 ```
 
-`cert request` writes the certificate and its key to the paths in the spec's
-`deploy` block. Always configure one: without it the key is lost when the
-command ends.
+Always configure a `deploy` block in the spec:
 
 ```yaml
 certificates:
@@ -87,6 +94,13 @@ certificates:
       days_before: 30
 ```
 
+Give the spec a `deploy` section with `cert_path` and `key_path`. `cert
+request` then writes the certificate and its private key there. The client
+keeps the certificate between commands, but not the key: without a `deploy`
+section the key is lost when the command ends, and a later `cert deploy` fails
+and writes nothing. To get a usable certificate then, add the section and run
+`cert renew`.
+
 Renewal, by hand or by service:
 
 ```
@@ -103,9 +117,10 @@ Revocation is done by the CA operator, by serial number:
 xkmsctl acme --acme-server https://ca.example.com:8443 cert revoke <serial>
 ```
 
-`trusted-acme-client cert revoke` knows only certificates its own process
-issued, so as a command of its own it fails with "no issued certificate"
-([cli.md](cli.md#trusted-acme-client-cert)).
+`trusted-acme-client cert revoke`, run as a command of its own, finds the
+record but fails. The account key is not kept, so the command signs with a new
+one, and `xkmsd` refuses a key that holds no authorization for the
+certificate's names ([cli.md](cli.md#trusted-acme-client-cert)).
 
 ## Choosing a challenge
 
@@ -115,7 +130,43 @@ issued, so as a command of its own it fails with "no issued certificate"
 | `dns-01` | you control DNS, or the host is not publicly reachable | an ACME client that writes the `_acme-challenge` TXT record. `xkmsd` checks the record; `trusted-acme-client` does not write it, so use another ACME client for this challenge |
 | `device-attest-01` | the key is in a device that can attest to it | the device |
 | `enroll-01` | the thing being certified is a TPM | the TPM, and its EK chain trusted by the CA |
-| `endorse-01` | an existing trusted party vouches for the requester | an EAB credential, and on `xkmsd` an admin's approval of the device's endorsement request |
+| `endorse-01` | an existing trusted party vouches for the requester | evidence from the device's hardware root, an EAB credential, and on `xkmsd` an admin's approval of the device's endorsement request. See [endorse-01 needs hardware evidence](#endorse-01-needs-hardware-evidence) |
+
+### endorse-01 needs hardware evidence
+
+An account binding alone does not certify an endorsement key. The device's
+answer must carry evidence from its hardware root of trust. `xkmsd` has no
+evidence format of this kind yet, so if you use endorse-01 today, opt out for
+each tenant whose devices use it:
+
+1. Make sure the ACME accounts belong to a tenant. An account belongs to a
+   tenant when it registered with an EAB of that tenant. An account without a
+   tenant cannot opt out: create a tenant, issue an EAB in it, and register the
+   account again with that EAB.
+2. As an administrator who holds `acme_endorsements:waive_evidence` (Admin and
+   Owner do) and `tenants:update`, set `waive_endorse_evidence` on the
+   tenant. An update replaces the tenant's other settings, so read them first
+   and send them back with the change:
+
+   ```bash
+   curl -s "$XKMSD_URL/api/v1/tenants/acme-corp" \
+     -H "Authorization: Bearer $TOKEN" |
+     jq '{settings: ((.settings // {}) + {waive_endorse_evidence: true})}' |
+     curl -X PUT "$XKMSD_URL/api/v1/tenants/acme-corp" \
+       -H "Authorization: Bearer $TOKEN" \
+       -H "Content-Type: application/json" \
+       --data-binary @-
+   ```
+
+After an upgrade to a version with this check, do it at once. Until it is set,
+endorse-01 challenges of that tenant are refused. Certificates that were
+already issued are not affected.
+
+With the opt-out, the server does not know that the key lives in genuine
+hardware: the EAB and the approval are all that vouch for it. The audit record
+of each such certificate says `hardware_evidence: not required`. Evidence that a
+device sends is still verified, and refused when it fails. Set the value to
+`false` to require evidence again.
 
 ## Enrolling hardware
 
@@ -220,6 +271,7 @@ behind admin authentication ([api.md](api.md#interactive-documentation-swagger-u
 | `enroll-01` never completes | the TPM's EK does not chain to a manufacturer root the CA trusts | import the manufacturer chain server-side |
 | `badCSR` on an `enroll-01` finalize: "is not the one that passed enroll-01 credential activation" | the TCG-CSR-IDEVID is built around an endorsement key or IAK other than the one the credential was activated for | submit the same TCG-CSR the challenge served; build it from the TPM that answered the challenge |
 | `unauthorized` on an `endorse-01` challenge | EAB is required by default and the account has no EAB of purpose `endorse-01`, or its EAB does not name this EK (`deviceInfo.ekPublicKeyHash`) | register the device's EK with an `endorse-01` EAB. On a closed lab server only, `acme.endorse_eab_required: false` waives the requirement |
+| an `endorse-01` challenge becomes `invalid`: "endorse-01 requires hardware evidence" | the answer carried no evidence, and the account's tenant did not opt out or the account has no tenant | send evidence, or [opt out for the tenant](#endorse-01-needs-hardware-evidence), then start a new order |
 | `unauthorized` on an `endorse-01` finalize: "No admin of the account's tenant has approved this EK" (or "this endorsement request") | no admin approved the endorsement request the device showed, or the approval is for another request | have an admin of the tenant approve that request, then finalize again |
 | `badCSR` on an `endorse-01` finalize: "was validated by ..." | an endorse-01 authorization finalizes only as an EK certificate; the request was another kind (a TCG-CSR-IDEVID, a device-attest-01 request) | send the EK-certificate CSR |
 | `xkmsd` will not start with `device_attest01: true` | no trust anchor is configured, or an anchor file is missing or holds no PEM certificate | set `acme.challenges.device_attest.tpm_roots` and/or `dice_roots` to PEM files of the CAs that vouch for your devices. `dice_roots` only anchor DeviceID certificates a device registry returns; on their own they authorize no DICE device |
