@@ -283,6 +283,17 @@ func (d *CTAPHIDDevice) sendCommand(cid uint32, cmd byte, data []byte, timeout t
 	return d.lateAnswer()
 }
 
+// refuseClosed returns the error for a command after the start of the close, and
+// nil before it.
+func (d *CTAPHIDDevice) refuseClosed() error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closing {
+		return errDeviceClosed
+	}
+	return nil
+}
+
 // claimChannel starts a command, or refuses it once the close has started, and
 // while the response of an earlier command is outstanding: nothing in a response
 // tells which command it answers. closeBy is the deadline a close shares with
@@ -614,6 +625,11 @@ func (d *CTAPHIDDevice) readResponseSync(expectedCID uint32, expectedCmd byte) (
 
 // SendCBOR sends a CTAP2 CBOR command
 func (d *CTAPHIDDevice) SendCBOR(cmd byte, request interface{}) ([]byte, error) {
+	// sendCommand checks again: a close may start while the request is encoded.
+	if err := d.refuseClosed(); err != nil {
+		return nil, err
+	}
+
 	var payload []byte
 
 	// First byte is the CTAP command
