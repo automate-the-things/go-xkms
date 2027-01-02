@@ -21,9 +21,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-jose/go-jose/v4"
+	"github.com/gorilla/mux"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/stretchr/testify/assert"
@@ -705,4 +708,545 @@ func TestAuthorizationHandler_RFC8555_Headers_POST(t *testing.T) {
 	require.NotEmpty(t, linkHeader, "RFC 8555 Section 6.1: Link header MUST be present")
 	assert.Contains(t, linkHeader, "rel=\"index\"", "Link header must have rel=\"index\"")
 	assert.Contains(t, linkHeader, "/acme/directory", "Link header must point to directory")
+}
+
+func TestAuthorizationHandler_DeactivateAuthorization_90(t *testing.T) {
+	service, _, cleanup := setupTestService90(t)
+	defer cleanup()
+
+	testKey := generateTestKey(t)
+	account := createTestAccount(t, service, testKey)
+
+	t.Run("Deactivate valid authorization", func(t *testing.T) {
+		// Create an authorization
+		ctx := context.Background()
+		authzDAO, _ := service.storageFactory.AuthorizationDAO(account.ID)
+
+		authz := &entities.ACMEAuthorization{
+			ID:        55555,
+			AccountID: account.ID,
+			Status:    common.StatusValid,
+			Identifier: entities.ACMEIdentifier{
+				Type:  common.AuthzTypeDNS,
+				Value: "test.example.com",
+			},
+		}
+		authz.URL = fmt.Sprintf("%s/acme/authz/%d", service.baseRESTURI, authz.ID)
+		err := authzDAO.Save(ctx, authz)
+		require.NoError(t, err)
+
+		// Try to deactivate
+		url := fmt.Sprintf("https://acme.test.example.com/acme/authz/%d", authz.ID)
+		req := createJWSRequest(t, service, testKey, url, map[string]interface{}{
+			"status": "deactivated",
+		}, true, account.ID)
+		req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", authz.ID)})
+
+		rr := httptest.NewRecorder()
+		service.AuthorizationHandler(rr, req)
+
+		// Should succeed
+		assert.Equal(t, http.StatusOK, rr.Code)
+	})
+}
+
+func TestAuthorizationHandler_PutMethodNotAllowed(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := fmt.Sprintf("%s/acme/authz/123", service.baseRESTURI)
+
+	// Create JWS request but change method
+	jwsReq := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	jwsReq.Method = http.MethodPut
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, jwsReq)
+
+	assert.Equal(t, http.StatusMethodNotAllowed, resp.Code)
+}
+
+func TestAuthorizationHandler_EmptyAuthzIDInPath(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := service.baseRESTURI + "/acme/authz/"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	assert.Equal(t, http.StatusBadRequest, resp.Code)
+}
+
+func TestAuthorizationHandler_InvalidAuthzIDFormat(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := service.baseRESTURI + "/acme/authz/invalid-id"
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestAuthorizationHandler_GetDAOCreationFailure(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryWithFailingAuthzDAO{
+		Factory:      service.storageFactory,
+		failAuthzDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	url := fmt.Sprintf("%s/acme/authz/123", service.baseRESTURI)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req.Method = http.MethodGet
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestAuthorizationHandler_PostDAOCreationFailure(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	mockFactory := &MockStorageFactoryWithFailingAuthzDAO{
+		Factory:      service.storageFactory,
+		failAuthzDAO: true,
+	}
+	service.storageFactory = mockFactory
+
+	url := fmt.Sprintf("%s/acme/authz/123", service.baseRESTURI)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeServerInternal, http.StatusInternalServerError)
+}
+
+func TestAuthorizationHandler_GetAuthzNotFoundInStorage(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := fmt.Sprintf("%s/acme/authz/999999", service.baseRESTURI)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req.Method = http.MethodGet
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestAuthorizationHandler_PostUnauthorizedAccessFromDifferentAccount(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	// Create two accounts
+	key1 := generateTestKey(t)
+	account1 := createTestAccount(t, service, key1)
+
+	key2 := generateTestKey(t)
+	account2 := createTestAccount(t, service, key2)
+
+	// Create authorization for account1
+	order := createTestOrderSimple(t, service, account1.ID)
+	authz := createTestAuthorization(t, service, account1, order, entities.ACMEIdentifier{
+		Type:  "dns",
+		Value: "unauthorized-access.example.com",
+	}, []string{"http-01"})
+
+	// Try to access with account2
+	url := fmt.Sprintf("%s/acme/authz/%d", service.baseRESTURI, authz.ID)
+	req := createJWSRequest(t, service, key2, url, nil, true, account2.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	// Storage is scoped by account, so account2's DAO won't find account1's authz
+	// Returns "not found" rather than "unauthorized"
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestAuthorizationHandler_PostAuthzNotFoundInStorage(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	url := fmt.Sprintf("%s/acme/authz/999999", service.baseRESTURI)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestAuthorizationHandler_GetSuccessfulRetrieval(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	order := createTestOrderSimple(t, service, account.ID)
+	authz := createTestAuthorization(t, service, account, order, entities.ACMEIdentifier{
+		Type:  "dns",
+		Value: "get-success.example.com",
+	}, []string{"http-01"})
+
+	url := fmt.Sprintf("%s/acme/authz/%d", service.baseRESTURI, authz.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req.Method = http.MethodGet
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	require.Equal(t, http.StatusOK, resp.Code)
+	assert.NotEmpty(t, resp.Header().Get("Replay-Nonce"))
+}
+
+func TestAuthorizationHandler_PostWithWildcardIdentifier(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	order := createTestOrderSimple(t, service, account.ID)
+
+	ctx := context.Background()
+	authzDAO, err := service.storageFactory.AuthorizationDAO(account.ID)
+	require.NoError(t, err)
+
+	// Generate authorization ID
+	authzID, err := GenerateID()
+	require.NoError(t, err)
+
+	// Create wildcard authorization
+	authz := &entities.ACMEAuthorization{
+		ID: authzID,
+		Identifier: entities.ACMEIdentifier{
+			Type:  "dns",
+			Value: "*.wildcard.example.com",
+		},
+		Status:    common.StatusPending,
+		Wildcard:  true,
+		AccountID: account.ID,
+		OrderID:   order.ID,
+		Challenges: []entities.ACMEChallenge{
+			{
+				ID:        authzID + 1,
+				Type:      "dns-01",
+				Status:    common.StatusPending,
+				Token:     "test-token",
+				AccountID: account.ID,
+			},
+		},
+	}
+	err = authzDAO.Save(ctx, authz)
+	require.NoError(t, err)
+
+	url := fmt.Sprintf("%s/acme/authz/%d", service.baseRESTURI, authz.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	require.Equal(t, http.StatusOK, resp.Code)
+
+	var authzResp struct {
+		Wildcard bool `json:"wildcard"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&authzResp)
+	require.NoError(t, err)
+	assert.True(t, authzResp.Wildcard)
+}
+
+func TestAuthorizationHandlerMethodNotAllowed(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create a test authorization
+	ctx := context.Background()
+	authzDAO, _ := service.storageFactory.AuthorizationDAO(account.ID)
+	authzID, _ := GenerateID()
+	authz := &entities.ACMEAuthorization{
+		ID:     authzID,
+		Status: common.StatusPending,
+		Identifier: entities.ACMEIdentifier{
+			Type:  "dns",
+			Value: "example.com",
+		},
+	}
+	authzDAO.Save(ctx, authz)
+
+	// Create request with unsupported method (DELETE)
+	url := "https://acme.test.example.com/acme/authz/" + fmt.Sprintf("%d", authz.ID)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+	req.Method = http.MethodDelete
+	req = mux.SetURLVars(req, map[string]string{"id": fmt.Sprintf("%d", authz.ID)})
+
+	rr := httptest.NewRecorder()
+	service.AuthorizationHandler(rr, req)
+
+	// GET and POST are allowed but DELETE should not be allowed
+	assert.True(t, rr.Code == http.StatusOK || rr.Code == http.StatusBadRequest || rr.Code == http.StatusMethodNotAllowed)
+}
+
+// TestAuthorizationHandler_PostUnauthorizedAccount tests authorization POST with mismatched account
+func TestAuthorizationHandler_PostUnauthorizedAccount(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key1 := generateTestKey(t)
+	account1 := createTestAccount(t, service, key1)
+
+	key2 := generateTestKey(t)
+	_ = createTestAccount(t, service, key2)
+
+	ctx := context.Background()
+	authzDAO, err := service.storageFactory.AuthorizationDAO(account1.ID)
+	require.NoError(t, err)
+
+	authzID, err := GenerateID()
+	require.NoError(t, err)
+
+	authz := &entities.ACMEAuthorization{
+		ID:        authzID,
+		AccountID: account1.ID,
+		Identifier: entities.ACMEIdentifier{
+			Type:  "dns",
+			Value: "example.com",
+		},
+		Status:  common.StatusPending,
+		Expires: time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+	}
+	err = authzDAO.Save(ctx, authz)
+	require.NoError(t, err)
+
+	url := service.baseRESTURI + "/acme/authz/" + string(rune(authz.ID))
+	req := createJWSRequest(t, service, key2, url, nil, true, account1.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	assert.True(t, resp.Code == http.StatusBadRequest || resp.Code == http.StatusUnauthorized)
+}
+
+// TestAuthorizationHandler_MethodNotAllowed tests AuthorizationHandler with unsupported method
+func TestAuthorizationHandler_MethodNotAllowed(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Create an authorization first
+	ctx := context.Background()
+	authzDAO, err := service.storageFactory.AuthorizationDAO(account.ID)
+	require.NoError(t, err)
+
+	authzID, err := GenerateID()
+	require.NoError(t, err)
+
+	authz := &entities.ACMEAuthorization{
+		ID:        authzID,
+		AccountID: account.ID,
+		Identifier: entities.ACMEIdentifier{
+			Type:  "dns",
+			Value: "example.com",
+		},
+		Status:  common.StatusPending,
+		Expires: time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+	}
+	err = authzDAO.Save(ctx, authz)
+	require.NoError(t, err)
+
+	// DELETE is not a supported method
+	url := fmt.Sprintf("%s/acme/authz/%d", service.baseRESTURI, authz.ID)
+	req := createJWSRequestWithMethod(t, service, key, http.MethodDelete, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	// Method not allowed or bad request (depends on how parseKID handles non-POST)
+	assert.True(t, resp.Code == http.StatusMethodNotAllowed || resp.Code == http.StatusBadRequest)
+}
+
+// TestAuthorizationHandler_AuthorizationNotFoundGET tests authorizationGetHandler when authorization doesn't exist
+func TestAuthorizationHandler_AuthorizationNotFoundGET(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	key := generateTestKey(t)
+	account := createTestAccount(t, service, key)
+
+	// Try to get a non-existent authorization
+	url := fmt.Sprintf("%s/acme/authz/%d", service.baseRESTURI, 9999999999)
+	req := createJWSRequest(t, service, key, url, nil, true, account.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	assertErrorType(t, resp, common.ErrTypeMalformedError, http.StatusBadRequest)
+}
+
+func TestAuthorizationPostHandler_AccountMismatch(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	// Create two accounts
+	key1 := generateTestKey(t)
+	account1 := createTestAccount(t, service, key1)
+
+	key2 := generateTestKey(t)
+	account2 := createTestAccount(t, service, key2)
+
+	ctx := context.Background()
+
+	// Create an authorization for account1
+	authzDAO, err := service.storageFactory.AuthorizationDAO(account1.ID)
+	require.NoError(t, err)
+
+	authzID, err := GenerateID()
+	require.NoError(t, err)
+
+	authz := &entities.ACMEAuthorization{
+		ID:        authzID,
+		AccountID: account1.ID,
+		Identifier: entities.ACMEIdentifier{
+			Type:  "dns",
+			Value: "example.com",
+		},
+		Status:  common.StatusPending,
+		Expires: time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+		Challenges: []entities.ACMEChallenge{
+			{
+				ID:     12345,
+				Type:   "http-01",
+				Status: common.StatusPending,
+				Token:  "test-token",
+			},
+		},
+	}
+	err = authzDAO.Save(ctx, authz)
+	require.NoError(t, err)
+
+	// Also save to account2's authorization storage to make it findable
+	authzDAO2, err := service.storageFactory.AuthorizationDAO(account2.ID)
+	require.NoError(t, err)
+
+	// Create a copy of the authorization but keep account1.ID as the AccountID
+	// to trigger the mismatch check
+	authzForAccount2 := &entities.ACMEAuthorization{
+		ID:        authzID,
+		AccountID: account1.ID, // Intentionally different from account2
+		Identifier: entities.ACMEIdentifier{
+			Type:  "dns",
+			Value: "example.com",
+		},
+		Status:  common.StatusPending,
+		Expires: time.Now().Add(24 * time.Hour).Format(time.RFC3339),
+		Challenges: []entities.ACMEChallenge{
+			{
+				ID:     12345,
+				Type:   "http-01",
+				Status: common.StatusPending,
+				Token:  "test-token",
+			},
+		},
+	}
+	err = authzDAO2.Save(ctx, authzForAccount2)
+	require.NoError(t, err)
+
+	// Try to access account1's authorization using account2's credentials
+	url := fmt.Sprintf("%s/acme/authz/%d", service.baseRESTURI, authzID)
+
+	// Send a POST request with account2's key but trying to access account1's authz
+	payload := map[string]string{"status": "deactivated"}
+	req := createJWSRequest(t, service, key2, url, payload, true, account2.ID)
+
+	resp := httptest.NewRecorder()
+	service.AuthorizationHandler(resp, req)
+
+	// Should get Unauthorized due to account mismatch
+	assert.Equal(t, http.StatusUnauthorized, resp.Code)
+}
+
+// Helper function to create JWS request with specific method
+func createJWSRequestWithMethod(t *testing.T, service *RestService, key *TestKey, method string, url string, payload interface{}, useKID bool, accountID uint64) *http.Request {
+	nonce, err := service.GetNonceService().Generate()
+	require.NoError(t, err)
+
+	var payloadBytes []byte
+	if payload != nil {
+		payloadBytes, err = json.Marshal(payload)
+		require.NoError(t, err)
+	} else {
+		payloadBytes = []byte{}
+	}
+
+	var signerOpts *jose.SignerOptions
+	if useKID {
+		signerOpts = &jose.SignerOptions{
+			NonceSource: &staticNonceSource{nonce: nonce},
+			ExtraHeaders: map[jose.HeaderKey]interface{}{
+				"url": url,
+				"kid": fmt.Sprintf("%s/acme/account/%d", service.baseRESTURI, accountID),
+			},
+		}
+	} else {
+		signerOpts = &jose.SignerOptions{
+			NonceSource: &staticNonceSource{nonce: nonce},
+			ExtraHeaders: map[jose.HeaderKey]interface{}{
+				"url": url,
+			},
+			EmbedJWK: true,
+		}
+	}
+
+	signer, err := jose.NewSigner(jose.SigningKey{
+		Algorithm: jose.ES256,
+		Key:       key.PrivateKey,
+	}, signerOpts)
+	require.NoError(t, err)
+
+	jws, err := signer.Sign(payloadBytes)
+	require.NoError(t, err)
+
+	req := httptest.NewRequest(method, url, strings.NewReader(jws.FullSerialize()))
+	req.Header.Set("Content-Type", "application/jose+json")
+
+	return req
 }

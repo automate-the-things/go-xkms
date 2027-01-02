@@ -28,6 +28,7 @@ import (
 	"crypto/x509"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
@@ -765,6 +766,52 @@ func TestValidateEventLogAgainstPCRs(t *testing.T) {
 		eventLog := createLegacyEventLogEntry(0, EVNoAction, make([]byte, 20), nil)
 		err := validateEventLogAgainstPCRs(eventLog, nil)
 		assert.NoError(t, err)
+	})
+}
+
+// TestValidateEventLogAgainstPCRs_ReplaysSHA256Log replays a crypto-agile log
+// with SHA-256 digests. The FIPS-only suite runs it (make
+// test-tpm2-simulator-fips), so the comparison is proved in that mode too.
+func TestValidateEventLogAgainstPCRs_ReplaysSHA256Log(t *testing.T) {
+	type logEvent = struct {
+		pcrIndex  uint32
+		eventType uint32
+		digests   map[uint16][]byte
+		eventData []byte
+	}
+	var events []logEvent
+	want := map[uint32][]byte{0: make([]byte, sha256.Size), 7: make([]byte, sha256.Size)}
+	for _, e := range []struct {
+		pcr  uint32
+		data string
+	}{{0, "firmware"}, {7, "secure boot policy"}, {0, "firmware volume"}, {7, "boot authority"}} {
+		digest := sha256.Sum256([]byte(e.data))
+		events = append(events, logEvent{e.pcr, EVAction, map[uint16][]byte{TCGAlgSHA256: digest[:]}, []byte(e.data)})
+		extended := sha256.Sum256(append(bytes.Clone(want[e.pcr]), digest[:]...))
+		want[e.pcr] = extended[:]
+	}
+	eventLog := createCryptoAgileEventLogForTest([]SpecIDAlgorithm{{AlgorithmID: TCGAlgSHA256, DigestSize: sha256.Size}}, events)
+	validate := func(t *testing.T, pcr0, pcr7 []byte) error {
+		t.Helper()
+		return validateEventLogAgainstPCRs(eventLog, createValidProdCaDataWithPCRs(t, []byte("quoted"), []byte("sig"), []byte("nonce"),
+			[]xkmssdk.PCRBank{{Algorithm: "SHA256", PCRs: []xkmssdk.PCR{{ID: 0, Value: pcr0}, {ID: 7, Value: pcr7}}}}))
+	}
+
+	t.Run("accepts the values the log leads to", func(t *testing.T) {
+		require.NoError(t, validate(t, want[0], want[7]))
+	})
+
+	t.Run("refuses one changed value", func(t *testing.T) {
+		changed := bytes.Clone(want[7])
+		changed[0] ^= 0x01
+
+		err := validate(t, want[0], changed)
+		require.ErrorIs(t, err, ErrEventLogPCRMismatch)
+		var mismatch *EventLogPCRMismatchError
+		require.ErrorAs(t, err, &mismatch)
+		assert.Equal(t, 7, mismatch.PCRIndex)
+		assert.Equal(t, want[7], mismatch.ExpectedValue)
+		assert.Equal(t, changed, mismatch.ActualValue)
 	})
 }
 
@@ -1716,4 +1763,96 @@ func TestComplianceHooks_Registry_Integration(t *testing.T) {
 		assert.ErrorIs(t, err, ErrAttestationDataMissing)
 		assert.Equal(t, []string{"hook1", "hook2"}, executed)
 	})
+}
+
+func TestIntToStr_AllCases(t *testing.T) {
+	tests := []struct {
+		input int
+		want  string
+	}{
+		{0, "0"},
+		{1, "1"},
+		{-1, "-1"},
+		{123, "123"},
+		{-456, "-456"},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("input_%d", tt.input), func(t *testing.T) {
+			got := intToStr(tt.input)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestUint32ToHex_AllCases(t *testing.T) {
+	tests := []struct {
+		input uint32
+		want  string
+	}{
+		{0, "00000000"},
+		{1, "00000001"},
+		{255, "000000FF"},
+		{0xDEADBEEF, "DEADBEEF"},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("input_%d", tt.input), func(t *testing.T) {
+			got := uint32ToHex(tt.input)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestBytesToHex_AllCases(t *testing.T) {
+	tests := []struct {
+		name  string
+		input []byte
+		want  string
+	}{
+		{"empty", []byte{}, ""},
+		{"single byte", []byte{0xab}, "ab"},
+		{"multiple bytes", []byte{0xde, 0xad, 0xbe, 0xef}, "deadbeef"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := bytesToHex(tt.input)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// TestAttestationErrorError tests AttestationError.Error method
+func TestAttestationErrorError(t *testing.T) {
+	err := &AttestationError{
+		Op:  "test_operation",
+		Err: ErrAttestationDataMissing,
+	}
+	errStr := err.Error()
+	assert.Contains(t, errStr, "test_operation")
+}
+
+// TestAttestationErrorUnwrap tests AttestationError.Unwrap method
+func TestAttestationErrorUnwrap(t *testing.T) {
+	innerErr := ErrAttestationDataMissing
+	err := &AttestationError{
+		Op:  "test_operation",
+		Err: innerErr,
+	}
+
+	unwrapped := err.Unwrap()
+	assert.Equal(t, innerErr, unwrapped)
+}
+
+func TestAttestationErrorCoverage(t *testing.T) {
+	innerErr := errors.New("inner error")
+	err := &AttestationError{
+		Op:  "test_operation",
+		Err: innerErr,
+	}
+
+	assert.Contains(t, err.Error(), "test_operation")
+	assert.Contains(t, err.Error(), "inner error")
+	assert.ErrorIs(t, err, innerErr)
 }

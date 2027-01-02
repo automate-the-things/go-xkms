@@ -79,10 +79,10 @@ func ensureEmulatorKeyRing(ctx context.Context, endpoint, projectID, location, k
 // KMS emulator over real gRPC. Unlike TestGCPKMSMock, signatures produced
 // here are real and are cryptographically verified against the public key.
 //
-// Emulator algorithm coverage (floci-gcp): GOOGLE_SYMMETRIC_ENCRYPTION,
-// EC_SIGN_P256_SHA256, RSA_SIGN_PKCS1_{2048,3072,4096}_SHA256 and
-// RSA_DECRYPT_OAEP. EC P-384 and RSA-PSS remain covered by TestGCPKMSMock
-// and the opt-in real-cloud suite.
+// Emulator algorithm coverage (floci-gcp 0.11.0): GOOGLE_SYMMETRIC_ENCRYPTION,
+// EC_SIGN_P256_SHA256, RSA_SIGN_PKCS1_2048_SHA256 and
+// RSA_DECRYPT_OAEP_2048_SHA256. The larger RSA sizes, EC P-384 and RSA-PSS
+// remain covered by TestGCPKMSMock and the opt-in real-cloud suite.
 func TestGCPKMSEmulator(t *testing.T) {
 	ctx := context.Background()
 	endpoint := emulatorEndpoint()
@@ -250,5 +250,38 @@ func TestGCPKMSEmulator(t *testing.T) {
 		assert.True(t, found, "generated key should appear in ListKeys")
 
 		require.NoError(t, b.DeleteKey(ctx, attrs), "failed to delete key on emulator")
+	})
+
+	// The pinned emulator (floci-gcp 0.11.0) has no ML-DSA keys, so no probe key can be named and
+	// the backend must declare classical sets only and refuse an ML-DSA key.
+	// From the first pinned version that has them, this subtest creates a key
+	// of each set, names it in MLDSAProbeKeys, and signs and verifies.
+	t.Run("MLDSA", func(t *testing.T) {
+		caps := b.Capabilities()
+		assert.False(t, caps.QuantumSigning)
+		assert.False(t, caps.KeyEncapsulation)
+		assert.Empty(t, caps.KeyAlgorithms.MLDSA)
+		assert.Empty(t, caps.KeyAlgorithms.MLKEM)
+		assert.True(t, caps.Signing)
+		assert.NotEmpty(t, caps.KeyAlgorithms.RSAKeySizes)
+		assert.NotEmpty(t, caps.KeyAlgorithms.ECDSACurves)
+
+		for _, algorithm := range []types.QuantumAlgorithm{
+			types.QuantumAlgorithmMLDSA44,
+			types.QuantumAlgorithmMLDSA65,
+			types.QuantumAlgorithmMLDSA87,
+		} {
+			t.Run(string(algorithm), func(t *testing.T) {
+				key, err := b.GenerateKey(ctx, &types.KeyAttributes{
+					CN:                "emulator-mldsa-refused",
+					KeyType:           backend.KEY_TYPE_SIGNING,
+					StoreType:         backend.STORE_GCPKMS,
+					QuantumAttributes: &types.QuantumAttributes{Algorithm: algorithm},
+				})
+				require.ErrorIs(t, err, backend.ErrNotSupported)
+				assert.Contains(t, err.Error(), string(algorithm))
+				assert.Nil(t, key)
+			})
+		}
 	})
 }
