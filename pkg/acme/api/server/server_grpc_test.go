@@ -33,7 +33,13 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/emptypb"
+
+	"github.com/jeremyhahn/go-xkms/internal/testtmp"
 )
+
+// TestMain gives the tests a short temporary directory, so that the path of a
+// Unix socket in it stays within the length limit for any TMPDIR.
+func TestMain(m *testing.M) { os.Exit(testtmp.Short(m.Run)) }
 
 // grpcRun is one run of startGRPC. err is what it returned, and may be read
 // once done is closed.
