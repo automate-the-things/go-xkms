@@ -64,7 +64,7 @@ func otherPhoneNames(algorithm string) []types.SignatureAlgorithmName {
 // TestPhoneKey_OmittedHashIsTheKeys checks that a request that names no hash
 // signs with the key's own, with no policy and with one that allows only the
 // key's name, that the reply names the hash, and that the signature verifies
-// with an omitted hash too.
+// with an omitted hash too, and is invalid for another message.
 func TestPhoneKey_OmittedHashIsTheKeys(t *testing.T) {
 	message := []byte("a message signed under the key's hash")
 	for algorithm, name := range phoneKeyNames {
@@ -93,6 +93,10 @@ func TestPhoneKey_OmittedHashIsTheKeys(t *testing.T) {
 				verified, err := svc.Verify(ctx, &transport.VerifyRequest{Backend: "phone", KeyID: algorithm, Data: message, Signature: resp.Signature, Padding: padding})
 				require.NoError(t, err)
 				assert.True(t, verified.Valid, "the signature does not verify with an omitted hash")
+
+				wrong, err := svc.Verify(ctx, &transport.VerifyRequest{Backend: "phone", KeyID: algorithm, Data: []byte("another message"), Signature: resp.Signature, Padding: padding})
+				require.NoError(t, err, "a wrong message is an invalid signature, not a refusal")
+				assert.False(t, wrong.Valid, "the signature verifies for another message")
 			})
 		}
 	}
