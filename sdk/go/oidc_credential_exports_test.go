@@ -20,21 +20,22 @@ import (
 	"github.com/stretchr/testify/require"
 
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
+	"github.com/jeremyhahn/go-xkms/sdk/go/oidc/credential"
 	"github.com/jeremyhahn/go-xkms/sdk/go/xkmstest"
 )
 
 // TestOIDCCredentialExports_BuildServiceThroughSDK proves a program builds the
 // OIDC credential service through sdk/go alone, with the three names the
-// oidc-credentials row promises: OIDCCredentialBarriers,
-// OIDCCredentialRegistryBarriers and NewOIDCCredentialService.
+// oidc-credentials row promises: OIDCCredentialBarriers, and RegistryBarriers
+// and New of sdk/go/oidc/credential.
 func TestOIDCCredentialExports_BuildServiceThroughSDK(t *testing.T) {
 	registry := xkmstest.NewBarrierRegistry(t)
 
-	barriers := xkms.OIDCCredentialRegistryBarriers(registry)
+	barriers := credential.RegistryBarriers(registry)
 	require.NotNil(t, barriers)
 	require.Implements(t, (*xkms.OIDCCredentialBarriers)(nil), barriers)
 
-	svc, err := xkms.NewOIDCCredentialService(barriers)
+	svc, err := credential.New(barriers)
 	require.NoError(t, err)
 	require.IsType(t, (*xkms.OIDCCredentialService)(nil), svc)
 	require.NoError(t, svc.Close())
@@ -44,7 +45,7 @@ func TestOIDCCredentialExports_BuildServiceThroughSDK(t *testing.T) {
 // registry adapter serves a barrier for every tenant it lists (the system
 // tenant at least) and refuses a tenant the registry does not hold.
 func TestOIDCCredentialExports_RegistryBarriersResolveTenants(t *testing.T) {
-	barriers := xkms.OIDCCredentialRegistryBarriers(xkmstest.NewBarrierRegistry(t))
+	barriers := credential.RegistryBarriers(xkmstest.NewBarrierRegistry(t))
 
 	tenants := barriers.Tenants()
 	require.NotEmpty(t, tenants, "the system tenant always has a barrier")
@@ -64,7 +65,7 @@ func TestOIDCCredentialExports_RegistryBarriersResolveTenants(t *testing.T) {
 // TestOIDCCredentialExports_NilBarriersRefused proves the constructor refuses
 // a service with nowhere to seal credentials.
 func TestOIDCCredentialExports_NilBarriersRefused(t *testing.T) {
-	svc, err := xkms.NewOIDCCredentialService(nil)
+	svc, err := credential.New(nil)
 	require.Error(t, err)
 	require.Nil(t, svc)
 }

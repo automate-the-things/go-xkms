@@ -28,8 +28,8 @@
 //   - NewBarrierRegistry returns a tenant barrier registry over an in-memory
 //     store, initialised with a test passphrase.
 //
-// A test that needs an OIDC credential service builds it with package xkms's
-// own NewOIDCCredentialService over OIDCCredentialRegistryBarriers of
+// A test that needs an OIDC credential service builds it with New of
+// sdk/go/oidc/credential over that package's RegistryBarriers of
 // NewBarrierRegistry: both are production names, so they are not repeated
 // here.
 //
