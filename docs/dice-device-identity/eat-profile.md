@@ -161,7 +161,7 @@ CoRIM, and the Verifier reads it from there.
 ### 4.1 The extension
 
 This profile extends CoRIM's `measurement-values-map` at its
-`$$measurement-values-map-extension` point (draft-ietf-rats-corim-11 §5.2.1;
+`$$measurement-values-map-extension` point (draft-ietf-rats-corim-12 §5.2.1;
 non-negative keys are IANA's, so a profile's own key is negative and means
 something only under this profile):
 
@@ -208,7 +208,7 @@ hardware (§4.4).
 
 ### 4.3 The endorsement
 
-The tier is a CoRIM `endorsed-triples` entry (draft-ietf-rats-corim-11 §5.1.5)
+The tier is a CoRIM `endorsed-triples` entry (draft-ietf-rats-corim-12 §5.1.6)
 whose condition `environment-map` names the model and whose endorsement sets
 the tier:
 
