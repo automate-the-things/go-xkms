@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 )
@@ -86,7 +87,9 @@ type LAKCertificationEvidence struct {
 //  1. evidence.IAKCertificate chains to the certificate that will sign the
 //     LAK (resolveTCGSigner's signingCert -- this CA's own issuing
 //     certificate, or the tenant's issuer certificate in multi-tenant mode)
-//     and is within its validity period.
+//     and is within its validity period. An IAK certificate with the virtual
+//     TPM policy is refused: a LAK certificate carries no such mark, so a
+//     virtual TPM's key would pass for a platform TPM's.
 //  2. The TPM2_Certify evidence itself (tpm2.VerifyCertifyByCertificate):
 //     the IAK certificate carries tcg-kp-AIKCertificate, the signature over
 //     CertifyInfo verifies under the IAK's certified public key,
@@ -99,7 +102,7 @@ type LAKCertificationEvidence struct {
 // Returns ErrTCGLAKDeviceAttributesRequired if request is missing
 // TPMManufacturer, TPMModel or TPMFirmwareVersion.
 // Returns ErrTCGIAKUntrusted if the IAK certificate does not chain to the
-// signing certificate or is expired.
+// signing certificate, is expired or is a virtual TPM's.
 // Returns ErrTCGCSRVerificationFailed if the TPM2_Certify evidence does not
 // verify.
 // Returns ErrTCGInvalidPublicKey if the LAK's public area names an
@@ -117,6 +120,12 @@ func (ca *CA) IssueLAKCertificate(
 	if evidence == nil || evidence.IAKCertificate == nil {
 		return nil, ErrTCGLAKEvidenceRequired
 	}
+	// Every check of the IAK certificate reads its signed encoding, not the
+	// decoded fields of the caller's value.
+	iakCert, err := x509.ParseCertificate(evidence.IAKCertificate.Raw)
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrTCGIAKUntrusted, Detail: "iak certificate", Cause: err}
+	}
 	if request.TPMManufacturer == "" || request.TPMModel == "" || request.TPMFirmwareVersion == "" {
 		return nil, ErrTCGLAKDeviceAttributesRequired
 	}
@@ -129,7 +138,7 @@ func (ca *CA) IssueLAKCertificate(
 		return nil, err
 	}
 
-	if err := ca.verifyIAKTrustedForLAK(evidence.IAKCertificate, signingCert); err != nil {
+	if err := ca.verifyIAKTrustedForLAK(iakCert, signingCert); err != nil {
 		return nil, err
 	}
 
@@ -137,7 +146,7 @@ func (ca *CA) IssueLAKCertificate(
 		evidence.CertifyInfo,
 		evidence.Signature,
 		evidence.SignatureAlgorithm,
-		evidence.IAKCertificate,
+		iakCert,
 		evidence.LAKPublicArea,
 		&tpm2.VerifyCertifyOptions{ExpectedQualifyingData: evidence.Nonce},
 	); err != nil {
@@ -214,6 +223,9 @@ func (ca *CA) IssueLAKCertificate(
 func (ca *CA) verifyIAKTrustedForLAK(iakCert, signingCert *x509.Certificate) error {
 	if signingCert == nil {
 		return ErrTCGIAKUntrusted
+	}
+	if evidence.HasVirtualTPMPolicy(iakCert) {
+		return &errs.Detail{Err: ErrTCGIAKUntrusted, Detail: fmt.Sprintf("virtual TPM AK certificate %q certifies no LAK", iakCert.Subject.CommonName)}
 	}
 
 	roots := x509.NewCertPool()

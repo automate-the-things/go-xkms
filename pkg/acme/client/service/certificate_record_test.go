@@ -95,6 +95,7 @@ func unusableState(t *testing.T) StorageConfig {
 type watchedState struct {
 	opened, open     atomic.Int64
 	noDelete, noSwap atomic.Bool
+	afterClaim       atomic.Pointer[func()]
 }
 
 // errRefusedWrite is the answer to a write watchedState refuses.
@@ -133,6 +134,17 @@ type watchedBackend struct {
 	deleter xkmsstorage.CompareAndDeleter
 	state   *watchedState
 	closed  sync.Once
+}
+
+// Get reads key and then calls afterClaim, once, when it was a claim.
+func (b *watchedBackend) Get(ctx context.Context, key string) ([]byte, error) {
+	value, err := b.Backend.Get(ctx, key)
+	if err == nil && strings.Contains(key, "deployment-claims") {
+		if do := b.state.afterClaim.Swap(nil); do != nil {
+			(*do)()
+		}
+	}
+	return value, err
 }
 
 func (b *watchedBackend) CompareAndSwap(ctx context.Context, key string, expected, value []byte) (bool, []byte, error) {
@@ -893,8 +905,14 @@ func TestRenewalOrchestrator_DoesNotDeployARevokedCertificate(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, revoked.Certificate.Raw, info.Certificate.Raw, "the record is still there")
 			assert.Empty(t, info.KeyPEM, "its key is dropped")
-			var refused revokedCertificateError
-			require.ErrorAs(t, cm.Deploy(ctx, "web"), &refused)
+			err = cm.Deploy(ctx, "web")
+			if tt.unmarked {
+				var pending pendingRevocationError
+				require.ErrorAs(t, err, &pending)
+			} else {
+				var refused revokedCertificateError
+				require.ErrorAs(t, err, &refused)
+			}
 			entries, err := os.ReadDir(out)
 			require.NoError(t, err)
 			require.Empty(t, entries)
