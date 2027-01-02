@@ -16,6 +16,7 @@ package azure
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/policy"
 	"github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
 	"github.com/Azure/azure-sdk-for-go/sdk/resourcemanager/dns/armdns"
+	"github.com/miekg/dns"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -592,25 +594,117 @@ func TestGetHostedZoneName(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "example.com", zone)
 	})
+}
 
-	t.Run("zone not found in azure", func(t *testing.T) {
-		zoneClient := &mockZonesClient{
-			getFunc: func(ctx context.Context, resourceGroupName, zoneName string, options *armdns.ZonesClientGetOptions) (armdns.ZonesClientGetResponse, error) {
-				return armdns.ZonesClientGetResponse{}, errors.New("not found")
-			},
-		}
+// startZoneServer answers on loopback with a SOA record for zone, and with
+// NXDOMAIN for every other name, so zone discovery sends nothing off the host.
+func startZoneServer(t *testing.T, zone string) string {
+	t.Helper()
 
-		// Clear zone cache to force lookup
-		providers.ClearZoneCache()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
 
-		// Add cache entry to simulate DNS lookup
-		// This test would need real DNS lookup without this
-		provider := NewWithClients(nil, zoneClient, "rg", "", nil)
-
-		// Without a configured zone and without DNS resolution, this should fail
-		// In practice, this requires integration testing
-		_ = provider
+	started := make(chan struct{})
+	server := &dns.Server{
+		PacketConn:        conn,
+		NotifyStartedFunc: func() { close(started) },
+		Handler: dns.HandlerFunc(func(w dns.ResponseWriter, r *dns.Msg) {
+			msg := new(dns.Msg)
+			msg.SetReply(r)
+			if r.Question[0].Name == zone {
+				msg.Answer = []dns.RR{&dns.SOA{
+					Hdr:  dns.RR_Header{Name: zone, Rrtype: dns.TypeSOA, Class: dns.ClassINET, Ttl: 300},
+					Ns:   "ns1." + zone,
+					Mbox: "hostmaster." + zone,
+				}}
+			} else {
+				msg.Rcode = dns.RcodeNameError
+			}
+			_ = w.WriteMsg(msg)
+		}),
+	}
+	served := make(chan error, 1)
+	go func() { served <- server.ActivateAndServe() }()
+	select {
+	case <-started:
+	case err := <-served:
+		t.Fatalf("dns server did not start: %v", err)
+	}
+	t.Cleanup(func() {
+		assert.NoError(t, server.Shutdown())
+		assert.NoError(t, <-served)
 	})
+	return conn.LocalAddr().String()
+}
+
+// TestGetHostedZoneNameDiscovery: "zone not found" is said only when Azure
+// answers 404; any other error keeps its cause.
+func TestGetHostedZoneNameDiscovery(t *testing.T) {
+	errNetwork := errors.New("connection reset")
+	nameservers := []string{startZoneServer(t, "example.com.")}
+
+	tests := []struct {
+		name         string
+		getErr       error
+		wantNotFound bool
+	}{
+		{name: "found"},
+		{name: "404", getErr: &azcore.ResponseError{StatusCode: http.StatusNotFound, ErrorCode: "ResourceNotFound"}, wantNotFound: true},
+		{name: "403", getErr: &azcore.ResponseError{StatusCode: http.StatusForbidden, ErrorCode: "AuthorizationFailed"}},
+		{name: "no answer", getErr: errNetwork},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			providers.ClearZoneCache()
+			t.Cleanup(providers.ClearZoneCache)
+
+			var asked string
+			zoneClient := &mockZonesClient{
+				getFunc: func(_ context.Context, _, zoneName string, _ *armdns.ZonesClientGetOptions) (armdns.ZonesClientGetResponse, error) {
+					asked = zoneName
+					return armdns.ZonesClientGetResponse{}, tt.getErr
+				},
+			}
+			provider := NewWithClients(&mockRecordsClient{}, zoneClient, "rg", "", nameservers)
+
+			zone, err := provider.getHostedZoneName(context.Background(), "_acme-challenge.www.example.com.")
+			assert.Equal(t, "example.com", asked)
+			if tt.getErr == nil {
+				require.NoError(t, err)
+				assert.Equal(t, "example.com", zone)
+				return
+			}
+			require.ErrorIs(t, err, tt.getErr)
+			assert.Equal(t, tt.wantNotFound, errors.Is(err, providers.ErrZoneNotFound))
+
+			err = provider.Present(context.Background(), "www.example.com", "_acme-challenge.www.example.com.", "token")
+			require.ErrorIs(t, err, tt.getErr)
+			assert.Contains(t, err.Error(), "get zone")
+		})
+	}
+}
+
+// TestTrimFQDN_ZoneWithTrailingDot: a zone configured as "example.com." names
+// the same zone and the same relative record as "example.com".
+func TestTrimFQDN_ZoneWithTrailingDot(t *testing.T) {
+	const fqdn = "_acme-challenge.www.example.com."
+
+	var zone, record string
+	recordClient := &mockRecordsClient{
+		createOrUpdateFunc: func(_ context.Context, _, zoneName, relativeRecordSetName string, _ armdns.RecordType, parameters armdns.RecordSet, _ *armdns.RecordSetsClientCreateOrUpdateOptions) (armdns.RecordSetsClientCreateOrUpdateResponse, error) {
+			zone, record = zoneName, relativeRecordSetName
+			return armdns.RecordSetsClientCreateOrUpdateResponse{RecordSet: parameters}, nil
+		},
+	}
+	provider := NewWithClients(recordClient, &mockZonesClient{}, "rg", "example.com.", nil)
+
+	assert.Equal(t, "_acme-challenge.www", provider.trimFQDN(fqdn, "example.com."))
+	assert.Equal(t, "_acme-challenge.www", NewWithClients(nil, nil, "rg", "", nil).trimFQDN(fqdn, "example.com."))
+
+	require.NoError(t, provider.Present(context.Background(), "www.example.com", fqdn, "token"))
+	assert.Equal(t, "example.com", zone)
+	assert.Equal(t, "_acme-challenge.www", record)
 }
 
 func TestGetTXTRecords(t *testing.T) {

@@ -211,8 +211,8 @@ func TestVerify_Success(t *testing.T) {
 		domain:  "example.com",
 		records: make(map[string]*txtRecord),
 	}
-	zone.records["_acme-challenge.example.com"] = &txtRecord{
-		name:  "_acme-challenge.example.com",
+	zone.records["_acme-challenge.example.com."] = &txtRecord{
+		name:  "_acme-challenge.example.com.",
 		value: expected,
 		ttl:   300,
 	}
@@ -231,7 +231,7 @@ func TestVerify_Success(t *testing.T) {
 	}
 
 	// Verify the record was removed
-	if _, exists := zone.records["_acme-challenge.example.com"]; exists {
+	if _, exists := zone.records["_acme-challenge.example.com."]; exists {
 		t.Error("Verify() should have removed the TXT record after successful verification")
 	}
 }
@@ -566,14 +566,50 @@ func TestVerify_Integration(t *testing.T) {
 		t.Errorf("Verify() failed: %v", err)
 	}
 
-	// Verify the record was removed - the RemoveTXTRecord is called with domain name only
-	// Note: The actual removal depends on the zone implementation
-	// In this test, the removal happens but we check by looking for the exact name used
-	_ = recordName // Silence unused variable warning
-	// The mock might still have the dotted version
-	if _, exists := zone.records["_acme-challenge.test.example.com"]; exists {
-		// Check if it was actually removed by the zone implementation
-		t.Log("Note: TXT record removal depends on zone RemoveTXTRecord implementation")
+	if _, exists := zone.records[recordName]; exists {
+		t.Error("Verify() left the TXT record Setup() created")
+	}
+}
+
+// TestVerify_RemovesTheRecordItSet: Verify takes the record out of the zone and
+// under the name Setup put it in, whatever form the domain is written in.
+func TestVerify_RemovesTheRecordItSet(t *testing.T) {
+	const keyAuth = "remove-token.remove-thumbprint"
+	sha := sha256.Sum256([]byte(keyAuth))
+	value := base64.RawURLEncoding.EncodeToString(sha[:])
+
+	for _, domain := range []string{"example.com", "www.example.com", "a.b.example.com", "www.example.com."} {
+		t.Run(domain, func(t *testing.T) {
+			dnsService := &mockDNSService{zones: make(map[string]*mockZone)}
+			SetDNSService(dnsService)
+			t.Cleanup(func() { SetDNSService(nil) })
+
+			if err := Setup(value, domain); err != nil {
+				t.Fatalf("Setup() failed: %v", err)
+			}
+			zone := dnsService.zones["example.com"]
+			if zone == nil || len(zone.records) != 1 {
+				t.Fatalf("Setup() zones = %v, want one record in example.com", dnsService.zones)
+			}
+			zone.records["_acme-challenge.other.example.com."] = &txtRecord{name: "_acme-challenge.other.example.com."}
+
+			resolver := &mockResolver{records: map[string][]string{
+				strings.TrimSuffix(challengeRecordFQDN(domain), "."): {value},
+			}}
+			if err := Verify(resolver, domain, "", "", keyAuth); err != nil {
+				t.Fatalf("Verify() failed: %v", err)
+			}
+
+			if _, exists := zone.records[challengeRecordFQDN(domain)]; exists {
+				t.Error("Verify() left the TXT record Setup() created")
+			}
+			if len(zone.records) != 1 {
+				t.Errorf("Verify() left records %v, want only the other name's", zone.records)
+			}
+			if len(dnsService.zones) != 1 {
+				t.Errorf("Verify() asked for zones %v, want only the one Setup() used", dnsService.zones)
+			}
+		})
 	}
 }
 
@@ -917,8 +953,8 @@ func BenchmarkVerify(b *testing.B) {
 			domain:  "example.com",
 			records: make(map[string]*txtRecord),
 		}
-		zone.records["_acme-challenge.example.com"] = &txtRecord{
-			name:  "_acme-challenge.example.com",
+		zone.records["_acme-challenge.example.com."] = &txtRecord{
+			name:  "_acme-challenge.example.com.",
 			value: expected,
 			ttl:   300,
 		}

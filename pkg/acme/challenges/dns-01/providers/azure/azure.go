@@ -48,6 +48,7 @@ package azure
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -484,7 +485,7 @@ func (p *Provider) updateTXTRecord(ctx context.Context, fqdn string, updater fun
 // getHostedZoneName returns the zone name for the given FQDN.
 func (p *Provider) getHostedZoneName(ctx context.Context, fqdn string) (string, error) {
 	if p.zoneName != "" {
-		return p.zoneName, nil
+		return providers.UnFQDN(p.zoneName), nil
 	}
 
 	// Find zone by FQDN
@@ -498,7 +499,11 @@ func (p *Provider) getHostedZoneName(ctx context.Context, fqdn string) (string, 
 	// Verify zone exists in Azure
 	_, err = p.zoneClient.Get(ctx, p.resourceGroupName, zoneName, nil)
 	if err != nil {
-		return "", providers.ErrZoneNotFound
+		var respErr *azcore.ResponseError
+		if errors.As(err, &respErr) && respErr.StatusCode == http.StatusNotFound {
+			return "", fmt.Errorf("%w: %s: %w", providers.ErrZoneNotFound, zoneName, err)
+		}
+		return "", err
 	}
 
 	return zoneName, nil
@@ -510,7 +515,7 @@ func (p *Provider) trimFQDN(fqdn, zone string) string {
 	if p.zoneName != "" {
 		z = p.zoneName
 	}
-	return strings.TrimSuffix(strings.TrimSuffix(fqdn, "."), "."+z)
+	return strings.TrimSuffix(providers.UnFQDN(fqdn), "."+providers.UnFQDN(z))
 }
 
 // getTXTRecords extracts TXT records from a record set.

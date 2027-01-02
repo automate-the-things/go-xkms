@@ -347,8 +347,7 @@ func (p *Provider) changeRecord(ctx context.Context, action types.ChangeAction, 
 	resp, err := p.client.ChangeResourceRecordSets(ctx, input)
 	if err != nil {
 		// If deleting and the record doesn't exist, ignore the error
-		var invalidChangeBatch *types.InvalidChangeBatch
-		if errors.As(err, &invalidChangeBatch) && action == types.ChangeActionDelete {
+		if action == types.ChangeActionDelete && isRecordNotFound(err) {
 			return nil
 		}
 		return providers.NewProviderError(providerName, "change record", fqdn, err)
@@ -356,6 +355,29 @@ func (p *Provider) changeRecord(ctx context.Context, action types.ChangeAction, 
 
 	// Wait for the change to propagate
 	return p.waitForChange(ctx, resp.ChangeInfo.Id)
+}
+
+// isRecordNotFound reports whether Route53 refused a delete only because the
+// record is not there. It answers InvalidChangeBatch for every change it
+// refuses, also when the record exists with other values, and tells the cases
+// apart only in the message text.
+func isRecordNotFound(err error) bool {
+	var refusal *types.InvalidChangeBatch
+	if !errors.As(err, &refusal) {
+		return false
+	}
+
+	messages := refusal.Messages
+	if refusal.Message != nil {
+		messages = append([]string{*refusal.Message}, messages...)
+	}
+	for _, message := range messages {
+		if !strings.Contains(message, "but it was not found") ||
+			strings.Contains(message, "do not match the current values") {
+			return false
+		}
+	}
+	return len(messages) > 0
 }
 
 // waitForChange waits for a Route53 change to be synchronized.

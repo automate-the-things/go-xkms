@@ -16,6 +16,7 @@ package clouddns
 import (
 	"context"
 	"errors"
+	"net"
 	"testing"
 	"time"
 
@@ -276,29 +277,38 @@ func TestCleanUpWithZoneDiscovery(t *testing.T) {
 	})
 }
 
-// TestZoneDiscoveryWithTimeout tests zone discovery timeout handling.
-func TestZoneDiscoveryWithTimeout(t *testing.T) {
-	t.Run("respects context timeout during zone discovery", func(t *testing.T) {
-		providers.ClearZoneCache()
+// TestZoneDiscoveryHonoursCancel: a cancel during zone discovery ends it at
+// once, with the caller's own reason, and the hosted zones are not listed.
+func TestZoneDiscoveryHonoursCancel(t *testing.T) {
+	providers.ClearZoneCache()
+	t.Cleanup(providers.ClearZoneCache)
 
-		mock := &mockCloudDNSClient{
-			getManagedZonesFunc: func(ctx context.Context, project string) ([]*dns.ManagedZone, error) {
-				// Simulate slow API
-				time.Sleep(100 * time.Millisecond)
-				return []*dns.ManagedZone{
-					{Name: "test-zone", DnsName: "google.com.", Visibility: "public"},
-				}, nil
-			},
+	// A nameserver that takes the query and never answers it.
+	nameserver, err := net.ListenPacket("udp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer func() { require.NoError(t, nameserver.Close()) }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		if _, _, err := nameserver.ReadFrom(make([]byte, 512)); err == nil {
+			cancel()
 		}
+	}()
 
-		provider := newDiscoveryProvider(mock, "my-project", "")
+	listed := false
+	mock := &mockCloudDNSClient{
+		getManagedZonesFunc: func(context.Context, string) ([]*dns.ManagedZone, error) {
+			listed = true
+			return nil, nil
+		},
+	}
+	provider := NewWithClient(mock, "my-project", "", []string{nameserver.LocalAddr().String()})
 
-		// Create a context with short timeout
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
-		defer cancel()
-
-		_, err := provider.getHostedZone(ctx, "_acme-challenge.google.com.")
-		// May or may not error depending on timing of DNS lookup vs timeout
-		_ = err
-	})
+	start := time.Now()
+	_, err = provider.getHostedZone(ctx, "_acme-challenge.example.com.")
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NotErrorIs(t, err, providers.ErrZoneNotFound)
+	assert.Less(t, time.Since(start), providers.DefaultDNSTimeout/2)
+	assert.False(t, listed, "GetManagedZones was called after the cancel")
 }

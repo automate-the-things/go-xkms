@@ -437,7 +437,7 @@ func (p *Provider) getHostedZone(ctx context.Context, domain string) (string, er
 
 // findTXTRecords finds TXT records matching the FQDN and value.
 func (p *Provider) findTXTRecords(ctx context.Context, zone, fqdn, value string) ([]*dns.ResourceRecordSet, error) {
-	records, err := p.client.GetResourceRecordSets(ctx, p.project, zone, "", "")
+	records, err := p.client.GetResourceRecordSets(ctx, p.project, zone, fqdn, "TXT")
 	if err != nil {
 		return nil, err
 	}
@@ -509,26 +509,34 @@ func createClient(ctx context.Context, cfg Config) (CloudDNSAPI, error) {
 // Implement CloudDNSAPI for cloudDNSClient
 
 func (c *cloudDNSClient) GetManagedZones(ctx context.Context, project string) ([]*dns.ManagedZone, error) {
-	resp, err := c.service.ManagedZones.List(project).Context(ctx).Do()
+	var zones []*dns.ManagedZone
+	err := c.service.ManagedZones.List(project).Pages(ctx, func(page *dns.ManagedZonesListResponse) error {
+		zones = append(zones, page.ManagedZones...)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return resp.ManagedZones, nil
+	return zones, nil
 }
 
 func (c *cloudDNSClient) GetResourceRecordSets(ctx context.Context, project, zone, name, rrtype string) ([]*dns.ResourceRecordSet, error) {
-	call := c.service.ResourceRecordSets.List(project, zone).Context(ctx)
+	call := c.service.ResourceRecordSets.List(project, zone)
 	if name != "" {
 		call = call.Name(name)
 	}
 	if rrtype != "" {
 		call = call.Type(rrtype)
 	}
-	resp, err := call.Do()
+	var records []*dns.ResourceRecordSet
+	err := call.Pages(ctx, func(page *dns.ResourceRecordSetsListResponse) error {
+		records = append(records, page.Rrsets...)
+		return nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return resp.Rrsets, nil
+	return records, nil
 }
 
 func (c *cloudDNSClient) CreateChange(ctx context.Context, project, zone string, change *dns.Change) (*dns.Change, error) {

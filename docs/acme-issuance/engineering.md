@@ -301,17 +301,27 @@ timeout, 4 s polling interval and 30 s HTTP timeout.
 
 | Provider | Config | Environment (`NewFromEnv`) | TTL | Behaviour |
 |---|---|---|---|---|
-| `cloudflare` (`cloudflare.go:118-168`) | `APIToken`, or `Email` + `APIKey` (mutually exclusive); optional `ZoneAPIToken` for zone listing, `ZoneID`, `BaseURL`, `HTTPClient`, `Nameservers` | `CLOUDFLARE_DNS_API_TOKEN`, `CLOUDFLARE_ZONE_API_TOKEN`, `CLOUDFLARE_EMAIL`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL,HTTP_TIMEOUT}`, each also as `CF_*` (`:74-93`); no `_FILE` | 120 | |
-| `route53` (`route53.go:107-161`) | `AccessKeyID` + `SecretAccessKey`, or `Ambient`; `Region`, `HostedZoneID`, `Role` (STS assume-role), `WebIdentityToken` (requires `Role`), `ZoneFinder`, `Nameservers` | `AWS_ACCESS_KEY_ID`†, `AWS_SECRET_ACCESS_KEY`†, `AWS_REGION`, `AWS_HOSTED_ZONE_ID`, `AWS_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}`, overridden by `ROUTE53_*` (`:73-82`); no key pair → `Ambient` | 10 | waits for the change to reach `INSYNC`; zone discovery skips private zones |
-| `azure` (`azure.go:113-173`) | `ClientID` + `ClientSecret` + `TenantID`, or `Ambient` (optionally `ManagedIdentityClientID` / `ManagedIdentityResourceID`); `SubscriptionID`, `ResourceGroupName` (required), `ZoneName`, `Environment`, `Nameservers` | `AZURE_CLIENT_ID`†, `AZURE_CLIENT_SECRET`†, `AZURE_TENANT_ID`†, `AZURE_SUBSCRIPTION_ID`†, `AZURE_RESOURCE_GROUP`†, `AZURE_ZONE_NAME`†, `AZURE_ENVIRONMENT`, `AZURE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}` (`:79-88`); missing client credentials → `Ambient` | 60 | record-set updates are ETag-conditioned (`IfMatch`) |
-| `clouddns` (`clouddns.go:102-143`) | `Project` (required), `ServiceAccountJSON` or `Ambient`, `HostedZoneName`, `ZoneFinder`, `Nameservers` | `GCE_PROJECT`†, `GCE_SERVICE_ACCOUNT_FILE`† (falls back to `GOOGLE_APPLICATION_CREDENTIALS`; neither → `Ambient`), `GCE_ZONE_NAME`, `GCE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}` (`:71-77`) | 120 | zone discovery prefers public zones |
+| `cloudflare` (`cloudflare.go:119-169`) | `APIToken`, or `Email` + `APIKey` (mutually exclusive); optional `ZoneAPIToken` for zone listing, `ZoneID`, `BaseURL`, `HTTPClient`, `Nameservers` | `CLOUDFLARE_DNS_API_TOKEN`, `CLOUDFLARE_ZONE_API_TOKEN`, `CLOUDFLARE_EMAIL`, `CLOUDFLARE_API_KEY`, `CLOUDFLARE_ZONE_ID`, `CLOUDFLARE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL,HTTP_TIMEOUT}`, each also as `CF_*` (`:75-94`); no `_FILE` | 120 | zone discovery asks for the parent only after an empty answer; a failed request ends it with that error |
+| `route53` (`route53.go:107-161`) | `AccessKeyID` + `SecretAccessKey`, or `Ambient`; `Region`, `HostedZoneID`, `Role` (STS assume-role), `WebIdentityToken` (requires `Role`), `ZoneFinder`, `Nameservers` | `AWS_ACCESS_KEY_ID`†, `AWS_SECRET_ACCESS_KEY`†, `AWS_REGION`, `AWS_HOSTED_ZONE_ID`, `AWS_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}`, overridden by `ROUTE53_*` (`:73-82`); no key pair → `Ambient` | 10 | waits for the change to reach `INSYNC`; zone discovery skips private zones; `CleanUp` passes over a refused delete only when Route53 says the record was not found, so a record with other values is reported |
+| `azure` (`azure.go:114-174`) | `ClientID` + `ClientSecret` + `TenantID`, or `Ambient` (optionally `ManagedIdentityClientID` / `ManagedIdentityResourceID`); `SubscriptionID`, `ResourceGroupName` (required), `ZoneName`, `Environment`, `Nameservers` | `AZURE_CLIENT_ID`†, `AZURE_CLIENT_SECRET`†, `AZURE_TENANT_ID`†, `AZURE_SUBSCRIPTION_ID`†, `AZURE_RESOURCE_GROUP`†, `AZURE_ZONE_NAME`†, `AZURE_ENVIRONMENT`, `AZURE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}` (`:80-89`); missing client credentials → `Ambient` | 60 | record-set updates are ETag-conditioned (`IfMatch`); `ZoneName` is taken with or without a trailing dot; a discovered zone is "not found" only on a 404, any other answer is returned as it is |
+| `clouddns` (`clouddns.go:102-143`) | `Project` (required), `ServiceAccountJSON` or `Ambient`, `HostedZoneName`, `ZoneFinder`, `Nameservers` | `GCE_PROJECT`†, `GCE_SERVICE_ACCOUNT_FILE`† (falls back to `GOOGLE_APPLICATION_CREDENTIALS`; neither → `Ambient`), `GCE_ZONE_NAME`, `GCE_{PROPAGATION_TIMEOUT,POLLING_INTERVAL,TTL}` (`:71-77`) | 120 | zone discovery prefers public zones; zones and records are read through every page, records by name and type |
 
 `AZURE_ENVIRONMENT` is case-insensitive: `AzureCloud`, `AzurePublicCloud` or
 empty select the public cloud, `AzureUSGovernment` /
 `AzureUSGovernmentCloud` the US Government cloud, `AzureChinaCloud` the China
-cloud; anything else is a `ConfigError` (`getCloudConfig`, `azure.go:535`).
+cloud; anything else is a `ConfigError` (`getCloudConfig`, `azure.go:540`).
 Provider errors are `ProviderError`, `ConfigError` and `APIError`
-(`errors.go`).
+(`errors.go`). `ErrZoneNotFound` and a passed-over missing record mean that the
+provider said so; a request that failed keeps its own cause.
+
+Zone discovery (`FindZoneByFQDN`, `util.go`) climbs from the name to its parents
+until a nameserver answers with a SOA record. Only NXDOMAIN or an answer
+without one leads to the parent; any other response code ends the discovery
+with an error. The zone is cached for the TTL of that record. `FindBestMatch`
+compares whole labels, so `xb.example.com` is not in the zone `b.example.com`.
+When the context ends, a query and a wait (`WaitForCtx`) end at once with an
+error that wraps `ctx.Err()`; a wait whose own timeout ran out is a challenge
+timeout that wraps the last lookup error.
 
 A new provider is a package under `providers/<name>/` implementing `Provider`
 (and `ProviderTimeout`), with `New(ctx, Config)` and `NewFromEnv(ctx)`,
@@ -320,11 +330,12 @@ registered in `init()`; its row goes in the table above.
 #### `pkg/acme/challenges/dns-01` helpers
 
 `dns01.SetupWithProvider(ctx, provider, domain, challengeToken)` /
-`CleanupWithProvider` (`dns01.go:274,296`) place the
+`CleanupWithProvider` (`dns01.go:273,295`) place the
 `_acme-challenge.<domain>` record through a `Provider`; `ComputeChallengeValue`,
 `GetProvider` and `ListProviders` wrap the registry. `SetDNSService`
-(`:103`) and `Setup(challengeToken, authzValue)` (`:220`) instead write the
-TXT record (TTL 300) into an in-process `DNSServiceInterface` zone (`:69`).
+(`:103`) and `Setup(challengeToken, authzValue)` (`:224`) instead write the
+TXT record (TTL 300) into an in-process `DNSServiceInterface` zone (`:69`), and
+`Verify` removes it from that zone, under the same name, once it has checked it.
 Errors: `ErrChallengeFailed`, `ErrDNSServiceNotInitialized`,
 `ErrProviderNotConfigured`. Outside tests only `GetProvider` is called, by the
 client service's DNS-01 setup above (`pkg/acme/client/service/dns01_provider.go:86`).

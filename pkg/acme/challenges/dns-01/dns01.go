@@ -138,14 +138,18 @@ func Verify(
 		return err
 	}
 
-	// Retrieve the zone from the DNS service
-	zone, err := DNSService.Zone(domain)
+	// Retrieve the zone Setup put the record in
+	zoneName, err := parseDomain(domain)
+	if err != nil {
+		return err
+	}
+	zone, err := DNSService.Zone(zoneName)
 	if err != nil {
 		return err
 	}
 
-	// Remove the ACME TXT record from the zone
-	zone.RemoveTXTRecord(fmt.Sprintf("_acme-challenge.%s", domain))
+	// Remove the ACME TXT record under the name Setup gave it
+	zone.RemoveTXTRecord(challengeRecordFQDN(domain))
 
 	// Save the zone to the datastore
 	return DNSService.Save(zone)
@@ -229,13 +233,8 @@ func Setup(challengeToken, authzValue string) error {
 		return err
 	}
 
-	// Ensure authzValue ends with a dot (FQDN format)
-	if !strings.HasSuffix(authzValue, ".") {
-		authzValue += "."
-	}
-
 	// Define the ACME TXT record
-	name := fmt.Sprintf("_acme-challenge.%s", authzValue)
+	name := challengeRecordFQDN(authzValue)
 	ttl := uint32(300) // 5 minutes
 	txt := NewTXTRecord(name, challengeToken, ttl)
 

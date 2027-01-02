@@ -47,6 +47,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -476,7 +477,8 @@ func (p *Provider) getZoneID(ctx context.Context, fqdn string) (string, error) {
 	return zone.ID, nil
 }
 
-// findNearestZone traverses up the domain hierarchy to find the zone.
+// findNearestZone traverses up the domain hierarchy to find the zone. It goes
+// to the parent only when Cloudflare answers that it has no zone of that name.
 func (p *Provider) findNearestZone(ctx context.Context, fqdn string) (cloudflareZone, error) {
 	if fqdn == "" {
 		return cloudflareZone{}, providers.NewConfigError(providerName, "fqdn", "cannot be empty")
@@ -497,12 +499,7 @@ func (p *Provider) findNearestZone(ctx context.Context, fqdn string) (cloudflare
 
 		result, err := p.makeRequest(ctx, http.MethodGet, "/zones?name="+nextName, nil, true)
 		if err != nil {
-			// Move up the domain hierarchy on error
-			from := len(parts[i]) + 1
-			if from <= len(nextName) {
-				nextName = nextName[from:]
-			}
-			continue
+			return cloudflareZone{}, fmt.Errorf("look up zone %s: %w", nextName, err)
 		}
 
 		var zones []cloudflareZone
