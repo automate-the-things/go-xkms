@@ -1,14 +1,20 @@
-# Example configuration for QUIC-only go-xkms server
+# Example configuration for a go-xkms server that is reached over HTTP/3 (QUIC)
+#
+# HTTP/3 has no port of its own: the server serves it on rest_port over UDP,
+# beside the same REST API over TCP. An HTTP/3-only server does not exist; close
+# the TCP port in the firewall if clients must not use it.
 
 server:
   host: 0.0.0.0
-  quic_port: 8444
+  rest_port: 8443  # UDP for HTTP/3, and TCP
 
 protocols:
-  rest: false
+  rest: true
   grpc: false
-  quic: true
   mcp: false
+
+rest:
+  http3: true
 
 logging:
   level: info
@@ -16,18 +22,35 @@ logging:
 
 tls:
   enabled: true
-  cert_file: /etc/xkms/server.crt
-  key_file: /etc/xkms/server.key
-  ca_file: /etc/xkms/ca.crt
+  # The embedded CA below issues the server certificate for this name on the
+  # first start. Set it to the host name clients use. To serve a certificate of
+  # your own instead, remove server_cn and set cert_file and key_file.
+  server_cn: localhost
   client_auth: require_and_verify
+  # The CA of the administrator certificate, both written by `xkmsd init
+  # --data-dir /var/lib/xkms`. A sealed node verifies clients against this list
+  # alone, so without the entry nobody can unseal it. Add the CAs of any other
+  # clients; those the embedded CA issues need no entry.
   client_cas:
-    - /etc/xkms/client-ca.crt
+    - /var/lib/xkms/ca-bundle.pem
   min_version: TLS1.3  # QUIC requires TLS 1.3
 
 auth:
   enabled: true
   type: mtls
   mtls: true
+
+# Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
+# never auto-unseals: an operator unseals the node after every start. For an
+# unattended start configure a hardware strategy ("tpm2" or "pkcs11").
+barrier:
+  enabled: true
+  strategy: passphrase
+  # A sealed node serves its unseal window on server.host, and xkmsd refuses to
+  # do that beyond loopback without this setting. The window is not
+  # authenticated: restrict the port to a trusted management network, or set
+  # server.host to 127.0.0.1 and remove this line.
+  sealed_window_allow_remote: true
 
 ratelimit:
   enabled: true
@@ -50,6 +73,30 @@ datastore:
 default_backend: pkcs8
 
 backends:
+  # Holds the key of the embedded CA at the end of this file.
+  software:
+    enabled: true
+    path: /var/lib/xkms/ca-keys
+
   pkcs8:
     enabled: true
     path: /var/lib/xkms/keys
+
+# Embedded certificate authority: xkmsd creates this root on the first start and
+# issues its own TLS server certificate from it.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+          store: "software"  # a hardware backend enabled above is better; "pkcs8" is not a CA store
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365

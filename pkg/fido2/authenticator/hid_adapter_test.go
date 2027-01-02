@@ -1008,6 +1008,45 @@ func createTestHandlerWithDelay(t *testing.T, delay time.Duration) (*CTAPHIDHand
 	return handler, collector
 }
 
+// TestCTAPHIDHandler_KeepaliveForRequiredResidentKey checks the packets of a
+// device without a PIN: a registration Config.RequireResidentKey refuses must
+// not tell the host that a touch is needed, and one that will ask must.
+func TestCTAPHIDHandler_KeepaliveForRequiredResidentKey(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		required  bool
+		options   map[string]bool
+		pinParam  []byte
+		keepalive byte
+		status    byte
+		asked     int32
+	}{
+		{"refused, no rk", true, nil, nil, KeepaliveStatusProcessing, StatusOperationDenied, 0},
+		{"refused, rk false", true, map[string]bool{"rk": false}, nil, KeepaliveStatusProcessing, StatusOperationDenied, 0},
+		{"accepted, rk true", true, map[string]bool{"rk": true}, nil, KeepaliveStatusUpNeeded, StatusOK, 1},
+		{"accepted, not required", false, nil, nil, KeepaliveStatusUpNeeded, StatusOK, 1},
+		{"selection probe", true, nil, []byte{}, KeepaliveStatusUpNeeded, StatusPINNotSet, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newSelHIDDevice(t)
+			d.up.auto.Store(true)
+			require.NoError(t, d.hid.Authenticator().SetRequireResidentKey(tc.required))
+
+			d.sendCBOR(CmdMakeCredential, residentKeyCBOR(t, tc.options, tc.pinParam))
+
+			status, answered := d.cborStatus()
+			require.True(t, answered)
+			require.Equal(t, tc.status, status)
+			require.Equal(t, tc.asked, d.up.calls.Load())
+			sent := d.probe.keepaliveStatuses(d.cid)
+			require.NotEmpty(t, sent)
+			for _, got := range sent {
+				require.Equal(t, tc.keepalive, got)
+			}
+		})
+	}
+}
+
 // buildMakeCredentialCBOR constructs a minimal valid MakeCredential CBOR payload
 // (including the CmdMakeCredential command byte prefix).
 func buildMakeCredentialCBOR(t *testing.T) []byte {
