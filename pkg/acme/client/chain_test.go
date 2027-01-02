@@ -23,6 +23,9 @@ import (
 	"math/big"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestDefaultChainOption(t *testing.T) {
@@ -445,4 +448,254 @@ func createChainTestCert(t *testing.T) *x509.Certificate {
 	}
 
 	return cert
+}
+
+// =============================================================================
+// Chain Selection Helper Tests (chain.go)
+// =============================================================================
+
+func TestChainHelperFunctions_Coverage90(t *testing.T) {
+	// Create test certificates
+	leaf := createCov90TestCert(t, "Leaf")
+	root := createCov90TestCert(t, "ISRG Root X1")
+	chain := []*x509.Certificate{leaf, root}
+
+	t.Run("chainToInfo with empty chain", func(t *testing.T) {
+		info := chainToInfo(nil, "url")
+		if info != nil {
+			t.Error("expected nil for empty chain")
+		}
+	})
+
+	t.Run("chainToInfo with valid chain", func(t *testing.T) {
+		info := chainToInfo(chain, "https://example.com/cert")
+		if info == nil {
+			t.Fatal("expected non-nil info")
+		}
+		if info.ChainLength != 2 {
+			t.Errorf("expected chain length 2, got %d", info.ChainLength)
+		}
+		if info.RootName != "ISRG Root X1" {
+			t.Errorf("expected root name 'ISRG Root X1', got %q", info.RootName)
+		}
+	})
+
+	t.Run("matchesPreferredChain empty chain", func(t *testing.T) {
+		if matchesPreferredChain(nil, "test") {
+			t.Error("expected false for empty chain")
+		}
+	})
+
+	t.Run("matchesPreferredChain empty name", func(t *testing.T) {
+		if matchesPreferredChain(chain, "") {
+			t.Error("expected false for empty name")
+		}
+	})
+
+	t.Run("matchesPreferredChain matching name", func(t *testing.T) {
+		if !matchesPreferredChain(chain, "ISRG Root X1") {
+			t.Error("expected true for matching root name")
+		}
+	})
+
+	t.Run("matchesPreferredChain case insensitive", func(t *testing.T) {
+		if !matchesPreferredChain(chain, "isrg root x1") {
+			t.Error("expected true for case-insensitive match")
+		}
+	})
+
+	t.Run("matchesPreferredChain no match", func(t *testing.T) {
+		if matchesPreferredChain(chain, "Other Root") {
+			t.Error("expected false for non-matching name")
+		}
+	})
+
+	t.Run("parseLinkHeaders empty", func(t *testing.T) {
+		result := parseLinkHeaders(nil)
+		if len(result) != 0 {
+			t.Error("expected empty result for nil headers")
+		}
+	})
+
+	t.Run("parseLinkHeaders with alternate", func(t *testing.T) {
+		headers := []string{
+			`<https://example.com/alt1>; rel="alternate"`,
+			`<https://example.com/alt2>; rel=alternate`,
+		}
+		result := parseLinkHeaders(headers)
+		if len(result) != 2 {
+			t.Errorf("expected 2 alternate URLs, got %d", len(result))
+		}
+	})
+
+	t.Run("parseLinkHeaders without alternate", func(t *testing.T) {
+		headers := []string{`<https://example.com/other>; rel="other"`}
+		result := parseLinkHeaders(headers)
+		if len(result) != 0 {
+			t.Errorf("expected 0 alternate URLs, got %d", len(result))
+		}
+	})
+
+	t.Run("parseLinkHeaders single part", func(t *testing.T) {
+		headers := []string{`<https://example.com/norel>`}
+		result := parseLinkHeaders(headers)
+		if len(result) != 0 {
+			t.Errorf("expected 0 alternate URLs, got %d", len(result))
+		}
+	})
+
+	t.Run("parseCertificateChain valid PEM", func(t *testing.T) {
+		pemData := cov90CertsToPEM(chain)
+		certs, err := parseCertificateChain(pemData)
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(certs) != 2 {
+			t.Errorf("expected 2 certs, got %d", len(certs))
+		}
+	})
+
+	t.Run("parseCertificateChain no certs", func(t *testing.T) {
+		_, err := parseCertificateChain([]byte("not a cert"))
+		if err == nil {
+			t.Error("expected error for invalid data")
+		}
+	})
+
+	t.Run("parseCertificateChain invalid cert in PEM", func(t *testing.T) {
+		invalidPEM := pem.EncodeToMemory(&pem.Block{
+			Type:  "CERTIFICATE",
+			Bytes: []byte("invalid"),
+		})
+		_, err := parseCertificateChain(invalidPEM)
+		if err == nil {
+			t.Error("expected error for invalid certificate in PEM")
+		}
+	})
+
+	t.Run("SelectChainByRootName empty name", func(t *testing.T) {
+		chains := []*ChainInfo{{RootName: "Test"}}
+		result := SelectChainByRootName(chains, "")
+		if result != nil {
+			t.Error("expected nil for empty name")
+		}
+	})
+
+	t.Run("SelectChainByRootName match", func(t *testing.T) {
+		chains := []*ChainInfo{
+			{RootName: "Root A"},
+			{RootName: "Root B"},
+		}
+		result := SelectChainByRootName(chains, "Root B")
+		if result == nil || result.RootName != "Root B" {
+			t.Error("expected to find Root B")
+		}
+	})
+
+	t.Run("SelectChainByRootName no match", func(t *testing.T) {
+		chains := []*ChainInfo{
+			{RootName: "Root A"},
+			{RootName: "Root B"},
+		}
+		result := SelectChainByRootName(chains, "Root C")
+		if result != nil {
+			t.Error("expected nil for no match")
+		}
+	})
+
+	t.Run("SelectShortestChain empty", func(t *testing.T) {
+		result := SelectShortestChain(nil)
+		if result != nil {
+			t.Error("expected nil for empty chains")
+		}
+	})
+
+	t.Run("SelectShortestChain selects shortest", func(t *testing.T) {
+		chains := []*ChainInfo{
+			{ChainLength: 3, RootName: "Long"},
+			{ChainLength: 1, RootName: "Short"},
+			{ChainLength: 2, RootName: "Medium"},
+		}
+		result := SelectShortestChain(chains)
+		if result == nil || result.RootName != "Short" {
+			t.Error("expected to find shortest chain")
+		}
+	})
+
+	t.Run("SelectLongestChain empty", func(t *testing.T) {
+		result := SelectLongestChain(nil)
+		if result != nil {
+			t.Error("expected nil for empty chains")
+		}
+	})
+
+	t.Run("SelectLongestChain selects longest", func(t *testing.T) {
+		chains := []*ChainInfo{
+			{ChainLength: 1, RootName: "Short"},
+			{ChainLength: 3, RootName: "Long"},
+			{ChainLength: 2, RootName: "Medium"},
+		}
+		result := SelectLongestChain(chains)
+		if result == nil || result.RootName != "Long" {
+			t.Error("expected to find longest chain")
+		}
+	})
+
+	t.Run("DefaultChainOption returns defaults", func(t *testing.T) {
+		opt := DefaultChainOption()
+		if opt == nil {
+			t.Fatal("expected non-nil option")
+		}
+		if !opt.AllowFallback {
+			t.Error("expected AllowFallback to be true")
+		}
+		if opt.PreferredChain != "" {
+			t.Error("expected empty PreferredChain")
+		}
+	})
+}
+
+func cov90CertsToPEM(certs []*x509.Certificate) []byte {
+	var pemData []byte
+	for _, cert := range certs {
+		pemData = append(pemData, pem.EncodeToMemory(&pem.Block{
+			Type:  "CERTIFICATE",
+			Bytes: cert.Raw,
+		})...)
+	}
+	return pemData
+}
+
+// Test PEM certificate chain with multiple certs
+func TestParseCertificateChain_MultipleCerts(t *testing.T) {
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+
+	// Create leaf certificate
+	leafTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "Leaf"},
+		NotBefore:    time.Now(),
+		NotAfter:     time.Now().Add(time.Hour),
+	}
+	leafDER, _ := x509.CreateCertificate(rand.Reader, leafTemplate, leafTemplate, &key.PublicKey, key)
+
+	// Create intermediate certificate
+	intTemplate := &x509.Certificate{
+		SerialNumber: big.NewInt(2),
+		Subject:      pkix.Name{CommonName: "Intermediate"},
+		NotBefore:    time.Now(),
+		NotAfter:     time.Now().Add(time.Hour),
+		IsCA:         true,
+	}
+	intDER, _ := x509.CreateCertificate(rand.Reader, intTemplate, intTemplate, &key.PublicKey, key)
+
+	// Combine into chain
+	chainPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leafDER})
+	chainPEM = append(chainPEM, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intDER})...)
+
+	certs, err := parseCertificateChain(chainPEM)
+	require.NoError(t, err)
+	assert.Len(t, certs, 2)
+	assert.Equal(t, "Leaf", certs[0].Subject.CommonName)
+	assert.Equal(t, "Intermediate", certs[1].Subject.CommonName)
 }

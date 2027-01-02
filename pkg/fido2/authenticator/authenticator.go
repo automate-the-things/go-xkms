@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"log/slog"
 	"runtime/debug"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -336,7 +337,10 @@ func NewAuthenticator(config *Config) (*Authenticator, error) {
 
 	// Initialize PolicyManager if a provider is configured
 	if config.PolicyIntegrityProvider != nil {
-		a.policyManager = NewPolicyManager(config, config.PolicyIntegrityProvider)
+		a.policyManager = &PolicyManager{
+			fields:   a.policyFields,
+			provider: config.PolicyIntegrityProvider,
+		}
 
 		// Verify policy integrity if state has an HMAC tag
 		if len(state.PolicyHMACTag) > 0 {
@@ -386,6 +390,18 @@ func NewAuthenticator(config *Config) (*Authenticator, error) {
 	return a, nil
 }
 
+// policyFields returns the policy fields as they stand now, read under the lock
+// that guards configuration changes. The slices are copied: a signed snapshot
+// outlives the lock. The caller must not hold a.mu.
+func (a *Authenticator) policyFields() *PolicyFields {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	fields := ExtractPolicyFields(a.config)
+	fields.Transports = slices.Clone(fields.Transports)
+	fields.SupportedAlgorithms = slices.Clone(fields.SupportedAlgorithms)
+	return fields
+}
+
 // SetPINVerifier sets the external PIN verifier for the authenticator.
 // When set, IsPINSet() and PIN verification commands delegate to this verifier.
 // When nil, the authenticator falls back to internal state.PINSet.
@@ -408,9 +424,27 @@ type AuditLogger interface {
 	LogPINSeeded() error
 }
 
+// credentialRefusalAuditor is implemented by an AuditLogger that also records
+// refused registrations. It is optional and separate from AuditLogger so that
+// existing implementations keep compiling. Nothing is created by a refusal, so
+// an error from it is logged and the refusal stands.
+type credentialRefusalAuditor interface {
+	// LogCredentialRefused records that a registration at the site rpID was
+	// refused because of the named setting.
+	LogCredentialRefused(rpID, setting string) error
+}
+
 // SetAuditLogger sets the audit logger used to record security-relevant
 // CTAP2 events (FIDO2 credential creation, PIN seeding). A nil logger
 // disables audit logging for the authenticator.
+//
+// A logger that also has the method
+//
+//	LogCredentialRefused(rpID, setting string) error
+//
+// receives one call for each registration Config.RequireResidentKey refuses.
+// Without that method, or when it fails, a refusal is still written as a
+// warning: to Config.Logger, or to slog.Default() when that is nil.
 func (a *Authenticator) SetAuditLogger(logger AuditLogger) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -775,6 +809,20 @@ func (a *Authenticator) SetRequireUserPresence(required bool) {
 // advertised to the platform), even when the request did not ask for it.
 func (a *Authenticator) SetAlwaysUV(enabled bool) {
 	a.config.AlwaysUV = enabled
+}
+
+// SetRequireResidentKey enables or disables the refusal of credentials that
+// are not resident (Config.RequireResidentKey). Enabling it while
+// Config.EnableResidentKey is false is refused with an error that names both
+// settings, and the setting stays as it was.
+func (a *Authenticator) SetRequireResidentKey(required bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if required && !a.config.EnableResidentKey {
+		return errResidentKeyRequiredButDisabled
+	}
+	a.config.RequireResidentKey = required
+	return nil
 }
 
 // SetUserPresenceHandler replaces the user presence handler on the
