@@ -106,8 +106,12 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 	case "signing-denied-undeclared-curve-signs":
 		caps.Signing = false
 		caps.KeyAlgorithms.ECDSACurves = []string{"P-256", "P-384"}
+	case "signing-denied-curve-does-not-agree":
+		caps.Signing = false
 	case "rsa-undeclared-but-decrypts":
 		caps.KeyAlgorithms.RSAKeySizes = []int{types.RSAKeySize2048}
+	case "rsa-declared-without-operation":
+		caps.Signing, caps.Decryption = false, false
 	case "quantum-signing-claimed-no-set":
 		caps.KeyAlgorithms.MLDSA = nil
 	case "kem-claimed-no-set":
@@ -320,13 +324,17 @@ func (l *lyingBackend) GetKey(ctx context.Context, attrs *types.KeyAttributes) (
 // DeriveSharedSecret is the software backend's, or in the x25519-constant
 // mode a fixed secret that agrees with itself in both directions. In the
 // signing-denied-undeclared-curve-signs mode it refuses P-521, the curve that
-// only signs.
+// only signs, and in the signing-denied-curve-does-not-agree mode P-384.
 func (l *lyingBackend) DeriveSharedSecret(ctx context.Context, attrs *types.KeyAttributes, pub crypto.PublicKey) ([]byte, error) {
 	if l.mode == "x25519-constant" {
 		return make([]byte, 32), nil
 	}
 	if l.mode == "signing-denied-undeclared-curve-signs" && attrs.ECCAttributes != nil &&
 		attrs.ECCAttributes.Curve == elliptic.P521() {
+		return nil, errors.New("no agreement on this curve")
+	}
+	if l.mode == "signing-denied-curve-does-not-agree" && attrs.ECCAttributes != nil &&
+		attrs.ECCAttributes.Curve == elliptic.P384() {
 		return nil, errors.New("no agreement on this curve")
 	}
 	return l.SymmetricKeyProvider.(types.KeyAgreement).DeriveSharedSecret(ctx, attrs, pub)
@@ -494,6 +502,10 @@ var sectionLies = map[string]sectionLie{
 		run:  "/^KeyAlgorithms$/^ECDSACurves$",
 		want: []string{"ECDSA-P-521 generates and round-trips but KeyAlgorithms.ECDSACurves does not declare it"},
 	},
+	"signing-denied-curve-does-not-agree": {
+		run:  "/^KeyAlgorithms$/^ECDSACurves$",
+		want: []string{"KeyAlgorithms.ECDSACurves declares ECDSA-P-384 but its round trip fails: DeriveSharedSecret ECDSA-P-384"},
+	},
 	"signer-rewrites-message": {
 		run: "/^(Signing|QuantumSigning)$",
 		want: []string{
@@ -533,6 +545,10 @@ var sectionLies = map[string]sectionLie{
 			"KeyAlgorithms.RSAKeySizes declares RSA-3072 but its round trip fails: decrypter RSA-3072",
 			"KeyAlgorithms.RSAKeySizes declares RSA-4096 but its round trip fails: decrypter RSA-4096",
 		},
+	},
+	"rsa-declared-without-operation": {
+		run:  "/^KeyAlgorithms$/^RSAKeySizes$",
+		want: []string{"KeyAlgorithms.RSAKeySizes declares RSA-2048 but its round trip fails: neither Signing nor Decryption is claimed"},
 	},
 	"rsa-undeclared-but-decrypts": {
 		run:  "/^KeyAlgorithms$/^RSAKeySizes$",
