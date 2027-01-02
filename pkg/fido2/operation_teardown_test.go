@@ -16,6 +16,7 @@ package fido2_test
 import (
 	"encoding/binary"
 	"errors"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -276,6 +277,135 @@ func TestClose_KeepsItsDeadline(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestSendCBOR_AfterCloseWritesNothing proves no command reaches a key once its
+// close has started, although the device still takes packets, and that a stalled
+// writer still sends the cancel it owes.
+func TestSendCBOR_AfterCloseWritesNothing(t *testing.T) {
+	refused := func(t *testing.T, key *scriptedHID, device *fido2.CTAPHIDDevice) {
+		t.Helper()
+		writes := key.writes.Load()
+		_, err := device.SendCBOR(fido2.CmdGetInfo, nil)
+		require.ErrorContains(t, err, "has been closed")
+		_, err = device.Ping([]byte("ping"))
+		require.ErrorContains(t, err, "has been closed")
+		assert.Equal(t, writes, key.writes.Load())
+	}
+	t.Run("the device is still closing", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			key := newScriptedHID(cancelAnswering)
+			key.closing = make(chan struct{})
+			device := key.open(t)
+			_, err := device.SendCBOR(fido2.CmdGetInfo, nil)
+			require.NoError(t, err)
+
+			require.ErrorIs(t, device.Close(), fido2.ErrOperationTimeout)
+			refused(t, key, device)
+
+			close(key.closing)
+			require.NoError(t, device.Close())
+			refused(t, key, device)
+		})
+	})
+	t.Run("the first Close still waits", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			key := newScriptedHID(cancelAnswering)
+			key.closing = make(chan struct{})
+			device := key.open(t)
+			closed := make(chan error)
+			go func() { closed <- device.Close() }()
+
+			// Not synctest.Wait: it would order the two calls for the race detector.
+			time.Sleep(cancelBound / 2)
+			refused(t, key, device)
+
+			close(key.closing)
+			require.NoError(t, <-closed)
+		})
+	})
+	t.Run("a write is stalled", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			key := newScriptedHID(cancelAnswering)
+			key.stallAt = 2 // channel setup, the command
+			device := key.open(t)
+			_, err := device.SendCBOR(fido2.CmdMakeCredential, nil)
+			require.ErrorIs(t, err, fido2.ErrOperationTimeout)
+
+			require.ErrorIs(t, device.Close(), fido2.ErrOperationTimeout)
+			refused(t, key, device)
+
+			key.finishWrite()
+			assert.Equal(t, []byte{fido2.CTAPHID_CBOR, fido2.CTAPHID_CANCEL}, key.commands())
+		})
+	})
+}
+
+// TestSendCBOR_RacesClose proves a command and a Close that start together have
+// an order: the command is refused and writes nothing, or it came first.
+func TestSendCBOR_RacesClose(t *testing.T) {
+	for range 200 {
+		key := newScriptedHID(cancelAnswering)
+		device := key.open(t)
+		start, closed := make(chan struct{}), make(chan error)
+		go func() {
+			<-start
+			closed <- device.Close()
+		}()
+
+		close(start)
+		_, err := device.SendCBOR(fido2.CmdGetInfo, nil)
+		require.NoError(t, <-closed)
+
+		if err != nil && strings.Contains(err.Error(), "has been closed") {
+			assert.Empty(t, key.commands(), "a refused command must not reach the key")
+		} else {
+			assert.Equal(t, []byte{fido2.CTAPHID_CBOR}, key.commands())
+		}
+	}
+}
+
+// marshalFunc is a request that encodes itself by a call.
+type marshalFunc func() ([]byte, error)
+
+func (f marshalFunc) MarshalCBOR() ([]byte, error) { return f() }
+
+// TestSendCBOR_ClosedDeviceEncodesNothing proves a closed device refuses a
+// request before it encodes it, and refuses one whose encoding a close overtook.
+func TestSendCBOR_ClosedDeviceEncodesNothing(t *testing.T) {
+	closedKey := func(t *testing.T) (*scriptedHID, *fido2.CTAPHIDDevice) {
+		t.Helper()
+		key := newScriptedHID(cancelAnswering)
+		device := key.open(t)
+		require.NoError(t, device.Close())
+		return key, device
+	}
+	t.Run("a value that cannot be encoded", func(t *testing.T) {
+		key, device := closedKey(t)
+		_, err := device.SendCBOR(fido2.CmdGetInfo, make(chan int))
+		require.ErrorContains(t, err, "has been closed")
+		assert.Empty(t, key.commands())
+	})
+	t.Run("a marshaler", func(t *testing.T) {
+		key, device := closedKey(t)
+		calls := 0
+		_, err := device.SendCBOR(fido2.CmdGetInfo, marshalFunc(func() ([]byte, error) {
+			calls++
+			return []byte{0xA0}, nil
+		}))
+		require.ErrorContains(t, err, "has been closed")
+		assert.Zero(t, calls, "the request must not be encoded")
+		assert.Empty(t, key.commands())
+	})
+	t.Run("a close during the encoding", func(t *testing.T) {
+		key := newScriptedHID(cancelAnswering)
+		device := key.open(t)
+		_, err := device.SendCBOR(fido2.CmdGetInfo, marshalFunc(func() ([]byte, error) {
+			return []byte{0xA0}, device.Close()
+		}))
+		require.ErrorContains(t, err, "has been closed")
+		assert.Empty(t, key.commands())
+	})
 }
 
 // TestClose_HealthyKeyIsGivenTime proves a deadline that has passed is not held

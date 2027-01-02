@@ -163,6 +163,11 @@ let all of it pass unanswered, the close has up to `cancelWait` of its own.
   repeated `Close` waits for the same close and returns its result once there
   is one. When no command timed out, or that bound has passed and no write is
   stalled, `Close` waits at most `cancelWait` from its own start.
+- **No command starts once `Close` has.** A later command fails and sends
+  nothing, also while the device is still closing. The cancel that a stalled
+  writer owes the key still goes out.
+- **A close that fails in the background is logged once**, when it ends after a
+  call has returned without its result.
 - **`NewCTAPHIDDevice` owns the handle it is given.** When channel setup fails,
   it closes the handle itself and its caller must not. It does so at once also
   when the setup stalls, because no cancel is owed, and waits for that close

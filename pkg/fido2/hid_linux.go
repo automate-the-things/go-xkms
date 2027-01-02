@@ -363,31 +363,67 @@ func checkModaliasFIDO(sysPath string) bool {
 	return false
 }
 
-// SetNonBlocking sets the device to non-blocking mode
-func (d *LinuxHIDDevice) SetNonBlocking(nonBlocking bool) error {
+// fcntl and rawInfoIoctl are the control syscalls on an open device. They are
+// variables so that a test can act while one runs.
+var (
+	fcntl = func(fd, cmd, arg uintptr) (uintptr, error) {
+		result, _, errno := syscall.Syscall(syscall.SYS_FCNTL, fd, cmd, arg)
+		if errno != 0 {
+			return 0, errno
+		}
+		return result, nil
+	}
+	rawInfoIoctl = func(fd uintptr, info *hidrawDevInfo) error {
+		_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, HIDIOCGRAWINFO, uintptr(unsafe.Pointer(info)))
+		if errno != 0 {
+			return errno
+		}
+		return nil
+	}
+)
+
+// control calls f with the open device and its descriptor. A Close at the same
+// time releases the descriptor only after f has returned, so its number cannot
+// come to name another file while f uses it.
+func (d *LinuxHIDDevice) control(f func(file *os.File, fd uintptr) error) error {
 	file, err := d.openFile()
 	if err != nil {
 		return err
 	}
-
-	fd := file.Fd()
-	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, fd, syscall.F_GETFL, 0)
-	if errno != 0 {
-		return &errs.Wrapped{Msg: "failed to get file flags", Err: errno}
+	conn, err := file.SyscallConn()
+	if err != nil {
+		return &errs.Wrapped{Msg: "failed to access the HID device", Err: err}
 	}
-
-	if nonBlocking {
-		flags |= syscall.O_NONBLOCK
-	} else {
-		flags &^= syscall.O_NONBLOCK
+	var failed error
+	if err := conn.Control(func(fd uintptr) { failed = f(file, fd) }); err != nil {
+		return &errs.Wrapped{Msg: "failed to access the HID device", Err: err}
 	}
+	return failed
+}
 
-	_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, fd, syscall.F_SETFL, flags)
-	if errno != 0 {
-		return &errs.Wrapped{Msg: "failed to set file flags", Err: errno}
-	}
+// SetNonBlocking sets the device to non-blocking mode, or back to blocking
+// mode. After either, Close does not wait for a Read that still runs: the
+// descriptor is released once that Read has returned.
+func (d *LinuxHIDDevice) SetNonBlocking(nonBlocking bool) error {
+	return d.control(func(file *os.File, fd uintptr) error {
+		// Fd is called for its effect, which SyscallConn does not have: it tells
+		// file that a call on it may block, or Close would wait for that call.
+		file.Fd()
 
-	return nil
+		flags, err := fcntl(fd, syscall.F_GETFL, 0)
+		if err != nil {
+			return &errs.Wrapped{Msg: "failed to get file flags", Err: err}
+		}
+		if nonBlocking {
+			flags |= syscall.O_NONBLOCK
+		} else {
+			flags &^= syscall.O_NONBLOCK
+		}
+		if _, err := fcntl(fd, syscall.F_SETFL, flags); err != nil {
+			return &errs.Wrapped{Msg: "failed to set file flags", Err: err}
+		}
+		return nil
+	})
 }
 
 // IOCTL constants for HID
@@ -407,23 +443,18 @@ type hidrawDevInfo struct {
 	product int16
 }
 
-// GetRawInfo gets the raw HID device info using ioctl
+// GetRawInfo gets the raw HID device info using ioctl. It leaves the device in
+// the mode it is in.
 func (d *LinuxHIDDevice) GetRawInfo() (bustype uint32, vendor, product int16, err error) {
-	file, err := d.openFile()
+	var info hidrawDevInfo
+	err = d.control(func(_ *os.File, fd uintptr) error {
+		if err := rawInfoIoctl(fd, &info); err != nil {
+			return &errs.Wrapped{Msg: "ioctl HIDIOCGRAWINFO failed", Err: err}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, 0, 0, err
 	}
-
-	var info hidrawDevInfo
-	_, _, errno := syscall.Syscall(
-		syscall.SYS_IOCTL,
-		file.Fd(),
-		HIDIOCGRAWINFO,
-		uintptr(unsafe.Pointer(&info)),
-	)
-	if errno != 0 {
-		return 0, 0, 0, &errs.Wrapped{Msg: "ioctl HIDIOCGRAWINFO failed", Err: errno}
-	}
-
 	return info.bustype, info.vendor, info.product, nil
 }

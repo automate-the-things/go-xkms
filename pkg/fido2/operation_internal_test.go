@@ -14,12 +14,18 @@
 package fido2
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log"
+	"runtime/pprof"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // writeHID is a HID device of which only Write is used.
@@ -99,4 +105,91 @@ func TestSendCancel_SharesTheDeadline(t *testing.T) {
 		close(release)
 		<-d.writing
 	})
+}
+
+// closeHID is a HID device of which only Close is used.
+type closeHID struct {
+	HIDDevice
+	close func() error
+}
+
+func (d closeHID) Close() error { return d.close() }
+
+// closeGoroutines counts the goroutines that the close of a device has started.
+func closeGoroutines(t *testing.T) int {
+	t.Helper()
+	var stacks bytes.Buffer
+	require.NoError(t, pprof.Lookup("goroutine").WriteTo(&stacks, 2))
+	return strings.Count(stacks.String(), "created by github.com/jeremyhahn/go-xkms/pkg/fido2.(*CTAPHIDDevice)")
+}
+
+// TestCloseDevice_LateErrorIsReportedOnce proves the error of a close reaches
+// the caller that gives up when the close ended first, and the log, once, when
+// callers gave up first. A caller that gives up leaves no goroutine behind.
+func TestCloseDevice_LateErrorIsReportedOnce(t *testing.T) {
+	for name, endsFirst := range map[string]bool{
+		"the close ends before the caller gives up": true,
+		"the close ends after callers gave up":      false,
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			old := log.Writer()
+			log.SetOutput(&logged)
+			defer log.SetOutput(old)
+
+			synctest.Test(t, func(t *testing.T) {
+				before := closeGoroutines(t)
+				release := make(chan struct{})
+				d := &CTAPHIDDevice{device: closeHID{close: func() error {
+					<-release
+					return errors.New("raw close failed")
+				}}}
+				if endsFirst {
+					d.startClose(false)
+					close(release)
+					synctest.Wait()
+					// The caller's time is up before it has seen the close end.
+					assert.ErrorContains(t, d.giveUpClose(), "raw close failed")
+					synctest.Wait()
+					assert.Empty(t, logged.String(), "the caller has the error")
+					return
+				}
+				assert.Equal(t, errCloseStalled, d.closeDevice(false))
+				assert.Equal(t, errCloseStalled, d.closeDevice(false))
+				synctest.Wait()
+				assert.Equal(t, before+1, closeGoroutines(t), "only the close itself still runs")
+				close(release)
+				synctest.Wait()
+				assert.Equal(t, 1, strings.Count(logged.String(), "raw close failed"))
+				assert.ErrorContains(t, d.closeDevice(false), "raw close failed")
+				assert.Equal(t, 1, strings.Count(logged.String(), "raw close failed"))
+			})
+		})
+	}
+}
+
+// TestCloseDevice_ErrorAtTheDeadline proves a close that ends with the deadline
+// has its error returned or logged, never neither and never both.
+func TestCloseDevice_ErrorAtTheDeadline(t *testing.T) {
+	var logged bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(old)
+
+	for range 200 {
+		logged.Reset()
+		synctest.Test(t, func(t *testing.T) {
+			raw := errors.New("raw close failed")
+			d := &CTAPHIDDevice{device: closeHID{close: func() error {
+				time.Sleep(cancelWait)
+				return raw
+			}}}
+			reports := 0
+			if errors.Is(d.closeDevice(false), raw) {
+				reports++
+			}
+			synctest.Wait()
+			assert.Equal(t, 1, reports+strings.Count(logged.String(), raw.Error()))
+		})
+	}
 }
