@@ -48,6 +48,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -156,9 +157,9 @@ func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal,
 // ResolveNodeSealWithReader is ResolveNodeSeal for a process that holds a TPM
 // connection: a cloud seal with credential_source "preseal" reads its
 // credential through reader, for as long as the node runs. No other seal uses
-// reader. A nil reader is refused.
+// reader. A nil reader is refused, a nil pointer in the interface included.
 func ResolveNodeSealWithReader(cfg *config.Config, logger *slog.Logger, reader cloudidentity.CredentialReader) (ResolvedNodeSeal, error) {
-	if reader == nil {
+	if v := reflect.ValueOf(reader); !v.IsValid() || (v.Kind() == reflect.Pointer && v.IsNil()) {
 		return ResolvedNodeSeal{}, &NodeSealError{Reason: "no reader given for the cloud seal credential"}
 	}
 	return resolveNodeSeal(cfg, logger, reader.RetrieveCredentialBuffer)

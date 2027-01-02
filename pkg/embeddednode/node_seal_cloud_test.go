@@ -383,8 +383,13 @@ func TestResolveNodeSealWithReader_ReadsThroughTheReader(t *testing.T) {
 	require.Equal(t, "own open", got)
 
 	got = ""
-	_, err = ResolveNodeSealWithReader(cfg, testLogger(), nil)
 	var nodeErr *NodeSealError
+	_, err = ResolveNodeSealWithReader(cfg, testLogger(), nil)
+	require.ErrorAs(t, err, &nodeErr)
+	require.Empty(t, got)
+
+	nodeErr = nil
+	_, err = ResolveNodeSealWithReader(cfg, testLogger(), (*credentialReader)(nil))
 	require.ErrorAs(t, err, &nodeErr)
 	require.Empty(t, got)
 }
