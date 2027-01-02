@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/importtoken"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -153,8 +154,9 @@ func TestImportKey_MetadataFailureRollsBackTheKey(t *testing.T) {
 	wrapped, wrapErr := b.WrapKey(ctx, keyMaterial, params)
 	require.NoError(t, wrapErr)
 
-	require.Error(t, b.ImportKey(ctx, attrs, wrapped),
-		"ImportKey succeeded despite the injected metadata failure")
+	var spent *importtoken.SpentError
+	require.ErrorAs(t, b.ImportKey(ctx, attrs, wrapped), &spent,
+		"the injected metadata failure must fail the import and report its token as spent")
 
 	exists, existsErr := storage.KeyExists(ctx, store, attrs.ID())
 	require.NoError(t, existsErr)
