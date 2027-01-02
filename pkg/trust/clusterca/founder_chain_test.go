@@ -321,3 +321,64 @@ func TestProvisionFirstNode_ParentChoice(t *testing.T) {
 		})
 	}
 }
+
+// TestProvisionFirstNode_RenewalBehindLoadedParent founds a cluster whose named
+// issuer hangs below the CA's default issuer. The certificate the running CA
+// loaded for that parent allows one side of mutual TLS only; the renewal over
+// the same key, imported since, is used.
+func TestProvisionFirstNode_RenewalBehindLoadedParent(t *testing.T) {
+	ctx := context.Background()
+	cfg := clusterCAConfig()
+	parentCN := cfg.Identity[1].Subject.CommonName
+	cfg.Identity[0].MaxPathLength = 2
+	cfg.Identity[1].MaxPathLength, cfg.Identity[1].MaxPathLengthZero = 1, false
+	cfg.Identity[len(cfg.Identity)-1].ParentCA = parentCN
+	cfg.SelectedCA = 1
+
+	backend, err := newSoftwareBackend(storage.NewMemory(), storage.NewMemory())
+	require.NoError(t, err)
+	certStore, err := certstore.New(&certstore.Config{DAOs: testutil.NewMemoryDAOFactory()})
+	require.NoError(t, err)
+	params := &ca.MultiIdentityParams{
+		Config:           cfg,
+		KeyStore:         backend,
+		BackendForStore:  singleBackendFactory(backend),
+		CertStore:        certStore,
+		SerialGen:        ca.NewSerialGenerator(ca.NewMemoryStorage()),
+		RevocationStore:  storage.NewMemory(),
+		UnloggedIssuance: true,
+	}
+	created, err := ca.NewHierarchicalCA(params)
+	require.NoError(t, err)
+	require.NoError(t, created.Init(ctx))
+
+	rootSigner, root, err := created.(ca.IdentityIssuer).IssuerForIdentity(ctx, cfg.Identity[0].Subject.CommonName)
+	require.NoError(t, err)
+	_, renewal, err := created.(ca.IdentityIssuer).IssuerForIdentity(ctx, parentCN)
+	require.NoError(t, err)
+	template := *renewal
+	template.SerialNumber = big.NewInt(7)
+	template.ExtKeyUsage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+	der, err := x509.CreateCertificate(rand.Reader, &template, root, renewal.PublicKey, rootSigner)
+	require.NoError(t, err)
+	serverOnly, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	require.NoError(t, certStore.StoreCertificate(serverOnly))
+
+	running, err := ca.NewHierarchicalCA(params)
+	require.NoError(t, err)
+	require.NoError(t, running.Load(ctx))
+	require.NoError(t, certStore.StoreCertificate(renewal))
+	loaded, err := running.(certificateReader).Certificate(ctx, &types.KeyAttributes{CN: parentCN})
+	require.NoError(t, err)
+	require.Equal(t, serverOnly.Raw, loaded.Raw, "the CA answers with the certificate it loaded")
+
+	opts := firstNodeOptions(t, t.TempDir(), softwareBackends(t))
+	opts.CA, opts.CAConfig = running, nil
+	p, err := New(opts, testLogger())
+	require.NoError(t, err)
+	res, err := p.Provision(ctx)
+	require.NoError(t, err)
+	require.Len(t, res.MTLS.Certificate.Certificate, 3)
+	assert.Equal(t, renewal.Raw, res.MTLS.Certificate.Certificate[2])
+}

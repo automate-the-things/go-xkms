@@ -1,0 +1,1 @@
+- **The founding node finds a renewed parent of the cluster CA (#3826).** With `cluster_ca_cn` set, the founder took the parent the CA had loaded at start and did not see a renewal imported since, so it refused to start although a usable certificate was stored. It now reads the CA's certificate store as well.
