@@ -1,0 +1,578 @@
+// Copyright (c) 2026 Automate The Things, LLC
+//
+// This file is part of go-xkms.
+//
+// go-xkms is dual-licensed:
+//
+//  1. GNU Affero General Public License v3.0 (AGPL-3.0)
+//     See LICENSE file or visit https://www.gnu.org/licenses/agpl-3.0.html
+//
+//  2. Commercial License
+//     Contact licensing@automatethethings.com for commercial licensing options.
+
+//go:build kubernetes
+
+package admin
+
+import (
+	"context"
+	"crypto"
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"slices"
+	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
+	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
+	"github.com/jeremyhahn/go-xkms/pkg/acme/kms"
+	"github.com/jeremyhahn/go-xkms/pkg/ca"
+)
+
+const (
+	// defaultKubernetesCAValidityYears is the life of a cluster's CAs whose
+	// request names none.
+	defaultKubernetesCAValidityYears = 5
+	// maxKubernetesCAValidityYears bounds a requested life.
+	maxKubernetesCAValidityYears = 100
+	// maxKubernetesClusterNameLen keeps the longest common name, the
+	// front-proxy CA's, within the 64 characters X.520 allows.
+	maxKubernetesClusterNameLen = 49
+)
+
+// kubernetesCARoles lists the CAs of a cluster: the purpose its record
+// carries, the suffix of its common name and the profile that marks its
+// certificate with the role.
+var kubernetesCARoles = []struct {
+	purpose, commonName string
+	profile             func() ca.ProfileProvider
+}{
+	{entities.CAPurposeKubernetesCluster, " cluster CA", ca.NewKubernetesClusterCAProfile},
+	{entities.CAPurposeKubernetesFrontProxy, " front-proxy CA", ca.NewKubernetesFrontProxyCAProfile},
+}
+
+// kubernetesMaker holds what the creation of a cluster's CAs needs, checked
+// before anything is reserved.
+type kubernetesMaker struct {
+	keys       kms.TenantCAKeys
+	permit     IssuerSignaturePolicy
+	root       *x509.Certificate
+	rootSigner crypto.Signer
+	years      int
+}
+
+// CreateKubernetesClusterCAs makes the cluster CA and the front-proxy CA of
+// one of the tenant's Kubernetes clusters, each with a P-256 key of its own
+// that stays in the tenant's key backend. Both are issued by the tenant's own
+// root CA: a tenant without one is refused with ErrTenantRootCANotFound. A
+// cluster name that already has CAs is refused with
+// ErrKubernetesClusterExists on every replica, since the names are reserved
+// in the tenant record by compare-and-swap before a key is generated.
+func (s *TenantAwareAdminService) CreateKubernetesClusterCAs(ctx context.Context, tenantID string, req KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
+	return s.makeKubernetesClusterCAs(ctx, "create Kubernetes cluster CAs", tenantID, req, func(existing []*entities.TenantIntermediateCA) error {
+		for _, ica := range existing {
+			if ica.Status != entities.CAStatusRevoked || ica.KeyID != "" {
+				return ErrKubernetesClusterExists
+			}
+		}
+		return nil
+	})
+}
+
+// RotateKubernetesClusterCAs replaces both CAs of a cluster. The new ones
+// become active together; the replaced ones issue nothing from then on and
+// their keys are deleted, but Get still returns their certificates until they
+// expire, for the cluster to trust both while its certificates are renewed.
+// Until the new CAs are active the old ones keep issuing. A rotation that
+// never finished is superseded by the next.
+func (s *TenantAwareAdminService) RotateKubernetesClusterCAs(ctx context.Context, tenantID string, req KubernetesClusterCAsRequest) (*KubernetesClusterCAs, error) {
+	return s.makeKubernetesClusterCAs(ctx, "rotate Kubernetes cluster CAs", tenantID, req, func(existing []*entities.TenantIntermediateCA) error {
+		if !slices.ContainsFunc(existing, func(ica *entities.TenantIntermediateCA) bool { return ica.Status == entities.CAStatusActive }) {
+			return ErrKubernetesClusterNotFound
+		}
+		for _, ica := range existing {
+			if ica.Status == entities.CAStatusCreating {
+				ica.Status = entities.CAStatusRevoked
+			}
+		}
+		return nil
+	})
+}
+
+// makeKubernetesClusterCAs reserves a new pair of CAs for the cluster when
+// admit accepts the CAs its record holds, makes them, and puts them in the
+// place of the active ones. admit runs inside the compare-and-swap and may
+// change the entries it is given.
+func (s *TenantAwareAdminService) makeKubernetesClusterCAs(ctx context.Context, op, tenantID string, req KubernetesClusterCAsRequest, admit func([]*entities.TenantIntermediateCA) error) (*KubernetesClusterCAs, error) {
+	if err := admitKubernetesCluster(ctx, op, tenantID, req.ClusterName); err != nil {
+		return nil, err
+	}
+	if req.ValidityYears < 0 || req.ValidityYears > maxKubernetesCAValidityYears {
+		return nil, wrapInputError("validity_years", fmt.Sprintf("validity must be 0 to %d years", maxKubernetesCAValidityYears))
+	}
+	maker := kubernetesMaker{keys: s.tenantCAKeys(), permit: s.issuerSignaturePolicy(), years: req.ValidityYears}
+	if maker.keys == nil {
+		return nil, ErrTenantCAKeysNotConfigured
+	}
+	if maker.permit == nil {
+		return nil, ErrIssuerPolicyNotConfigured
+	}
+	if maker.years == 0 {
+		maker.years = defaultKubernetesCAValidityYears
+	}
+
+	s.caCreateMu.Lock()
+	defer s.caCreateMu.Unlock()
+
+	var err error
+	if maker.root, maker.rootSigner, err = s.kubernetesRoot(ctx, maker.keys, tenantID); err != nil {
+		return nil, err
+	}
+	now := time.Now().UTC()
+	made := make([]*entities.TenantIntermediateCA, 0, len(kubernetesCARoles))
+	for _, role := range kubernetesCARoles {
+		var suffix [16]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			return nil, caerrors.InternalServerError("admin: failed to generate a Kubernetes CA's identifier: %s", err)
+		}
+		id := "int-" + role.purpose + "-" + hex.EncodeToString(suffix[:])
+		made = append(made, &entities.TenantIntermediateCA{
+			ID:          id,
+			CommonName:  req.ClusterName + role.commonName,
+			ParentType:  "tenant",
+			Purpose:     role.purpose,
+			ClusterName: req.ClusterName,
+			KeyID:       id,
+			Status:      entities.CAStatusCreating,
+			CreatedAt:   now,
+			UpdatedAt:   now,
+		})
+	}
+	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		if err := admit(kubernetesClusterEntries(tenant, req.ClusterName)); err != nil {
+			return err
+		}
+		for _, ica := range made {
+			reserved := *ica
+			tenant.IntermediateCAs = append(tenant.IntermediateCAs, &reserved)
+		}
+		tenant.UpdatedAt = now
+		return nil
+	}); err != nil {
+		return nil, kubernetesRecordError("reserve", err)
+	}
+
+	record, err := s.activateKubernetesCAs(ctx, maker, tenantID, req.ClusterName, made)
+	if err != nil {
+		abandonErr := s.abandonKubernetesCAs(ctx, maker.keys, tenantID, req.ClusterName, made)
+		if abandonErr != nil {
+			// A transport answers a refusal with the refusal's text alone, so
+			// what is left behind is named here.
+			s.logger.Error("Kubernetes cluster CAs of a failed operation remain; delete the cluster's CAs to remove them",
+				slog.String("op", op),
+				slog.String("tenant_id", tenantID),
+				slog.String("cluster", req.ClusterName),
+				slog.Any("error", abandonErr))
+		}
+		return nil, errors.Join(err, abandonErr)
+	}
+	s.logger.Info("Kubernetes cluster CAs issued",
+		slog.String("op", op),
+		slog.String("tenant_id", tenantID),
+		slog.String("cluster", req.ClusterName),
+		slog.String("cluster_ca_id", made[0].ID),
+		slog.String("front_proxy_ca_id", made[1].ID))
+	// The new CAs are active and the replaced ones already issue nothing. A
+	// replaced key that could not be deleted is named by the record until the
+	// next rotation or the deletion removes it.
+	if err := s.sweepKubernetesCAs(context.WithoutCancel(ctx), maker.keys, tenantID, req.ClusterName); err != nil {
+		s.logger.Error("failed to delete the key of a replaced Kubernetes CA; the next rotation or the deletion retries",
+			slog.String("tenant_id", tenantID),
+			slog.String("cluster", req.ClusterName),
+			slog.String("error", err.Error()))
+	}
+	return kubernetesClusterInfo(record, req.ClusterName, now), nil
+}
+
+// admitKubernetesCluster checks the tenant binding of ctx and the names a
+// Kubernetes cluster operation is given.
+func admitKubernetesCluster(ctx context.Context, op, tenantID, cluster string) error {
+	if tenantID == "" {
+		return wrapInputError("tenant_id", "tenant ID is required")
+	}
+	if err := admitTenant(ctx, op, tenantID); err != nil {
+		return err
+	}
+	valid := cluster != "" && len(cluster) <= maxKubernetesClusterNameLen &&
+		cluster[0] != '-' && cluster[len(cluster)-1] != '-'
+	for _, c := range cluster {
+		valid = valid && (c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-')
+	}
+	if !valid {
+		return wrapInputError("cluster_name", fmt.Sprintf("the cluster name must be 1 to %d lower-case letters, digits or '-', beginning and ending with a letter or digit", maxKubernetesClusterNameLen))
+	}
+	return nil
+}
+
+// kubernetesRoot returns the certificate and signer of the tenant's own
+// active root CA.
+func (s *TenantAwareAdminService) kubernetesRoot(ctx context.Context, keys kms.TenantCAKeys, tenantID string) (*x509.Certificate, crypto.Signer, error) {
+	tenant, err := s.kubernetesTenant(ctx, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	if tenant == nil || tenant.RootCA == nil {
+		return nil, nil, ErrTenantRootCANotFound
+	}
+	if tenant.RootCA.Status != entities.CAStatusActive {
+		return nil, nil, fmt.Errorf("%w: the tenant's root CA is %s", ErrTenantRootCANotFound, tenant.RootCA.Status)
+	}
+	cert, signer, err := loadCA(ctx, keys, tenantID, kms.TenantRootCAID, true)
+	if isMissingCAKey(err) {
+		return nil, nil, fmt.Errorf("%w: %w", ErrTenantRootCANotFound, err)
+	}
+	if err != nil {
+		return nil, nil, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to load the tenant's root CA: %s", err)
+	}
+	if !time.Now().Before(cert.NotAfter) {
+		return nil, nil, fmt.Errorf("%w: the tenant's root CA has expired", ErrTenantRootCANotFound)
+	}
+	return cert, signer, nil
+}
+
+// kubernetesTenant reads the tenant record, nil when the tenant has none.
+func (s *TenantAwareAdminService) kubernetesTenant(ctx context.Context, tenantID string) (*entities.Tenant, error) {
+	if s.tenantDAO == nil {
+		return nil, fmt.Errorf("%w: no tenant record store holds the tenant CA inventory", ErrTenantCAKeysNotConfigured)
+	}
+	tenant, err := s.tenantDAO.Get(ctx, entities.StringToEntityID(tenantID))
+	if err != nil {
+		if isNotFoundError(err) {
+			return nil, nil
+		}
+		return nil, kubernetesRecordError("read", err)
+	}
+	return tenant, nil
+}
+
+// activateKubernetesCAs makes the key and certificate of each reserved CA,
+// then activates them together and retires the CAs they replace. The caller
+// cleans up after an error.
+func (s *TenantAwareAdminService) activateKubernetesCAs(ctx context.Context, maker kubernetesMaker, tenantID, cluster string, made []*entities.TenantIntermediateCA) (*entities.Tenant, error) {
+	for i, role := range kubernetesCARoles {
+		if err := maker.make(ctx, tenantID, made[i], role.profile()); err != nil {
+			return nil, err
+		}
+	}
+	record, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		now := time.Now().UTC()
+		activated := 0
+		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
+			i := slices.IndexFunc(made, func(m *entities.TenantIntermediateCA) bool { return m.ID == ica.ID })
+			switch {
+			case i >= 0 && ica.Status == entities.CAStatusCreating:
+				*ica = *made[i]
+				ica.Status = entities.CAStatusActive
+				ica.UpdatedAt = now
+				activated++
+			case i < 0 && ica.Status == entities.CAStatusActive:
+				ica.Status = entities.CAStatusPendingRotation
+				ica.UpdatedAt = now
+			}
+		}
+		if activated != len(made) {
+			return ErrKubernetesClusterInterrupted
+		}
+		tenant.UpdatedAt = now
+		return nil
+	})
+	if err != nil {
+		return nil, kubernetesRecordError("activate", err)
+	}
+	return record, nil
+}
+
+// make generates the key of the reserved CA and issues its certificate under
+// the tenant's root, and fills authority with both.
+func (m kubernetesMaker) make(ctx context.Context, tenantID string, authority *entities.TenantIntermediateCA, profile ca.ProfileProvider) error {
+	signer, err := m.keys.CreateCAKey(ctx, tenantID, authority.ID, x509.ECDSA)
+	if err != nil {
+		return fmt.Errorf("admin: create the key of the %s: %w", authority.CommonName, err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return fmt.Errorf("admin: generate the serial number of the %s: %w", authority.CommonName, err)
+	}
+	notAfter := authority.CreatedAt.AddDate(m.years, 0, 0)
+	if notAfter.After(m.root.NotAfter) {
+		notAfter = m.root.NotAfter
+	}
+	cert, err := (&ca.Issuer{Signer: m.rootSigner, Certificate: m.root}).Issue(rand.Reader, &ca.CertificateSpec{
+		Serial: serial,
+		Subject: pkix.Name{
+			CommonName:         authority.CommonName,
+			Organization:       []string{tenantID},
+			OrganizationalUnit: []string{tenantID},
+		},
+		NotBefore: authority.CreatedAt,
+		NotAfter:  notAfter,
+		PublicKey: signer.Public(),
+		Profile:   profile,
+		Request: &ca.CertificateRequest{
+			Subject:        ca.Subject{CommonName: authority.CommonName, Organization: tenantID, OrganizationalUnit: tenantID},
+			TenantID:       tenantID,
+			IsCA:           true,
+			MaxPathLen:     0,
+			MaxPathLenZero: true,
+		},
+	})
+	if err != nil {
+		return caerrors.Wrap(caerrors.SigningFailure, err, "admin: failed to issue the %s: %s", authority.CommonName, err)
+	}
+	if err := m.permit(ctx, tenantID, cert); err != nil {
+		return fmt.Errorf("admin: the key algorithm of the %s: %w", authority.CommonName, err)
+	}
+	if err := m.keys.StoreCACertificate(ctx, tenantID, authority.ID, cert); err != nil {
+		return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to store the certificate of the %s: %s", authority.CommonName, err)
+	}
+	authority.SerialNumber = cert.SerialNumber.String()
+	// Named as the key service names a key: an ECDSA key with its curve.
+	authority.KeyAlgorithm = cert.PublicKeyAlgorithm.String()
+	if pub, ok := cert.PublicKey.(*ecdsa.PublicKey); ok {
+		authority.KeyAlgorithm += "-" + pub.Curve.Params().Name
+	}
+	authority.NotBefore = cert.NotBefore
+	authority.NotAfter = cert.NotAfter
+	authority.CertificatePEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Raw}))
+	return nil
+}
+
+// abandonKubernetesCAs removes the keys and reservations of a creation or
+// rotation that failed. While a key cannot be deleted the record keeps naming
+// it, so that a deletion can finish.
+func (s *TenantAwareAdminService) abandonKubernetesCAs(ctx context.Context, keys kms.TenantCAKeys, tenantID, cluster string, made []*entities.TenantIntermediateCA) error {
+	// A cancelled request still removes what it made.
+	ctx = context.WithoutCancel(ctx)
+	mine := func(id string) bool {
+		return slices.ContainsFunc(made, func(m *entities.TenantIntermediateCA) bool { return m.ID == id })
+	}
+	activated := false
+	_, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		activated = false
+		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
+			if !mine(ica.ID) {
+				continue
+			}
+			activated = activated || ica.Status == entities.CAStatusActive
+			if ica.Status == entities.CAStatusCreating {
+				ica.Status = entities.CAStatusRevoked
+			}
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, ErrTenantNotFound) && !isNotFoundError(err) {
+		return fmt.Errorf("admin: clear the failed Kubernetes CAs; delete the cluster's CAs to remove them: %w", err)
+	}
+	if err == nil && activated {
+		// The write that reported a failure was stored after all.
+		return nil
+	}
+	// The keys are deleted by name, not only through the record: a deletion
+	// or another rotation may have dropped the reservations before the keys
+	// were made.
+	var failed error
+	for _, m := range made {
+		if err := keys.DeleteCA(ctx, tenantID, m.ID); err != nil {
+			failed = errors.Join(failed, fmt.Errorf("admin: delete the key of the failed %s; delete the cluster's CAs to remove it: %w", m.CommonName, err))
+		}
+	}
+	if failed != nil {
+		return failed
+	}
+	if err := s.sweepKubernetesCAs(ctx, keys, tenantID, cluster); err != nil {
+		return fmt.Errorf("admin: clear the failed Kubernetes CAs; delete the cluster's CAs to remove them: %w", err)
+	}
+	return nil
+}
+
+// sweepKubernetesCAs deletes the key of every CA of the cluster that issues
+// no longer, and then drops from the record those that never had a
+// certificate or whose certificate has expired. An entry names its key until
+// the key is gone.
+func (s *TenantAwareAdminService) sweepKubernetesCAs(ctx context.Context, keys kms.TenantCAKeys, tenantID, cluster string) error {
+	tenant, err := s.kubernetesTenant(ctx, tenantID)
+	if err != nil || tenant == nil {
+		return err
+	}
+	deleted := make(map[string]bool)
+	var failed error
+	for _, ica := range kubernetesClusterEntries(tenant, cluster) {
+		if ica.KeyID == "" || kubernetesCAInUse(ica) {
+			continue
+		}
+		if err := keys.DeleteCA(ctx, tenantID, ica.ID); err != nil {
+			failed = errors.Join(failed, caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to delete the key of Kubernetes CA %s: %s", ica.ID, err))
+			continue
+		}
+		deleted[ica.ID] = true
+	}
+	now := time.Now().UTC()
+	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
+			if deleted[ica.ID] {
+				ica.KeyID = ""
+			}
+		}
+		tenant.IntermediateCAs = slices.DeleteFunc(tenant.IntermediateCAs, func(ica *entities.TenantIntermediateCA) bool {
+			return isKubernetesClusterEntry(ica, cluster) && !kubernetesCAInUse(ica) && ica.KeyID == "" &&
+				(ica.SerialNumber == "" || !ica.NotAfter.After(now))
+		})
+		tenant.UpdatedAt = now
+		return nil
+	}); err != nil && !errors.Is(err, ErrTenantNotFound) && !isNotFoundError(err) {
+		failed = errors.Join(failed, kubernetesRecordError("clear", err))
+	}
+	return failed
+}
+
+// GetKubernetesClusterCAs returns the CAs of one of the tenant's clusters, or
+// ErrKubernetesClusterNotFound. A CA whose status is creating is one whose
+// creation has not finished: it issues nothing, and
+// DeleteKubernetesClusterCAs removes it.
+func (s *TenantAwareAdminService) GetKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) (*KubernetesClusterCAs, error) {
+	if err := admitKubernetesCluster(ctx, "get Kubernetes cluster CAs", tenantID, cluster); err != nil {
+		return nil, err
+	}
+	tenant, err := s.kubernetesTenant(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	if tenant != nil {
+		if info := kubernetesClusterInfo(tenant, cluster, time.Now()); info.ClusterCA != nil || info.FrontProxyCA != nil {
+			return info, nil
+		}
+	}
+	return nil, ErrKubernetesClusterNotFound
+}
+
+// DeleteKubernetesClusterCAs revokes every CA of the cluster and destroys
+// their keys. The record says revoked before a key is deleted: a call that
+// failed between the two is repeated until it answers nil. The revoked CAs
+// stay in the tenant record until they expire, and the cluster name may be
+// used again at once. ErrKubernetesClusterNotFound means there was nothing
+// left to delete.
+func (s *TenantAwareAdminService) DeleteKubernetesClusterCAs(ctx context.Context, tenantID, cluster string) error {
+	if err := admitKubernetesCluster(ctx, "delete Kubernetes cluster CAs", tenantID, cluster); err != nil {
+		return err
+	}
+	keys := s.tenantCAKeys()
+	if keys == nil {
+		return ErrTenantCAKeysNotConfigured
+	}
+	if s.tenantDAO == nil {
+		return fmt.Errorf("%w: no tenant record store holds the tenant CA inventory", ErrTenantCAKeysNotConfigured)
+	}
+
+	s.caCreateMu.Lock()
+	defer s.caCreateMu.Unlock()
+
+	if _, err := s.updateTenantRecord(ctx, tenantID, nil, func(tenant *entities.Tenant) error {
+		now := time.Now().UTC()
+		found := false
+		for _, ica := range kubernetesClusterEntries(tenant, cluster) {
+			found = found || ica.Status != entities.CAStatusRevoked || ica.KeyID != ""
+			if ica.Status != entities.CAStatusRevoked {
+				ica.Status = entities.CAStatusRevoked
+				ica.UpdatedAt = now
+			}
+		}
+		if !found {
+			return ErrKubernetesClusterNotFound
+		}
+		tenant.UpdatedAt = now
+		return nil
+	}); err != nil {
+		if errors.Is(err, ErrTenantNotFound) || isNotFoundError(err) {
+			return ErrKubernetesClusterNotFound
+		}
+		return kubernetesRecordError("revoke", err)
+	}
+	if err := s.sweepKubernetesCAs(ctx, keys, tenantID, cluster); err != nil {
+		return fmt.Errorf("admin: the cluster's CAs are revoked but not all their keys are deleted yet; delete them again: %w", err)
+	}
+	s.logger.Info("Kubernetes cluster CAs deleted",
+		slog.String("tenant_id", tenantID),
+		slog.String("cluster", cluster))
+	return nil
+}
+
+// kubernetesCAInUse reports whether ica issues, or is being made to issue.
+func kubernetesCAInUse(ica *entities.TenantIntermediateCA) bool {
+	return ica.Status == entities.CAStatusActive || ica.Status == entities.CAStatusCreating
+}
+
+// isKubernetesClusterEntry reports whether ica is a CA of cluster.
+func isKubernetesClusterEntry(ica *entities.TenantIntermediateCA, cluster string) bool {
+	return ica != nil && ica.ClusterName == cluster && entities.IsKubernetesCAPurpose(ica.Purpose)
+}
+
+// kubernetesClusterEntries returns the CAs the record holds for cluster.
+func kubernetesClusterEntries(tenant *entities.Tenant, cluster string) []*entities.TenantIntermediateCA {
+	var entries []*entities.TenantIntermediateCA
+	for _, ica := range tenant.IntermediateCAs {
+		if isKubernetesClusterEntry(ica, cluster) {
+			entries = append(entries, ica)
+		}
+	}
+	return entries
+}
+
+// kubernetesClusterInfo describes the CAs the record holds for cluster. An
+// active CA comes before one still being created.
+func kubernetesClusterInfo(tenant *entities.Tenant, cluster string, now time.Time) *KubernetesClusterCAs {
+	info := &KubernetesClusterCAs{ClusterName: cluster}
+	for _, ica := range kubernetesClusterEntries(tenant, cluster) {
+		described := &KubernetesCAInfo{
+			ID:             ica.ID,
+			Purpose:        ica.Purpose,
+			CommonName:     ica.CommonName,
+			SerialNumber:   ica.SerialNumber,
+			KeyAlgorithm:   ica.KeyAlgorithm,
+			NotBefore:      ica.NotBefore,
+			NotAfter:       ica.NotAfter,
+			Status:         ica.Status,
+			CertificatePEM: ica.CertificatePEM,
+			CreatedAt:      ica.CreatedAt,
+		}
+		if kubernetesCAInUse(ica) {
+			slot := &info.ClusterCA
+			if ica.Purpose == entities.CAPurposeKubernetesFrontProxy {
+				slot = &info.FrontProxyCA
+			}
+			if *slot == nil || ica.Status == entities.CAStatusActive {
+				*slot = described
+			}
+		} else if ica.Status == entities.CAStatusPendingRotation && ica.NotAfter.After(now) {
+			info.Previous = append(info.Previous, described)
+		}
+	}
+	return info
+}
+
+// kubernetesRecordError wraps a tenant record failure, and passes on the
+// refusals the change itself made.
+func kubernetesRecordError(step string, err error) error {
+	for _, refusal := range []error{ErrKubernetesClusterExists, ErrKubernetesClusterNotFound, ErrKubernetesClusterInterrupted, ErrTenantNotFound} {
+		if errors.Is(err, refusal) {
+			return err
+		}
+	}
+	return caerrors.Wrap(caerrors.StorageFailure, err, "admin: failed to %s the cluster's CAs in the tenant record: %s", step, err)
+}

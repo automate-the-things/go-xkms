@@ -200,6 +200,11 @@ func (s *TenantAwareAdminService) loadTenantCAs(ctx context.Context, tenantID st
 		if ica == nil || ica.ID == "" {
 			continue
 		}
+		// A Kubernetes CA signs for its cluster only: it never joins the
+		// CAs the tenant's other certificates are issued from.
+		if entities.IsKubernetesCAPurpose(ica.Purpose) {
+			continue
+		}
 		cert, signer, err := loadCA(ctx, keys, tenantID, ica.ID, ica.Status == entities.CAStatusActive)
 		switch {
 		case isMissingCAKey(err):

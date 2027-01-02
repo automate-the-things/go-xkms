@@ -34,6 +34,7 @@ import (
 	"net"
 	"net/url"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,22 +57,22 @@ func kubeCSR(t *testing.T, key crypto.Signer, subject pkix.Name, dns []string, i
 }
 
 // kubeClusterCA is a tenant's cluster CA: the issuer of the Kubernetes
-// profiles, signed by the test CA's issuing key.
+// profiles, signed by the tenant's own root.
 type kubeClusterCA struct {
 	key  crypto.Signer
 	cert *x509.Certificate
 }
 
-// kubeCluster issues a cluster CA for tenant under c: a CA allowed to sign
+// kubeCluster issues a cluster CA for tenant, recorded for c: a CA allowed to sign
 // certificates, its subject naming the tenant as its one OU.
 func kubeCluster(t *testing.T, c *CA, tenant string) *kubeClusterCA {
 	t.Helper()
 	return kubeRoleCA(t, c, tenant, kubernetesRoleCluster)
 }
 
-// kubeRoleCA issues, under c, a Kubernetes CA of role for tenant, as
+// kubeRoleCA issues, for c's records, a Kubernetes CA of role for tenant, as
 // docs/kubernetes-pki prescribes: the tenant as its one OU, the role as its
-// certificate policy, and the tenant recorded in c's store.
+// certificate policy, signed by the tenant's root and active in its record.
 func kubeRoleCA(t *testing.T, c *CA, tenant string, role kubernetesCARole) *kubeClusterCA {
 	t.Helper()
 	return kubeIssuerCert(t, c, kubeRoleCATemplate(tenant, role), tenant)
@@ -90,16 +91,74 @@ func kubeRoleCATemplate(tenant string, role kubernetesCARole) *x509.Certificate 
 	}
 }
 
-// kubeIssuerCert signs template with c's issuing key over a fresh P-256 key.
-func kubeIssuerCert(t *testing.T, c *CA, template *x509.Certificate, tenant string) *kubeClusterCA {
+// kubeRecords is the tenant CA records one test CA checks issuers against:
+// each tenant's own root, and the CA certificates its record holds active.
+type kubeRecords struct {
+	mu     sync.Mutex
+	roots  map[string]*kubeClusterCA
+	active map[string][]*x509.Certificate
+}
+
+// kubeTestRecords holds the kubeRecords of each test CA.
+var kubeTestRecords sync.Map
+
+// kubeRecordsOf returns c's tenant CA records, and sets c's lookup over them
+// on first use.
+func kubeRecordsOf(t *testing.T, c *CA) *kubeRecords {
 	t.Helper()
-	signer, err := c.getSigner(context.Background())
-	if err != nil {
-		t.Fatalf("ca signer: %v", err)
+	made := &kubeRecords{roots: map[string]*kubeClusterCA{}, active: map[string][]*x509.Certificate{}}
+	got, loaded := kubeTestRecords.LoadOrStore(c, made)
+	records := got.(*kubeRecords)
+	if !loaded {
+		t.Cleanup(func() { kubeTestRecords.Delete(c) })
+		c.SetKubernetesIssuerLookup(records.lookup)
 	}
-	c.mu.RLock()
-	parent := c.getIssuingCertificate()
-	c.mu.RUnlock()
+	return records
+}
+
+func (r *kubeRecords) lookup(_ context.Context, tenant string, issuer *x509.Certificate) (KubernetesIssuerRecord, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var record KubernetesIssuerRecord
+	if root := r.roots[tenant]; root != nil {
+		record.Root = root.cert
+	}
+	for _, cert := range r.active[tenant] {
+		if cert.Equal(issuer) {
+			record.Active = true
+		}
+	}
+	return record, nil
+}
+
+// remove takes cert out of tenant's record, as a deletion does.
+func (r *kubeRecords) remove(tenant string, cert *x509.Certificate) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.active[tenant] = slices.DeleteFunc(r.active[tenant], cert.Equal)
+}
+
+// root returns tenant's own root, made on first use.
+func (r *kubeRecords) root(t *testing.T, tenant string) *kubeClusterCA {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.roots[tenant] == nil {
+		template := &x509.Certificate{
+			Subject:               pkix.Name{CommonName: "tenant root " + tenant, OrganizationalUnit: []string{tenant}},
+			IsCA:                  true,
+			BasicConstraintsValid: true,
+			KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		}
+		r.roots[tenant] = kubeSign(t, template, nil)
+	}
+	return r.roots[tenant]
+}
+
+// kubeSign signs template over a fresh P-256 key with parent, or with the
+// new key itself when parent is nil.
+func kubeSign(t *testing.T, template *x509.Certificate, parent *kubeClusterCA) *kubeClusterCA {
+	t.Helper()
 	key := newECKey(t, elliptic.P256())
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	if err != nil {
@@ -108,22 +167,39 @@ func kubeIssuerCert(t *testing.T, c *CA, template *x509.Certificate, tenant stri
 	template.SerialNumber = serial
 	if template.NotAfter.IsZero() {
 		template.NotBefore = time.Now().Add(-time.Minute)
-		template.NotAfter = parent.NotAfter
+		template.NotAfter = time.Now().AddDate(1, 0, 0)
 	}
-	der, err := x509.CreateCertificate(rand.Reader, template, parent, key.Public(), signer)
+	if parent == nil {
+		parent = &kubeClusterCA{key: key, cert: template}
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, parent.cert, key.Public(), parent.key)
 	if err != nil {
-		t.Fatalf("issue cluster CA: %v", err)
+		t.Fatalf("issue CA: %v", err)
 	}
 	cert, err := x509.ParseCertificate(der)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if tenant != "" {
-		if err := c.recordCertTenant(context.Background(), serial, tenant); err != nil {
-			t.Fatalf("record tenant: %v", err)
-		}
-	}
 	return &kubeClusterCA{key: key, cert: cert}
+}
+
+// kubeIssuerCert signs template with the root of the tenant its OU names
+// (testTenant when it names none) and records it active for tenant, or in no
+// record when tenant is empty.
+func kubeIssuerCert(t *testing.T, c *CA, template *x509.Certificate, tenant string) *kubeClusterCA {
+	t.Helper()
+	records := kubeRecordsOf(t, c)
+	owner := testTenant
+	if len(template.Subject.OrganizationalUnit) > 0 {
+		owner = template.Subject.OrganizationalUnit[0]
+	}
+	issued := kubeSign(t, template, records.root(t, owner))
+	if tenant != "" {
+		records.mu.Lock()
+		records.active[tenant] = append(records.active[tenant], issued.cert)
+		records.mu.Unlock()
+	}
+	return issued
 }
 
 // kubeSelfMadeCA is a Kubernetes CA of role for tenant that the caller made
@@ -146,34 +222,25 @@ func kubeSelfMadeCA(t *testing.T, tenant string, role kubernetesCARole) *kubeClu
 	return &kubeClusterCA{key: key, cert: cert}
 }
 
-// kubeUnderTenantRoot returns a cluster CA of tenant signed by a tenant root
-// that c issued and recorded for tenant, the cluster CA's own serial recorded
-// for tenant as well: every check but "issued by this CA" passes.
-func kubeUnderTenantRoot(t *testing.T, c *CA, tenant string) *kubeClusterCA {
+// kubeUnderSharedCA returns a cluster CA of tenant that c's own issuing key
+// signed, with the tenant's record naming it active: every check but "issued
+// by the tenant's root" passes.
+func kubeUnderSharedCA(t *testing.T, c *CA, tenant string) *kubeClusterCA {
 	t.Helper()
-	root := kubeIssuerCert(t, c, &x509.Certificate{
-		Subject:               pkix.Name{CommonName: "tenant root " + tenant, OrganizationalUnit: []string{tenant}},
-		IsCA:                  true,
-		BasicConstraintsValid: true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-	}, tenant)
-	key := newECKey(t, elliptic.P256())
-	template := kubeRoleCATemplate(tenant, kubernetesRoleCluster)
-	template.SerialNumber = big.NewInt(0).Add(root.cert.SerialNumber, big.NewInt(1))
-	template.NotBefore = time.Now().Add(-time.Minute)
-	template.NotAfter = root.cert.NotAfter
-	der, err := x509.CreateCertificate(rand.Reader, template, root.cert, key.Public(), root.key)
+	signer, err := c.getSigner(context.Background())
 	if err != nil {
-		t.Fatalf("cluster CA under tenant root: %v", err)
+		t.Fatalf("ca signer: %v", err)
 	}
-	cert, err := x509.ParseCertificate(der)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := c.recordCertTenant(context.Background(), cert.SerialNumber, tenant); err != nil {
-		t.Fatalf("record tenant: %v", err)
-	}
-	return &kubeClusterCA{key: key, cert: cert}
+	c.mu.RLock()
+	parent := c.getIssuingCertificate()
+	c.mu.RUnlock()
+	records := kubeRecordsOf(t, c)
+	records.root(t, tenant)
+	issued := kubeSign(t, kubeRoleCATemplate(tenant, kubernetesRoleCluster), &kubeClusterCA{key: signer, cert: parent})
+	records.mu.Lock()
+	records.active[tenant] = append(records.active[tenant], issued.cert)
+	records.mu.Unlock()
+	return issued
 }
 
 // apiServerUser authenticates cert the way the Kubernetes API server's x509
@@ -748,20 +815,16 @@ func TestKubernetesProfiles_IssuerMustBeTenantClusterCA(t *testing.T) {
 		KeyUsage:              x509.KeyUsageCertSign,
 		Policies:              []x509.OID{kubernetesCARolePolicy(kubernetesRoleCluster)},
 	}, testTenant)
-	// Issued by the CA with the tenant's OU, but recorded for no tenant (as
-	// IssueSubordinateCA records) or for another one.
+	// Issued by the tenant's root with the tenant's OU, but in no record, or
+	// in another tenant's.
 	noRecord := kubeIssuerCert(t, c, kubeRoleCATemplate(testTenant, kubernetesRoleCluster), "")
 	otherRecord := kubeIssuerCert(t, c, kubeRoleCATemplate(testTenant, kubernetesRoleCluster), "other-tenant")
 	selfMade := kubeSelfMadeCA(t, testTenant, kubernetesRoleCluster)
-	// A cluster CA under the tenant's own root, which this CA issued and
-	// recorded for the tenant: only a CA this CA issued and recorded for the
-	// tenant signs, so a grandchild is refused even when its serial is
-	// recorded for the tenant too (docs/kubernetes-pki, Trust boundaries).
-	underTenantRoot := kubeUnderTenantRoot(t, c, testTenant)
+	// A cluster CA under the shared CA's key is refused even when the
+	// tenant's record names it (docs/kubernetes-pki, Trust boundaries).
+	underSharedCA := kubeUnderSharedCA(t, c, testTenant)
 	revoked := kubeCluster(t, c, testTenant)
-	if err := c.Revoke(context.Background(), revoked.cert.SerialNumber, 1); err != nil {
-		t.Fatalf("revoke: %v", err)
-	}
+	kubeRecordsOf(t, c).remove(testTenant, revoked.cert)
 	expiredTemplate := kubeRoleCATemplate(testTenant, kubernetesRoleCluster)
 	expiredTemplate.NotBefore = time.Now().Add(-2 * time.Hour)
 	expiredTemplate.NotAfter = time.Now().Add(-time.Hour)
@@ -792,22 +855,22 @@ func TestKubernetesProfiles_IssuerMustBeTenantClusterCA(t *testing.T) {
 		signer crypto.Signer
 		cert   *x509.Certificate
 	}{
-		"CA's own key":                       {nil, nil},
-		"cluster certificate, CA's own key":  {nil, k.cert},
-		"another tenant's cluster CA":        {other.key, other.cert},
-		"not a CA":                           {notCA.key, notCA.cert},
-		"issuer names no tenant":             {noTenant.key, noTenant.cert},
-		"signer is not the issuer's key":     {newECKey(t, elliptic.P256()), k.cert},
-		"CA's own key and certificate":       {caSigner, caCert},
-		"no tenant record":                   {noRecord.key, noRecord.cert},
-		"recorded for another tenant":        {otherRecord.key, otherRecord.cert},
-		"self-made, not chaining to the CA":  {selfMade.key, selfMade.cert},
-		"cluster CA under the tenant's root": {underTenantRoot.key, underTenantRoot.cert},
-		"revoked":                            {revoked.key, revoked.cert},
-		"expired":                            {expired.key, expired.cert},
-		"no role":                            {noRole.key, noRole.cert},
-		"two roles":                          {twoRoles.key, twoRoles.cert},
-		"unknown role":                       {unknownRole.key, unknownRole.cert},
+		"CA's own key":                      {nil, nil},
+		"cluster certificate, CA's own key": {nil, k.cert},
+		"another tenant's cluster CA":       {other.key, other.cert},
+		"not a CA":                          {notCA.key, notCA.cert},
+		"issuer names no tenant":            {noTenant.key, noTenant.cert},
+		"signer is not the issuer's key":    {newECKey(t, elliptic.P256()), k.cert},
+		"CA's own key and certificate":      {caSigner, caCert},
+		"no tenant record":                  {noRecord.key, noRecord.cert},
+		"recorded for another tenant":       {otherRecord.key, otherRecord.cert},
+		"self-made, not under the root":     {selfMade.key, selfMade.cert},
+		"cluster CA under the shared CA":    {underSharedCA.key, underSharedCA.cert},
+		"no longer in the record":           {revoked.key, revoked.cert},
+		"expired":                           {expired.key, expired.cert},
+		"no role":                           {noRole.key, noRole.cert},
+		"two roles":                         {twoRoles.key, twoRoles.cert},
+		"unknown role":                      {unknownRole.key, unknownRole.cert},
 	}
 	for name, issuer := range issuers {
 		t.Run("client "+name, func(t *testing.T) {
@@ -846,6 +909,145 @@ func TestKubernetesProfiles_IssuerMustBeTenantClusterCA(t *testing.T) {
 // isolation the cluster CA gives: a certificate another tenant's cluster CA
 // issued, for any user and group, does not authenticate to this tenant's
 // cluster, which trusts only its own cluster CA.
+// signUnder signs a kubernetes-client certificate for alice under issuer.
+func signUnder(t *testing.T, c *CA, tenant string, issuer *kubeClusterCA) (*x509.Certificate, error) {
+	t.Helper()
+	raw, err := KubernetesClientSubject("alice", []string{"dev"}, tenant)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c.SignCSR(context.Background(), kubeCSR(t, newECKey(t, elliptic.P256()), pkix.Name{}, nil, nil, nil), &SignOptions{
+		TenantID: tenant, Profile: ProfileNameKubernetesClient, RawSubject: raw, Signer: issuer.key, IssuerCert: issuer.cert,
+	})
+}
+
+// TestKubernetesIssuer_UnderTheTenantRoot checks that a cluster CA issues
+// when the tenant's own root signed it, and not when another tenant's root
+// or the shared CA did, though the tenant's record names it active.
+func TestKubernetesIssuer_UnderTheTenantRoot(t *testing.T) {
+	c := setupTestCA(t)
+	k := kubeCluster(t, c, testTenant)
+	if _, err := signUnder(t, c, testTenant, k); err != nil {
+		t.Fatalf("under the tenant's root: %v", err)
+	}
+	records := kubeRecordsOf(t, c)
+	foreign := kubeSign(t, kubeRoleCATemplate(testTenant, kubernetesRoleCluster), records.root(t, "other-tenant"))
+	records.active[testTenant] = append(records.active[testTenant], foreign.cert)
+	for name, issuer := range map[string]*kubeClusterCA{
+		"another tenant's root": foreign,
+		"the shared CA":         kubeUnderSharedCA(t, c, testTenant),
+	} {
+		if _, err := signUnder(t, c, testTenant, issuer); !errors.Is(err, ErrKubernetesIssuer) {
+			t.Errorf("under %s: err = %v, want ErrKubernetesIssuer", name, err)
+		}
+	}
+	// A tenant whose root is gone issues nothing.
+	delete(records.roots, testTenant)
+	if _, err := signUnder(t, c, testTenant, k); !errors.Is(err, ErrKubernetesIssuer) {
+		t.Errorf("without a tenant root: err = %v, want ErrKubernetesIssuer", err)
+	}
+}
+
+// TestKubernetesIssuer_WithoutARecordRefused checks that a cluster CA the
+// tenant's root signed issues nothing without an active record, when the
+// records cannot be read, and when the server set no lookup.
+func TestKubernetesIssuer_WithoutARecordRefused(t *testing.T) {
+	c := setupTestCA(t)
+	k := kubeCluster(t, c, testTenant)
+	kubeRecordsOf(t, c).remove(testTenant, k.cert)
+	if _, err := signUnder(t, c, testTenant, k); !errors.Is(err, ErrKubernetesIssuer) {
+		t.Errorf("no record: err = %v, want ErrKubernetesIssuer", err)
+	}
+	unreadable := errors.New("record store down")
+	root := kubeRecordsOf(t, c).root(t, testTenant).cert
+	c.SetKubernetesIssuerLookup(func(context.Context, string, *x509.Certificate) (KubernetesIssuerRecord, error) {
+		return KubernetesIssuerRecord{Root: root, Active: true}, unreadable
+	})
+	if _, err := signUnder(t, c, testTenant, k); !errors.Is(err, ErrKubernetesIssuer) || !errors.Is(err, unreadable) {
+		t.Errorf("unreadable record: err = %v, want ErrKubernetesIssuer wrapping the cause", err)
+	}
+	c.SetKubernetesIssuerLookup(nil)
+	if _, err := signUnder(t, c, testTenant, k); !errors.Is(err, ErrKubernetesIssuer) {
+		t.Errorf("no lookup: err = %v, want ErrKubernetesIssuer", err)
+	}
+}
+
+// issueRoleCA issues a CA certificate through profile, the admin service's
+// path to a cluster's CAs, and records it for testTenant.
+func issueRoleCA(t *testing.T, c *CA, profile ProfileProvider) *kubeClusterCA {
+	t.Helper()
+	records := kubeRecordsOf(t, c)
+	root := records.root(t, testTenant)
+	key := newECKey(t, elliptic.P256())
+	cert, err := (&Issuer{Signer: root.key, Certificate: root.cert}).Issue(rand.Reader, &CertificateSpec{
+		Serial:    big.NewInt(77),
+		Subject:   pkix.Name{CommonName: "cluster", OrganizationalUnit: []string{testTenant}},
+		NotBefore: time.Now().Add(-time.Minute),
+		NotAfter:  time.Now().Add(48 * time.Hour),
+		PublicKey: key.Public(),
+		Profile:   profile,
+		Request:   &CertificateRequest{TenantID: testTenant, IsCA: true, MaxPathLenZero: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	records.active[testTenant] = append(records.active[testTenant], cert)
+	return &kubeClusterCA{key: key, cert: cert}
+}
+
+// TestClusterCA_RefusesEveryOtherProfile checks, over the whole profile
+// registry, that a cluster's CAs issue through no profile but the two
+// Kubernetes ones.
+func TestClusterCA_RefusesEveryOtherProfile(t *testing.T) {
+	c := setupTestCA(t)
+	names := c.Profiles().List()
+	if !slices.Contains(names, ProfileNameKubernetesClient) || len(names) < 3 {
+		t.Fatalf("registry holds %v", names)
+	}
+	for role, profile := range map[string]ProfileProvider{
+		"cluster": NewKubernetesClusterCAProfile(), "front-proxy": NewKubernetesFrontProxyCAProfile(),
+	} {
+		issuer := issueRoleCA(t, c, profile)
+		for _, name := range names {
+			if name == ProfileNameKubernetesClient || name == ProfileNameKubernetesServing {
+				continue
+			}
+			other, err := c.Profiles().Get(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = (&Issuer{Signer: issuer.key, Certificate: issuer.cert}).Issue(rand.Reader, &CertificateSpec{
+				Serial: big.NewInt(1), Subject: pkix.Name{CommonName: "x"},
+				NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour),
+				PublicKey: issuer.key.Public(), Profile: other, Request: &CertificateRequest{TenantID: testTenant},
+			})
+			if !errors.Is(err, ErrKubernetesIssuer) {
+				t.Errorf("%s CA, profile %s: err = %v, want ErrKubernetesIssuer", role, name, err)
+			}
+		}
+	}
+}
+
+// TestFrontProxyCA_NeedsTheReservedPermission checks that a front-proxy CA
+// signs a client certificate only with the reserved-identity permission, and
+// that a cluster CA needs none for an ordinary user.
+func TestFrontProxyCA_NeedsTheReservedPermission(t *testing.T) {
+	c := setupTestCA(t)
+	if _, err := signUnder(t, c, testTenant, issueRoleCA(t, c, NewKubernetesClusterCAProfile())); err != nil {
+		t.Fatalf("cluster CA: %v", err)
+	}
+	proxy := issueRoleCA(t, c, NewKubernetesFrontProxyCAProfile())
+	if _, err := signUnder(t, c, testTenant, proxy); !errors.Is(err, ErrKubernetesReservedIdentity) {
+		t.Fatalf("without the permission: err = %v, want ErrKubernetesReservedIdentity", err)
+	}
+	if _, err := c.SignCSR(context.Background(), kubeCSR(t, newECKey(t, elliptic.P256()), pkix.Name{}, nil, nil, nil), &SignOptions{
+		TenantID: testTenant, Profile: ProfileNameKubernetesClient, RawSubject: kubeClientSubject(t, "front-proxy-client", nil),
+		Signer: proxy.key, IssuerCert: proxy.cert, KubernetesReservedIdentity: true,
+	}); err != nil {
+		t.Fatalf("with the permission: %v", err)
+	}
+}
+
 func TestKubernetesClient_OtherTenantsClusterRefusesCertificate(t *testing.T) {
 	c := setupTestCA(t)
 	k := kubeCluster(t, c, testTenant)

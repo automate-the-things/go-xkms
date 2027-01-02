@@ -63,6 +63,28 @@ service AdminService {
     option (qrdb.v1.permission) = "acme_eab:list";
   }
 
+  // Kubernetes cluster CA operations. A server built without the kubernetes
+  // tag answers each with UNIMPLEMENTED.
+
+  // CreateKubernetesClusterCAs makes the cluster CA and the front-proxy CA of
+  // one of the tenant's Kubernetes clusters under the tenant's own root CA.
+  rpc CreateKubernetesClusterCAs(CreateKubernetesClusterCAsRequest) returns (KubernetesClusterCAs) {
+    option (qrdb.v1.permission) = "ca:create";
+  }
+  rpc GetKubernetesClusterCAs(GetKubernetesClusterCAsRequest) returns (KubernetesClusterCAs) {
+    option (qrdb.v1.permission) = "ca:read";
+  }
+  // RotateKubernetesClusterCAs replaces both CAs of a cluster.
+  rpc RotateKubernetesClusterCAs(RotateKubernetesClusterCAsRequest) returns (KubernetesClusterCAs) {
+    option (qrdb.v1.permission) = "ca:update";
+  }
+  // DeleteKubernetesClusterCAs revokes the CAs of a cluster and destroys
+  // their keys. go-qrdb defines no permission to delete a CA, so it asks for
+  // the one that revokes an intermediate CA.
+  rpc DeleteKubernetesClusterCAs(DeleteKubernetesClusterCAsRequest) returns (google.protobuf.Empty) {
+    option (qrdb.v1.permission) = "ca:update";
+  }
+
   // Role operations (RBAC)
   rpc CreateTenantRole(CreateTenantRoleRequest) returns (Role) {
     option (qrdb.v1.permission) = "roles:create";
@@ -300,6 +322,59 @@ message ListEABsRequest {
 message ListEABsResponse {
   repeated EABInfo eabs = 1;
   Pagination pagination = 2;
+}
+
+// Kubernetes cluster CA messages
+
+// KubernetesCAInfo describes one CA of a Kubernetes cluster.
+message KubernetesCAInfo {
+  string id = 1;
+  // purpose is "kubernetes-cluster" or "kubernetes-front-proxy".
+  string purpose = 2;
+  string common_name = 3;
+  string serial_number = 4;
+  string key_algorithm = 5;
+  google.protobuf.Timestamp not_before = 6;
+  google.protobuf.Timestamp not_after = 7;
+  string status = 8;
+  string certificate_pem = 9;
+  google.protobuf.Timestamp created_at = 10;
+}
+
+// KubernetesClusterCAs describes the CAs of one Kubernetes cluster.
+message KubernetesClusterCAs {
+  string cluster_name = 1;
+  KubernetesCAInfo cluster_ca = 2;
+  KubernetesCAInfo front_proxy_ca = 3;
+  // previous holds the CAs that rotations replaced and that have not expired.
+  // They issue nothing.
+  repeated KubernetesCAInfo previous = 4;
+}
+
+message CreateKubernetesClusterCAsRequest {
+  string tenant_id = 1;
+  // cluster_name is 1 to 49 lower-case letters, digits or '-', beginning and
+  // ending with a letter or digit.
+  string cluster_name = 2;
+  // validity_years is the life of both CAs; 0 means 5 years.
+  int32 validity_years = 3;
+}
+
+message GetKubernetesClusterCAsRequest {
+  string tenant_id = 1;
+  string cluster_name = 2;
+}
+
+message RotateKubernetesClusterCAsRequest {
+  string tenant_id = 1;
+  string cluster_name = 2;
+  // validity_years is the life of both new CAs; 0 means 5 years.
+  int32 validity_years = 3;
+}
+
+message DeleteKubernetesClusterCAsRequest {
+  string tenant_id = 1;
+  string cluster_name = 2;
 }
 
 // Role messages (RBAC)

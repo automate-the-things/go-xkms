@@ -54,7 +54,7 @@ import (
 
 // wrapInputError creates an error with context for invalid input.
 func wrapInputError(field, message string) error {
-	return caerrors.MalformedError("admin: invalid input - %s: %s", field, message)
+	return caerrors.MalformedError(invalidInputPrefix+"%s: %s", field, message)
 }
 
 // wrapInputCause is wrapInputError for a refusal that has a cause, kept
@@ -1857,6 +1857,9 @@ func (s *TenantAwareAdminService) CreateTenantIntermediateCA(ctx context.Context
 	// it admits no separator a key reference splits on.
 	if req.Purpose != "" && !isValidCAPurpose(req.Purpose) {
 		return nil, wrapInputError("purpose", "purpose must be 1 to 64 letters, digits, '-' or '_'")
+	}
+	if entities.IsKubernetesCAPurpose(req.Purpose) {
+		return nil, wrapInputError("purpose", "a Kubernetes cluster's CAs are made by the cluster CA operations only")
 	}
 
 	// Generate a unique ID for this intermediate CA

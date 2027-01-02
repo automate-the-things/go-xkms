@@ -127,6 +127,10 @@ func buildAdminRouteMap() map[routeKey]*routeConfig {
 		{service: "admin.tenant.ca", method: "listIntermediateCAs"}:        adminDynamicPath(http.MethodGet, "/api/v1/tenants/{tenantId}/intermediate-cas", "tenantId"),
 		{service: "admin.tenant.ca", method: "getIntermediateCA"}:          adminDynamicFields(http.MethodGet, "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", "tenantId", "caId"),
 		{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"}: adminDynamicFields(http.MethodPut, "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", "tenantId", "caId"),
+		{service: "admin.tenant.ca", method: "createKubernetesClusterCAs"}: adminDynamicPath(http.MethodPost, "/api/v1/tenants/{tenantId}/kubernetes/clusters", "tenantId"),
+		{service: "admin.tenant.ca", method: "getKubernetesClusterCAs"}:    adminDynamicFields(http.MethodGet, "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", "tenantId", "cluster_name"),
+		{service: "admin.tenant.ca", method: "rotateKubernetesClusterCAs"}: adminDynamicFields(http.MethodPost, "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate", "tenantId", "cluster_name"),
+		{service: "admin.tenant.ca", method: "deleteKubernetesClusterCAs"}: adminDynamicFields(http.MethodDelete, "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", "tenantId", "cluster_name"),
 	}
 }
 
@@ -213,6 +217,10 @@ var adminPathTemplates = map[routeKey]adminPathInfo{
 	{service: "admin.tenant.ca", method: "listIntermediateCAs"}:        {template: "/api/v1/tenants/{tenantId}/intermediate-cas", fields: []string{"tenantId"}},
 	{service: "admin.tenant.ca", method: "getIntermediateCA"}:          {template: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}", fields: []string{"tenantId", "caId"}},
 	{service: "admin.tenant.ca", method: "updateIntermediateCAStatus"}: {template: "/api/v1/tenants/{tenantId}/intermediate-cas/{caId}/status", fields: []string{"tenantId", "caId"}},
+	{service: "admin.tenant.ca", method: "createKubernetesClusterCAs"}: {template: "/api/v1/tenants/{tenantId}/kubernetes/clusters", fields: []string{"tenantId"}},
+	{service: "admin.tenant.ca", method: "getKubernetesClusterCAs"}:    {template: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", fields: []string{"tenantId", "cluster_name"}},
+	{service: "admin.tenant.ca", method: "rotateKubernetesClusterCAs"}: {template: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}/rotate", fields: []string{"tenantId", "cluster_name"}},
+	{service: "admin.tenant.ca", method: "deleteKubernetesClusterCAs"}: {template: "/api/v1/tenants/{tenantId}/kubernetes/clusters/{cluster_name}", fields: []string{"tenantId", "cluster_name"}},
 }
 
 // adminPathInfo holds template, field and query info for dynamic admin URL

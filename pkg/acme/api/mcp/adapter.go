@@ -154,6 +154,9 @@ func (a *Adapter) call(ctx context.Context, method string, params interface{}, r
 		if typed := tenantStatusRPCError(rpcResp.Error); typed != nil {
 			return typed
 		}
+		if typed := kubernetesRPCError(method, rpcResp.Error); typed != nil {
+			return typed
+		}
 		return caerrors.InternalServerError("RPC error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
 	}
 

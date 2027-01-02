@@ -14,6 +14,7 @@
 package ca
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/asn1"
 	"strings"
@@ -40,6 +41,32 @@ func hasKubernetesCARole(issuer *x509.Certificate) bool {
 		}
 	}
 	return false
+}
+
+// KubernetesIssuerRecord is what a tenant's CA record says of one issuer.
+type KubernetesIssuerRecord struct {
+	// Root is the certificate of the tenant's own active root CA, nil when
+	// the tenant has none.
+	Root *x509.Certificate
+
+	// Active reports whether the issuer is a Kubernetes CA the tenant's
+	// record names and holds active.
+	Active bool
+}
+
+// KubernetesIssuerLookup returns the record of issuer in the CA record of
+// tenantID. An issuer the tenant's record does not name is not Active; an
+// error means the record could not be read. Either refuses the issuance.
+type KubernetesIssuerLookup func(ctx context.Context, tenantID string, issuer *x509.Certificate) (KubernetesIssuerRecord, error)
+
+// SetKubernetesIssuerLookup sets the lookup the Kubernetes profiles check
+// their issuer against. The server sets it once, over the tenants' CA
+// records; no request can name another. Without one both profiles refuse
+// every issuance.
+func (ca *CA) SetKubernetesIssuerLookup(lookup KubernetesIssuerLookup) {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	ca.kubernetesIssuers = lookup
 }
 
 // clusterScopedNameProfile is a profile whose subject common name is a name
