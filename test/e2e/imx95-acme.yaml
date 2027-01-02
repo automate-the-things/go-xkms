@@ -1,7 +1,11 @@
-# ACME section for the i.MX 95 board (row enrolment-imx95-e2e, #2258).
+# ACME and CA sections for the i.MX 95 board (row enrolment-imx95-e2e, #2258).
 #
-# The shipped configs/xkmsd.yaml keeps ACME off. Append this section to the
-# board's configuration, edit the five marked values, restart xkmsd, then run
+# The shipped configs/xkmsd.yaml keeps ACME off, and its CA signs no
+# endorsement key certificate. Put the ca section below in the place of the
+# board's own (YAML refuses a second ca key), append the acme section, edit
+# the marked values and restart xkmsd. The root is the shipped one, so a
+# board keeps the CA it has and gets the endorsement CA beside it. Then save
+# the board's root certificate as the trust anchor (tcg-config below) and run
 # test/e2e/enrolment-imx95.sh from the lab node with
 #   ACME_DIR=https://<board>:8555/acme/directory
 #   ACME_IDENTIFIER=<a DNS name the board resolves to the lab node; not
@@ -11,6 +15,49 @@
 #   ACME_CLIENT=<trusted-acme-client built with codec_cbor codec_json codec_msgpack>
 # test/e2e/enrolment_imx95_boardconfig_test.go loads the shipped
 # configuration with this section and checks that xkmsd accepts it.
+ca:
+  identity:
+    # The root of configs/xkmsd.yaml, unchanged.
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+      keystore-type: "software"
+      is-root: true
+    # Signs the endorsement key certificates endorse-01 issues, and nothing
+    # else. Without it the server refuses the endorse-01 order.
+    - subject:
+        cn: "xkms TPM Endorsement CA"
+        organization: "go-xkms"
+      valid: 5
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+      keystore-type: "software"
+      parent-ca: "xkms Root CA"
+      purpose: "tpm-endorsement"
+      max-path-length-zero: true
+  selected-ca: 0
+  default-validity-days: 365
+  # The roots enroll-01 accepts an endorsement key certificate from: here the
+  # board's own, which signs the endorsement CA above.
+  tcg-config:
+    trust-anchors:
+      external_root_paths:
+        # EDIT: PEM file of the root certificate "xkms Root CA", saved after
+        # the first start. It is read at each enroll-01 order, so xkmsd needs
+        # no restart for it.
+        - "xkms-data/acme/ek-root.pem"
+
 acme:
   enabled: true
   # EDIT: own listener on the board's lab LAN address only, so the
@@ -31,6 +78,15 @@ acme:
   challenges:
     # The client answers on ACME_IDENTIFIER:80 (HTTP01_PORT on the lab node).
     http01: true
+    # The attested steps of the script. endorse-01 certifies the endorsement
+    # key of a TPM without a manufacturer's certificate once an admin approved
+    # it; acme.endorse_eab_required stays on, so the order also needs an
+    # external account binding of purpose endorse-01. enroll-01 issues the IAK
+    # and IDevID certificates: the board dials ATTESTED_IDENTIFIER on TCP port
+    # 8080, always. With another ENROLL01_PORT, or behind a NAT, the operator
+    # forwards port 8080 of that address to the script's listener.
+    endorse01: true
+    enroll01: true
     # The board and the lab node share a private LAN; without this the
     # server refuses the RFC 1918 address of ACME_IDENTIFIER.
     allow_private_targets: true
