@@ -74,8 +74,9 @@ var (
 	ErrResultNotFound = errors.New("workloadidentity: attestation result not found")
 
 	// ErrAppraisalUnavailable: the attestation result or the signed set
-	// could not be read (no store configured, or the store failed or took too
-	// long). The request is refused; nothing is issued.
+	// could not be read (no store configured, or the store failed, took too
+	// long or answered after the request's context had ended). The request is
+	// refused; nothing is issued.
 	ErrAppraisalUnavailable = errors.New("workloadidentity: the attestation result or the signed set could not be read")
 )
 
@@ -271,6 +272,11 @@ func Lifetime(requested time.Duration) (time.Duration, error) {
 // is given; past it, or when a store gives no answer in that time, the refusal is
 // ErrAppraisalUnavailable.
 //
+// That holds for every call, the first ones included: an answer that comes after
+// decisionLimit, or after ctx has ended, is not used, whether it approves or
+// refuses, and the refusal wraps the cause of the context. A signed set that cannot
+// be read is reported as that with its own cause, whatever the result says.
+//
 // The clock is read last, after both stores answered, and that one reading
 // judges every time of the result. Age comes last among the refusals: evidence
 // that grows too old during the decision grounds nothing, and only a request
@@ -313,7 +319,6 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 	// the memory of res.
 	closing, cancel := context.WithTimeout(ctx, decisionLimit)
 	defer cancel()
-	began := time.Now()
 	res, err = g.currentResult(closing, req)
 	if err != nil {
 		return Grant{}, err
@@ -330,13 +335,20 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 		evidenceErr = checkUnchanged(ev, res, last)
 	}
 	if valueErr == nil && evidenceErr == nil {
-		valueErr = g.checkSigned(closing, req, entry)
+		signed, err := g.signed(closing, req, entry)
+		if err != nil {
+			return Grant{}, err
+		}
+		if !signed {
+			valueErr = releaseNotSigned(req)
+		}
 	}
 
-	// Nothing that takes time follows these readings. The standing depends on the
-	// clock and is reported before the findings above, so those waited for it. It
-	// must have held in both of the reads the grant rests on.
-	took, now := time.Since(began), g.now()
+	// Every answer came in time, and nothing that takes time follows this reading.
+	// The standing depends on the clock and is reported before the findings above,
+	// so those waited for it. It must have held in both of the reads the grant rests
+	// on.
+	now := g.now()
 	if err := checkStanding(res, now); err != nil {
 		return Grant{}, err
 	}
@@ -349,9 +361,6 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 	if evidenceErr != nil {
 		return Grant{}, evidenceErr
 	}
-	if took > decisionLimit {
-		return Grant{}, &errs.Detail{Err: ErrAppraisalUnavailable, Detail: "the last answers of the stores took longer than " + decisionLimit.String()}
-	}
 	if err := checkAge(last, lifetime, now); err != nil {
 		return Grant{}, err
 	}
@@ -361,17 +370,18 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 // confirm asks the signed set that approved entry about it again and then reads
 // the result again. finding is the refusal of the log value, nil when the
 // set still lists it and the result read last still holds the entry; err is
-// that of a result that cannot be read or is no longer the caller's current one.
-// A set that could not be read is reported as that, also when the entry is gone:
-// an outage is no refusal of the log value.
+// that of a store that cannot be read or of a result that is no longer the
+// caller's current one. A set that could not be read is reported as that whatever
+// the read of the result says: an outage is no refusal, and the first one is the
+// one reported.
 func (g *Gate) confirm(ctx context.Context, req Request, entry LogEntry) (last Result, finding, err error) {
 	signed, storeErr := g.signed(ctx, req, entry)
 	last, err = g.currentResult(ctx, req)
 	switch {
+	case storeErr != nil:
+		return Result{}, nil, storeErr
 	case err != nil:
 		return Result{}, nil, err
-	case storeErr != nil:
-		return last, storeErr, nil
 	case !slices.ContainsFunc(last.LogEntries, entry.sameAs):
 		return last, logValueAbsent(req), nil
 	case !signed:
@@ -393,12 +403,28 @@ func checkUnchanged(ev *ca.AttestationEvidence, res, last Result) error {
 	return &errs.Detail{Err: ErrSVIDAttestationNotAffirming, Detail: "result " + last.ID + ": changed during the decision"}
 }
 
+// ended returns why an answer given under ctx is not used: the cause of a context
+// that is cancelled or past its deadline, nil while the answer is in time. The
+// deadline is compared here too, because the context's own timer may fire late.
+func ended(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return context.Cause(ctx)
+	}
+	if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	return nil
+}
+
 // currentResult reads the result the request names and refuses one that is
-// not the caller's current one.
+// not the caller's current one. An answer that comes too late says neither.
 func (g *Gate) currentResult(ctx context.Context, req Request) (Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, decisionLimit)
 	defer cancel()
 	res, err := g.results.Result(ctx, req.Caller, req.ResultID)
+	if cause := ended(ctx); cause != nil {
+		return Result{}, &errs.Joined{Lead: ErrAppraisalUnavailable, Detail: "result " + req.ResultID, Cause: cause}
+	}
 	if err != nil && !errors.Is(err, ErrResultNotFound) {
 		return Result{}, &errs.Joined{Lead: ErrAppraisalUnavailable, Detail: "result " + req.ResultID, Cause: err}
 	}
@@ -496,25 +522,18 @@ func (g *Gate) checkValue(ctx context.Context, req Request, log []LogEntry) (Log
 }
 
 // signed asks the signed set entry names whether it lists the entry for the
-// requested service now.
+// requested service now. An answer that comes too late says neither.
 func (g *Gate) signed(ctx context.Context, req Request, entry LogEntry) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, decisionLimit)
 	defer cancel()
 	signed, err := g.releases.Signed(ctx, entry, req.Service)
+	if cause := ended(ctx); cause != nil {
+		err = cause
+	}
 	if err != nil {
 		return false, &errs.Joined{Lead: ErrAppraisalUnavailable, Detail: "signed set for service " + req.Service, Cause: err}
 	}
 	return signed, nil
-}
-
-// checkSigned refuses entry when the signed set it names cannot be read or does
-// not list it for the requested service now.
-func (g *Gate) checkSigned(ctx context.Context, req Request, entry LogEntry) error {
-	signed, err := g.signed(ctx, req, entry)
-	if err == nil && !signed {
-		return releaseNotSigned(req)
-	}
-	return err
 }
 
 // releaseNotSigned is the refusal of a log value no signed set of the tenant
