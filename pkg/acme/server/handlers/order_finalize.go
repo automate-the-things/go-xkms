@@ -1384,12 +1384,18 @@ func (s *RestService) OrderFinalizeHandler(w http.ResponseWriter, r *http.Reques
 	// it is audited now rather than after delivery. A finalization hook or a
 	// storage failure below may still abort the response, but it cannot unsign
 	// the certificate, and an audit trail that omitted it would be wrong.
+	var rooting []map[string]interface{}
+	if isEndorse01Order {
+		// Whether the EK was proven to be rooted in hardware is part of the
+		// record (go-xkms#2819).
+		rooting = append(rooting, endorseCertificateDetails(validated))
+	}
 	if auditErr := s.recordAudit(audit.EventCertificateIssued, audit.LogCertificateIssued(auditContext(r), s.auditLog,
 		auditAccountID(account.ID),
 		strconv.FormatUint(order.ID, 10),
 		cert.Subject.CommonName,
 		auditValidityDays(cert),
-		cert.SerialNumber.String())); auditErr != nil {
+		cert.SerialNumber.String(), rooting...)); auditErr != nil {
 		s.failOrder(ctx, orderDAO, order, account, start, w, common.ServerInternal("Failed to record audit event"))
 		return
 	}
@@ -2256,6 +2262,10 @@ func (s *RestService) appendIssuingChain(pem []byte) []byte {
 // the root it was bootstrapped with. A parent that was not read cannot be told
 // from a needed intermediate, and the root of a node's anchor comes from
 // CABundle, which the CA answers without its certificate store.
+//
+// The path ends at a certificate its own key signed. Equal names alone do not
+// make a root: a CA that changed its key can have an intermediate its older
+// key signed under the same name.
 func (s *RestService) clusterIssuerPath(ctx context.Context, issuer *x509.Certificate) ([]byte, error) {
 	var bundled []*x509.Certificate
 	bundle, err := s.ca.CABundle()
@@ -2268,7 +2278,7 @@ func (s *RestService) clusterIssuerPath(ctx context.Context, issuer *x509.Certif
 
 	path := []*x509.Certificate{issuer}
 	pemBytes := encodeCertificatePEM(issuer.Raw)
-	for cur := issuer; !bytes.Equal(cur.RawSubject, cur.RawIssuer); {
+	for cur := issuer; !bytes.Equal(cur.RawSubject, cur.RawIssuer) || cur.CheckSignatureFrom(cur) != nil; {
 		parent := s.parentCertificate(ctx, cur, bundled)
 		if parent == nil || slices.ContainsFunc(path, parent.Equal) {
 			s.logger.Error("ACME: the cluster CA issuer has no readable path to its root; nothing is signed",
