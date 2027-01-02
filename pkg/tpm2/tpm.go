@@ -347,8 +347,13 @@ type TPM2 struct {
 	// reported by any capability property, so they are learned by offering each
 	// defined size to TPM2_TestParms.
 	rsaKeyBits atomic.Pointer[cachedRSAKeyBits]
-	// transportGen counts the transports Open installed; the capability
-	// caches are bound to it.
+	// fillMu lets one caller at a time read the TPM into the caches above; a
+	// caller that waited for it looks at the cache again. It is taken after
+	// the transport is pinned, and nothing that holds it replaces or closes
+	// the transport.
+	fillMu sync.Mutex
+	// transportGen counts the transports Open installed and Close ended; the
+	// capability caches are bound to it.
 	transportGen atomic.Uint64
 	device       *os.File
 	// conn is the network transport (TCP, Unix socket) the TPM opened,
@@ -1571,6 +1576,12 @@ func (tpm *TPM2) closeInner(live *liveTransport, flush bool) io.Closer {
 		}
 		tpm.simulator = nil
 	}
+	// What was read from the TPM ends with its connection. The generation
+	// moves too, so that a query still running on the closed transport
+	// cannot publish an answer that is served later.
+	tpm.transportGen.Add(1)
+	tpm.deviceCaps.Store(nil)
+	tpm.rsaKeyBits.Store(nil)
 	closer := tpm.storageCloser
 	tpm.storageCloser = nil
 	return closer
