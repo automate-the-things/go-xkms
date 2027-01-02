@@ -231,16 +231,39 @@ case $scratch in
   /*) ;;
   *) echo "IN_IMAGE_SCRATCH must be an absolute path: $scratch" >&2; exit 2 ;;
 esac
-# v10: set CI_CGROUP_PARENT empty to pass no --cgroup-parent. Each /-separated
-# part starts with a letter, a digit or an underscore, so an empty, dot or
-# dash-led part is refused. A GitHub-hosted runner has no ci.slice.
+# v10: set CI_CGROUP_PARENT empty to pass no --cgroup-parent. A GitHub-hosted
+# runner has no ci.slice.
 cgroup_default=ci.slice
 if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then cgroup_default=; fi
 cgroup_parent=${CI_CGROUP_PARENT-$cgroup_default}
-cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$'
-if [ -n "$cgroup_parent" ] && ! [[ $cgroup_parent =~ $cgroup_parent_re ]]; then
-  echo "CI_CGROUP_PARENT must be a cgroup name or path such as ci.slice or /ci/builds, or empty: $cgroup_parent" >&2
-  exit 2
+# What the daemon takes depends on its cgroup driver, and it says so only at
+# `docker create`, after the cache helpers ran, so the driver is asked here.
+# - systemd: the parent is a slice unit name. Docker refuses a name that does
+#   not end in .slice or has nothing before the suffix; the runtime then
+#   expands the name at each dash (ci-builds.slice is inside ci.slice) and
+#   refuses a slash and an empty part (a--b.slice, ci-.slice).
+# - cgroupfs, or none (a rootless daemon without cgroup control): Docker takes
+#   the parent as a path, so a name or a path is right. Each /-separated part
+#   starts with a letter, a digit or an underscore, so an empty, dot or
+#   dash-led part is refused.
+# - no driver reported, or one not known here: the slice rule. A Linux daemon
+#   always reports a driver, so the answer is missing because the question
+#   failed; Docker's default on a systemd host with cgroup v2 is systemd, and
+#   a slice name is the one form that both drivers take.
+if [ -n "$cgroup_parent" ]; then
+  cgroup_driver=$(docker info --format '{{.CgroupDriver}}' 2>/dev/null || true)
+  case $cgroup_driver in
+    cgroupfs | none)
+      cgroup_want="a cgroup name or path such as ci.slice or /ci/builds"
+      cgroup_parent_re='^/?[A-Za-z0-9_][A-Za-z0-9_.@:-]*(/[A-Za-z0-9_][A-Za-z0-9_.@:-]*)*$' ;;
+    *)
+      cgroup_want="a slice name such as ci.slice or ci-builds.slice"
+      cgroup_parent_re='^[A-Za-z0-9_][A-Za-z0-9_.@:]*(-[A-Za-z0-9_.@:]+)*\.slice$' ;;
+  esac
+  if ! [[ $cgroup_parent =~ $cgroup_parent_re ]]; then
+    echo "CI_CGROUP_PARENT must be $cgroup_want with the daemon's cgroup driver (${cgroup_driver:-not reported}), or empty: $cgroup_parent" >&2
+    exit 2
+  fi
 fi
 args=(
   --name "$name"
