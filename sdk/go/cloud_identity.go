@@ -42,6 +42,18 @@ var (
 	ErrNoCredentialSource = cloudidentity.ErrNoSource
 )
 
+// FederationConfig describes how one cloud account gets its credentials by its
+// provider's federation.
+type FederationConfig = cloudidentity.FederationConfig
+
+// NewFederationCredentialSource returns a CredentialSource that exchanges the
+// X.509 identity of a cloud account for a short-lived credential of AWS, GCP
+// or Azure, and exchanges again before it expires. A refusal by the provider
+// is a *CloudAuthError.
+func NewFederationCredentialSource(cfg FederationConfig) (CredentialSource, error) {
+	return cloudidentity.NewFederationSource(cfg)
+}
+
 // NewStoreCredentialSource returns a source for account that takes its
 // credential from the one reader holds under name, and takes up a rotated one.
 // A GCP or Azure key is traded for a bearer token at the provider's token

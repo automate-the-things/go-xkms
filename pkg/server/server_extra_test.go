@@ -350,23 +350,30 @@ func TestBuildXKMSQRDBConfig_ClusterFields(t *testing.T) {
 	}
 }
 
-// TestBuildXKMSQRDBConfig_PublishedEndpoints starts a one-member cluster from
-// the built configuration and asks it what it publishes for its clients: the Raft host with the REST port, which HTTP/3
-// (xkms's QUIC API) shares, and with the gRPC port. go-qrdb's own QUIC
-// listener stays off and is not published.
-func TestBuildXKMSQRDBConfig_PublishedEndpoints(t *testing.T) {
+// oneMemberCluster is a running node that is its own shard leader, with the
+// endpoints it publishes for its clients.
+type oneMemberCluster struct {
+	node       *qrdbnode.Node
+	shardID    uint64
+	rest, grpc string
+}
+
+// startOneMemberCluster starts a one-member cluster from the configuration
+// xkmsd builds, serving REST and gRPC, with HTTP/3 on the REST port or not.
+func startOneMemberCluster(t *testing.T, http3 bool) oneMemberCluster {
+	t.Helper()
 	ports := reserveLoopbackPorts(t, 2)
 	cfg := createMinimalConfig(t)
 	cfg.Protocols.REST = true
 	cfg.Protocols.GRPC = true
-	cfg.REST.HTTP3 = boolPtr(true)
+	cfg.REST.HTTP3 = boolPtr(http3)
 	cfg.Server.RESTPort = ports.port(0)
 	cfg.Server.GRPCPort = ports.port(1)
 	cfg.Cluster = config.ClusterConfig{Enabled: true, NodeID: 1, ShardID: 1, RaftAddress: "node1.example:63001"}
 
 	s := testSealedWindowServer(t, cfg)
 	qcfg := s.buildXKMSQRDBConfig()
-	assert.True(t, qcfg.Protocols.HTTP3Enabled())
+	assert.Equal(t, http3, qcfg.Protocols.HTTP3Enabled())
 	assert.False(t, qcfg.Protocols.QUIC)
 	tlsCfg, err := s.buildUnifiedTLSConfig()
 	require.NoError(t, err)
@@ -377,24 +384,38 @@ func TestBuildXKMSQRDBConfig_PublishedEndpoints(t *testing.T) {
 		[]qrdbserver.ServerOption{qrdbserver.WithServerTLS(tlsCfg)}, serviceprincipal.Option())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, node.Close()) })
-	ctx, err := node.ServiceContext(context.Background())
+	return oneMemberCluster{
+		node:    node,
+		shardID: qcfg.Raft.ShardID,
+		rest:    net.JoinHostPort("node1.example", strconv.Itoa(ports.port(0))),
+		grpc:    net.JoinHostPort("node1.example", strconv.Itoa(ports.port(1))),
+	}
+}
+
+// TestBuildXKMSQRDBConfig_PublishedEndpoints asks a one-member cluster what it
+// publishes for its clients: the Raft host with the REST port, which HTTP/3
+// (xkms's QUIC API) shares, and with the gRPC port. go-qrdb's own QUIC
+// listener stays off and is not published.
+func TestBuildXKMSQRDBConfig_PublishedEndpoints(t *testing.T) {
+	member := startOneMemberCluster(t, true)
+	ctx, err := member.node.ServiceContext(context.Background())
 	require.NoError(t, err)
 
 	// The only member is its own leader, so the leader's endpoints are the
 	// ones it published. It publishes them in the background once elected.
 	published := func(p qrdbsdk.APIProtocol) (string, error) {
-		return node.Client().Cluster().LeaderEndpoint(ctx, qcfg.Raft.ShardID, p)
+		return member.node.Client().Cluster().LeaderEndpoint(ctx, member.shardID, p)
 	}
 	var rest string
 	require.Eventually(t, func() bool {
 		rest, err = published(qrdbsdk.APIProtocolREST)
 		return err == nil
 	}, 30*time.Second, 50*time.Millisecond, "the member published no REST endpoint")
-	assert.Equal(t, net.JoinHostPort("node1.example", strconv.Itoa(ports.port(0))), rest)
+	assert.Equal(t, member.rest, rest)
 
 	grpc, err := published(qrdbsdk.APIProtocolGRPC)
 	require.NoError(t, err)
-	assert.Equal(t, net.JoinHostPort("node1.example", strconv.Itoa(ports.port(1))), grpc)
+	assert.Equal(t, member.grpc, grpc)
 
 	_, err = published(qrdbsdk.APIProtocolQUIC)
 	var unknown *qrdbsdk.LeaderEndpointUnknownError
