@@ -98,16 +98,19 @@ the routes make today, per scope:
   `tenants:list` is
   refused tenant-b; a tenant-a caller holding every grant is refused
   tenant-b.
-- Tenant CAs and EABs. These routes take no cross grant
-  (`tenantRoute`, pkg/acme/admin/routes.go:182-196: `ca:*`,
-  `acme_eab:*`), and no `qrdbsdk.Permission*Cross` exists for them in
-  go-qrdb v0.58.7-alpha. The check asks the target authorizer for
-  `ca:<action>` / `acme_eab:<action>` on the named tenant, and its ScopeSelf
-  rule (pkg/apimodule/module_scopes.go:63) lifts a system-tenant identity
-  across tenants. Verified separately from tenant records: a system-tenant
-  caller holding `ca:create` / `acme_eab:create` is admitted to tenant-b's
-  root CA and EAB, a system-tenant caller without it is refused, and a
-  tenant-a caller holding it is refused tenant-b's.
+- Tenant CAs, inspection authorities and EABs. They are administered by the
+  tenant's own administrator (company rulings 1347 and 1584), who alone
+  makes them (the project owner's decision, company ruling 2387). The routes take
+  no cross grant (pkg/acme/admin/routes.go: `ca:*`, `acme_eab:*`), and none is
+  added. The check asks the target authorizer for `ca:<action>` /
+  `acme_eab:<action>` on the named tenant, and the scope of both is the
+  caller's own tenant, for a caller of the system tenant as for any other.
+  Tests, for every verb and on every transport that serves it: a
+  system-tenant caller holding every permission is refused tenant-b's root
+  CA, intermediate CAs, inspection authority and EABs, and reads Tenant not
+  found; tenant-b's administrator is admitted; a tenant-a caller holding
+  every permission is refused tenant-b's. The first authority of a new
+  tenant is created by that tenant's administrator.
 
 The follow-up covers both callers of `auth.AdmitTenant`, not the ACME
 admin service alone:

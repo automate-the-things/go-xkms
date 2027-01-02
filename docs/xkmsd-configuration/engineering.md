@@ -227,6 +227,11 @@ viper reads the YAML into a map before mapstructure decodes it with
     `embeddednode.ResolveNodeSeal` builds every hardware and cloud seal
     strategy from config before the node opens, and takes the PKCS#11 PIN
     and the Vault token from the pre-barrier store, not from these fields.
+    A cloud seal takes its credential from the source
+    `backends.<awskms|gcpkms|azurekv>.credential_source` names (`instance` or
+    `preseal`) and is refused without one
+    ([`../sealing-and-barrier/engineering.md`](../sealing-and-barrier/engineering.md)
+    §"Cloud seal credential"). Only a seal reads that setting.
 
   - **Still genuinely unresolvable**: every `pkg/tpm2.Config`
     hierarchy-auth/password field. There is no config-file path from

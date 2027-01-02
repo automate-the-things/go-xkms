@@ -56,7 +56,7 @@ Applies to every clustered *write* endpoint (`POST /api/v1/keys`, `POST
 |---|---|
 | REST | HTTP `421 Misdirected Request`. Headers `X-XKMS-Shard-ID`, `X-XKMS-Leader-ID`, `X-XKMS-Leader-Address`, `X-XKMS-Leader-API-Address` (`X-XKMS-Shard-ID` is always sent; each leader header is omitted, never emitted empty, when unresolved). JSON body: `{"error": "...", "shard_id": N, "leader_id": N, "leader_address": "...", "leader_api_address": "..."}` (`NotLeaderResponse`, `pkg/api/rest/errors.go`); the two addresses are omitted when unknown. Every route resolves the leader API address in one place (`redirectNotLeader`, `pkg/api/rest/leader_redirect.go`). |
 | gRPC | `codes.FailedPrecondition` status, with an `ErrorInfo` detail: `Reason: "NOT_LEADER"`, `Domain: "xkms.cluster"`, `Metadata: {shard_id, leader_id, leader_address, leader_api_address?}` (`pkg/api/grpc/errors.go:notLeaderStatus`). |
-| QUIC | Same `421` mapping as REST — QUIC is HTTP/3 served on the unified REST listener, not a separate server package. |
+| QUIC | Same `421` mapping as REST, always without `leader_api_address` and its header — QUIC is HTTP/3 served on the unified REST listener, not a separate server package. |
 | MCP | No dedicated translation — verified absent: `pkg/api/mcp` calls neither `AsNotLeader` nor constructs an `ErrNotLeader`-aware response. A write against a follower reaches the same servicer-level `xkms.ErrNotLeader`, but MCP surfaces it through its generic error path (the error's plain text), without the structured shard/leader metadata REST and gRPC attach. |
 
 `leader_address` is the leader's **Raft peer** address — not dialable as an
@@ -64,9 +64,10 @@ API endpoint. `leader_api_address` is the address to dial to reach the
 leader over the **same** API protocol the failed request used, resolved via
 `XKMSService.ClusterLeaderEndpoint(ctx, protocol)`
 (`pkg/xkms/servicer_cluster.go`); it is empty (and omitted) when the leader
-has advertised nothing for that protocol. Every gRPC RPC and every REST and
-QUIC route resolves it. QUIC resolves to the leader's REST endpoint, because
-HTTP/3 shares the REST port. The follower looks the address up as its own
+has advertised nothing for that protocol. Every gRPC RPC and every REST
+route resolves it. A QUIC caller is never given one: a member serves HTTP/3 on
+its REST port only when `rest.http3` is on, and the cluster registry does not
+hold that setting. The follower looks the address up as its own
 service principal, so the answer does not depend on the caller's rights.
 
 ## Redirect behavior
@@ -74,7 +75,29 @@ service principal, so the answer does not depend on the caller's rights.
 - The SDK client follows a not-leader response that carries
   `leader_api_address`. Without that address it returns the not-leader error
   to the caller, who must send the write to the leader. This is the case when
-  the follower cannot resolve the address, for example during an election.
+  the follower cannot resolve the address, for example during an election, and
+  always over QUIC.
+- The Go SDK's SSH client (`sdk/go/client/ssh`) and login client
+  (`xkms.LoginClient`) follow the REST redirect in the same way. Both take the
+  leader's address from an answer of the configured server only, not from a
+  host that an HTTP redirect led to.
+- A REST or QUIC request that used up a one-time input before the follower's
+  write was refused is not redirected, because the leader would refuse the
+  same input. It answers `409 Conflict` without leader headers, and the message
+  names the step that is left:
+
+  | Request | What was done | Step that is left |
+  |---|---|---|
+  | passkey registration (SDK and browser routes) | passkey not saved | add the passkey again when signed in; a new account must be deleted by an administrator before its address can register again |
+  | passkey registration (SDK and browser routes) | passkey saved, no token issued | sign in with the new passkey |
+  | invitation, passkey | passkey not saved | start again with the same invitation |
+  | invitation, passkey | passkey saved, account not activated | an administrator deletes the account and sends a new invitation |
+  | invitation, passkey or PIV | account active, invitation not marked as redeemed | sign in |
+  | peer attestation | challenge used up | start again from the first step |
+  | key import or unwrap | import token used up | start again from the first step |
+  | OIDC credential | authorization code or refresh token used up at the provider | log in again |
+
+  An import whose token is not used up answers `421` as any other write. A used-up refresh token answers `401`: the caller signs in again.
 - The SDK client follows a not-leader response **once**; a second one is
   returned to the caller unchanged rather than chased, so a leadership flap
   cannot cause a redirect loop.
@@ -92,7 +115,7 @@ service principal, so the answer does not depend on the caller's rights.
 ## Advertised endpoints
 
 Each node publishes its own client-facing API endpoints (keyed by protocol:
-`rest`, `grpc`, `quic`, `mcp` — a protocol absent from the map means that
+`rest`, `grpc`, `mcp` — a protocol absent from the map means that
 node does not serve it) into the cluster registry, derived from
 the host part of `cluster.raft_address` plus each enabled protocol's
 configured port. The Raft port is never used. A wildcard host advertises
