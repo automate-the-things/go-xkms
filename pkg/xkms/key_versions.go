@@ -192,13 +192,56 @@ func recordTenant(tenantID string) string {
 	return tenantID
 }
 
+// isSecretKey reports whether attrs describes a symmetric key.
+func isSecretKey(attrs *types.KeyAttributes) bool {
+	return attrs.IsSymmetric() ||
+		(attrs.KeyType == types.KeyTypeSecret && attrs.KeyAlgorithm == x509.UnknownPublicKeyAlgorithm && attrs.QuantumAttributes == nil)
+}
+
+// keyNameHolders returns the service's keys among keys (see isServiceKey),
+// without the secret keys whose name a key pair of the same tenant has. A
+// backend may hold both under one name; the key pair has the name, with every
+// version of it, whatever order the backend lists them in.
+//
+// A full Key ID, which names the key's type and algorithm too, still reaches
+// a secret key that has the key pair's own name, and one that selects both is
+// refused as ambiguous (see versionsSelected). It does not reach a secret key
+// named like a version of the key pair ("shared--v2" beside "shared"): the
+// service creates no key by such a name, and reads it as version 2 of
+// "shared", which it refuses unless the record of that name has a version 2.
+// The backup's hardware key list fails on either secret key, as neither is
+// in the service's listing under a name of its own.
+func keyNameHolders(keys []*types.KeyAttributes) []*types.KeyAttributes {
+	group := func(attrs *types.KeyAttributes) keyGroup {
+		return keyGroup{tenant: recordTenant(attrs.TenantID), keyID: keyversion.BaseKeyID(attrs.CN)}
+	}
+	pairs := make(map[keyGroup]struct{})
+	for _, attrs := range keys {
+		if attrs != nil && !isSecretKey(attrs) {
+			pairs[group(attrs)] = struct{}{}
+		}
+	}
+	holders := make([]*types.KeyAttributes, 0, len(keys))
+	for _, attrs := range keys {
+		if attrs == nil || !isServiceKey(attrs) {
+			continue
+		}
+		if _, taken := pairs[group(attrs)]; taken && isSecretKey(attrs) {
+			continue
+		}
+		holders = append(holders, attrs)
+	}
+	return holders
+}
+
 // versionsIn collects the backend keys in keys that are versions of keyID
 // and belong to tenant ("" is the system tenant). The same key ID can belong
-// to more than one tenant on an unscoped view; only tenant's are kept.
+// to more than one tenant on an unscoped view; only tenant's are kept. A key
+// pair keeps the name from a secret key (see keyNameHolders).
 func versionsIn(keys []*types.KeyAttributes, keyID, tenant string) map[uint32]*types.KeyAttributes {
 	present := make(map[uint32]*types.KeyAttributes)
-	for _, attrs := range keys {
-		if attrs == nil || recordTenant(attrs.TenantID) != tenant {
+	for _, attrs := range keyNameHolders(keys) {
+		if recordTenant(attrs.TenantID) != tenant {
 			continue
 		}
 		n := uint32(1)
@@ -223,7 +266,7 @@ func versionsSelected(keys []*types.KeyAttributes, keyID, tenant string, sel *ty
 	}
 	selected := make([]*types.KeyAttributes, 0, len(keys))
 	for _, attrs := range keys {
-		if attrs != nil && selects(sel, attrs) {
+		if attrs != nil && isServiceKey(attrs) && selects(sel, attrs) {
 			selected = append(selected, attrs)
 		}
 	}
@@ -308,24 +351,22 @@ func selects(sel, attrs *types.KeyAttributes) bool {
 // or ErrKeyNotFound when the key has no version there: keyID's own backend
 // key when it exists, else the highest version found. Every version of a key
 // has the same algorithm and purpose, so a transport that only needs to know
-// whether the key exists and what kind it is reads it from here. A version
+// whether the key exists and what kind it is reads it from here. An incomplete
+// listing is used as notListed says. A version
 // name ("K--v2") is refused with *keyversion.ReservedKeyIDError: versions are
 // reached through their key.
 func FindKeyAttributes(ctx context.Context, b Backend, keyID string) (*types.KeyAttributes, error) {
 	if _, _, ok := keyversion.Parse(keyID); ok {
 		return nil, &keyversion.ReservedKeyIDError{KeyID: keyID}
 	}
-	keys, err := b.ListKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
+	keys, listErr := b.ListKeys(ctx)
 	present := versionsIn(keys, keyID, viewTenant(b))
 	var highest uint32
 	for n := range present {
 		highest = max(highest, n)
 	}
 	if highest == 0 {
-		return nil, ErrKeyNotFound
+		return nil, notListed(listErr)
 	}
 	if attrs, ok := present[1]; ok {
 		return attrs, nil
@@ -336,7 +377,9 @@ func FindKeyAttributes(ctx context.Context, b Backend, keyID string) (*types.Key
 // resolveKey resolves keyID in b, the view of the backend registered as
 // backendName, to its versions. The key is found when any of its versions
 // has a backend key; its record is read from the version store, or is the
-// implicit one when the key has none or no store is wired.
+// implicit one when the key has none or no store is wired. A listing that
+// could not read every key serves as notListed says, and fails the resolution
+// when the record names a version it lacks.
 func (s *XKMSService) resolveKey(ctx context.Context, b Backend, backendName, keyID string) (*versionedKey, error) {
 	return s.resolveKeyOf(ctx, b, backendName, keyID, viewTenant(b))
 }
@@ -363,16 +406,13 @@ func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backend
 	if _, _, ok := keyversion.Parse(keyID); ok {
 		return nil, &keyversion.ReservedKeyIDError{KeyID: keyID}
 	}
-	keys, err := b.ListKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
+	keys, listErr := b.ListKeys(ctx)
 	present, err := versionsSelected(keys, keyID, tenant, sel)
 	if err != nil {
 		return nil, err
 	}
 	if len(present) == 0 {
-		return nil, ErrKeyNotFound
+		return nil, notListed(listErr)
 	}
 	k := &versionedKey{
 		backend:     b,
@@ -395,16 +435,17 @@ func (s *XKMSService) resolveKeySelected(ctx context.Context, b Backend, backend
 	// a version that the listing, taken first, missed. A listing taken after
 	// the record was loaded holds every version that record names.
 	if k.listingMisses() {
-		keys, err := b.ListKeys(ctx)
-		if err != nil {
-			return nil, err
-		}
+		keys, listErr := b.ListKeys(ctx)
 		if k.present, err = versionsSelected(keys, keyID, k.tenant, sel); err != nil {
 			return nil, err
 		}
 		// The key was deleted between the two listings.
 		if len(k.present) == 0 {
-			return nil, ErrKeyNotFound
+			return nil, notListed(listErr)
+		}
+		// The version may be the key the listing could not read.
+		if listErr != nil && k.listingMisses() {
+			return nil, listErr
 		}
 	}
 	return k, nil
@@ -607,13 +648,100 @@ type rotation struct {
 	key     crypto.PrivateKey
 }
 
-// claimReleaseTimeout bounds the release of a rotation's claim, which runs
-// detached from the request's cancellation.
 // rotateCondition is a condition rotateKey checks while it holds the key's
 // claim; an error refuses the rotation.
 type rotateCondition func(ctx context.Context, k *versionedKey) error
 
+// claimReleaseTimeout bounds the release of a rotation's claim, which runs
+// detached from the request's cancellation.
 const claimReleaseTimeout = 30 * time.Second
+
+// versionClaim is the version lock and the version claim of one key, held by
+// an operation that is not a rotation while no rotation of the key, in any
+// process, may record a version (claimVersions). The zero claim, of a service
+// without a version store, holds nothing.
+type versionClaim struct {
+	store                      *keyversion.Store
+	tenant, backendName, keyID string
+	token                      string
+	unlock                     func()
+	// implicit reports that the key had no version record: the claim
+	// stored one, which goes with the claim.
+	implicit bool
+	// current is the key's current version when the claim was taken.
+	current uint32
+}
+
+// claimVersions takes the version lock of the key keyID, then its version
+// claim. A rotation in flight in another process holds the claim, and then a
+// *keyversion.VersionConflictError is returned. The version lock comes before
+// the policy lock.
+func (s *XKMSService) claimVersions(ctx context.Context, tenant, backendName, keyID string) (*versionClaim, error) {
+	store := s.keyVersions.load()
+	if store == nil {
+		return &versionClaim{}, nil
+	}
+	unlock := store.Lock(tenant, backendName, keyID)
+	rec, found, err := store.Load(ctx, tenant, backendName, keyID)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	var expected *keyversion.Record
+	if found {
+		expected = rec
+	}
+	token, _, err := store.Claim(ctx, tenant, backendName, keyID, expected)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
+	return &versionClaim{
+		store: store, tenant: tenant, backendName: backendName, keyID: keyID,
+		token: token, unlock: unlock, implicit: !found, current: max(rec.Current, 1),
+	}, nil
+}
+
+// currentVersionIn is the current version the version record of k holds, 1 for
+// a key without one or a service without a version store.
+func (s *XKMSService) currentVersionIn(ctx context.Context, k *versionedKey) (uint32, error) {
+	store := s.keyVersions.load()
+	if store == nil {
+		return 1, nil
+	}
+	rec, _, err := store.Load(ctx, k.tenant, k.backendName, k.keyID)
+	if err != nil {
+		return 0, err
+	}
+	return max(rec.Current, 1), nil
+}
+
+// Release gives the claim and the lock up, under a bounded context detached
+// from the cancellation of ctx. The version record is deleted when the claim
+// stored it, or when gone reports that the key's last material is gone: a
+// record left behind refuses a new key under the same ID (refuseRotatedKeyID).
+// Nothing else writes the record while the claim is held. A claim held past
+// keyversion.ClaimTTL can be taken over: a record that then names another
+// current version is the one of a committed rotation, and it is kept.
+func (c *versionClaim) Release(ctx context.Context, gone bool) error {
+	if c.store == nil {
+		return nil
+	}
+	defer c.unlock()
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
+	defer cancel()
+	if gone || c.implicit {
+		rec, _, err := c.store.Load(rctx, c.tenant, c.backendName, c.keyID)
+		if err != nil {
+			return err
+		}
+		if max(rec.Current, 1) != c.current {
+			return nil
+		}
+		return c.store.Delete(rctx, c.tenant, c.backendName, c.keyID)
+	}
+	return c.store.Release(rctx, c.tenant, c.backendName, c.keyID, c.token)
+}
 
 // rotateKey creates the next version of keyID in b, the view of the backend
 // registered as backendName, and makes it current. The new version is a new
@@ -627,18 +755,55 @@ const claimReleaseTimeout = 30 * time.Second
 // key, in any process, can record a version while when runs, so a decision
 // it makes from the stored records still holds when the version is created.
 func (s *XKMSService) rotateKey(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition) (*rotation, error) {
-	return s.rotateKeyAmending(ctx, b, backendName, keyID, when, nil)
+	return s.rotateKeyAt(ctx, b, backendName, keyID, when, nil, time.Time{})
+}
+
+// errKeyGoneBeforeRotation is ErrKeyNotFound for a key that existed when its
+// rotation was asked for and was deleted before the rotation held its claim.
+var errKeyGoneBeforeRotation = fmt.Errorf("%w: deleted before its rotation", ErrKeyNotFound)
+
+// goneBeforeRotation returns errKeyGoneBeforeRotation for the error of
+// resolving a key that is gone, and any other error as it is.
+func goneBeforeRotation(err error) error {
+	if errors.Is(err, ErrKeyNotFound) {
+		return errKeyGoneBeforeRotation
+	}
+	return err
+}
+
+// refuseRotation refuses to rotate k while its policy record is not enabled --
+// a key pending deletion, revoked or disabled keeps the versions it has,
+// whichever entry point asks -- or carries a whole-key deletion that has not
+// settled, whose material may be partly gone (deletionUnresolved).
+func (s *XKMSService) refuseRotation(ctx context.Context, k *versionedKey) error {
+	rec, err := s.loadPolicyRecord(ctx, k)
+	if err != nil {
+		return err
+	}
+	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
+		return &keypolicy.KeyUnavailableError{KeyID: k.keyID, Status: status}
+	}
+	if deletionUnresolved(rec) {
+		return ErrKeyDeletionInProgress
+	}
+	return nil
 }
 
 // rotateAmend changes the version record a rotation commits, once the new
 // version next is in it; an error refuses the rotation.
 type rotateAmend func(rec *keyversion.Record, next uint32) error
 
-// rotateKeyAmending is rotateKey, and applies amend, if not nil, to the
-// record it commits after adding the new version: the change is written in
-// the same guarded write as the version, so either both are committed or
-// neither is, and no other rotation can come between them.
-func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition, amend rotateAmend) (*rotation, error) {
+// rotateKeyAt is rotateKey, and applies amend, if not nil, to the record it
+// commits after adding the new version: the change is written in the same
+// guarded write as the version, so either both are committed or neither is,
+// and no other rotation can come between them.
+//
+// The new version is recorded as created at the process clock or notBefore,
+// whichever is later. A scheduled rotation passes the host's tick, so the
+// next deadline its reconciliation sets from the creation time is past the
+// tick that judged the key due: the same tick, repeated, finds it not due
+// even when it runs ahead of the process clock.
+func (s *XKMSService) rotateKeyAt(ctx context.Context, b Backend, backendName, keyID string, when rotateCondition, amend rotateAmend, notBefore time.Time) (*rotation, error) {
 	k, err := s.resolveKey(ctx, b, backendName, keyID)
 	if err != nil {
 		return nil, err
@@ -647,26 +812,23 @@ func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendN
 	if err != nil {
 		return nil, err
 	}
+	// Refused here without waiting for the lock, which a deletion holds
+	// until the key's material is gone.
+	if err := s.refuseRotation(ctx, k); err != nil {
+		return nil, err
+	}
 
 	// The record is read again under the key's lock, so two rotations of
 	// one key never create the same version.
 	unlock := store.Lock(k.tenant, backendName, keyID)
 	defer unlock()
 	if k, err = s.resolveKey(ctx, b, backendName, keyID); err != nil {
+		return nil, goneBeforeRotation(err)
+	}
+	if err := s.refuseRotation(ctx, k); err != nil {
 		return nil, err
 	}
-	// Only an enabled key is rotated: a key pending deletion, revoked or
-	// disabled keeps the versions it has, whichever entry point asks.
-	rec, err := s.loadPolicyRecord(ctx, k)
-	if err != nil {
-		return nil, err
-	}
-	if status := rec.EffectiveStatus(); status != keypolicy.StatusEnabled {
-		return nil, &keypolicy.KeyUnavailableError{KeyID: keyID, Status: status}
-	}
-
-	cur, err := k.current()
-	if err != nil {
+	if _, err := k.current(); err != nil {
 		return nil, err
 	}
 	// read is the record as read above (nil when none is stored), the
@@ -692,7 +854,8 @@ func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendN
 	// ClaimTTL and resumes therefore only removes or creates the key under
 	// its own reserved name, never under the name of the rotation that took
 	// its claim over, and fails to record it (Codex finding 2, #2218).
-	token, next, err := store.Claim(ctx, k.tenant, backendName, keyID, read)
+	tenant := k.tenant
+	token, next, err := store.Claim(ctx, tenant, backendName, keyID, read)
 	if err != nil {
 		return nil, err
 	}
@@ -703,7 +866,26 @@ func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendN
 	release := func(err error) error {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
 		defer cancel()
-		return errors.Join(err, store.Release(rctx, k.tenant, backendName, keyID, token))
+		if read == nil && errors.Is(err, errKeyGoneBeforeRotation) {
+			// The record is the one the claim stored; left behind, it
+			// would refuse a new key under this ID.
+			return errors.Join(err, store.Delete(rctx, tenant, backendName, keyID))
+		}
+		return errors.Join(err, store.Release(rctx, tenant, backendName, keyID, token))
+	}
+	// Read again under the claim: a deletion elsewhere may have started, or
+	// have removed the key and its records, since the key was read above.
+	// None can start now, as a deletion takes this claim first
+	// (guardedDelete).
+	if k, err = s.resolveKey(ctx, b, backendName, keyID); err != nil {
+		return nil, release(goneBeforeRotation(err))
+	}
+	if err := s.refuseRotation(ctx, k); err != nil {
+		return nil, release(err)
+	}
+	cur, err := k.current()
+	if err != nil {
+		return nil, release(err)
 	}
 	if when != nil {
 		if err := when(ctx, k); err != nil {
@@ -757,7 +939,11 @@ func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendN
 	// an expired claim over reserves a higher version, so no other rotation
 	// creates or records a key under it. Only a definite conflict removes
 	// the key; a store error may hide a write that went through.
-	k.record.AddCurrent(next, time.Now().UTC(), callerSubject(ctx))
+	createdAt := s.processNow().UTC()
+	if notBefore.After(createdAt) {
+		createdAt = notBefore.UTC()
+	}
+	k.record.AddCurrent(next, createdAt, callerSubject(ctx))
 	if amend != nil {
 		if err := amend(k.record, next); err != nil {
 			dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), claimReleaseTimeout)
@@ -778,6 +964,9 @@ func (s *XKMSService) rotateKeyAmending(ctx context.Context, b Backend, backendN
 			}
 		}
 		return nil, release(err)
+	}
+	if s.versionCommittedHook != nil {
+		s.versionCommittedHook(keyID)
 	}
 	// The new version is committed: the rotation has happened whatever
 	// follows. A failure to move the usage counters to it is logged, not

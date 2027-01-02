@@ -26,6 +26,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -37,6 +38,7 @@ import (
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/evidence"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/format"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/akchain"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/withdrawals"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/refvalue"
@@ -80,21 +82,15 @@ const (
 	EndorsementEKRoot EndorsementKind = "ek-root"
 )
 
-// endorsementKinds is the closed set of kinds.
-var endorsementKinds = map[EndorsementKind]bool{
-	EndorsementReferenceSigner: true,
-	EndorsementAKRoot:          true,
-	EndorsementAndroidRoot:     true,
-	EndorsementEKRoot:          true,
-}
+// The endorsement kinds are reference-signer, which is no evidence format
+// and stays fixed, and the root purposes the registered evidence formats
+// declare (format.Entry.RootPurposes). A root purpose anchors a certificate
+// chain, so a pinned public key cannot stand in for it.
 
-// certificateOnlyKinds are the endorsement kinds that anchor a certificate
-// chain, so a pinned public key cannot stand in for them.
-var certificateOnlyKinds = map[EndorsementKind]bool{
-	EndorsementAKRoot:      true,
-	EndorsementAndroidRoot: true,
-	EndorsementEKRoot:      true,
-}
+// shippedRootKinds are the root purposes of the formats the server ships
+// (tpm, the launch log and Android key attestation). An Appraiser given no
+// format registry (WithFormats) accepts these.
+var shippedRootKinds = []EndorsementKind{EndorsementAKRoot, EndorsementAndroidRoot, EndorsementEKRoot}
 
 // Appraisal check names.
 const (
@@ -246,28 +242,33 @@ type AppraiseQuoteRequest struct {
 	PCRBank string `json:"pcr_bank,omitempty"`
 
 	// LaunchLog is the node measurement log of a measured launch. When it
-	// is non-nil the quoted registers it logs launches on are launch
-	// registers: the boot event log leaves them out, the log must replay to
-	// each of them, and the reference values judge the launches it records,
-	// exactly as AppraiseHost judges a measured launch. Optional. A present
-	// but empty log is evidence too, so JSON keeps it: an absent log is
-	// null and an empty one is [], never both dropped.
+	// is non-nil it must replay to each of the Appraiser's launch registers
+	// (WithLaunchRegisters): the boot event log leaves those out and the
+	// reference values judge the launches it records on them, exactly as
+	// AppraiseHost judges a measured launch. Without configured registers it
+	// must replay to the quoted registers it names, judged as any other.
+	// Optional. A present but empty log is evidence too, so JSON keeps it:
+	// an absent log is null and an empty one is [], never both dropped.
 	LaunchLog []MeasurementLogEntry `json:"launch_log,omitzero"`
 
 	// IMALog is the kernel's binary IMA measurement list
-	// (binary_runtime_measurements), templates ima-ng and ima-sig. When it
-	// is present the list is proven against quoted register 10 and its
+	// (binary_runtime_measurements), templates ima-ng, ima-sig, ima-modsig
+	// and ima-buf. When it is present the list is proven against quoted register 10 and its
 	// files compared with the signed reference values' file entries: the
 	// check ima-log and the os layer's claims. Optional. A present list is
 	// always parsed, an empty one included (it is malformed evidence), so
 	// JSON keeps the difference: an absent list is omitted and an empty one
 	// is "", never dropped.
 	IMALog []byte `json:"ima_log,omitzero"`
+
+	// platformTPM requires the attestation key of a platform's own TPM: the
+	// key of a virtual TPM is then not accepted. AppraiseHost sets it.
+	platformTPM bool
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
-// log, its launch registers the quoted registers the log has an entry on;
-// nil without a launch log.
+// log, its launch registers the quoted registers the log has an entry on,
+// which steer its replay alone (launchPCRsFromLog); nil without a launch log.
 func (req *AppraiseQuoteRequest) launchEvidence() *HostEvidence {
 	if req == nil || req.LaunchLog == nil {
 		return nil
@@ -388,6 +389,17 @@ type AttestationResult struct {
 	FirmwareStages StageList `json:"firmware_stages,omitempty"`
 	BootStages     StageList `json:"boot_stages,omitempty"`
 
+	// UEFIFirmware and UEFIBoot are the claims a PC or UEFI platform's log
+	// makes without a stage table: the first measurement, firmware, option
+	// ROMs and Secure Boot state in the firmware layer; the unified kernel
+	// image, kernel, command line and initrd in the boot layer. They are
+	// made only when the quote and the replay pass and the baseline is not
+	// forged. An event the log does not place is StageUnclassified; it
+	// keeps its layer's signed result from affirming and leaves the
+	// baseline's outcome as it is.
+	UEFIFirmware StageList `json:"uefi_firmware,omitempty"`
+	UEFIBoot     StageList `json:"uefi_boot,omitempty"`
+
 	// AppraisedAt is when the appraisal ran.
 	AppraisedAt time.Time `json:"appraised_at"`
 
@@ -415,8 +427,48 @@ type AttestationResult struct {
 
 	// PolicyExceptions are the launches among LaunchEntries the launch
 	// policy admitted only by an exception (an allow-unsigned grant). Like
-	// LaunchEntries they come only from a log that replays.
+	// LaunchEntries they come only from a log that replays. An empty list
+	// proves no exception since boot only when LaunchCoverage is
+	// LaunchCoverageSinceBoot: an empty list alone is not a clean history.
 	PolicyExceptions []PolicyException `json:"policy_exceptions,omitempty"`
+
+	// LaunchCoverage says how much launch history a submitted launch log
+	// proves: empty without a log, else LaunchCoverageUnproven,
+	// LaunchCoverageSinceReset or LaunchCoverageSinceBoot.
+	LaunchCoverage string `json:"launch_coverage,omitempty"`
+}
+
+const (
+	// LaunchCoverageUnproven is a launch log that proves no launch history:
+	// no launch register is configured, the quote is not verified, the log
+	// does not replay, it names a register outside the verified replay (one
+	// that is not replayed, or in another bank), if only by an anchor, or
+	// its first entry on a launch register is not an anchor at the reset
+	// value.
+	// LaunchEntries and PolicyExceptions, when set, are launches the replay
+	// proves; others may be missing.
+	LaunchCoverageUnproven = "unproven"
+	// LaunchCoverageSinceReset is a log whose every launch is proven, on
+	// registers of which one can be reset during a boot (PCRs 16 to 23): the
+	// launches and exceptions are those since the register's last reset,
+	// and earlier ones may be missing.
+	LaunchCoverageSinceReset = "since-reset"
+	// LaunchCoverageSinceBoot is a log whose every launch is proven, on
+	// registers only a platform reset clears, each replayed from an anchor
+	// at its reset value: the launches and exceptions are every one since
+	// boot.
+	LaunchCoverageSinceBoot = "since-boot"
+)
+
+// lastBootLaunchPCR is the last register only a platform reset clears:
+// above it a process can reset PCRs 16 and 23, and a dynamic launch (DRTM)
+// PCRs 17 to 22, so a replay proves history only since the last reset.
+const lastBootLaunchPCR = 15
+
+// resettableLaunchRegister reports whether one of registers can be reset
+// during a boot.
+func resettableLaunchRegister(registers []uint32) bool {
+	return slices.ContainsFunc(registers, func(index uint32) bool { return index > lastBootLaunchPCR })
 }
 
 // ResultFormatVersion is the AttestationResult format this code writes.
@@ -536,6 +588,12 @@ type Appraiser struct {
 	// intermediates of a tenant's own CA hierarchy; an EK issued under one
 	// is platform-rooted. Nil resolves none.
 	tenantEndorsementIntermediates TenantEndorsementIntermediates
+	// formats is the format registry whose root purposes are the
+	// endorsement kinds; nil accepts the shipped formats' (shippedRootKinds).
+	formats *format.Registry
+	// formatsSet records that WithFormats was given, so a nil registry is
+	// refused rather than read as the shipped formats.
+	formatsSet bool
 }
 
 // TenantEndorsementIntermediates returns the active and the revoked TPM
@@ -559,8 +617,11 @@ func WithTenantEndorsementIntermediates(source TenantEndorsementIntermediates) O
 // launch. AppraiseQuote replays a submitted launch log to each of them: one
 // the log records nothing for, or the quote does not cover, leaves the
 // appraisal absent, so an omitted register never yields launches stated as
-// proven. Without it a submitted log is still replayed but proves no
-// launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
+// proven. A register only the submitted log names is not a launch register:
+// the log never adds to this set, and a launch it records on another quoted
+// register leaves every launch unproven. Without this option a submitted log
+// is still replayed to the quoted registers it names, which every other check
+// judges as ordinary registers, but proves no launches (AttestationResult.LaunchEntries and PolicyExceptions stay unset).
 func WithLaunchRegisters(indices ...uint32) Option {
 	return func(a *Appraiser) {
 		registers := slices.Clone(indices)
@@ -624,16 +685,31 @@ func WithClock(now func() time.Time) Option {
 	}
 }
 
-// WithResults records the result of every appraised quote that verified as
-// the latest of its attestation key in results. A result that cannot be
-// recorded fails the appraisal.
+// WithResults keeps every result in results by its identifier, and records
+// the result of an appraised quote that verified as the latest of its
+// attestation key. A result that cannot be kept or recorded fails the
+// appraisal. The store of results must be an AtomicResultStore.
 func WithResults(results *Results) Option {
 	return func(a *Appraiser) {
 		a.results = results
 	}
 }
 
-// NewAppraiser returns an Appraiser over store.
+// WithFormats sets the format registry whose entries' root purposes are the
+// endorsement kinds, beside reference-signer, the Appraiser stores. Without
+// it the shipped formats' root purposes are; a nil registry is refused by
+// NewAppraiser.
+func WithFormats(formats *format.Registry) Option {
+	return func(a *Appraiser) {
+		a.formats = formats
+		a.formatsSet = true
+	}
+}
+
+// NewAppraiser returns an Appraiser over store. A results store without
+// conditional writes (WithResults) is a *ConfigError wrapping
+// ErrResultKeepNotAtomic. A nil format registry (WithFormats) is a
+// *ConfigError.
 func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	if store == nil {
 		return nil, &ConfigError{Field: "store", Reason: "is required"}
@@ -641,6 +717,14 @@ func NewAppraiser(store *Store, opts ...Option) (*Appraiser, error) {
 	a := &Appraiser{store: store, now: time.Now}
 	for _, opt := range opts {
 		opt(a)
+	}
+	if a.formatsSet && a.formats == nil {
+		return nil, &ConfigError{Field: "formats", Reason: "is nil"}
+	}
+	// Every appraisal keeps its result, so a store that cannot is refused
+	// here and not by each appraisal.
+	if a.results != nil && !a.results.keeps() {
+		return nil, &ConfigError{Field: "results", Reason: "store cannot keep a result", Cause: ErrResultKeepNotAtomic}
 	}
 	return a, nil
 }
@@ -653,7 +737,7 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	if err := ValidateName(req.Name); err != nil {
 		return nil, err
 	}
-	certPEM, keyPEM, err := canonicalEndorsement(req)
+	certPEM, keyPEM, err := canonicalEndorsement(req, a.rootKinds())
 	if err != nil {
 		return nil, err
 	}
@@ -670,25 +754,50 @@ func (a *Appraiser) PutEndorsement(ctx context.Context, tenant string, req *PutE
 	return endorsement, nil
 }
 
-// validateEndorsement checks the kind and that the anchor material parses.
+// validateEndorsement checks the kind against the shipped formats' root
+// purposes and that the anchor material parses.
 func validateEndorsement(req *PutEndorsementRequest) error {
-	_, _, err := canonicalEndorsement(req)
+	_, _, err := canonicalEndorsement(req, shippedRootKinds)
 	return err
+}
+
+// rootKinds returns the endorsement kinds the registered formats declare as
+// their root purposes, sorted; the shipped ones without a format registry.
+func (a *Appraiser) rootKinds() []EndorsementKind {
+	if a.formats == nil {
+		return shippedRootKinds
+	}
+	purposes := a.formats.RootPurposes()
+	kinds := make([]EndorsementKind, 0, len(purposes))
+	for _, p := range purposes {
+		kinds = append(kinds, EndorsementKind(p))
+	}
+	return kinds
+}
+
+// kindsReason names the kinds an endorsement may have.
+func kindsReason(rootKinds []EndorsementKind) string {
+	names := []string{string(EndorsementReferenceSigner)}
+	for _, k := range rootKinds {
+		names = append(names, string(k))
+	}
+	return "kind must be one of " + strings.Join(names, ", ")
 }
 
 // canonicalEndorsement validates an endorsement upload and returns the PEM
 // to persist: the validated certificate's or public key's DER, re-encoded,
 // never the caller's bytes. Input with any PEM block beyond the one
 // certificate or key is refused, so no other material is ever stored.
-func canonicalEndorsement(req *PutEndorsementRequest) (certPEM, keyPEM []byte, err error) {
-	if !endorsementKinds[req.Kind] {
-		return nil, nil, &EndorsementInvalidError{Reason: "kind must be reference-signer, ak-root, android-root or ek-root"}
+func canonicalEndorsement(req *PutEndorsementRequest, rootKinds []EndorsementKind) (certPEM, keyPEM []byte, err error) {
+	rootKind := slices.Contains(rootKinds, req.Kind)
+	if req.Kind != EndorsementReferenceSigner && !rootKind {
+		return nil, nil, &EndorsementInvalidError{Reason: kindsReason(rootKinds)}
 	}
 	hasCert, hasKey := len(req.CertificatePEM) > 0, len(req.PublicKeyPEM) > 0
 	if hasCert == hasKey {
 		return nil, nil, &EndorsementInvalidError{Reason: "exactly one of certificate_pem and public_key_pem is required"}
 	}
-	if certificateOnlyKinds[req.Kind] && !hasCert {
+	if rootKind && !hasCert {
 		return nil, nil, &EndorsementInvalidError{Reason: "an " + string(req.Kind) + " endorsement is a CA certificate"}
 	}
 	if hasCert {
@@ -919,7 +1028,7 @@ func (a *Appraiser) verifyCoRIM(ctx context.Context, tenant string, signed []byt
 
 // referenceBanks are the PCR banks reference values may cover. SHA-1 is not
 // one: a SHA-1 bank is never appraised.
-var referenceBanks = []crypto.Hash{crypto.SHA256, crypto.SHA384, crypto.SHA512}
+var referenceBanks = pcrBankHashes()
 
 // referenceValuesRecord builds the stored record of a verified CoRIM.
 func referenceValuesRecord(name string, signed []byte, manifest *refvalue.Manifest, storedAt time.Time) (*ReferenceValues, error) {
@@ -1093,18 +1202,20 @@ func (a *Appraiser) Results() *Results {
 	return a.results
 }
 
+// ErrUnsupportedResultFormat reports a result whose format version is not
+// ResultFormatVersion: a stored one is not read and a new one is not stored.
+var ErrUnsupportedResultFormat = errors.New("attestation results: unsupported result format version")
+
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found
-// divergent, which a host appraiser reports in detail. launchPCRs are quoted
-// registers extended at container launch: the event-log replay leaves them
-// to the baseline.
+// divergent, which a host appraiser reports in detail. host's launch
+// registers are extended at container launch, so the event-log replay leaves
+// them to the baseline; registers only the submitted launch log names are
+// judged there as any other.
 func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *AppraiseQuoteRequest, host *HostEvidence) (*AttestationResult, []pcrDivergence, []PCRDivergence, *latestRecord, error) {
 	if req == nil {
 		return nil, nil, nil, nil, ErrNilRequest
 	}
-	var launchPCRs []uint32
-	if host != nil {
-		launchPCRs = host.LaunchPCRs
-	}
+	launchPCRs := trustedLaunchPCRs(host)
 	// A reference-values name that can never name a record is refused
 	// before any result exists: the result, kept by its identifier, would
 	// otherwise carry the caller's name at request size.
@@ -1132,15 +1243,19 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	result.Checks = append(result.Checks, akCheck)
-	result.TrustAnchor = anchor
 	if akLeaf != nil && akCheck.Outcome == AppraisalPass {
 		rootClass, err := a.rootClass(ctx, tenant, akLeaf, req.EKCertificatePEM, now, withdrawn)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		result.RootClass = rootClass
+		if req.platformTPM && rootClass == claims.RootVirtual {
+			akKey, akCheck, anchor = nil, virtualAKCheck(), ""
+		} else {
+			result.RootClass = rootClass
+		}
 	}
+	result.Checks = append(result.Checks, akCheck)
+	result.TrustAnchor = anchor
 
 	// Bound the caller's PCR set before it is copied or rendered into any
 	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.
@@ -1159,6 +1274,13 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 				return nil, nil, nil, nil, err
 			}
 			result.Checks = append(result.Checks, baseline, replayIMA(req.IMALog, nil, nil).judge(manifest, result))
+		}
+		// A submitted launch log is answered too: a client reads a result
+		// without the launch-log check as one of a server that never read
+		// the log, and would discard this verdict.
+		if host != nil && host.LaunchLog != nil {
+			result.Checks = append(result.Checks, unquotedLaunchLogCheck(host.LaunchLog))
+			result.LaunchCoverage = LaunchCoverageUnproven
 		}
 		finishVerdict(result)
 		return result, nil, nil, nil, nil
@@ -1204,6 +1326,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
+	baseline = judgeUEFI(replay, baseline, result)
 	result.Checks = append(result.Checks, baseline)
 	if ima != nil {
 		result.Checks = append(result.Checks, ima.judge(manifest, result))
@@ -1217,7 +1340,7 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 		// a replay that differs from them is not evidence of forgery.
 		launchCheck := AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalPass}
 		if quote == nil {
-			launchCheck.Outcome, launchCheck.Reason = AppraisalAbsent, "not evaluated: no verified quote"
+			launchCheck = unquotedLaunchLogCheck(host.LaunchLog)
 		} else if failure := appraiseLaunchLog(host, quote.Selected); failure != nil {
 			launchCheck.Outcome = AppraisalOutcome(failure.Outcome)
 			launchCheck.Reason = failure.Reason
@@ -1232,7 +1355,17 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 				launchCheck.Reason += "; no launch register is configured, so the log proves no launch"
 			} else if launchLogFullyReplayed(host, quote.Selected) {
 				result.LaunchEntries, result.PolicyExceptions = provenLaunches(host)
+				result.LaunchCoverage = launchCoverage(host)
+				if resettableLaunchRegister(host.LaunchPCRs) {
+					launchCheck.Reason += "; a launch register is resettable, so launches before its last reset are unproven"
+				}
 			}
+		}
+		// A log that proves no launch history says so in a field, not only in
+		// the reason: an empty exception list is then never read as a clean
+		// history.
+		if result.LaunchCoverage == "" {
+			result.LaunchCoverage = LaunchCoverageUnproven
 		}
 		result.Checks = append(result.Checks, launchCheck)
 	}
@@ -2173,8 +2306,19 @@ func extendRegister(bankHash crypto.Hash, register, measurement []byte) []byte {
 	return h.Sum(nil)
 }
 
-// launchPCRsFromReset returns the launch registers the measurement log
-// covers from reset: those with a launch entry in the quoted bank whose
+// trustedLaunchPCRs returns the launch registers a trusted caller or the
+// Appraiser's configuration names: only they steer the boot event-log replay
+// and the baseline. Registers read off a submitted launch log are not among
+// them, so a submitter never takes a register out of those checks.
+func trustedLaunchPCRs(host *HostEvidence) []uint32 {
+	if host == nil || host.launchPCRsFromLog {
+		return nil
+	}
+	return host.LaunchPCRs
+}
+
+// launchPCRsFromReset returns the trusted launch registers the measurement
+// log covers from reset: those with a launch entry in the quoted bank whose
 // first entry is a launch or an anchor at the all-zero value. Without a
 // launch log it returns nil.
 func launchPCRsFromReset(host *HostEvidence) map[int]bool {
@@ -2182,7 +2326,7 @@ func launchPCRsFromReset(host *HostEvidence) map[int]bool {
 		return nil
 	}
 	var fromReset map[int]bool
-	for _, pcr := range host.LaunchPCRs {
+	for _, pcr := range trustedLaunchPCRs(host) {
 		idx := int(pcr)
 		var first *MeasurementLogEntry
 		launched := false
@@ -2231,9 +2375,12 @@ func appraiseLaunchLog(ev *HostEvidence, selected []int) *HostAppraisalFailure {
 		return failure
 	}
 	// The replay reads only the quoted bank, so a launch register extended
-	// in another bank would pass unseen.
+	// in another bank would pass unseen. Only a launch register the
+	// verified quote selects can be contradicted: one it does not cover is
+	// judged absent below, never forged.
 	for _, entry := range ev.LaunchLog {
-		if entry.Bank == ev.PCRBank || !slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == entry.PCR }) {
+		if entry.Bank == ev.PCRBank || !slices.Contains(selected, entry.PCR) ||
+			!slices.ContainsFunc(ev.LaunchPCRs, func(index uint32) bool { return int(index) == entry.PCR }) {
 			continue
 		}
 		failure.Reason = fmt.Sprintf("launch PCR %d is logged in bank %s but quoted in bank %s", entry.PCR, entry.Bank, ev.PCRBank)
@@ -2293,21 +2440,52 @@ func appraiseLaunchLog(ev *HostEvidence, selected []int) *HostAppraisalFailure {
 	return nil
 }
 
+// unquotedLaunchLogCheck judges a present launch log no verified quote
+// vouches for. Its sequence and hash chain need no quote, so a broken chain
+// is forged; a sound log has nothing to be replayed against and is absent.
+func unquotedLaunchLogCheck(log []MeasurementLogEntry) AppraisalCheck {
+	if err := VerifyMeasurementLog(log); err != nil {
+		return AppraisalCheck{Name: AppraisalCheckLaunchLog, Outcome: AppraisalForged, Reason: err.Error()}
+	}
+	return absentCheck(AppraisalCheckLaunchLog, reasonLaunchLogNoQuote)
+}
+
 // launchLogScope names the registers a passing launch-log replay proved,
 // the logged registers the verified selection quoted but the caller did not
 // select for replay, and the logged registers no quote vouched for, so a signed pass identifies
 // exactly which launches the TPM covered. The text is bounded by the bank
-// size: registers outside the bank are named once, not one by one.
+// size: registers outside the bank, or in a bank no TPM holds, are named
+// once, not one by one.
 func launchLogScope(ev *HostEvidence, selected []int) string {
+	// Coverage is tracked by bank and index: the quote signs only the
+	// registers of its own bank, so an entry in another bank is unquoted
+	// whatever its index.
 	var logged [maxQuotedPCRs]bool
+	otherBanks := map[string]*[maxQuotedPCRs]bool{}
 	outside := false
 	for i := range ev.LaunchLog {
-		pcr := ev.LaunchLog[i].PCR
-		if pcr < 0 || pcr >= maxQuotedPCRs {
+		e := &ev.LaunchLog[i]
+		if e.PCR < 0 || e.PCR >= maxQuotedPCRs {
 			outside = true
 			continue
 		}
-		logged[pcr] = true
+		if e.Bank == ev.PCRBank {
+			logged[e.PCR] = true
+			continue
+		}
+		// The chain covers a bank name but does not judge it: only a bank
+		// a TPM can hold is named, so a caller's text never reaches the
+		// signed basis.
+		if _, err := pcrBankHash(e.Bank); err != nil {
+			outside = true
+			continue
+		}
+		bank := otherBanks[e.Bank]
+		if bank == nil {
+			bank = new([maxQuotedPCRs]bool)
+			otherBanks[e.Bank] = bank
+		}
+		bank[e.PCR] = true
 	}
 	var unquoted, unreplayed []uint32
 	for index, ok := range logged {
@@ -2326,6 +2504,15 @@ func launchLogScope(ev *HostEvidence, selected []int) string {
 	if len(unquoted) > 0 {
 		scope += "; logged but not quoted, unproven: PCR " + pcrList(unquoted)
 	}
+	for _, name := range slices.Sorted(maps.Keys(otherBanks)) {
+		var indices []uint32
+		for index := uint32(0); index < maxQuotedPCRs; index++ {
+			if otherBanks[name][index] {
+				indices = append(indices, index)
+			}
+		}
+		scope += "; logged in bank " + name + ", not quoted, unproven: PCR " + pcrList(indices)
+	}
 	if outside {
 		scope += "; logged registers outside the bank are unproven"
 	}
@@ -2334,7 +2521,9 @@ func launchLogScope(ev *HostEvidence, selected []int) string {
 
 // launchLogFullyReplayed reports whether every register of the quote's
 // verified selection that holds a launch of ev's log in ev.PCRBank is among
-// the registers ev replays (ev.LaunchPCRs).
+// the registers ev replays (ev.LaunchPCRs). Only then are the replayed
+// launches reported; a launch outside the selection is unproven and is left
+// to launchCoverage.
 func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
 	for i := range ev.LaunchLog {
 		e := &ev.LaunchLog[i]
@@ -2348,17 +2537,17 @@ func launchLogFullyReplayed(ev *HostEvidence, selected []int) bool {
 	return true
 }
 
-// withLaunchRegisters adds the Appraiser's launch registers to the ones ev
-// read off its log, so the replay judges each configured register whether
-// or not the submitted log records it. Without configured registers ev
-// keeps only what its log names, and proves no launch.
+// withLaunchRegisters replaces the registers ev read off its log with the
+// Appraiser's launch registers, so the replay judges exactly the configured
+// ones: one the log omits is still judged, and one only the log names is an
+// ordinary register, compared with its signed value and never read as
+// launches. Without configured registers ev keeps what its log names, for
+// the replay of the log alone (trustedLaunchPCRs), and proves no launch.
 func (a *Appraiser) withLaunchRegisters(ev *HostEvidence) *HostEvidence {
 	if ev == nil || len(a.launchRegisters) == 0 {
 		return ev
 	}
-	registers := append(slices.Clone(ev.LaunchPCRs), a.launchRegisters...)
-	slices.Sort(registers)
-	ev.LaunchPCRs = slices.Compact(registers)
+	ev.LaunchPCRs = slices.Clone(a.launchRegisters)
 	ev.launchPCRsFromLog = false
 	return ev
 }
@@ -2417,6 +2606,10 @@ func comparePCRs(proven map[int][]byte, reference map[int][][]byte, provenFirst 
 	}
 	return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalPass}, nil
 }
+
+// reasonLaunchLogNoQuote is the launch-log check's reason when no quote
+// verified: its registers vouch for nothing the log could be replayed to.
+const reasonLaunchLogNoQuote = "not evaluated: no verified quote"
 
 // reasonNothingToCompare is the baseline's reason when the signed reference
 // values and the quote cover only register 10 and the IMA list judges it.

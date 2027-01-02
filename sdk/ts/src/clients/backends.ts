@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type { PageQuery } from '../types/common.js';
 import type { BackendInfo, ListBackendsResponse } from '../types/backends.js';
 
@@ -26,6 +26,6 @@ export class BackendsClient {
 
   /** GET /api/v1/backends/{id} */
   get(id: string): Promise<BackendInfo> {
-    return this.http.request('GET', `/api/v1/backends/${encodeURIComponent(id)}`);
+    return this.http.request('GET', `/api/v1/backends/${encodePathSegment(id)}`);
   }
 }

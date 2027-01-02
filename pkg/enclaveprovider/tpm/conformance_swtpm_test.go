@@ -229,3 +229,95 @@ func TestReclaimAfterInterrupt_OnSWTPM(t *testing.T) {
 		t.Fatalf("Unprotect after the interrupts: %v", err)
 	}
 }
+
+// busyStream is the provider's TPM stream, answering the next commands of one
+// code itself with a transient response code. The TPM never sees them.
+type busyStream struct {
+	io.ReadWriteCloser
+	cc     tpm2.TPMCC
+	rc     tpm2.TPMRC
+	left   int
+	busy   int // commands answered with rc
+	answer []byte
+}
+
+func (s *busyStream) Write(cmd []byte) (int, error) {
+	if s.left > 0 && len(cmd) >= 10 && tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])) == s.cc {
+		s.left--
+		s.busy++
+		s.answer = binary.BigEndian.AppendUint32([]byte{0x80, 0x01, 0, 0, 0, 10}, uint32(s.rc))
+		return len(cmd), nil
+	}
+	return s.ReadWriteCloser.Write(cmd)
+}
+
+func (s *busyStream) Read(b []byte) (int, error) {
+	if len(s.answer) > 0 {
+		n := copy(b, s.answer)
+		s.answer = s.answer[n:]
+		return n, nil
+	}
+	return s.ReadWriteCloser.Read(b)
+}
+
+// TestRetryOnUnprotect_OnSWTPM answers TPM2_Load, then TPM2_Unseal, twice with
+// each transient code before the TPM gets the command: the TPM accepts the
+// command sent again, in the same session, and Unprotect returns the key.
+func TestRetryOnUnprotect_OnSWTPM(t *testing.T) {
+	p := openSWTPM(t)
+	want := bytes.Repeat([]byte{0x5a}, 32)
+	blob, err := p.Protect(context.Background(), want)
+	if err != nil {
+		t.Fatalf("Protect: %v", err)
+	}
+	objects, sessions := liveHandles(t, p)
+	st := p.dev.(*tpmDevice).t
+	busy := &busyStream{ReadWriteCloser: st.rw}
+	st.rw = busy
+	for _, cc := range []tpm2.TPMCC{tpm2.TPMCCLoad, tpm2.TPMCCUnseal} {
+		for _, rc := range []tpm2.TPMRC{tpm2.TPMRCRetry, tpm2.TPMRCYielded, tpm2.TPMRCTesting} {
+			busy.cc, busy.rc, busy.left, busy.busy = cc, rc, 2, 0
+			got := make([]byte, len(want))
+			if err := p.Unprotect(context.Background(), blob, got); err != nil {
+				t.Fatalf("Unprotect with %v answered %v twice: %v", cc, rc, err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("Unprotect with %v answered %v twice returned another key", cc, rc)
+			}
+			if busy.busy != 2 {
+				t.Fatalf("%v was answered %v %d times, want 2", cc, rc, busy.busy)
+			}
+		}
+	}
+	if o, s := liveHandles(t, p); o != objects || s != sessions {
+		t.Fatalf("the TPM holds %d transient objects and %d sessions, %d and %d before", o, s, objects, sessions)
+	}
+}
+
+// TestKeySizeBounds_OnSWTPM seals and opens the smallest and the largest key
+// Protect takes. The largest one's private area is exactly maxPrivateBytes,
+// so parseBlob's bound is the size the TPM makes and not a byte more.
+func TestKeySizeBounds_OnSWTPM(t *testing.T) {
+	p := openSWTPM(t)
+	for _, n := range []int{1, maxKeyBytes} {
+		want := bytes.Repeat([]byte{0x5a}, n)
+		blob, err := p.Protect(context.Background(), want)
+		if err != nil {
+			t.Fatalf("Protect of %d bytes: %v", n, err)
+		}
+		got := make([]byte, n)
+		if err := p.Unprotect(context.Background(), blob, got); err != nil {
+			t.Fatalf("Unprotect of %d bytes: %v", n, err)
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("Unprotect of %d bytes returned another key", n)
+		}
+		_, private, err := parseBlob(blob)
+		if err != nil {
+			t.Fatalf("parseBlob: %v", err)
+		}
+		if n == maxKeyBytes && len(private) != maxPrivateBytes {
+			t.Fatalf("a %d-byte key has a %d-byte private area, want %d", n, len(private), maxPrivateBytes)
+		}
+	}
+}

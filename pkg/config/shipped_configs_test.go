@@ -174,6 +174,62 @@ func TestProductionConfigsKeepSealedWindowLocal(t *testing.T) {
 	}
 }
 
+// testServerScriptConfig returns the configuration scripts/start-test-xkmsd.sh
+// writes: the text of its here-document, with the shell variables expanded to
+// paths under dir. A variable this helper does not know fails the test, so a
+// new one in the script is never loaded as an empty value.
+func testServerScriptConfig(t *testing.T, dir string) string {
+	t.Helper()
+	script, err := os.ReadFile(filepath.Join("..", "..", "scripts", "start-test-xkmsd.sh"))
+	if err != nil {
+		t.Fatalf("ReadFile: %v", err)
+	}
+	_, rest, ok := strings.Cut(string(script), "\ncat > \"$CONFIG\" <<EOF\n")
+	if !ok {
+		t.Fatal("scripts/start-test-xkmsd.sh: the here-document that writes $CONFIG was not found")
+	}
+	body, _, ok := strings.Cut(rest, "\nEOF\n")
+	if !ok {
+		t.Fatal("scripts/start-test-xkmsd.sh: the here-document that writes $CONFIG does not end")
+	}
+	vars := map[string]string{
+		"REST_PORT": "18443",
+		"SOCKET":    filepath.Join(dir, "xkms.sock"),
+		"STORAGE":   filepath.Join(dir, "storage"),
+		"DATA_DIR":  dir,
+	}
+	return os.Expand(body, func(name string) string {
+		value, known := vars[name]
+		if !known {
+			t.Errorf("scripts/start-test-xkmsd.sh: the configuration expands $%s, which this test does not set", name)
+		}
+		return value
+	}) + "\n"
+}
+
+// TestTestServerScriptConfigIsAccepted loads the configuration
+// scripts/start-test-xkmsd.sh writes through the loader xkmsd uses. The script
+// stops at `xkmsd init` when the loader refuses it, and only a run without the
+// compose server shows that.
+func TestTestServerScriptConfigIsAccepted(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "xkmsd.yaml")
+	if err := os.WriteFile(path, []byte(testServerScriptConfig(t, dir)), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load failed, so `xkmsd init` refuses the script's configuration: %v", err)
+	}
+	if cfg.TLS.ClientAuth != "verify" {
+		t.Errorf("tls.client_auth = %q, want \"verify\": the administrator `xkmsd init` creates "+
+			"signs in with a client certificate, and other clients present none", cfg.TLS.ClientAuth)
+	}
+	for _, gap := range cfg.ComplianceGaps() {
+		t.Errorf("compliance gap, so xkmsd refuses to start: %s", gap)
+	}
+}
+
 // TestWebAuthnBrowserConfigValidates loads the WebAuthn browser suite's xkmsd
 // config through the loader xkmsd uses: Playwright's webServer cannot start
 // xkmsd when it fails validation (main run 73740: TLS disabled on a serving

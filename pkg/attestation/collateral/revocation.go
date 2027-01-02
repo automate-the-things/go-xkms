@@ -6,15 +6,20 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/internal/snpchain"
 )
 
 // Vendor names whose revocation lists a chain needs.
 type Vendor int
 
 const (
-	// VendorAMD: AMD's ARK publishes a list that covers the ASK and ASVK,
-	// and it is required. A VCEK or VLEK has no list of its own; a list an
-	// ASK or ASVK issued is read when the cache holds one.
+	// VendorAMD: every certificate below AMD's ARK needs its issuer's list,
+	// except a VCEK issued by its product's ASK and a VLEK issued by its
+	// product's ASVK, directly below the ARK: AMD publishes only the ARK's
+	// list, which covers the ASK and ASVK. A list an ASK or ASVK issued is
+	// read when the cache holds one, and refused when its issuer lacks the
+	// CRL Sign key usage, as those AMD publishes do.
 	VendorAMD Vendor = iota + 1
 	// VendorIntel: every certificate below Intel's root needs its issuer's
 	// list (the root CA list, the PCK Platform or Processor CA list).
@@ -32,9 +37,10 @@ func (vd Vendor) String() string {
 }
 
 // CheckRevocation checks chain, a verified chain leaf first and its root
-// last, against the tenant's lists at now. A list that the vendor
-// publishes and the cache lacks, that expired or is not yet valid, or whose
-// signature does not verify under its issuer wraps
+// last, against the tenant's lists at now. A list that vendor's rule
+// requires and the cache lacks, that expired or is not yet valid, whose
+// issuer lacks the CRL Sign key usage, whose signature does not verify under
+// that issuer, or that is not a complete list (checkComplete) wraps
 // ErrCollateralUnavailable; a revoked certificate wraps ErrRevoked.
 func (v *View) CheckRevocation(vendor Vendor, chain []*x509.Certificate, now time.Time) error {
 	if vendor != VendorAMD && vendor != VendorIntel {
@@ -52,7 +58,7 @@ func checkChain(e *entries, vendor Vendor, chain []*x509.Certificate, now time.T
 	rootIdx := len(chain) - 1
 	for i := 0; i < rootIdx; i++ {
 		cert, issuer := chain[i], chain[i+1]
-		required := vendor == VendorIntel || i+1 == rootIdx
+		required := vendor == VendorIntel || snpchain.NeedsIssuerList(chain, i)
 		crl := e.crlFor(issuer)
 		if crl == nil {
 			if required {
@@ -67,35 +73,18 @@ func checkChain(e *entries, vendor Vendor, chain []*x509.Certificate, now time.T
 	return nil
 }
 
-// Extensions of a revocation list that does not cover all its issuer's
-// certificates (RFC 5280 sections 5.2.4 and 5.2.5).
-var (
-	oidDeltaCRLIndicator        = asn1.ObjectIdentifier{2, 5, 29, 27}
-	oidIssuingDistributionPoint = asn1.ObjectIdentifier{2, 5, 29, 28}
-)
-
-// completeList refuses a list whose silence on a serial does not mean the
-// certificate is good: a delta list, a list scoped by an issuing
-// distribution point, or one with a critical extension this package does
-// not know. crypto/x509 parses all three without an error.
-func completeList(crl *x509.RevocationList) error {
-	for _, ext := range crl.Extensions {
-		switch {
-		case ext.Id.Equal(oidDeltaCRLIndicator):
-			return errors.New("a delta list, not a complete one")
-		case ext.Id.Equal(oidIssuingDistributionPoint):
-			return errors.New("a list scoped by an issuing distribution point")
-		case ext.Critical:
-			return fmt.Errorf("unknown critical extension %v", ext.Id)
-		}
-	}
-	return nil
-}
-
-// checkCRL checks cert against crl, issued by issuer, at now.
+// checkCRL checks cert against crl, issued by issuer, at now. The issuer must
+// carry the CRL Sign key usage: one with no Key Usage extension is refused
+// too, which CheckSignatureFrom alone would accept.
 func checkCRL(crl *x509.RevocationList, cert, issuer *x509.Certificate, now time.Time) error {
 	name := issuer.Subject.CommonName
+	if issuer.KeyUsage&x509.KeyUsageCRLSign == 0 {
+		return fmt.Errorf("%w: the revocation list from %q: its issuer lacks the CRL Sign key usage", ErrCollateralUnavailable, name)
+	}
 	if err := crl.CheckSignatureFrom(issuer); err != nil {
+		return fmt.Errorf("%w: the revocation list from %q: %w", ErrCollateralUnavailable, name, err)
+	}
+	if err := checkComplete(crl); err != nil {
 		return fmt.Errorf("%w: the revocation list from %q: %w", ErrCollateralUnavailable, name, err)
 	}
 	if now.Before(crl.ThisUpdate) {
@@ -107,6 +96,42 @@ func checkCRL(crl *x509.RevocationList, cert, issuer *x509.Certificate, now time
 	for _, entry := range crl.RevokedCertificateEntries {
 		if entry.SerialNumber != nil && entry.SerialNumber.Cmp(cert.SerialNumber) == 0 {
 			return fmt.Errorf("%w: %q serial %s, by %q", ErrRevoked, cert.Subject.CommonName, cert.SerialNumber, name)
+		}
+	}
+	return nil
+}
+
+// The extensions that mark a list as partial (RFC 5280 sections 5.2.4 and
+// 5.2.5).
+var (
+	oidDeltaCRLIndicator        = asn1.ObjectIdentifier{2, 5, 29, 27}
+	oidIssuingDistributionPoint = asn1.ObjectIdentifier{2, 5, 29, 28}
+)
+
+// checkComplete requires crl to name every certificate its issuer revoked. A
+// delta list and a list with an issuing distribution point are refused,
+// marked critical or not, and so is a list with any other critical
+// extension, because none is evaluated here. A critical extension on an
+// entry refuses the whole list, whichever certificate the entry names (RFC
+// 5280 section 5.3). checkCompleteCRL in
+// pkg/attestation/vmevidence holds the same rule for the SEV-SNP appraisal,
+// so a change to one belongs in both.
+func checkComplete(crl *x509.RevocationList) error {
+	for _, ext := range crl.Extensions {
+		switch {
+		case ext.Id.Equal(oidDeltaCRLIndicator):
+			return errors.New("a delta list is not a complete list")
+		case ext.Id.Equal(oidIssuingDistributionPoint):
+			return errors.New("a list with an issuing distribution point is not a complete list")
+		case ext.Critical:
+			return fmt.Errorf("critical extension %s is not evaluated", ext.Id)
+		}
+	}
+	for _, entry := range crl.RevokedCertificateEntries {
+		for _, ext := range entry.Extensions {
+			if ext.Critical {
+				return fmt.Errorf("critical extension %s of the entry for serial %s is not evaluated", ext.Id, entry.SerialNumber)
+			}
 		}
 	}
 	return nil

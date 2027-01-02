@@ -367,8 +367,8 @@ func parseSortOrder(v string) (int, error) {
 
 // AppendPaginationQuery appends pagination parameters to a URL path as query
 // string parameters. If the PageRequest is unpaginated, the path is returned
-// unchanged. The sep parameter indicates whether to use '?' or '&' as the
-// first separator (use '&' if the path already contains a query string).
+// unchanged. hasQuery says whether path already has a query string: true
+// appends the parameters with '&', false with '?'.
 func AppendPaginationQuery(path string, pr PageRequest, hasQuery bool) string {
 	if pr.IsUnpaginated() {
 		return path

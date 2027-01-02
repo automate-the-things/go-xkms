@@ -21,8 +21,11 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/asn1"
+	"fmt"
 	"net/url"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
 // OID definitions for CT extensions per RFC 6962.
@@ -160,7 +163,9 @@ type LogGroup struct {
 	// RFC6962-compliant logs have IsTiled = false.
 	IsTiled bool
 
-	// MaxChainLength is the maximum certificate chain length the log accepts.
+	// MaxChainLength is the most certificates the log accepts in one
+	// submission, the precertificate included. Zero is unbounded; a negative
+	// value is refused. The log is sent no longer chain.
 	MaxChainLength int
 }
 
@@ -187,7 +192,8 @@ func (lg *LogGroup) IsRFC6962Compliant() bool {
 }
 
 // validate checks the log's URL and public key and derives its log ID from
-// the key (RFC 6962 §3.2), refusing a configured log ID that differs.
+// the key (RFC 6962 §3.2), refusing a configured log ID that differs and a
+// negative MaxChainLength.
 func (lg *LogGroup) validate() error {
 	u, err := url.Parse(lg.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -207,6 +213,22 @@ func (lg *LogGroup) validate() error {
 	}
 	lg.LogID = logID
 
+	if lg.MaxChainLength < 0 {
+		return NewLogConfigError(*lg, &errs.Message{Msg: "MaxChainLength must not be negative"})
+	}
+
+	return nil
+}
+
+// checkChainLength refuses a precertificate that makes, with chain, more
+// certificates than MaxChainLength.
+func (lg *LogGroup) checkChainLength(chain [][]byte) error {
+	if count := len(chain) + 1; lg.MaxChainLength > 0 && count > lg.MaxChainLength {
+		return &errs.Detail{
+			Err:    ErrCTSubmissionFailed,
+			Detail: fmt.Sprintf("%d certificates, over the log's MaxChainLength of %d", count, lg.MaxChainLength),
+		}
+	}
 	return nil
 }
 
@@ -246,13 +268,16 @@ type PolicyConfig struct {
 	// RequireRFC6962Log requires at least one SCT from an RFC6962-compliant log.
 	RequireRFC6962Log bool
 
-	// StaggerDelay is the delay between log submissions to prevent thundering herd.
+	// StaggerDelay is the delay between log submissions to prevent thundering
+	// herd. It must not be negative.
 	StaggerDelay time.Duration
 
-	// SubmissionTimeout is the timeout for each log submission.
+	// SubmissionTimeout is the timeout for each log submission. Zero selects
+	// 10 seconds; it must not be negative.
 	SubmissionTimeout time.Duration
 
-	// MaxParallelSubmissions limits concurrent submissions.
+	// MaxParallelSubmissions limits concurrent submissions. Zero selects 10;
+	// it must not be negative.
 	MaxParallelSubmissions int
 }
 
@@ -291,14 +316,17 @@ type SCTResult struct {
 	Error error
 }
 
-// Submission is the outcome of CTPolicy.Submit: the verified SCTs, and each
-// log that refused the precertificate, timed out or returned an SCT that
-// failed verification (RFC 6962 §3.2).
+// Submission is the outcome of CTPolicy.Submit: one SCT or one failure for
+// each eligible log. Submit returns it also with the error of an unmet policy,
+// so SCTs may hold fewer than the policy requires.
 type Submission struct {
 	// SCTs are the verified SCTs, in the order the logs answered.
 	SCTs []SignedCertificateTimestamp
 
-	// Failures names each log that returned no verified SCT.
+	// Failures names each log that gave no verified SCT: it refused the
+	// precertificate, timed out, returned an SCT that failed verification
+	// (RFC 6962 §3.2), had not answered when the caller's context ended, or
+	// was not sent the precertificate.
 	Failures []*CTSubmissionError
 }
 

@@ -1,23 +1,19 @@
 # Crypto — Engineering
 
-> **Status: REFERENCE** · Feature: `crypto` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: REFERENCE** · Feature: `crypto` · Repo: `go-xkms` · Last verified: 2026-12-27
 > Cross-cutting reference for `pkg/crypto/kdf`, the `types.KDFParams` bridge every backend derives through, and the weak-digest policy in `pkg/types/hashpolicy.go` with its `crypto.allow_weak_hashes` opt-in.
-
-This file merges the former `docs/crypto/kdf.md` ([Key derivation functions](#key-derivation-functions))
-and `docs/crypto/weak-hashes.md` ([Weak hash policy](#weak-hash-policy)).
 
 ## Key derivation functions
 
-> Section last verified: 2026-10-12. Cross-cutting reference for `pkg/crypto/kdf` and the `types.KDFParams` bridge every backend derives through.
+> Cross-cutting reference for `pkg/crypto/kdf` and the `types.KDFParams` bridge every backend derives through.
 
-`pkg/crypto/kdf` is the only KDF implementation in go-xkms. The backends, the
-service layer, and the PKCS#11 module all reach it — nothing derives keys on
-its own.
+`pkg/crypto/kdf` is the only KDF implementation in go-xkms. The key
+agreement of every backend and the `DeriveKey` verb reach it.
 
 ### Layering
 
 ```
-pkg/backend/{tpm2,software,pkcs11,phone}.applyKDF
+applyKDF in pkg/backend/{tpm2,software}; ecdhkdf.Derive for {pkcs11,phone}
         |
         v
 types.KDFParams.Derive          <- one bridge, enforces parameter applicability
@@ -26,10 +22,13 @@ types.KDFParams.Derive          <- one bridge, enforces parameter applicability
 pkg/crypto/kdf adapters         <- the algorithms
 ```
 
-`applyKDF` in every backend is a nil check and a delegation to
-`types.KDFParams.Derive` (for example `pkg/backend/software/ecdh.go:178`). A
-backend cannot derive a key any other way, which is what makes the four backends produce identical
-bytes for identical inputs.
+`applyKDF` (for example `pkg/backend/software/ecdh.go:178`) and
+`ecdhkdf.Derive` (`pkg/backend/internal/ecdhkdf/ecdhkdf.go:27`) are a nil check
+and a delegation to `types.KDFParams.Derive`, so the four backends produce
+identical bytes for identical inputs.
+
+`KeyLength` may not exceed `types.MaxDerivedKeyLength`, 1024 bytes
+(`pkg/types/kdf.go:113`). A longer request returns `types.ErrKeyLengthTooLarge`.
 
 ### Algorithms
 
@@ -42,27 +41,27 @@ bytes for identical inputs.
 | `SP800-108-FEEDBACK` | NIST SP 800-108r1 §4.2 | `Label`, `Context`, `CounterLength`, `CounterLocation`, `IV` |
 | `RAW` | PKCS#11 `CKD_NULL` (no KDF) | none; returns the trailing `KeyLength` bytes of the shared secret |
 
-`RAW` (`pkg/types/types.go:2257`) takes no hash and no inputs; asking for more
+`RAW` (`pkg/types/types.go:2262`) takes no hash and no inputs; asking for more
 bytes than the shared secret holds returns `types.ErrRawKDFTooShort`
 (`pkg/types/kdf.go:427`).
 
 `pkg/crypto/kdf` additionally implements SP 800-108r1 §4.3 Double-Pipeline
-Iteration Mode, PBKDF2, and Argon2. Those are reachable through the `DeriveKey`
-service verb and the password hasher; they are not offered on the ECDH path.
+Iteration Mode, PBKDF2, and Argon2. None of them is offered on the ECDH path.
+The `DeriveKey` service verb takes `hkdf`, `sp800-108-counter`,
+`sp800-108-feedback` and `sp800-108-double-pipeline`
+(`pkg/xkms/servicer_crypto.go:87`). PBKDF2 and Argon2id serve the password
+hasher (`pkg/crypto/kdf/hasher.go:87`), not `DeriveKey`.
 
 #### Argon2 floor
 
 `Argon2Adapter.ValidateParams` (`pkg/crypto/kdf/argon2.go:136-170`) refuses
 any request below `MinArgon2Memory` (19 MiB) or `MinArgon2Time` (2), the
 OWASP Password Storage Cheat Sheet's first Argon2id recommendation
-(m=19456 KiB, t=2, p=1), checked independently. As of the 2026-09-28 crypto
-audit this raised the previous floor of 8 MiB at t=1, which sat below every
-OWASP-listed option. Every built-in caller already ran well above the new
-floor and needed no change: `kdf.DefaultParams` and the password hasher's
-`defaultArgon2*` constants (`pkg/crypto/kdf/hasher.go:42-44`) both use 64
-MiB / t=3 / p=4. The floor governs the API surface — a `DeriveKey` request
-or backend caller supplying its own parameters — not either built-in
-default.
+(m=19456 KiB, t=2, p=1), checked independently. Every
+built-in caller runs well above the floor: `kdf.DefaultParams` and the password hasher's
+`defaultArgon2*` constants (`pkg/crypto/kdf/hasher.go:43-45`) both use 64
+MiB / t=3 / p=4. The floor governs a caller of the package that
+supplies its own parameters.
 
 ### Approved hashes
 
@@ -100,8 +99,9 @@ the digest, not on its collision resistance, so the SHA-1 collision attacks
 that bar it from signing do not apply here.
 
 This is not the weak-hash policy in disguise: it is fixed, and it does not move
-with `crypto.allow_weak_hashes`. SHA-1 derives under X9.63 in a fully compliant
-deployment, and SHA-1 remains refused for signing in that same deployment. See
+with `crypto.allow_weak_hashes`. SHA-1 derives under X9.63 while SHA-1 stays
+refused for signing. A process run with `GODEBUG=fips140=only` cannot compute
+SHA-1, so there it returns `types.ErrUnsupportedKDFHash` for the KDF too. See
 [Weak hash policy](#weak-hash-policy).
 
 HKDF and the SP 800-108 modes carry no equivalent external contract in this
@@ -168,12 +168,13 @@ caller did not ask for, which is indistinguishable from a wrong key.
 ### Wire parameter mapping
 
 `DeriveKeyECDHRequest` carries `KDFSalt`, `KDFInfo` and `KDFLabel`
-(`pkg/api/transport/types.go:1126`). `pkg/xkms.buildECDHKDFParams`
-(`pkg/xkms/servicer_crypto.go:1477`) maps them explicitly:
+(`pkg/api/transport/types.go:1132`). `pkg/xkms.buildECDHKDFParams`
+(`pkg/xkms/servicer_crypto.go:1736`) maps them explicitly:
 
 | Algorithm | `KDFSalt` | `KDFInfo` | `KDFLabel` |
 | --- | --- | --- | --- |
-| HKDF, X9.63, SP 800-56A | `Salt` | `Info` | rejected |
+| HKDF | `Salt` | `Info` | rejected |
+| X9.63, SP 800-56A | rejected (`types.ErrKDFParamNotApplicable`) | `Info` | rejected |
 | SP 800-108 counter | rejected | `Context` | `Label` |
 | SP 800-108 feedback | `IV` (K(0)) | `Context` | `Label` |
 | RAW | rejected | rejected | rejected |
@@ -196,34 +197,12 @@ KDF has no standalone CAVP response file; it is validated against the
 construction in SP 800-56A Rev. 3 §5.8.2.1, computed independently in the
 test.
 
-### Breaking change: SP 800-108 no longer derives with HKDF
+### SP 800-108 labels
 
-Affected labels: `SP800-108-COUNTER` and `SP800-108-FEEDBACK`, on the ECDH key
-agreement path only.
-
-Before this change the backends accepted both labels and derived the key with
-HKDF-Expand, dropping the caller's Label and Context. Keys derived under those
-labels were not SP 800-108 keys, and any FIPS claim resting on the label was
-false. They now run the real construction.
-
-What changes:
-
-- Keys previously derived under these two labels do not reproduce.
-- `Salt` and `Info` are no longer accepted for these labels; supply `Label`
-  and `Context`.
-- HKDF, X9.63, and SP 800-56A derivations are bit-for-bit unchanged.
-- SP 800-108 derivations through the `DeriveKey` service verb (and its gRPC
-  equivalent) are unchanged; that path always used the correct implementation.
-
-There is no compatibility shim and no legacy-mode flag. A caller that needs
-the old bytes was never getting SP 800-108 and should request HKDF explicitly.
-
-Operator action: re-derive any symmetric key obtained from `DeriveKeyECDH`
-with `KDFAlgorithm` `SP800-108-COUNTER` or `SP800-108-FEEDBACK`, and re-wrap
-anything encrypted under such a key, before upgrading. xkms never persists
-these derived keys — `DeriveKeyECDH` returns the key to the caller and keeps
-no copy — so there is no xkms-side data migration. Material an application
-stored itself is outside xkms and must be handled there.
+The labels `SP800-108-COUNTER` and `SP800-108-FEEDBACK` on the ECDH key
+agreement path run the SP 800-108 construction. `Salt` and `Info` are refused
+for these labels; supply `Label` and `Context`. A caller that needs HKDF output
+requests HKDF. `DeriveKeyECDH` returns the key to the caller and keeps no copy.
 
 ### References
 
@@ -234,7 +213,7 @@ stored itself is outside xkms and must be handled there.
 
 ## Weak hash policy
 
-> Section last verified: 2026-10-12. Cross-cutting reference for the weak-digest policy in `pkg/types/hashpolicy.go` and the `crypto.allow_weak_hashes` opt-in.
+> Cross-cutting reference for the weak-digest policy in `pkg/types/hashpolicy.go` and the `crypto.allow_weak_hashes` opt-in.
 
 go-xkms refuses the collision-broken digests by default and offers one
 documented, auditable way to re-admit them.
@@ -254,7 +233,7 @@ by an attacker who can influence the signed message.
 
 The policy governs the two general-purpose hash tables in `pkg/types`:
 
-* `types.AvailableHashes()` (`pkg/types/types.go:3270`) — the advertised set,
+* `types.AvailableHashes()` (`pkg/types/types.go:3275`) — the advertised set,
   re-exported by `pkg/tpm2/store.AvailableHashes`
   (`pkg/tpm2/store/helpers.go:157`), which delegates and keeps no table of its
   own.
@@ -275,8 +254,7 @@ SHA-512 without consulting `types.AllowWeakHashes`.
 The policy does **not** govern key derivation. Hash strength requirements are
 purpose-scoped: SP 800-131A Rev. 2 keeps SHA-1 acceptable outside signature
 generation, and the ANSI X9.63 / SP 800-56A concatenation KDFs accept it
-unconditionally so that PKCS#11 `CKD_SHA1_KDF` works in a compliant
-deployment. See [Key derivation functions](#key-derivation-functions).
+whatever this policy says, so that PKCS#11 `CKD_SHA1_KDF` works. See [Key derivation functions](#key-derivation-functions).
 
 RSA-OAEP is refused with SHA-1 or MD5 unconditionally and independently of this
 policy (`xkms.ErrWeakOAEPHash`): no ciphertext in this codebase was ever
@@ -291,7 +269,7 @@ crypto:
 ```
 
 `server.New` — the one composition root every deployment goes through — applies
-the setting (`pkg/server/server.go:813`) to `pkg/types` before any transport is started, and the daemon logs
+the setting (`pkg/server/server.go:846`) to `pkg/types` before any transport is started, and the daemon logs
 a warning naming the re-admitted digests on every start, so an opt-in is
 visible in the operator's logs and in the audit trail. The setting is read once
 at startup; a SIGHUP reload does not change it.
@@ -306,11 +284,13 @@ loosen the policy inside the validated module's boundary
 file can widen the approved-algorithm set.
 
 Refusing governs whether a weak digest is **performed**, never whether it is
-**advertised**. The PKCS#11 module still lists its SHA-1 mechanisms (`CKM_SHA_1`,
-`CKM_SHA1_RSA_PKCS`, `CKM_ECDSA_SHA1`; it registers no MD5 mechanism) in
-`C_GetMechanismList` when the policy refuses them, exactly as it does under
-FIPS mode — a caller is told the mechanism is unavailable rather than told it
-does not exist.
+**advertised**. The PKCS#11 module lists its SHA-1 mechanisms (`CKM_SHA_1`,
+`CKM_SHA1_RSA_PKCS`, `CKM_ECDSA_SHA1`) in `C_GetMechanismList`; it registers no
+MD5 and no RIPEMD mechanism. The module runs in its own process and does not
+read `crypto.allow_weak_hashes`. Unless `XKMS_PKCS11_ALLOW_WEAK_HASH_SIGNING`
+is set to `true`, `1`, `yes` or `on`, the two SHA-1 signature mechanisms lose
+`CKF_SIGN` and keep verification (`pkg/pkcs11/module/mechanism.go:2386`,
+`:2402`). In FIPS mode those two are not listed at all; `CKM_SHA_1` stays.
 
 ### API
 

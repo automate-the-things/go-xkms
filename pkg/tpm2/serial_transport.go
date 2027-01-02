@@ -14,10 +14,42 @@
 package tpm2
 
 import (
+	"encoding/binary"
 	"sync"
+	"time"
 
+	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
 )
+
+const (
+	// tpmResponseHeaderSize is the size of a TPM 2.0 response header: tag
+	// (2), size (4) and response code (4) (TCG TPM 2.0 Part 1, section 18).
+	tpmResponseHeaderSize = 10
+
+	// maxCommandResends bounds how often Send resends one command the TPM
+	// declined with a retry warning.
+	maxCommandResends = 8
+
+	// firstResendDelay is the wait before the first resend; it doubles after
+	// each one, so a command waits about a quarter of a second at most.
+	firstResendDelay = time.Millisecond
+)
+
+// isRetryWarning reports whether rsp carries one of the warnings with which a
+// TPM declines to start a command and asks the caller to send it again (TCG
+// TPM 2.0 Part 2, section 6.6.3).
+func isRetryWarning(rsp []byte) bool {
+	if len(rsp) < tpmResponseHeaderSize {
+		return false
+	}
+	switch tpm2.TPMRC(binary.BigEndian.Uint32(rsp[6:tpmResponseHeaderSize])) {
+	case tpm2.TPMRCRetry, tpm2.TPMRCYielded, tpm2.TPMRCTesting:
+		return true
+	default:
+		return false
+	}
+}
 
 // serialTransport sends one TPM command at a time. A TPM transport is a
 // command write followed by a response read on one stream (simulator,
@@ -40,9 +72,24 @@ func serialise(t transport.TPM) transport.TPM {
 	return &serialTransport{next: t}
 }
 
-// Send implements transport.TPM.
+// Send implements transport.TPM. It resends a command the TPM declined with a
+// retry warning: the command was not executed, so sending the same bytes again
+// is safe. swtpm answers the first use of an algorithm this way while it
+// self-tests it. The Linux driver resends for a TPM device, but a TPM reached
+// over a socket has no such layer. A TPM that keeps declining gets its warning
+// returned after maxCommandResends; any other response, and a transport error,
+// is returned at once.
 func (s *serialTransport) Send(input []byte) ([]byte, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.next.Send(input)
+
+	delay := firstResendDelay
+	for resends := 0; ; resends++ {
+		rsp, err := s.next.Send(input)
+		if err != nil || resends == maxCommandResends || !isRetryWarning(rsp) {
+			return rsp, err
+		}
+		time.Sleep(delay)
+		delay *= 2
+	}
 }

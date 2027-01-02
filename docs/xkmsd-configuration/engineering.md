@@ -1,6 +1,6 @@
 # xkmsd Configuration — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `xkmsd-configuration` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `xkmsd-configuration` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## Exported surface — `pkg/config`
 
@@ -10,7 +10,7 @@
 | `Defaults() *Config` | The defaults layer. The only place an infrastructure literal may live. |
 | `DefaultServerHost` | `""` — every interface, dual-stack. See architecture.md for why not `0.0.0.0`. |
 | `ServerConfig.Host` | The bind host shared by every network listener and handed to the embedded qrdb node. |
-| `ServerConfig.TrustedProxies` (`yaml:"trusted_proxies"`, `pkg/config/config.go:367`) | Reverse proxies (IP or CIDR) whose `X-Forwarded-For` / `X-Real-IP` the REST rate limiters believe. Empty trusts none. `Validate` parses it with `ratelimit.ParseTrustedProxies` (`config.go:1489`) and fails with `*errs.Wrapped` around `*ratelimit.InvalidTrustedProxyError`; `pkg/server` parses it again into `rest.Config.TrustedProxies` (`pkg/server/server.go:2892`), and `cmd/xkmsd/acme.go`'s `startACMEServer` (`acme.go:164`) parses it a third time for the embedded ACME listener, feeding the identical result into `acmeserver.TrustedProxies` (the ACME rate limiter's resolver) and `audit.SetTrustedProxies` (`acme.go:168-169`, `pkg/acme/audit/hooks.go:117`) — one config key drives REST rate limiting, ACME rate limiting, and ACME audit source-IP attribution alike. Resolution rules: `pkg/ratelimit/clientip.go:102`. IPv6 rate-limit *bucket keys* (not audit records) are additionally folded to their `/64` by `ratelimit.RateLimitKey` (`clientip.go:171`); see `docs/acme-issuance/engineering.md`. |
+| `ServerConfig.TrustedProxies` (`yaml:"trusted_proxies"`, `pkg/config/config.go:338`) | Reverse proxies (IP or CIDR) whose `X-Forwarded-For` / `X-Real-IP` the REST rate limiters believe. Empty trusts none. `Validate` parses it with `ratelimit.ParseTrustedProxies` (`config.go:1667`) and fails with `*errs.Wrapped` around `*ratelimit.InvalidTrustedProxyError`; `pkg/server` parses it again into `rest.Config.TrustedProxies` (`pkg/server/server.go:3642`), and `cmd/xkmsd/acme.go`'s `startACMEServer` (`acme.go:181`) parses it a third time for the embedded ACME listener, feeding the identical result into `acmeserver.TrustedProxies` (the ACME rate limiter's resolver) and `audit.SetTrustedProxies` (`acme.go:205-206`, `pkg/acme/audit/hooks.go:117`) — one config key drives REST rate limiting, ACME rate limiting, and ACME audit source-IP attribution alike. Resolution rules: `pkg/ratelimit/clientip.go:102`. IPv6 rate-limit *bucket keys* (not audit records) are additionally folded to their `/64` by `ratelimit.RateLimitKey` (`clientip.go:171`); see `docs/acme-issuance/engineering.md`. |
 
 Unexported but load-bearing, all in `pkg/config/load.go`:
 
@@ -27,7 +27,7 @@ Unexported but load-bearing, all in `pkg/config/load.go`:
 
 | Symbol | Contract |
 |---|---|
-| `registerServerFlags(fs) *serverFlags` | Declares `--host` on `fs`. |
+| `registerServerFlags(fs) *serverFlags` | Declares `--host` and `--rest-http3` on `fs`. |
 | `(*serverFlags).apply(cfg, fs)` | Writes each flag that was set into `cfg`. Never writes a flag's default. |
 | `flagWasSet(fs, name) bool` | `flag.Visit`-based `Changed()` for the standard library flag set. |
 
@@ -42,8 +42,8 @@ Unexported but load-bearing, all in `pkg/config/load.go`:
 
 | Symbol | Contract |
 |---|---|
-| `New(cfg *config.Config, opts ...Option) (*Server, error)` (`pkg/server/server.go`) | Calls `cfg.Validate()` first, before any filesystem or storage touch. A failure is returned as `*ErrServiceInit{Service: "configuration"}` wrapping `Validate`'s typed error. `Validate` also normalizes `cfg` in place (defaults `Storage.Backend` to `"pebble"`, `Storage.QRDB.Transport` to `"embedded"`, `Cluster.ShardID` to `1`), so every subsystem `New` initializes afterward sees the normalized values. |
-| `config.Config.LoopbackDesktop` (`pkg/config/config.go`, `yaml:"-"`) | Pure embedder signal, unreachable from any config file/env/flag. Set only by `pkg/server/loopback.desktopConfig`, which forces `Protocols.REST` on for the 127.0.0.1-only desktop engine listener. `Validate` reads it to skip, for that one launch shape, the `datastore.mode "standalone"` + `tls.enabled` requirement `NetworkServing` otherwise imposes on any REST-enabled config — no other check is affected. |
+| `New(cfg *config.Config, opts ...Option) (*Server, error)` (`pkg/server/server.go`) | Calls `cfg.Validate()` first, before any filesystem or storage touch. A failure is returned as `*ErrServiceInit{Service: "configuration"}` wrapping `Validate`'s typed error. `Validate` also normalizes `cfg` in place (defaults `Datastore.Engine` to `"pebble"`, `Datastore.Mode` to `"standalone"`, and `Cluster.ShardID` to `1` in a cluster), so every subsystem `New` initializes afterward sees the normalized values. |
+| `config.Config.LoopbackDesktop` (`pkg/config/config.go`, `yaml:"-"`) | Pure embedder signal, unreachable from any config file/env/flag. Set only by `pkg/server/loopback.desktopConfig`, which forces `Protocols.REST` on for the 127.0.0.1-only desktop engine listener. `Validate` reads it to skip, for that one launch shape, the `datastore.mode "standalone"` + `tls.enabled` requirement `NodeServing` otherwise imposes on any REST-enabled config — no other check is affected. |
 
 ## Invariant — `Server.New` always validates
 
@@ -56,8 +56,8 @@ pre-#666), reaching the filesystem root when the path was empty. `New` now
 calls `cfg.Validate()` unconditionally as its first action, so `config.Load`
 callers and hand-built-`*config.Config` callers get the identical fail-closed
 check; there is no path through `New` that skips it. `initializePINManager`
-and `initializePasswordStore` (`pkg/server/server.go`) additionally guard
-`storage.path` directly and use `filepath.Join`, for defense in depth if
+and `initializePasswordStore` (`pkg/server/pin_manager.go`, `pkg/server/server.go`) additionally guard
+`datastore.path` directly and use `filepath.Join`, for defense in depth if
 either is ever reached without going through `New`.
 
 ## Invariants
@@ -107,30 +107,39 @@ either is ever reached without going through `New`.
    no longer matches is retired and reissued rather than served stale.
 8. **A field this package removes is gone outright, not deprecated in
    place.** There is no reader that still parses a retired key so an old
-   config file "still works" — an old key is simply unknown, and this
-   package's config loaders ignore unknown YAML/JSON keys (go-xkms#35 removed
+   config file "still works". Two retired keys are refused by name:
+   `barrier.passphrase` and `acme.reuse_tls`, in the file or as
+   `XKMS_BARRIER_PASSPHRASE` / `XKMS_ACME_REUSE_TLS`, fail `Load` with
+   `*RemovedFieldError` (`removedConfigFields`, `pkg/config/load.go:49`).
+   Any other old key is simply unknown, and `Load` ignores unknown keys
+   (go-xkms#35 removed
    `config.NoiseBootstrapConfig`'s four `static_key_*` / `p256_static_key_*`
    fields this way: the bootstrap static keys are barrier-sealed, persisted-
    file, or generated — see
    [`../trust-bootstrap/engineering.md`](../trust-bootstrap/engineering.md)
    §Configuration for that custody decision, which this file does not own).
-9. **Network serving is the unified API server.** `NetworkServing` is true
-   when any of `protocols.rest`, `grpc`, `quic` or `mcp` is on
-   (`pkg/config/config.go:346`); the Unix socket never counts. Such a
+9. **Serving is the unified API server.** `NodeServing` is true when any of
+   `protocols.unix`, `rest`, `grpc`, `quic` or `mcp` is on
+   (`pkg/config/config.go:356`); only `protocols.noise` does not count. Such a
    configuration must set `datastore.mode: standalone`, because the embedded
-   qrdb node's multi-protocol server owns those ports, and `tls.enabled`,
-   because its transports are TLS-only; `Validate` refuses either omission
-   (`config.go:1551-1557`). `cert_file`/`key_file` stay optional: without them
-   a bootstrap certificate serves until the CA issues the real one. QUIC is
-   HTTP/3 on the REST port, advertised via `Alt-Svc` (`config.go:336-338`).
+   qrdb node's multi-protocol server owns those ports and the socket, and `tls.enabled`,
+   because its transports, the Unix socket included, are TLS-only; `Validate` refuses either omission
+   (`config.go:1642-1649`). `cert_file`/`key_file` stay optional: without them
+   a bootstrap certificate serves until the CA issues the real one. HTTP/3 on
+   the REST port (a UDP socket beside TCP, advertised via `Alt-Svc`) is
+   decided by `rest.http3` (`RESTConfig.HTTP3Enabled`, nil means on), which
+   `initEmbeddedQRDBNode` hands to the node as `qrdbnode.WithHTTP3`; off, the
+   REST port is TCP only. `protocols.quic` does not reach the node.
 
 ## Decoding notes
 
 viper reads the YAML into a map before mapstructure decodes it with
-`TagName = "yaml"`. Two consequences differ from a direct `yaml.Unmarshal`:
+`TagName = "yaml"`. These consequences differ from a direct `yaml.Unmarshal`:
 
-- map keys are lowercased (the only map-typed field, `attestation.formats`, is
-  matched case-insensitively by its consumer, so nothing changes);
+- map keys are lowercased. `webauthn.tenant_hosts` is the exception: its keys
+  are host names, so `decodeTenantHosts` reads it from the file bytes before
+  viper sees it, keeps the dots and the case, and refuses two keys that name
+  the same host in different case;
 - an unquoted scalar such as `0660` is a YAML integer, so a
   string field receives `"432"`. The shipped configurations quote such values;
   operators must too;
@@ -200,18 +209,12 @@ viper reads the YAML into a map before mapstructure decodes it with
     always after this pass has already run). Every one of those call sites
     now reads its field through `types.SecretValueBytes` /
     `types.NewPasswordFromSecretValue` alone — none of them resolves a
-    reference itself any more. The walker's protected-`SecretValue` target
-    is strict — it must reference a secret a registered resolver actually
-    claims, or it is reported — so an unconfigured field (empty `Raw`) or an
-    operator-supplied literal is reported internally too
-    (`secret.UnresolvableTargetError`); `resolveConfigSecrets` treats that as
-    the expected non-fatal case (`types.SecretValueBytes` already handles an
-    empty or literal `SecretValue` correctly without ever going through this
-    processor) and only fails `Server.New`, with the typed
-    `*server.ErrConfigSecretResolution`, when the registry DID claim a
-    reference and genuinely failed to fetch it.
+    reference itself any more. A field that is not configured is a `nil` pointer and is
+    skipped. Every other failure the walker reports fails `Server.New` with
+    the typed `*server.ErrConfigSecretResolution`: a literal or an empty value,
+    a scheme no resolver claims, and a reference that cannot be fetched.
   - **Resolved today too, in the same one pass, now that backends init
-    after unseal (go-xkms#653 approved item 2)**: `rng.pkcs11.pin`,
+    after unseal (go-xkms#653)**: `rng.pkcs11.pin`,
     `backends.pkcs11.pin`, `backends.awskms.secret_key`,
     `backends.azurekv.client_secret`, and `backends.vault.token`.
     `Server.New` runs `initializeQRDBStorage` (which, with a barrier,
@@ -226,6 +229,11 @@ viper reads the YAML into a map before mapstructure decodes it with
     `embeddednode.ResolveNodeSeal` builds every hardware and cloud seal
     strategy from config before the node opens, and takes the PKCS#11 PIN
     and the Vault token from the pre-barrier store, not from these fields.
+    A cloud seal takes its credential from the source
+    `backends.<awskms|gcpkms|azurekv>.credential_source` names (`instance` or
+    `preseal`) and is refused without one
+    ([`../sealing-and-barrier/engineering.md`](../sealing-and-barrier/engineering.md)
+    §"Cloud seal credential"). Only a seal reads that setting.
 
   - **Still genuinely unresolvable**: every `pkg/tpm2.Config`
     hierarchy-auth/password field. There is no config-file path from
@@ -246,19 +254,19 @@ viper reads the YAML into a map before mapstructure decodes it with
 
 ## Authentication and client-certificate settings
 
-`Server.buildAuthenticator` (`pkg/server/server.go:1259`) turns `auth.*` into
+`Server.buildAuthenticator` (`pkg/server/server.go:1703`) turns `auth.*` into
 one authenticator and fails closed on anything it does not recognize. There is
 no unauthenticated mode: the same authenticator verifies xkms's REST routes and,
 through the embedded node's chain, its gRPC, MCP and HTTP/3 surfaces.
 
 | `auth.type` | Result | Refused with |
 |---|---|---|
-| `none`, `noop`, empty, or `auth.enabled: false` | refused; `xkmsd` does not start (`server.go:1276-1287`) | `*ErrAuthenticationDisabled` (`pkg/server/errors.go:510`) |
-| `jwt` | `JWTAuthenticator` (`:1289`) | `ErrJWTPublicKeyRequired` without `auth.jwt.public_key_file` (`errors.go:65`) |
-| `mtls` | `MTLSAuthenticator` over the qrdb user store (`:1302`) | `ErrMTLSRequiresTLS` without `tls.enabled` (`errors.go:79`) |
-| `composite` | see below (`:1315`) | |
-| `adaptive` | removed: first boot provisions the administrator's credential, so there is no anonymous window to bridge (`:1322`) | `*ErrAdaptiveRemoved` (`errors.go:150`) |
-| anything else | — | `*ErrUnknownAuthType` (`errors.go:495`) |
+| `none`, `noop`, empty, or `auth.enabled: false` | refused; `xkmsd` does not start (`server.go:1725-1733`) | `*ErrAuthenticationDisabled` (`pkg/server/errors.go:584`) |
+| `jwt` | `JWTAuthenticator` (`:1735`) | `ErrJWTPublicKeyRequired` without `auth.jwt.public_key_file` (`errors.go:92`) |
+| `mtls` | `MTLSAuthenticator` over the qrdb user store (`:1748`) | `ErrMTLSRequiresTLS` without `tls.enabled` (`errors.go:106`) |
+| `composite` | see below (`:1762`) | |
+| `adaptive` | removed: first boot provisions the administrator's credential, so there is no anonymous window to bridge (`:1769`) | `*ErrAdaptiveRemoved` (`errors.go:185`) |
+| anything else | — | `*ErrUnknownAuthType` (`errors.go:569`) |
 
 `auth.jwt.public_key_file` names an external issuer's verification key (it
 needs `auth.jwt.issuer` and `auth.jwt.audience`). A token verified with it
@@ -268,28 +276,28 @@ authenticates its subject only: `createJWTAuthenticator` (`server.go`) sets
 a key file, tokens minted by xkmsd's own issuer keep their roles claim.
 
 With `auth.composite.methods` set, each name goes through a `jwt`/`mtls`
-factory map (`createCompositeAuthenticator`, `server.go:1371`): `jwt` without
+factory map (`createCompositeAuthenticator`, `server.go:1808`): `jwt` without
 a public key file fails `ErrCompositeJWTRequired`, `mtls` without TLS fails
 `ErrCompositeMTLSRequiresTLS`, and any other name fails
 `ErrUnknownCompositeMethod`, each wrapped in `*ErrCompositeMethodCreate`
-(`errors.go:77-83`). With no methods listed the chain is derived
-(`deriveCompositeAuthenticator`, `server.go:1423`): `jwt` when a key file or
+(`errors.go:112-118`, `:433`). With no methods listed the chain is derived
+(`deriveCompositeAuthenticator`, `server.go:1860`): `jwt` when a key file or
 the token issuer exists, `mtls` when TLS is on; a single member is used bare,
-and none fails `ErrCompositeMethodsRequired` (`errors.go:74`). The chain
+and none fails `ErrCompositeMethodsRequired` (`errors.go:109`). The chain
 returns the first member's success, or the last member's error
 (`pkg/auth/composite.go:50-60`).
 
 `JWTAuthenticator` and `OIDCAuthenticator` pin `jwt.WithValidMethods` to the
 verification key's own family — RS\*/PS\* for RSA, ES\* for ECDSA, EdDSA for
-Ed25519 (`validMethodsForKey`, `pkg/auth/jwtalg.go:77`; `jwt.go:182`,
+Ed25519 (`validMethodsForKey`, `pkg/auth/jwtalg.go:77`; `jwt.go:187`,
 `oidc.go:447`) — so an `HS256` token keyed with the public key's bytes never
 verifies. Any other key type, including a JWKS `oct` key, is
 `*UnsupportedVerificationKeyError`. OIDC further intersects that set with the
 provider's `id_token_signing_alg_values_supported` and refuses an empty
 intersection as `*NoCommonSigningAlgorithmError` (`oidc.go:435`).
 
-Both listeners map `tls.client_auth` the same way (`server.go:3442-3451`,
-`parseClientAuthMode`, `pkg/server/unified_tls.go:128`):
+Both listeners map `tls.client_auth` the same way (`server.go:4392-4401`,
+`parseClientAuthMode`, `pkg/server/unified_tls.go:145`):
 
 | `tls.client_auth` | `crypto/tls` policy |
 |---|---|
@@ -303,11 +311,11 @@ The client-CA pool is the union of `tls.ca_file`, `tls.client_cas` and the
 (`configuredClientCAs`, `pkg/server/tls_pool.go:86`; a bundle that does not
 parse fails start-up). After the embedded CA composes, the unified listener
 adds the CA's own bundle to that union, not in place of it
-(`unifiedClientCAPool`, `unified_tls.go:198`, called at `:174`). `auth.piv_login.enabled` refuses an
-empty or `none` `tls.client_auth` (`pkg/config/config.go:1671-1675`).
+(`unifiedClientCAPool`, `unified_tls.go:241`, called at `:191`). `auth.piv_login.enabled` refuses an
+empty or `none` `tls.client_auth` (`pkg/config/config.go:1722-1726`).
 `Config.Validate` also refuses `tls.enabled` with `tls.client_auth` none or
-unset when the auth chain accepts mTLS (`config.go:1659-1664`;
-`AuthConfig.usesMTLS`, `config.go:445`: type `mtls`, the `mtls` flag, or a
+unset when the auth chain accepts mTLS (`config.go:1708-1715`;
+`AuthConfig.usesMTLS`, `config.go:474`: type `mtls`, the `mtls` flag, or a
 composite with `mtls` or the default methods), so the administrator `xkmsd
 init` provisions is asked for its certificate; the shipped
 `configs/xkmsd.yaml` sets `client_auth: verify`. Pinned by
@@ -316,7 +324,7 @@ init` provisions is asked for its certificate; the shipped
 `TestValidateAllowsNoClientAuthWithoutMTLSAdmin`
 (`pkg/config/client_auth_mtls_admin_test.go`).
 `tls.prefer_server_ciphers` and `tls.watch_cert_files` are parsed
-(`config.go:413`, `:416`) but read by nothing: certificates are not reloaded
+(`config.go:435`, `:438`) but read by nothing: certificates are not reloaded
 when the files change.
 
 ## Errors
@@ -333,16 +341,19 @@ with `errs.Wrapped{Msg: "failed to listen on <addr>"}`.
 | `pkg/config` `TestLoad_EnvValueOfWrongTypeIsRejected`, `TestLoad_MalformedFileIsRejected` | error handling |
 | `cmd/xkmsd` `TestServerHost_Precedence` | flags > env > file > defaults end to end |
 | `cmd/xkmsd` `TestServerHost_UnsetFlagDoesNotClobber` | `Changed()` semantics, including `--host ""` |
+| `cmd/xkmsd` `TestRESTHTTP3_Precedence` | `--rest-http3` wins over environment and file both ways; absent changes nothing |
+| `pkg/config` `TestLoad_RESTHTTP3DefaultAndPrecedence` | `rest.http3` absent is on, file false is off, `XKMS_REST_HTTP3` wins both ways, non-boolean refused |
+| `pkg/server` `TestServer_HTTP3OffOwnsNoUDPSocket`, `TestServer_HTTP3OffSendsNoAltSvc`, `TestServer_HTTP3OnServesQUIC` | off binds no UDP socket and sends no `Alt-Svc`; on (true or absent) serves HTTP/3 |
 | `pkg/server` `TestBuildRESTConfig_CarriesConfiguredHost` | `server.host` reaches `rest.Config.Host` |
 | `pkg/api/grpc` `TestServer_StartBindsConfiguredHost` | the gRPC listener binds the configured host |
 | `pkg/api/grpc` `TestServer_StartRejectsUnbindableHost` | typed error, no wildcard fallback |
-| `pkg/server` `TestResolveConfigSecrets_LiteralAndEmptyFieldsAreNoOps` | an operator-supplied literal and an unconfigured field both survive the whole-config walk unchanged |
-| `pkg/server` `TestResolveConfigSecrets_ResolvesReferenceAcrossConfig` | a `credential://` reference anywhere in the config resolves in the same pass, alongside untouched literal/empty fields elsewhere |
+| `pkg/server` `TestResolveConfigSecrets_UnconfiguredFieldsAreNoOps`, `TestResolveConfigSecrets_LiteralFailsClosed` | an unconfigured field is skipped by the whole-config walk; an operator-supplied literal fails it |
+| `pkg/server` `TestResolveConfigSecrets_ResolvesReferenceAcrossConfig` | a `credential://` reference anywhere in the config resolves in the same pass, alongside unconfigured fields elsewhere |
 | `pkg/server` `TestResolveConfigSecrets_UnresolvableReferenceFailsClosed`, `TestResolveConfigSecrets_UnresolvableCredentialReference` | a reference the registry claims but cannot fetch fails with the typed `*ErrConfigSecretResolution` |
 | `pkg/server` `TestResolveClusterCAKeyPassphrase_*`, `TestRegisterPhoneBackend_ResolvableCredentialReference` | the CA/cluster/phone call sites read an already-resolved field through `types.SecretValueBytes` alone, no per-field `Resolve` of their own |
-| `pkg/server` `TestNew_EmptyStoragePath_RejectedBeforeAnyFilesystemWrite` | `New` refuses an empty `storage.path` before any subsystem touches the filesystem; nothing is created under the working directory |
+| `pkg/server` `TestNew_EmptyStoragePath_RejectedBeforeAnyFilesystemWrite` | `New` refuses an empty `datastore.path` before any subsystem touches the filesystem; nothing is created under the working directory |
 | `pkg/server` `TestNew_InvalidConfig_RejectedWithTypedError`, `TestNew_ValidConfig_Succeeds` | `New` wraps any `Validate` failure as `*ErrServiceInit{Service: "configuration"}`, and still constructs normally for a configuration `Validate` accepts |
-| `pkg/server` `TestConfig_Validate_LoopbackDesktopExemptsNetworkServingRequirements`, `TestConfig_Validate_LoopbackDesktopDoesNotExemptOtherRESTConfigs` | `Config.LoopbackDesktop` skips the network-serving requirement for exactly the loopback desktop launch shape, and only that shape |
+| `pkg/server` `TestConfig_Validate_LoopbackDesktopExemptsNodeServingRequirements`, `TestConfig_Validate_LoopbackDesktopDoesNotExemptOtherRESTConfigs` | `Config.LoopbackDesktop` skips the node-serving requirement for exactly the loopback desktop launch shape, and only that shape |
 | `pkg/server/loopback` `TestDesktopConfig_ForcesLoopbackRESTOnly`, `TestLaunch_BindsLoopbackOnly` | `desktopConfig` sets `LoopbackDesktop`, and a real loopback launch still succeeds through `New`'s `Validate` call |
 
 Run: `make test-config`, `make test-server`, `go test ./cmd/xkmsd/ ./pkg/api/grpc/`.

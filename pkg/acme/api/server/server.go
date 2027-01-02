@@ -842,7 +842,10 @@ func (s *MultiProtocolServer) startGRPC(_ context.Context) error {
 		WithPermissionGate(s.gate),
 	)
 
-	// Error channel for listener failures
+	// Each started listener sends one result when its Serve returns: nil after
+	// a stop, else the error. The buffer holds both, so no sender waits when
+	// startGRPC has already returned.
+	listeners := 0
 	listenerErrs := make(chan error, 2)
 
 	// Start TCP listener with TLS (if configured)
@@ -881,10 +884,14 @@ func (s *MultiProtocolServer) startGRPC(_ context.Context) error {
 
 		s.logger.Info("gRPC server listening on TCP", slog.String("address", s.config.GRPCAddr))
 
+		listeners++
 		go func() {
-			if err := grpcServer.Serve(tcpListener); err != nil {
+			// ErrServerStopped: the server was stopped before Serve was reached.
+			if err := grpcServer.Serve(tcpListener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 				listenerErrs <- caerrors.ConnectionFailureError("gRPC TCP listener error: %v", err)
+				return
 			}
+			listenerErrs <- nil
 		}()
 	}
 
@@ -941,17 +948,24 @@ func (s *MultiProtocolServer) startGRPC(_ context.Context) error {
 			slog.String("path", s.config.GRPCUnixPath),
 			slog.String("mode", fmt.Sprintf("%04o", s.config.GRPCUnixMode)))
 
+		listeners++
 		go func() {
-			if err := grpcUnixServer.Serve(unixListener); err != nil {
+			// ErrServerStopped: the server was stopped before Serve was reached.
+			if err := grpcUnixServer.Serve(unixListener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 				listenerErrs <- caerrors.ConnectionFailureError("gRPC Unix listener error: %v", err)
+				return
 			}
+			listenerErrs <- nil
 		}()
 	}
 
-	// Wait for any listener errors (blocking)
-	// The server runs until GracefulStop is called
-	err := <-listenerErrs
-	return err
+	// Block until every started listener has ended, or the first one fails.
+	for range listeners {
+		if err := <-listenerErrs; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // startHTTPUnix starts the HTTP/REST server on a Unix domain socket.

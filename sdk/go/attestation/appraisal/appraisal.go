@@ -35,6 +35,7 @@ var (
 	NewAppraiser                = xkmsappraisal.NewAppraiser
 	WithClock                   = xkmsappraisal.WithClock
 	WithEndorsementIntermediate = xkmsappraisal.WithEndorsementIntermediate
+	WithFormats                 = xkmsappraisal.WithFormats
 	WithLaunchRegisters         = xkmsappraisal.WithLaunchRegisters
 	WithPlatformRoots           = xkmsappraisal.WithPlatformRoots
 	WithResultIssuer            = xkmsappraisal.WithResultIssuer
@@ -125,6 +126,27 @@ const (
 	StageEndorsed = xkmsappraisal.StageEndorsed
 	StageAbsent   = xkmsappraisal.StageAbsent
 	StageUnlisted = xkmsappraisal.StageUnlisted
+	// StageUnclassified is an event of a PC or UEFI log that nothing
+	// authenticated places in a stage.
+	StageUnclassified = xkmsappraisal.StageUnclassified
+
+	// The stage names of a PC or UEFI log's claims.
+	UEFIStageFirstMeasurement    = xkmsappraisal.UEFIStageFirstMeasurement
+	UEFIStageFirmware            = xkmsappraisal.UEFIStageFirmware
+	UEFIStageOptionROM           = xkmsappraisal.UEFIStageOptionROM
+	UEFIStageSecureBoot          = xkmsappraisal.UEFIStageSecureBoot
+	UEFIStagePlatformKey         = xkmsappraisal.UEFIStagePlatformKey
+	UEFIStageKeyExchangeKey      = xkmsappraisal.UEFIStageKeyExchangeKey
+	UEFIStageSignatureDB         = xkmsappraisal.UEFIStageSignatureDB
+	UEFIStageForbiddenDB         = xkmsappraisal.UEFIStageForbiddenDB
+	UEFIStageSecureBootConfig    = xkmsappraisal.UEFIStageSecureBootConfig
+	UEFIStageSecureBootAuthority = xkmsappraisal.UEFIStageSecureBootAuthority
+	UEFIStageUnifiedKernelImage  = xkmsappraisal.UEFIStageUnifiedKernelImage
+	UEFIStageSectionPrefix       = xkmsappraisal.UEFIStageSectionPrefix
+	UEFIStagePCRPolicySigner     = xkmsappraisal.UEFIStagePCRPolicySigner
+	UEFIStageKernel              = xkmsappraisal.UEFIStageKernel
+	UEFIStageCommandLine         = xkmsappraisal.UEFIStageCommandLine
+	UEFIStageInitrd              = xkmsappraisal.UEFIStageInitrd
 
 	BaselineSourceSigned = xkmsappraisal.BaselineSourceSigned
 	EvidenceRefusedCode  = xkmsappraisal.EvidenceRefusedCode
@@ -165,6 +187,13 @@ var (
 	CheckIMALogAcknowledged = xkmsappraisal.CheckIMALogAcknowledged
 )
 
+// The launch log's evidence format: its name and the format registry entry
+// a host registers so an Appraiser given its own registry (WithFormats)
+// still appraises the launch log.
+const LaunchLogFormat = xkmsappraisal.LaunchLogFormat
+
+var LaunchLogEntry = xkmsappraisal.LaunchLogEntry
+
 // Attestation results recording.
 type (
 	Results           = xkmsappraisal.Results
@@ -184,11 +213,15 @@ var (
 )
 
 // The result format this code writes, the platform class of a TPM quote
-// appraisal and the policy exception of an allow-unsigned launch.
+// appraisal, the policy exception of an allow-unsigned launch and the
+// launch coverage of a result.
 const (
 	ResultFormatVersion          = xkmsappraisal.ResultFormatVersion
 	PlatformClassTPM             = xkmsappraisal.PlatformClassTPM
 	PolicyExceptionAllowUnsigned = xkmsappraisal.PolicyExceptionAllowUnsigned
+	LaunchCoverageUnproven       = xkmsappraisal.LaunchCoverageUnproven
+	LaunchCoverageSinceReset     = xkmsappraisal.LaunchCoverageSinceReset
+	LaunchCoverageSinceBoot      = xkmsappraisal.LaunchCoverageSinceBoot
 )
 
 // Typed errors.
@@ -243,4 +276,5 @@ var (
 	ErrIMALogVerdictContradicted   = xkmsappraisal.ErrIMALogVerdictContradicted
 	ErrResultExists                = xkmsappraisal.ErrResultExists
 	ErrResultKeepNotAtomic         = xkmsappraisal.ErrResultKeepNotAtomic
+	ErrUnsupportedResultFormat     = xkmsappraisal.ErrUnsupportedResultFormat
 )

@@ -215,3 +215,18 @@ func TestBlob_ParentTemplateBindsTheLabel(t *testing.T) {
 		t.Fatal("the parent's unique is not SHA-256 of the label and 32 zero bytes")
 	}
 }
+
+// TestBlob_ParentTemplatePinsTheLabel pins unique.x to the SHA-256 digest of
+// "go-enclave v1 TPM KeyProtector", written out here: another label derives
+// another parent, and no blob sealed before the change would open.
+func TestBlob_ParentTemplatePinsTheLabel(t *testing.T) {
+	const want = "8aa57652e3d97730e5cb445b788241e2f19ff5491717b9dc2b12785d76082992"
+	parent := parentTemplate()
+	unique, err := parent.Unique.ECC()
+	if err != nil {
+		t.Fatalf("parent unique: %v", err)
+	}
+	if got := fmt.Sprintf("%x", unique.X.Buffer); got != want {
+		t.Fatalf("the parent's unique.x is %s, want %s", got, want)
+	}
+}

@@ -1,4 +1,4 @@
-import type { HttpCore } from '../http.js';
+import { type HttpCore } from '../http.js';
 import type { PageQuery } from '../types/common.js';
 import type { CreateTenantRequest, ListTenantsResponse, SetTenantTPMModeRequest, TenantTPMModeResponse, TenantVTPMStatusResponse, UpdateTenantEntitlementsRequest, UpdateTenantEntitlementsResponse, UpdateTenantQuotasRequest, UpdateTenantQuotasResponse, WrappedTenantResponse } from '../types/tenants.js';
 /** Tenant lifecycle, entitlements, and quotas. */

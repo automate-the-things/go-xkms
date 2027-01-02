@@ -1,6 +1,6 @@
 # Web Console — API
 
-> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `web-console` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 The console is a REST-only client. It never dials gRPC, QUIC, MCP, or the
 Unix socket, and — despite `sdk/ts` shipping a WebSocket-capable SSH console
@@ -33,7 +33,7 @@ wired.
 |---|---|---|
 | `POST /api/v1/auth/login/piv` | public (requires `tls.client_auth`) | Exchange a verified client certificate for a token pair |
 | `POST /api/v1/webauthn/login/begin` / `/finish` | public | WebAuthn login ceremony (`pkg/webauthn/http` mount) |
-| `POST /api/v1/webauthn/registration/begin` / `/finish` | public | WebAuthn passkey enrolment |
+| `POST /api/v1/webauthn/registration/begin` / `/finish` | public | Self-service sign-up: a new account and its first passkey. Refused for an existing account, and for every email unless `webauthn.allow_public_registration` is true |
 | `POST /api/v1/auth/refresh` | public (refresh token in body) | Rotate the access/refresh pair |
 | `GET /api/v1/auth/me` | session | Identity, RBAC `permissions` map, `capabilities` map |
 | `GET /api/v1/auth/validate` | session | Lightweight boot-time session probe |
@@ -55,6 +55,7 @@ optional `requires` (RBAC pair, checked against `permissions`) and an optional
 | Backends | `#/backends` | `backends:list` | — |
 | Keys | `#/keys` | `keys:list` | — |
 | FROST | `#/frost` | `keys:list` | `frost` |
+| Image signing keys | `#/signing-keys` | `attestation_signing_keys:list` | — |
 | TPM Policies | `#/tpm/policies` | — | `tpm_policies` |
 | Certificates | `#/certs` | `certs:list` | — |
 | Certificate Authority | `#/ca` | — | `ca` |
@@ -92,7 +93,7 @@ and the console screen.
 | Attest / export raw material | `/api/v1/attest`, `/keys/{id}/export-material` | `key attest\|export-material` | Key detail → Advanced |
 | Certificates (+chain, TLS bundle) | `/api/v1/certs*`, `/tls/{id}` | `cert`, `tls` | Certificates |
 | CA (issue/revoke/CRL/bundle) | `/api/v1/ca/*` | `ca` | Certificate Authority |
-| CA TCG (EK/AK/enroll) | `/api/v1/ca/tcg/*` | `ca tcg` | CLI-only (device provisioning) |
+| CA TCG (TCG CSR, enrollment, LAK) | `/api/v1/ca/tcg/*` | `ca tcg` | CLI-only (device provisioning) |
 | PIN | `/api/v1/pin/*` | `pin` | PIN |
 | PIV | `/api/v1/piv/slots/*` | `piv` | PIV (slot view only; cert ops via CLI) |
 | SSH keys | `/xkms/v1/ssh/keys*` | `ssh keys` | SSH (list/generate/delete only) |
@@ -103,15 +104,15 @@ and the console screen.
 | Tenants | `/api/v1/tenants/*` | `tenant` | Tenants |
 | Passwords vault | `/api/v1/passwords/*` | `password` | Passwords |
 | Platform secrets | `/api/v1/platform/secrets*` | `platform` | Platform Secrets |
-| Backend credentials | `/credentials/*` | `credential` | CLI-only |
+| Backend credentials | `/api/v1/credentials*` | `credential` | CLI-only |
 | Auth factors | none (go-qrdb `UserAuthFactorService`) | `auth factor` | CLI-only |
 | Cluster | none (go-qrdb `AdminService`) | `cluster` | Dashboard card: "clustered" / "standalone" only |
 
 ## Cluster and auth factors are go-qrdb's
 
 Cluster status, membership and per-user auth factors are go-qrdb services
-(`AdminService`, `UserAuthFactorService`), registered on xkmsd's gRPC server
-and Unix socket by `pkg/server/qrdb_control_plane.go`. xkms does not re-host
+(`AdminService`, `UserAuthFactorService`), served by xkmsd's embedded go-qrdb
+node on its own listeners (`pkg/server/qrdb_node.go`). xkms does not re-host
 them over REST, so the console has no Cluster or Auth Factors page; use
 `xkmsctl cluster` and `xkmsctl auth factor`. The dashboard's cluster card
 reads the `cluster` capability flag from `GET /api/v1/auth/me`.
@@ -120,7 +121,7 @@ reads the `cluster` capability flag from `GET /api/v1/auth/me`.
 
 Unchanged from the underlying transport parity: `fido2 *` (USB CTAP2 —
 console uses browser WebAuthn instead), `pkcs11 *` (local module probing),
-`migrate *` (local backend-to-backend migration), `bootstrap
+`bootstrap
 noise|dane|spki|direct` (offline trust math), `credential *` (same ceremony path), `ca tcg *` (device provisioning),
 `key export-material` on hardware.
 

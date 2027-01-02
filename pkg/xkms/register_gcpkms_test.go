@@ -21,6 +21,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func init() {
+	FactoryConfigs[BackendGCPKMS] = func(c map[string]interface{}) (interface{}, error) { return gcpKMSFactoryConfig(c) }
+	cloudFactoryCases = append(cloudFactoryCases, cloudFactoryCase{
+		backend:  BackendGCPKMS,
+		settings: map[string]interface{}{"project_id": "p", "location": "global", "key_ring": "r"},
+		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
+			cfg, err := gcpKMSFactoryConfig(settings)
+			if err != nil {
+				return cloudFactoryConfig{}, err
+			}
+			return cloudFactoryConfig{validate: cfg.Validate, keyStorage: cfg.KeyStorage, certStorage: cfg.CertStorage}, nil
+		},
+	})
+}
+
 // A config gcpkms.NewBackend rejects yields a nil interface, not one holding
 // a nil pointer.
 func TestNewGCPKMSKeyProvider_InvalidConfigReturnsNil(t *testing.T) {

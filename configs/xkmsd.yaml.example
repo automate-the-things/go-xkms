@@ -11,7 +11,7 @@ server:
   host: "127.0.0.1"
   rest_port: 8443
   grpc_port: 9443
-  quic_port: 8444
+  quic_port: 8444  # checked when protocols.quic is true, but no listener uses it: HTTP/3 is on rest_port
   mcp_port: 9444
 
 # Protocol configuration - controls which protocols are enabled
@@ -19,8 +19,12 @@ protocols:
   unix: true      # Unix socket enabled by default (recommended for local access)
   rest: false     # REST API disabled by default
   grpc: false     # TCP gRPC disabled by default
-  quic: false     # QUIC disabled by default
+  quic: false     # opens no listener; HTTP/3 is set by rest.http3 below
   mcp: false      # MCP (Model Context Protocol) disabled by default
+
+# REST port settings
+rest:
+  http3: true     # HTTP/3 beside TCP on rest_port; false = TCP only, no UDP socket, no Alt-Svc (protocols.quic does not decide this)
 
 # Unix domain socket configuration
 unix:
@@ -32,11 +36,15 @@ logging:
   format: "json"    # Options: json, text, console
 
 # TLS configuration (required: every transport, the Unix socket included, is
-# TLS-only; without cert_file/key_file the node serves a bootstrap certificate)
+# TLS-only)
 tls:
   enabled: true
-  cert_file: "/etc/xkms/tls/server.crt"
-  key_file: "/etc/xkms/tls/server.key"
+  # The embedded CA below issues the server certificate for this name on the
+  # first start. Set it to the host name clients use. To serve a certificate of
+  # your own instead, remove server_cn and set cert_file and key_file.
+  server_cn: "localhost"
+  cert_file: ""
+  key_file: ""
   ca_file: ""
 
   # Client certificate verification (mTLS)
@@ -85,6 +93,13 @@ auth:
 
   # mTLS authentication
   mtls: false
+
+# Encryption at rest. `xkmsd init` provisions the barrier. A passphrase barrier
+# never auto-unseals: an operator unseals the node after every start. For an
+# unattended start configure a hardware strategy ("tpm2" or "pkcs11").
+barrier:
+  enabled: true
+  strategy: passphrase
 
 # Rate limiting configuration
 ratelimit:
@@ -168,6 +183,10 @@ backends:
   #   # seal under instead of provisioning a new one. Leave unset to let
   #   # xkmsd create and persist a CMK on first use.
   #   key_id: ""
+  #   # Needed when this section serves a seal (barrier.strategy or
+  #   # credentials.seal_strategy): "instance" is the identity the provider
+  #   # gives this machine, "preseal" a credential sealed to its TPM.
+  #   credential_source: ""
 
   # GCP KMS backend
   # gcpkms:
@@ -176,6 +195,7 @@ backends:
   #   location: "global"
   #   key_ring: ""
   #   credentials_file: ""
+  #   credential_source: ""  # for a seal, as under awskms
 
   # Azure Key Vault backend
   # azurekv:
@@ -184,6 +204,7 @@ backends:
   #   tenant_id: ""
   #   client_id: ""
   #   client_secret: ""
+  #   credential_source: ""  # for a seal, as under awskms
   #   allow_local_vault_url: false  # dev-only: permits a localhost/127.0.0.1 vault_url
 
   # HashiCorp Vault backend
@@ -204,9 +225,29 @@ backends:
 # - XKMS_SERVER_GRPC_PORT: Override gRPC port
 # - XKMS_SERVER_QUIC_PORT: Override QUIC port
 # - XKMS_SERVER_MCP_PORT: Override MCP port
+# - XKMS_REST_HTTP3: Turn HTTP/3 on the REST port on or off (true/false)
 # - XKMS_UNIX_SOCKET_PATH: Override Unix socket path
 # - XKMS_LOGGING_LEVEL: Override log level
 # - XKMS_LOGGING_FORMAT: Override log format
 # - XKMS_STORAGE_PATH: Override storage path
 # - XKMS_RNG_MODE: Override RNG mode
 # - XKMS_RNG_FALLBACK_MODE: Override RNG fallback mode
+
+# Embedded certificate authority: xkmsd creates this root on the first start and
+# issues its own TLS server certificate from it.
+ca:
+  identity:
+    - subject:
+        cn: "xkms Root CA"
+        organization: "go-xkms"
+      valid: 10
+      keys:
+        - algorithm: "ECDSA"
+          ecc:
+            curve: "P-256"
+          hash: "SHA-256"
+          key-type: "CA"
+          store: "software"  # a hardware backend enabled above is better; "pkcs8" is not a CA store
+      is-root: true
+  selected-ca: 0
+  default-validity-days: 365

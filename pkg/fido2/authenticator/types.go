@@ -17,6 +17,8 @@ import (
 	"crypto"
 	"sync/atomic"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 )
 
 // credProtect levels as defined in the CTAP2 credProtect extension.
@@ -134,6 +136,10 @@ type AuthenticatorState struct {
 	// SOPINManager manages Security Officer PIN state.
 	// When non-nil, SO PIN protection is enabled for admin operations.
 	SOPINManager *SOPINManager
+
+	// userPINDerivation is the record the UMK is derived by. It is stored with
+	// WrappedCMKUser, which authenticates it.
+	userPINDerivation *kdf.PasswordKeyParams
 
 	// --- Wrapped Keys (SO PIN protection) ---
 	// These fields store encrypted key material when SO PIN is enabled.

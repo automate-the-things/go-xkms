@@ -1,0 +1,1 @@
+- **A standalone node keeps at most 128 tenant homes open (#3616):** when one more is needed, the node closes the idle home that was used longest ago. If every open home is in use, the request fails as unavailable until one is idle, so a client should retry it. This is go-qrdb's default, and go-xkms has no setting for it yet. The memory backend has no limit.

@@ -23,7 +23,13 @@
 // it never falls back to another resolver and never reads as an answer that a
 // name does not exist.
 //
-// The walk is not validated yet, so it is unexported: nothing outside this
-// package may decide trust from it until every signature on the way is
-// checked.
+// Every answer is validated from a trusted key down: the key set of each zone
+// on the way is signed by a key its parent's DS records name, and the answer,
+// or the proof that there is none, is signed by the zone that gives it. A
+// lookup returns one of five results: secure, secure denial, insecure, bogus
+// or indeterminate.
+//
+// The resolver is not exported yet: nothing outside this package may decide
+// trust from it until the limits on its work, its keys and its policy are in
+// place.
 package dnssec

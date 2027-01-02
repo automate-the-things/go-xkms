@@ -11,7 +11,7 @@
 //  2. Commercial License
 //     Contact licensing@automatethethings.com for commercial licensing options.
 
-import type { HttpCore } from '../http.js';
+import { encodePathSegment, type HttpCore } from '../http.js';
 import type {
   EnrollDeviceRequest,
   EnrollDeviceResponse,
@@ -20,12 +20,8 @@ import type {
   GetCABundleResponse,
   GetCACertificateResponse,
   IsRevokedResponse,
-  IssueAKCertificateRequest,
-  IssueAKCertificateResponse,
   IssueCertificateRequest,
   IssueCertificateResponse,
-  IssueEKCertificateRequest,
-  IssueEKCertificateResponse,
   RevokeCertificateRequest,
   RevokeCertificateResponse,
   SignCSRRequest,
@@ -36,7 +32,11 @@ import type {
 
 const BASE = '/api/v1/ca';
 
-/** TrustedCA operations, including the TCG (TPM EK/AK/IDevID) surface. */
+/**
+ * TrustedCA operations, including the TCG (TPM IAK/IDevID) surface. There is no
+ * call for an attestation key certificate on its own: the server issues one
+ * only through device enrollment, which starts with {@link CaClient.enrollDevice}.
+ */
 export class CaClient {
   constructor(private readonly http: HttpCore) {}
 
@@ -74,17 +74,7 @@ export class CaClient {
 
   /** GET /api/v1/ca/revoked/{serial} */
   isRevoked(serial: string): Promise<IsRevokedResponse> {
-    return this.http.request('GET', `${BASE}/revoked/${encodeURIComponent(serial)}`);
-  }
-
-  /** POST /api/v1/ca/tcg/ek */
-  issueEK(req: IssueEKCertificateRequest): Promise<IssueEKCertificateResponse> {
-    return this.http.request('POST', `${BASE}/tcg/ek`, { body: req });
-  }
-
-  /** POST /api/v1/ca/tcg/ak */
-  issueAK(req: IssueAKCertificateRequest): Promise<IssueAKCertificateResponse> {
-    return this.http.request('POST', `${BASE}/tcg/ak`, { body: req });
+    return this.http.request('GET', `${BASE}/revoked/${encodePathSegment(serial)}`);
   }
 
   /** POST /api/v1/ca/tcg/sign-csr */
@@ -92,7 +82,10 @@ export class CaClient {
     return this.http.request('POST', `${BASE}/tcg/sign-csr`, { body: req });
   }
 
-  /** POST /api/v1/ca/tcg/enroll */
+  /**
+   * POST /api/v1/ca/tcg/enroll — starts device enrollment. The answer is a
+   * challenge for the device's TPM, not a certificate.
+   */
   enrollDevice(req: EnrollDeviceRequest): Promise<EnrollDeviceResponse> {
     return this.http.request('POST', `${BASE}/tcg/enroll`, { body: req });
   }

@@ -233,7 +233,7 @@ func TestAppraiseTDX_Refuses(t *testing.T) {
 		{name: "no TEE TCB floor", ref: ref(func(r *vmevidence.TDXReference) { r.TEETCBFloor = vmevidence.TDXTCB{} }), want: vmevidence.ErrReference},
 		{name: "no QE SVN floor", ref: ref(func(r *vmevidence.TDXReference) { r.QESVNFloor = 0 }), want: vmevidence.ErrReference},
 		{name: "reference values by no current signer", store: unsigned, want: vmevidence.ErrReferenceSigner},
-		{name: "reference values naming only an SEV-SNP measurement", store: tdxStore(t, snpLaunch(swid.Sha384, tdxMRTD())), want: vmevidence.ErrReference},
+		{name: "reference values naming only an SEV-SNP measurement", store: tdxStore(t, snpLaunch("Milan", swid.Sha384, tdxMRTD())), want: vmevidence.ErrReference},
 		{name: "a triple naming no MRTD", store: tdxStore(t, tdxTriple(t, nil, mrtdReg()), tdxTriple(t, nil, tdxReg{refvalue.RegisterTDXRTMR0, [][]byte{rtmr(0)}})), want: vmevidence.ErrReference},
 		{name: "a triple naming an SEV-SNP register", store: tdxStore(t, tdxTriple(t, nil, mrtdReg(), tdxReg{refvalue.RegisterSNPMeasurement, [][]byte{tdxMRTD()}})), want: vmevidence.ErrReference},
 		{name: "MRTD and RTMR accepted only by different triples", store: tdxStore(t,

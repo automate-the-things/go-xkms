@@ -36,7 +36,7 @@ func init() {
 // the node seal authenticates with the token sealed into the pre-barrier
 // store by `xkmsd seal-vault-token`, released under the PSRK and the
 // platform PCR policy exactly like the PKCS#11 node seal's PIN.
-func buildVaultNodeSealBackend(ctx context.Context, cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (types.KeyProvider, error) {
+func buildVaultNodeSealBackend(ctx context.Context, cfg *config.Config, metadata storage.Backend, logger *slog.Logger, _ presealRead) (types.KeyProvider, error) {
 	vaultCfg := cfg.Backends.Vault
 	if vaultCfg == nil {
 		return nil, &NodeSealError{

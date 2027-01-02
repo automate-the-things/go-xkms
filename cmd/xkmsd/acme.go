@@ -37,6 +37,7 @@ import (
 	http01 "github.com/jeremyhahn/go-xkms/pkg/acme/challenges/http-01"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/common"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/endorsement"
+	acmeentities "github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	acmekms "github.com/jeremyhahn/go-xkms/pkg/acme/kms"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/linter"
 	acmenonce "github.com/jeremyhahn/go-xkms/pkg/acme/nonce"
@@ -49,7 +50,9 @@ import (
 	acmemetrics "github.com/jeremyhahn/go-xkms/pkg/acme/server/metrics"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
 	acmeobjstore "github.com/jeremyhahn/go-xkms/pkg/acme/storage/objstore"
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/truststore"
 	nativeca "github.com/jeremyhahn/go-xkms/pkg/ca"
+	"github.com/jeremyhahn/go-xkms/pkg/compose"
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/datastore"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
@@ -141,6 +144,11 @@ type acmeServer struct {
 	// identical CA and storage state instead of standing up a second copy.
 	tcgCA          nativeca.TCGCA
 	storageFactory storage.Factory
+
+	// tenants is the store of the tenants' local records. The ACME handlers
+	// read endorse-01's WaiveEndorseEvidence from it and the admin surface
+	// writes it there, so both sides share this one store (go-xkms#2819).
+	tenants qrdbsdk.GenericDAO[*acmeentities.Tenant]
 
 	// endorsements is the store of admin approvals of device endorsement
 	// requests: the admin tenant handlers put them and endorse-01 finalize
@@ -294,6 +302,13 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 	if err != nil {
 		return nil, &acmeInitError{Stage: "create storage factory", Err: err}
 	}
+	// The tenants' local records (endorse-01's WaiveEndorseEvidence among
+	// their settings) are the storage factory's tenant store, the one the
+	// admin service writes.
+	tenants, err := storageFactory.TenantDAO()
+	if err != nil {
+		return nil, &acmeInitError{Stage: "open tenant record store", Err: err}
+	}
 	// Admin approvals of device endorsement requests live in the same
 	// datastore, in their own go-qrdb database, which is opened (created on
 	// first start) before the DAO factory can serve it; endorse-01 finalize
@@ -393,6 +408,13 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		return nil, &acmeInitError{Stage: "build CT policy", Sentinel: ErrACMECTConfig, Err: err}
 	}
 
+	// endorse-01 hardware evidence is checked by the server's evidence
+	// formats against the hardware roots of its trust-root store.
+	formats, err := compose.BuildAttestationFormats()
+	if err != nil {
+		return nil, &acmeInitError{Stage: "build evidence formats", Err: err}
+	}
+
 	// Construct the REST service that implements all ACME HTTP handlers.
 	// tcgCA is the primary xkmsd TrustedCA asserted to TCGCA above; the
 	// ACME handlers rely on the TCG extensions (IssueEKCertificate,
@@ -412,6 +434,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		CTBreaker:                   acmeCfg.Resilience.CTSubmitter.CircuitBreakerConfig("ct_submitter"),
 		EndorseEABOptional:          !acmeCfg.EndorseEABIsRequired(),
 		EndorseDeviceIDMetaKey:      acmeCfg.EndorseDeviceIDMetaKey,
+		EndorseEvidence:             &handlers.EndorseEvidence{Formats: formats, Roots: acmeTrustRoots{srv: srv}},
 		EndorsementApprovals:        endorsements,
 		ExternalAccountRequired:     acmeCfg.ExternalAccountRequired,
 		FailedValidationRateLimiter: routerLimiters.failedValidation,
@@ -424,6 +447,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		IssuerSignaturePolicy:       acmeIssuerSignaturePolicy(srv),
 		Policy:                      acmeCfg.Policy.PolicyConfig(),
 		StorageFactory:              storageFactory,
+		Tenants:                     tenants,
 		TermsOfService:              acmeCfg.TermsOfService,
 		Breakers:                    breakers,
 		Health:                      health,
@@ -443,23 +467,22 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 			Err: errors.New("the ACME REST service took no tenant status check")}
 	}
 
-	// Build the HTTP router and mount the ACME routes.
-	router := buildACMERouter(service, directoryPath, rateLimitMiddleware, routerLimiters)
+	// When the cluster CA key strategy delivers post-enrollment material (the
+	// tpm-kek cluster seed), its secret-delivery endpoint mounts on the same
+	// HTTPS server the joiner already reaches for enrollment. Barrier/hsm
+	// deliver nothing, so there is no handler and no endpoint.
+	var deliveryHandler http.HandlerFunc
+	if delivery := srv.ClusterSecretDeliveryService(); delivery != nil {
+		deliveryHandler = delivery.Handler()
+	}
+
+	// Build the HTTP router: the ACME routes and the secret delivery.
+	router := composeACMEHTTPRouter(service, directoryPath, rateLimitMiddleware, routerLimiters, deliveryHandler, logger)
 
 	// Make the ACME metrics registry part of the same /metrics response
 	// xkmsd already serves (pkg/server/server.go startMetrics), rather than
 	// standing up a second scrape endpoint.
 	srv.RegisterMetricsGatherer(acmemetrics.Registry)
-
-	// When the cluster CA key strategy delivers post-enrollment material (the
-	// tpm-kek cluster seed), mount its secret-delivery endpoint on the same
-	// HTTPS server the joiner already reaches for enrollment. A no-op for
-	// barrier/hsm (which deliver nothing).
-	if delivery := srv.ClusterSecretDeliveryService(); delivery != nil {
-		if mountClusterSecretDelivery(router, delivery.Handler()) {
-			logger.Info("Cluster CA secret-delivery endpoint mounted", slog.String("path", clustercasdk.SecretDeliveryPath))
-		}
-	}
 
 	// Build the TLS configuration for the dedicated ACME listener.
 	tlsCfg, err := buildACMETLSConfig(acmeCfg)
@@ -487,6 +510,7 @@ func startACMEServer(srv *server.Server, cfg *config.Config, logger *slog.Logger
 		auditLog:       auditLogger,
 		tcgCA:          tcgCA,
 		storageFactory: storageFactory,
+		tenants:        tenants,
 		endorsements:   endorsements,
 		routerLimiters: routerLimiters,
 		doneCh:         make(chan struct{}),
@@ -515,6 +539,30 @@ func acmeKMSService(srv *server.Server) acmekms.KMSService {
 		return nil
 	}
 	return srv.TenantCAKeys()
+}
+
+// errACMETrustRoots reports a server that serves no trust-root store.
+var errACMETrustRoots = errors.New("acme: no trust-root store is served")
+
+// acmeTrustRoots reads the trust-root store the server serves, on each call,
+// so a root an administrator adds, quarantines or removes counts from the next
+// endorse-01 answer on.
+type acmeTrustRoots struct{ srv *server.Server }
+
+// CertificatesByPurpose returns the served store's roots of purpose.
+func (r acmeTrustRoots) CertificatesByPurpose(purpose truststore.CertPurpose) ([]*x509.Certificate, error) {
+	if r.srv == nil {
+		return nil, errACMETrustRoots
+	}
+	svc := r.srv.XKMSService()
+	if svc == nil {
+		return nil, errACMETrustRoots
+	}
+	store := svc.TrustRootStore()
+	if store == nil {
+		return nil, errACMETrustRoots
+	}
+	return store.CertificatesByPurpose(purpose)
 }
 
 // acmeTenantStatus reads a tenant's status from go-qrdb's tenant service, the
@@ -562,6 +610,16 @@ func (a *acmeServer) StorageFactory() storage.Factory {
 	return a.storageFactory
 }
 
+// Tenants returns the store of the tenants' local records the ACME handlers
+// read endorse-01's evidence setting from, or nil on a nil *acmeServer
+// (ACME disabled). The admin surface writes the settings into it.
+func (a *acmeServer) Tenants() qrdbsdk.GenericDAO[*acmeentities.Tenant] {
+	if a == nil {
+		return nil
+	}
+	return a.tenants
+}
+
 // EndorsementApprovals returns the store of admin approvals the ACME
 // endorse-01 finalize takes from, or nil on a nil *acmeServer (ACME
 // disabled). The admin tenant handlers put approvals into the same store.
@@ -570,6 +628,16 @@ func (a *acmeServer) EndorsementApprovals() *endorsement.ApprovalStore {
 		return nil
 	}
 	return a.endorsements
+}
+
+// AuditLogger returns the ACME server's audit trail, or nil on a nil
+// *acmeServer (ACME disabled). The admin tenant handlers record endorsement
+// approvals in the same trail.
+func (a *acmeServer) AuditLogger() audit.AuditLogger {
+	if a == nil {
+		return nil
+	}
+	return a.auditLog
 }
 
 // Shutdown gracefully terminates the ACME HTTPS server and releases
@@ -751,7 +819,7 @@ func clusterACMETrustDomain(cfg *config.Config) string {
 //
 // rateLimitMiddleware, when non-nil, is applied to every route on the
 // returned router (including any handler a caller mounts on it afterward,
-// e.g. the cluster secret-delivery endpoint in startACMEServer) via
+// e.g. the cluster secret-delivery endpoint in composeACMEHTTPRouter) via
 // mux.Router.Use, which every ACME server composition in the stack builds
 // through acmeserver.NewClientRateLimiterMiddleware. A nil value mounts the
 // router unthrottled — callers pass nil only when acme.rate_limit.enabled
@@ -828,6 +896,21 @@ func buildACMERouter(svc handlers.RestServicer, directoryPath string, rateLimitM
 	r.HandleFunc(directoryPath+"/ca-bundle", svc.CABundleHandler).Methods(http.MethodGet, http.MethodHead)
 	r.HandleFunc(directoryPath+"/health", svc.HealthHandler).Methods(http.MethodGet)
 	return r
+}
+
+// composeACMEHTTPRouter is the ACME listener's complete router, the one
+// startACMEServer serves: the ACME routes under directoryPath and, when
+// deliveryHandler is not nil, the cluster CA secret-delivery endpoint
+// (clustercasdk.SecretDeliveryPath). The xkmsd route golden
+// (route_surface_golden_test.go) walks this composition, so a mount dropped
+// here fails it.
+func composeACMEHTTPRouter(svc handlers.RestServicer, directoryPath string, rateLimitMiddleware mux.MiddlewareFunc,
+	routerLimiters *acmeRouterLimiters, deliveryHandler http.HandlerFunc, logger *slog.Logger) http.Handler {
+	router := buildACMERouter(svc, directoryPath, rateLimitMiddleware, routerLimiters)
+	if deliveryHandler != nil && mountClusterSecretDelivery(router, deliveryHandler) {
+		logger.Info("Cluster CA secret-delivery endpoint mounted", slog.String("path", clustercasdk.SecretDeliveryPath))
+	}
+	return router
 }
 
 // mountClusterSecretDelivery mounts the cluster CA secret-delivery endpoint
