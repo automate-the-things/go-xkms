@@ -45,19 +45,11 @@ The PKCS#11 examples need the build tag `pkcs11`, and the cloud KMS examples nee
 
 ### Examples that stop with an error
 
-These examples build, but they do not run to the end:
+`webauthn/server` builds, but it does not run to the end. It stops when it builds its
+credential store. The error is
+`qrdb/auth: unauthenticated: no valid credentials provided`.
 
-- `basic/generate-keys`, `basic/store-retrieve`, `signing/sign-verify`,
-  `signing/file-signing`, `certificates/create-ca`, `certificates/issue-cert`,
-  `tls/client`, `advanced/key-rotation` and `advanced/concurrent-ops` generate keys
-  without a password. The PKCS#8 backend refuses to store such a key unless
-  `pkcs8.Config.AllowPlaintextKeys` is set, and these examples do not set it. The
-  error is `pkcs8: plaintext key persistence is not allowed`.
-- `webauthn/server` stops when it builds its credential store. The error is
-  `qrdb/auth: unauthenticated: no valid credentials provided`.
-
-`certificates/manage-chain` and `tls/server` set `AllowPlaintextKeys` and run. The
-sections below describe what the code of each example does.
+The sections below describe what the code of each example does.
 
 ## Examples Overview
 
@@ -75,8 +67,17 @@ Demonstrates generating different types of cryptographic keys:
 go run examples/basic/generate-keys/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Key Generation Examples ===
+1. Generating RSA-2048 key...
+   ✓ RSA-2048 key generated: rsa-example-key
+
+2. Generating RSA-4096 key...
+   ✓ RSA-4096 key generated: rsa-4096-key
+
+[...]
+```
 
 **Key Concepts:**
 - Creating an xkms instance with the PKCS#8 backend
@@ -134,8 +135,17 @@ Demonstrates digital signature operations:
 go run examples/signing/sign-verify/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Sign and Verify Examples ===
+Message to sign: Hello, go-xkms! This is a test message for signing.
+
+1. RSA-2048 Signing...
+   ✓ RSA signature created (256 bytes)
+   ✓ RSA signature verified successfully
+
+[...]
+```
 
 **Key Concepts:**
 - Using crypto.Signer interface
@@ -199,8 +209,19 @@ Demonstrates creating a Certificate Authority:
 go run examples/certificates/create-ca/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Certificate Authority Creation ===
+1. Generating CA private key (ECDSA P-384)...
+   ✓ CA private key generated
+
+2. Creating CA certificate template...
+   Certificate template:
+     Common Name: Example Root CA
+     Organization: Example Organization
+
+[...]
+```
 
 **Key Concepts:**
 - CA certificate structure
@@ -225,8 +246,17 @@ Shows how to issue certificates signed by a CA:
 go run examples/certificates/issue-cert/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Certificate Issuance Examples ===
+1. Creating Certificate Authority...
+   ✓ CA created: Example Root CA
+
+2. Issuing server certificate...
+   ✓ Server certificate issued for: server.example.com
+
+[...]
+```
 
 **Key Concepts:**
 - Server vs client certificates
@@ -342,8 +372,17 @@ accepts only clients with a certificate of the example's CA:
 go run examples/tls/client/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== TLS Client Example ===
+1. Creating Certificate Authority...
+   ✓ CA created
+
+2. Creating client certificate...
+   ✓ Client certificate created
+
+[...]
+```
 
 **Key Concepts:**
 - Client certificate authentication
@@ -515,8 +554,17 @@ Shows thread-safe concurrent operations:
 go run examples/advanced/concurrent-ops/main.go
 ```
 
-**Current state:** stops with an error at its first key. See
-[Examples that stop with an error](#examples-that-stop-with-an-error).
+**Expected Output:**
+```
+=== Concurrent Operations Examples ===
+1. Concurrent Key Generation
+   Generating 10 keys concurrently...
+   Results:
+     ✓ Successful: 10 keys
+     ✗ Failed: 0 keys
+
+[...]
+```
 
 **Key Concepts:**
 - Thread-safety
