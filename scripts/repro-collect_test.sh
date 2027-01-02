@@ -2,6 +2,8 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 script="$PWD/scripts/repro-collect.sh"
+# The workflow step that runs this test sets it for the real collection.
+unset RELEASE_SOURCE
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 version=1.0.0
