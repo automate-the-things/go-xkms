@@ -160,6 +160,8 @@ func TestPKCS11DisconnectCmd_MissingModuleID(t *testing.T) {
 }
 
 func TestPKCS11Cmd_JSONOutput(t *testing.T) {
+	withGlobalConfig(t, NewConfig())
+
 	// Test JSON output format for probe command
 	oldStdout := os.Stdout
 	r, w, _ := os.Pipe()
