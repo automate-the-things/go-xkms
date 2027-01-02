@@ -108,7 +108,6 @@ type FakeACMEDirectory struct {
 	deviceConfigTemplate []byte
 }
 
-// FakeIdentifier is an ACME identifier object (RFC 8555 §9.7.7).
 // fakeOrder is one order with its authorization and challenges. The
 // directory's mutex guards every field that changes after new-order.
 type fakeOrder struct {
@@ -175,6 +174,7 @@ type signedRequest struct {
 	challenge string
 }
 
+// FakeIdentifier is an ACME identifier object (RFC 8555 §9.7.7).
 type FakeIdentifier struct {
 	Type  string `json:"type"`
 	Value string `json:"value"`
