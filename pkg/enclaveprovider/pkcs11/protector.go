@@ -353,7 +353,7 @@ func (t *Token) lookUp(ctx context.Context, id []byte) (ulong, error) {
 		refusal = err // the session is sound
 		return nil
 	})
-	if err = errors.Join(err, refusal); err != nil {
+	if err := errors.Join(err, refusal); err != nil {
 		return ckInvalidHandle, err
 	}
 	t.mu.Lock()
