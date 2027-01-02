@@ -100,3 +100,22 @@ func TestDirectoryHandler_HTTPMethods(t *testing.T) {
 		})
 	}
 }
+
+// TestDirectoryHandlerReturnsProperStructure tests the directory handler returns proper structure
+func TestDirectoryHandlerReturnsProperStructure(t *testing.T) {
+	service, _, cleanup := setupTestService(t)
+	defer cleanup()
+
+	req := httptest.NewRequest(http.MethodGet, "https://acme.test.example.com/acme/directory", nil)
+	rr := httptest.NewRecorder()
+
+	service.DirectoryHandler(rr, req)
+
+	assert.Equal(t, http.StatusOK, rr.Code)
+	assert.Contains(t, rr.Header().Get("Content-Type"), "application/json")
+	// Verify response contains expected directory fields
+	body := rr.Body.String()
+	assert.Contains(t, body, "newNonce")
+	assert.Contains(t, body, "newAccount")
+	assert.Contains(t, body, "newOrder")
+}

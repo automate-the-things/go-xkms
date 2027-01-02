@@ -279,7 +279,7 @@ func TCGTPMManufacturerSubjectAltName(subject pkix.Name, code string) (pkix.Exte
 
 // TCGTPMIdentitySubjectAltName builds the subjectAltName extension an
 // endorse-01 certificate request carries to name its TPM the way TCG EK
-// Credential Profile v2.6 §3.2.9 requires the EK certificate to: one
+// Credential Profile v2.7 §3.2.9 requires the EK certificate to: one
 // directoryName holding tcg-at-tpmManufacturer, tcg-at-tpmModel and
 // tcg-at-tpmVersion. subject is the request's subject, needed for the
 // extension's criticality. Refuses a manufacturer not in the
@@ -300,7 +300,7 @@ func TCGTPMIdentitySubjectAltName(subject pkix.Name, manufacturer, model, firmwa
 // TCGTPMModelFromCSR returns the TPM model (tcg-at-tpmModel) and firmware
 // version (tcg-at-tpmVersion) a certificate request names in a
 // subjectAltName directoryName. Refuses a request that lacks either with
-// ErrTCGEKTPMIdentityRequired (TCG EK Credential Profile v2.6 §3.2.9).
+// ErrTCGEKTPMIdentityRequired (TCG EK Credential Profile v2.7 §3.2.9).
 func TCGTPMModelFromCSR(csr *x509.CertificateRequest) (model, firmwareVersion string, err error) {
 	if csr == nil {
 		return "", "", &errs.Detail{Err: ErrInvalidCSR, Detail: "no certificate request to read the TPM model from"}

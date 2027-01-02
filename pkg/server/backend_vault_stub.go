@@ -15,10 +15,15 @@
 
 package server
 
-// initVaultBackend is a stub when Vault support is not compiled in
+import "github.com/jeremyhahn/go-xkms/pkg/xkms"
+
+// initVaultBackend refuses an enabled Vault backend with
+// *xkms.FeatureNotCompiledError: Vault support is not compiled in, and a
+// node does not start without a backend it is configured for.
 func (s *Server) initVaultBackend() error {
-	if s.config.Backends.Vault != nil && s.config.Backends.Vault.Enabled {
-		s.logger.Warn("Vault backend enabled in config but not compiled in (use -tags vault)")
+	if s.config.Backends.Vault == nil || !s.config.Backends.Vault.Enabled {
+		return nil
 	}
-	return nil
+	_, err := xkms.RequireBackend(xkms.BackendVault)
+	return err
 }

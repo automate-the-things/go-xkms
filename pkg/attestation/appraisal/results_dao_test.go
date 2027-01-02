@@ -18,9 +18,15 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
+	"github.com/jeremyhahn/go-xkms/pkg/dao"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
 	"github.com/jeremyhahn/go-xkms/pkg/testutil"
 )
 
@@ -78,7 +84,7 @@ func TestDAOResultStore_KeepIsInsertOnly(t *testing.T) {
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Go(func() {
-			errs[i] = results.Keep(ctx, "acme", &appraisal.AttestationResult{ID: "r1", ReferenceValues: string(rune('a' + i))})
+			errs[i] = results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1", ReferenceValues: string(rune('a' + i))})
 		})
 	}
 	wg.Wait()
@@ -113,7 +119,7 @@ func TestDAOResultStore_RecordKeepsTheNewestVerdict(t *testing.T) {
 	errs := make([]error, n)
 	for i := range n {
 		wg.Go(func() {
-			errs[i] = results.Record(ctx, "acme", ak, &appraisal.AttestationResult{ID: string(rune('a' + i))},
+			errs[i] = results.Record(ctx, "acme", ak, &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: string(rune('a' + i))},
 				appraisal.QuoteClock{Clock: uint64(i + 1)})
 		})
 	}
@@ -146,8 +152,214 @@ func TestResults_KeepRefusesANonAtomicStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = results.Keep(context.Background(), "acme", &appraisal.AttestationResult{ID: "r1"})
+	err = results.Keep(context.Background(), "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"})
 	if !errors.Is(err, appraisal.ErrResultKeepNotAtomic) {
 		t.Fatalf("Keep = %v, want ErrResultKeepNotAtomic", err)
+	}
+}
+
+// A nil DAOResultStore is a missing store, whatever interface it is in.
+func TestNewResults_RefusesANilDAOResultStore(t *testing.T) {
+	var missing *appraisal.DAOResultStore
+	for name, store := range map[string]appraisal.ResultStore{"no store": nil, "nil DAO store": missing} {
+		t.Run(name, func(t *testing.T) {
+			results, err := appraisal.NewResults(store)
+			if !errors.Is(err, appraisal.ErrResultsConfig) || results != nil {
+				t.Fatalf("NewResults = %v, %v, want ErrResultsConfig", results, err)
+			}
+		})
+	}
+}
+
+// Every appraisal keeps its result, so an Appraiser is refused a store that
+// cannot keep one when it is built, not on each appraisal.
+func TestNewAppraiser_RefusesResultsThatCannotKeep(t *testing.T) {
+	store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plain, err := appraisal.NewResults(plainStore{appraisaltest.NewMemoryStore()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, err := appraisal.NewAppraiser(store, appraisal.WithResults(plain))
+	if !errors.Is(err, appraisal.ErrResultKeepNotAtomic) || !errors.Is(err, appraisal.ErrInvalidConfig) || app != nil {
+		t.Fatalf("NewAppraiser = %v, %v, want ErrResultKeepNotAtomic as a configuration error", app, err)
+	}
+	_, atomic := daoResults(t)
+	if _, err := appraisal.NewAppraiser(store, appraisal.WithResults(atomic)); err != nil {
+		t.Fatalf("NewAppraiser with an atomic store: %v", err)
+	}
+}
+
+// guardedVerbsKV is a store whose guarded writes answer the errors given, as
+// the store over a datastore client without them does: it has the methods
+// whatever the client can do. A verb without an error is the store's own.
+type guardedVerbsKV struct {
+	qrdbsdk.AtomicKVStore
+	insertErr, swapErr error
+}
+
+func (s guardedVerbsKV) PutIfAbsent(ctx context.Context, key string, value []byte) (bool, error) {
+	if s.insertErr != nil {
+		return false, s.insertErr
+	}
+	return s.AtomicKVStore.PutIfAbsent(ctx, key, value)
+}
+
+func (s guardedVerbsKV) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	if s.swapErr != nil {
+		return false, s.swapErr
+	}
+	return s.AtomicKVStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// blockedKV is a store whose guarded writes wait for release without a look
+// at their context, as one behind a held mutex does, and then run.
+type blockedKV struct {
+	qrdbsdk.AtomicKVStore
+	release <-chan struct{}
+	done    chan<- struct{}
+}
+
+func (s blockedKV) PutIfAbsent(_ context.Context, key string, value []byte) (bool, error) {
+	<-s.release
+	defer func() { s.done <- struct{}{} }()
+	return s.AtomicKVStore.PutIfAbsent(context.Background(), key, value)
+}
+
+func (s blockedKV) CompareAndSwap(_ context.Context, key string, expected, next []byte) (bool, error) {
+	<-s.release
+	defer func() { s.done <- struct{}{} }()
+	return s.AtomicKVStore.CompareAndSwap(context.Background(), key, expected, next)
+}
+
+// A datastore that stays blocked holds the start for the limit of the
+// question and no longer, is not refused, and stores nothing once it goes on.
+func TestNewDAOResultStore_BlockedDatastore(t *testing.T) {
+	ctx := context.Background()
+	memory := qrdbsdk.NewMemoryKVStore()
+	release, done := make(chan struct{}), make(chan struct{}, 2)
+	daos := dao.NewStoreFactory(blockedKV{memory, release, done})
+	type opened struct {
+		store *appraisal.DAOResultStore
+		err   error
+	}
+	result := make(chan opened, 1)
+	go func() {
+		store, err := appraisal.NewDAOResultStore(daos)
+		result <- opened{store, err}
+	}()
+	var got opened
+	select {
+	case got = <-result:
+	case <-time.After(20 * time.Second):
+		close(release)
+		t.Fatal("NewDAOResultStore waits for the blocked datastore")
+	}
+	if got.err != nil {
+		t.Fatal(got.err)
+	}
+	close(release)
+	<-done
+	if keys, err := memory.List(ctx, ""); err != nil || len(keys) != 0 {
+		t.Fatalf("the question left %v, %v", keys, err)
+	}
+	results, err := appraisal.NewResults(got.store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"}); err != nil {
+		t.Fatalf("Keep once the datastore answers: %v", err)
+	}
+}
+
+// A backend that runs a call whose context has ended, and names every key
+// under a prefix, is left without a record too.
+func TestNewDAOResultStore_LeavesNothingInAPrefixedBackend(t *testing.T) {
+	ctx := context.Background()
+	backend := storage.NewMemory()
+	t.Cleanup(func() { _ = backend.Close() })
+	prefixed, err := storage.NewPrefixBackend(backend, "results/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	kv, err := kvadapter.New(prefixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := appraisal.NewDAOResultStore(dao.NewStoreFactory(kv))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if keys, err := backend.List(ctx, ""); err != nil || len(keys) != 0 {
+		t.Fatalf("opening the store left %v, %v", keys, err)
+	}
+	results, err := appraisal.NewResults(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A DAOResultStore has the conditional-write methods over every datastore
+// client, so the Appraiser is refused one whose client cannot serve them. A
+// datastore that cannot answer now is not taken for one without them.
+func TestNewAppraiser_AsksTheResultStoresClient(t *testing.T) {
+	ctx := context.Background()
+	for name, tc := range map[string]struct {
+		kv      func(qrdbsdk.AtomicKVStore) qrdbsdk.KVStore
+		refused bool
+	}{
+		"client with guarded writes": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore { return kv }, false},
+		"client without guarded writes": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+			return guardedVerbsKV{kv, qrdbsdk.ErrKVAtomicWriteUnsupported, qrdbsdk.ErrKVAtomicWriteUnsupported}
+		}, true},
+		"client that swaps and cannot insert": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+			return guardedVerbsKV{AtomicKVStore: kv, insertErr: qrdbsdk.ErrKVAtomicWriteUnsupported}
+		}, true},
+		"client that inserts and cannot swap": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+			return guardedVerbsKV{AtomicKVStore: kv, swapErr: qrdbsdk.ErrKVAtomicWriteUnsupported}
+		}, true},
+		"store without the methods": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+			return struct{ qrdbsdk.KVStore }{kv}
+		}, true},
+		"datastore that cannot answer now": {func(kv qrdbsdk.AtomicKVStore) qrdbsdk.KVStore {
+			return guardedVerbsKV{kv, errors.New("no leader"), errors.New("no leader")}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			memory := qrdbsdk.NewMemoryKVStore()
+			resultStore, err := appraisal.NewDAOResultStore(dao.NewStoreFactory(tc.kv(memory)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if keys, err := memory.List(ctx, ""); err != nil || len(keys) != 0 {
+				t.Fatalf("opening the store left %v, %v", keys, err)
+			}
+			results, err := appraisal.NewResults(resultStore)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := appraisal.NewStore(appraisal.StoreConfig{DAOs: testutil.NewMemoryDAOFactory()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			app, err := appraisal.NewAppraiser(store, appraisal.WithResults(results))
+			if !tc.refused {
+				if err != nil || app == nil {
+					t.Fatalf("NewAppraiser = %v, %v", app, err)
+				}
+				return
+			}
+			if !errors.Is(err, appraisal.ErrResultKeepNotAtomic) || !errors.Is(err, appraisal.ErrInvalidConfig) || app != nil {
+				t.Fatalf("NewAppraiser = %v, %v, want ErrResultKeepNotAtomic as a configuration error", app, err)
+			}
+			if err := results.Keep(ctx, "acme", &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, ID: "r1"}); !errors.Is(err, appraisal.ErrResultKeepNotAtomic) {
+				t.Fatalf("Keep = %v, want ErrResultKeepNotAtomic", err)
+			}
+		})
 	}
 }
