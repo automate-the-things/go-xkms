@@ -116,7 +116,7 @@ RUN --mount=type=secret,id=apt_proxy,env=APT_PROXY \
     libssl3 \
     libtss2-esys-3.0.2-0 \
     libtss2-tcti-device0 \
-    && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/cache/ldconfig/aux-cache \
+    && rm -rf /var/lib/apt/lists/* /var/log/apt/* /var/log/dpkg.log /var/log/alternatives.log /var/cache/ldconfig/aux-cache \
        /etc/apt/sources.list.d/release-snapshot.sources /etc/apt/apt.conf.d/99release-snapshot
 
 # Create non-root user
