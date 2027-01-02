@@ -6147,7 +6147,7 @@ show-backends:
 	@echo "  $(BOLD)Hardware Backends:$(RESET)"
 	@if [ "$(WITH_PKCS11)" = "1" ]; then echo "    ✓ PKCS11 (HSM)"; else echo "    ✗ PKCS11"; fi
 	@if [ "$(WITH_TPM2)" = "1" ]; then echo "    ✓ TPM2 (Trusted Platform Module)"; else echo "    ✗ TPM2"; fi
-	@if [ "$(WITH_IMX_EDGELOCK)" = "1" ]; then echo "    ✓ i.MX EdgeLock"; else echo "    ✗ i.MX EdgeLock"; fi
+	@if [ "$(WITH_IMX_EDGELOCK)" = "1" ]; then echo "    ✗ i.MX EdgeLock (tagged stub, no driver: xkmsd refuses it)"; else echo "    ✗ i.MX EdgeLock"; fi
 	@echo ""
 	@echo "  $(BOLD)Cloud Backends:$(RESET)"
 	@if [ "$(WITH_AWS_KMS)" = "1" ]; then echo "    ✓ AWS KMS"; else echo "    ✗ AWS KMS"; fi
