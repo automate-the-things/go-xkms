@@ -100,7 +100,17 @@ with its private key, pkg/vaultkey). The status also carries `passkey_rp_id`,
 the relying party a new passkey must be created for, absent when the server
 offers no passkeys. The same fields are in the proto (`PasswordVaultCredential`
 fields 7-11, `PasswordVaultKeyRef`, `PasswordVaultFactor` fields 7-13,
-`PasswordVaultStatusResponse.passkey_rp_id`). Rotate takes
+`PasswordVaultStatusResponse.passkey_rp_id`).
+
+Planned (#1775; pull request #4551 adds it to row `password-vault-usb`), for the phone's answer
+over USB and for no server: a phone with no relying party sends
+`passkey_rp_id_open: true` to the one desktop that may name it. The member is
+not in the proto. The USB transport's response type, the desktop that reads it
+and the shared vectors gain it in one change, before a phone sends it
+([architecture.md](architecture.md#design-decisions-15-the-vault-over-usb),
+answer 5).
+
+Rotate takes
 `{"factor_id": …}` in the path plus a new credential of the same type; recover
 takes `{"recovery_code": …}` plus the new credential.
 
