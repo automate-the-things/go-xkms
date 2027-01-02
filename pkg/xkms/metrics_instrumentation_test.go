@@ -15,6 +15,7 @@ package xkms
 
 import (
 	"context"
+	"fmt"
 	"testing"
 
 	dto "github.com/prometheus/client_model/go"
@@ -123,6 +124,81 @@ func TestServiceBoundary_GenerateKey_RecordsError(t *testing.T) {
 
 	assert.Equal(t, beforeErrors+1, afterErrors, "xkms_errors_total")
 	assert.Equal(t, beforeTotal+1, afterTotal, "xkms_operations_total{status=error}")
+}
+
+// TestServiceBoundary_UnknownBackendNames_ShareOneSeries proves a caller
+// cannot add a series by inventing a backend name, on the plain path
+// (DeriveKey) and on the two operations that resolve the backend and its label
+// together (GenerateKey, CopyKey), and that the caller's error still quotes
+// the name it sent.
+func TestServiceBoundary_UnknownBackendNames_ShareOneSeries(t *testing.T) {
+	setupService(t)
+	svc, err := Get()
+	require.NoError(t, err)
+	metrics.Enable()
+	ctx := context.Background()
+
+	series := func() int {
+		return testutil.CollectAndCount(metrics.OperationsTotal) +
+			testutil.CollectAndCount(metrics.OperationDuration) +
+			testutil.CollectAndCount(metrics.ErrorsTotal)
+	}
+
+	calls := map[string]func(backendName string) error{
+		metrics.OpDeriveKey: func(backendName string) error {
+			_, err := svc.DeriveKey(ctx, &transport.DeriveKeyRequest{Backend: backendName, KeyID: "k", Algorithm: "HKDF", KeyLength: 32})
+			return err
+		},
+		metrics.OpGenerate: func(backendName string) error {
+			_, err := svc.GenerateKey(ctx, &transport.GenerateKeyRequest{Backend: backendName, KeyID: "k", Algorithm: "RSA"})
+			return err
+		},
+		metrics.OpCopyKey: func(backendName string) error {
+			_, err := svc.CopyKey(ctx, &transport.CopyKeyRequest{SourceKeyID: "k", DestBackend: backendName, DestKeyID: "k2"})
+			return err
+		},
+	}
+	for op, call := range calls {
+		t.Run(op, func(t *testing.T) {
+			recorded := func() float64 {
+				return counterValue(t, metrics.OperationsTotal, op, metricsUnknownBackend, metrics.StatusError)
+			}
+			before := recorded()
+			require.ErrorIs(t, call("invented-first"), ErrBackendNotFound)
+			want := series()
+
+			const more = 25
+			for i := range more {
+				name := fmt.Sprintf("invented-%d", i)
+				err := call(name)
+				require.ErrorIs(t, err, ErrBackendNotFound)
+				require.ErrorContains(t, err, name)
+			}
+			assert.Equal(t, want, series(), "an unknown backend name added a series")
+			assert.InDelta(t, before+more+1, recorded(), 0)
+		})
+	}
+}
+
+// TestServiceBoundary_DeriveKey_ConfiguredBackendLabels proves a configured
+// backend keeps its own label and an empty name is labeled with the default.
+func TestServiceBoundary_DeriveKey_ConfiguredBackendLabels(t *testing.T) {
+	setupService(t)
+	svc, err := Get()
+	require.NoError(t, err)
+	metrics.Enable()
+
+	for name, label := range map[string]string{"pkcs11": "pkcs11", "software": "software", "": "software"} {
+		t.Run("backend "+name, func(t *testing.T) {
+			requireOperationRecorded(t, metrics.OpDeriveKey, label, func() error {
+				_, err := svc.DeriveKey(context.Background(), &transport.DeriveKeyRequest{
+					Backend: name, Algorithm: "HKDF", InputKeyMaterial: []byte("test-input-key-material-32bytes!"),
+					Hash: "SHA-256", KeyLength: 32,
+				})
+				return err
+			})
+		})
+	}
 }
 
 // TestServiceBoundary_Sign_RecordsOperation covers the crypto surface: Sign,

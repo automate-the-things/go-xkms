@@ -24,6 +24,7 @@ import (
 	"context"
 	"crypto/x509"
 	"math/big"
+	"time"
 )
 
 // OfflineSigningRequest is the signing request of one child of an offline
@@ -63,7 +64,8 @@ type ProfileUsageCA interface {
 	// certificate issued under name gets: the registered profile's, and
 	// for the empty name the CA's default TLS leaf's (serverAuth and
 	// clientAuth). A name that resolves to no profile issuance would use
-	// is an error.
+	// is an error; one naming a profile the CA refuses to issue this way
+	// matches fs.ErrPermission.
 	ProfileExtKeyUsage(name string) ([]x509.ExtKeyUsage, error)
 }
 
@@ -128,6 +130,12 @@ type CA interface {
 	// IsRevoked checks whether a certificate serial number is revoked.
 	IsRevoked(serial *big.Int) (bool, error)
 
+	// RevokedAt reports whether cert, known by its serial number, is
+	// revoked, and the time the revocation was recorded. The bool is false
+	// with a nil error only when the CA's store definitively has no
+	// revocation of it: a store that cannot answer is an error.
+	RevokedAt(ctx context.Context, cert *x509.Certificate) (time.Time, bool, error)
+
 	// Identity returns the CA's identity string (typically the CN).
 	Identity() string
 
@@ -145,9 +153,9 @@ type CA interface {
 type TCGCA interface {
 	CA
 
-	// IssueEKCertificateRaw issues an Endorsement Key certificate.
-	// ekPubDER is DER-encoded public key bytes.
-	IssueEKCertificateRaw(ctx context.Context, commonName, organization string, ekPubDER []byte, tenantID string) (certDER []byte, err error)
+	// No EK issuance: the API servicer never issues an EK certificate
+	// (go-xkms#2876). EK certificates come only from ACME endorse-01 and the
+	// platform's in-process CA.IssueEKCertificate path.
 
 	// IssueAKCertificateRaw is the direct AK certificate route. It refuses
 	// with ca.ErrTCGAKResidencyRequired and signs nothing: a DER public key

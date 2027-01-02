@@ -33,6 +33,7 @@ type fakeEscrowAgent struct {
 	agentType string
 	records   map[string]escrow.EscrowRecord
 	escrowErr error
+	listErr   error
 	closed    bool
 }
 
@@ -69,6 +70,9 @@ func (f *fakeEscrowAgent) RecoverKey(_ context.Context, req *escrow.RecoverReque
 }
 
 func (f *fakeEscrowAgent) ListEscrowed(_ context.Context) ([]escrow.EscrowRecord, error) {
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
 	records := make([]escrow.EscrowRecord, 0, len(f.records))
 	for _, rec := range f.records {
 		records = append(records, rec)
@@ -175,6 +179,29 @@ func TestListEscrowed_Success(t *testing.T) {
 	records, err := svc.ListEscrowed(context.Background())
 	require.NoError(t, err)
 	require.Len(t, records, 1)
+}
+
+// A failing agent must not cost the caller what the other agent returned, nor
+// go unreported.
+func TestEscrow_PartialFailure(t *testing.T) {
+	registry := escrow.NewRegistry()
+	failing := newFakeEscrowAgent("kmip")
+	failing.escrowErr = escrow.ErrAgentUnavailable
+	failing.listErr = escrow.ErrAuthenticationFailed
+	require.NoError(t, registry.Register("primary", newFakeEscrowAgent("xkms")))
+	require.NoError(t, registry.Register("failing", failing))
+	svc := &XKMSService{}
+	svc.SetEscrowRegistry(registry)
+
+	receipts, err := svc.EscrowKey(context.Background(), &escrow.EscrowRequest{KeyID: "k1", WrappedKey: []byte("wrapped")})
+	assert.ErrorIs(t, err, escrow.ErrAgentUnavailable)
+	require.Len(t, receipts, 1)
+	assert.Equal(t, "xkms", receipts[0].Agent)
+
+	records, err := svc.ListEscrowed(context.Background())
+	assert.ErrorIs(t, err, escrow.ErrAuthenticationFailed)
+	require.Len(t, records, 1)
+	assert.Equal(t, "k1", records[0].KeyID)
 }
 
 func TestRevokeEscrow_NotConfigured(t *testing.T) {
