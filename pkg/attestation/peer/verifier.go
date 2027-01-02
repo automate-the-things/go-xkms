@@ -180,6 +180,12 @@ func (o *outcome) checkAKCertificate(evidence *Evidence, policy *Policy, now tim
 		o.fail(fromEvidence(err))
 		return nil
 	}
+	// A virtual TPM's quote proves nothing without the binding quote of its
+	// host, and this evidence has no field for one.
+	if evid.HasVirtualTPMPolicy(leaf) {
+		o.fail(wrong("attestation key certificate is a virtual TPM's; its quote proves nothing without its host's binding quote"))
+		return nil
+	}
 	o.verdict.Checks.AKCertificate = true
 	return key
 }

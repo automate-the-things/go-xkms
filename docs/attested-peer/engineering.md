@@ -184,6 +184,7 @@ key-attestation surface in the flat `xkms` namespace.
 | `Policy.Anchors` nil | `AKCertificate` | absence |
 | Certificate does not chain / expired / missing intermediate | `AKCertificate` | cryptographic |
 | Certificate lacks 2.23.133.11.1.3 and `AllowUnrestrictedAK` false | `AKCertificate` | cryptographic |
+| Certificate carries the virtual TPM policy (`evidence.OIDVirtualTPMPolicy`): a virtual TPM's quote proves nothing without its host's binding quote, which this evidence has no field for | `AKCertificate` | cryptographic |
 | Certificate key is not RSA or ECDSA | `AKCertificate` | cryptographic |
 | `Quote` empty | `Signature`, `Nonce`, `PCRDigest`, `RequiredPCRs` (if any) | absence |
 | `Quote` is not a `TPMS_ATTEST`, wrong magic, not `TPM_ST_ATTEST_QUOTE`, unknown digest length | same, plus the parse reason | cryptographic |

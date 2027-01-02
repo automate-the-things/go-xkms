@@ -53,10 +53,10 @@ func RequestCodeSigningCertificate(ctx context.Context, issuer CertificateIssuer
 	signer crypto.Signer, tenantID, commonName string) (*x509.Certificate, error)
 ```
 
-`SignerConfig` is at `:41`, `NewSigner` at `:151`, `SignImage` at `:208`,
-`CertificateIssuer` at `:144` and `RequestCodeSigningCertificate` at `:317`.
+`SignerConfig` is at `:41`, `NewSigner` at `:152`, `SignImage` at `:210`,
+`CertificateIssuer` at `:145` and `RequestCodeSigningCertificate` at `:324`.
 `*ca.CA` (`TrustedCA`) satisfies `CertificateIssuer`; `sdk/go/image_test.go`
-proves it at compile time. `SignResult` (`:127`) carries the image digest, the
+proves it at compile time. `SignResult` (`:128`) carries the image digest, the
 envelope, the timestamp and the `PushResult`.
 
 `SignerConfig.Signer` must be a KMS `crypto.Signer` (TPM, PKCS#11 or cloud)
@@ -128,6 +128,7 @@ type VerifierConfig[P ~string] struct {
 	Registry         RegistryClient
 	Roots            RootStore[P]
 	Purpose          P              // selects the image-signer roots
+	Revocations      RevocationSource // required; *ca.CA implements it
 	PredicateType    string         // any type when empty
 	TimestampRoots   *x509.CertPool // verifies timestamps when set
 	RequireTimestamp bool           // needs TimestampRoots
@@ -140,17 +141,26 @@ type SigningKeyResolver interface {
 	SigningKey(ctx context.Context, repository string) (crypto.PublicKey, error)
 }
 
+type RevocationSource interface {
+	RevokedAt(ctx context.Context, certificate *x509.Certificate) (time.Time, bool, error)
+}
+
 func NewVerifier[P ~string](cfg *VerifierConfig[P]) (*Verifier, error)
 func (v *Verifier) VerifyImage(ctx context.Context, ref string) (*VerificationResult, error)
 ```
 
-`RootStore` is at `:31`, `VerifierConfig` at `:36`, `NewVerifier` at `:110` and
-`VerifyImage` at `:160`. `RootStore` is generic over the purpose type, so a
-trust-roots store whose purpose is a named string type fits without an
-adapter. In the SDK, `NewImageVerifier` is a generic function
-(`sdk/go/image.go:172`) because a generic function cannot be assigned to a
-`var`. `VerificationResult` (`:95`) carries the digest, the statement, the
+`RootStore` is at `:32`, `RevocationSource` at `:42`, `VerifierConfig` at `:47`,
+`NewVerifier` at `:131` and `VerifyImage` at `:196`. `RootStore` is generic
+over the purpose type, so a trust-roots store whose purpose is a named string
+type fits without an adapter. In the SDK, `NewImageVerifier` is a generic function
+(`sdk/go/image.go:185`) because a generic function cannot be assigned to a
+`var`. `VerificationResult` (`:116`) carries the digest, the statement, the
 signing certificate and the verified timestamp, if any.
+
+`(*ca.CA).RevokedAt` (`pkg/ca/ca_extensions.go`) answers for the certificates
+that CA issued, from the store its cluster shares. It looks a certificate up by
+serial and reports one of another CA as not revoked, so the roots of a verifier
+that uses it are that CA's.
 
 When `SigningKeys` is set, an attestation whose certificate carries another
 key than the one resolved for the repository is refused with
@@ -169,8 +179,8 @@ type RegistryClient interface {
 func NewRegistryClient(opts *RegistryOptions) (RegistryClient, error)
 ```
 
-`RegistryClient` is at `:84` and `NewRegistryClient` at `:192`. `PushResult`
-(`:141`) reports the referrer descriptor and `ReferrerIndexed`, which is true
+`RegistryClient` is at `:85` and `NewRegistryClient` at `:209`. `PushResult`
+(`:142`) reports the referrer descriptor and `ReferrerIndexed`, which is true
 when the registry answered with an `OCI-Subject` header. It also reports the
 `.att` tag written.
 
@@ -185,9 +195,11 @@ func NewRFC3161Client(tsaURL string, httpClient *http.Client) (*RFC3161Client, e
 func VerifyTimestamp(response, data []byte, roots *x509.CertPool) (*TimestampInfo, error)
 ```
 
-`Timestamper` is at `:109`, `NewRFC3161Client` at `:231` and `VerifyTimestamp`
-at `:313`. The request imprint is SHA-256 with a 64-bit nonce. The response
-must cover the data and echo the nonce (`:248`).
+`Timestamper` is at `:118`, `NewRFC3161Client` at `:286` and `VerifyTimestamp`
+at `:368`. The request imprint is SHA-256 with a 64-bit nonce. The response
+must cover the data and echo the nonce (`:303`). A token whose accuracy is
+negative, or has millis or micros outside 1 to 999, is refused with
+`ErrInvalidTimestamp`.
 
 ### References and attestations
 
@@ -225,33 +237,60 @@ the context is empty. Both run through `types.SimpleVerifier`. The SDK name is `
 - **The certificate is checked before every use.** `NewSigner` refuses a
   certificate that does not match the signer's key, lacks the codeSigning EKU
   or digitalSignature usage, or is outside its validity period
-  (`pkg/image/signer.go:408`). `RequestCodeSigningCertificate` checks the
+  (`pkg/image/signer.go:415`). `RequestCodeSigningCertificate` checks the
   issued certificate the same way, and `SignImage` re-checks validity on
   every call.
 - **The signed digest is the resolved digest.** `SignImage` signs the digest
   the registry resolved and pushes to the reference pinned by that digest. A
   reference that carries a digest must match the manifest bytes
-  (`pkg/image/registry.go:262`).
+  (`pkg/image/registry.go:278`).
 - **Every push writes both forms.** The referrer is written first, then the
-  `.att` tag. The tag manifest is read, appended to and rewritten, so
-  earlier attestations survive (`pkg/image/oci.go:221`). The read-modify-write
-  is not atomic: two signers pushing the same image at once can lose one
-  tag entry, though both referrers remain.
+  `.att` tag. The tag manifest is read and appended to before the referrer is
+  written, so a tag that does not decode fails the push with no manifest
+  written, and earlier attestations survive (`pkg/image/oci.go:221`).
+- **A repeated tag write starts from a new read.** A write of the `.att` tag
+  that ends in a 5xx or a transport error may have reached the registry, and
+  another signer may have added a layer since. The client never sends that
+  manifest again: it reads the tag, is done when the tag holds its layer, and
+  otherwise adds the layer to what the tag holds now and writes that, up to
+  `MaxRetries` times (`pushTag`, `pkg/image/registry.go`). The referrer is
+  written once, not once per repeat.
+- **Two signers whose pushes cross can still lose a tag entry.** The
+  read-modify-write of the tag is not atomic: when another signer writes the
+  tag between this client's read and its write, that write replaces the other
+  signer's, and neither sees an error. The distribution API has no conditional
+  write that every registry supports. Both referrers remain, so a registry
+  with the referrers API still serves both attestations; one without it
+  serves only what the tag holds. Push the attestations of one image one
+  after the other where that matters.
 - **Verification fails closed.** Every attestation is checked in full; the
   first that passes is returned. When none passes, `ErrNoValidAttestation`
-  joins every failure (`pkg/image/verifier.go:160`). A layer whose timestamp
+  joins every failure (`pkg/image/verifier.go:196`). A layer whose timestamp
   annotation does not decode fails alone: `Attestations` returns it with
   `Attestation.Invalid` naming the layer, and the verifier refuses it and
   goes on to the next (`attestationFromLayer`, `pkg/image/oci.go`). The check order is the
-  certificate, its key against `SigningKeys`, the envelope signature, the statement subject, the predicate
-  type, the timestamp, and then the chain at `genTime`, or at the current
-  time when no timestamp verifies (`pkg/image/verifier.go:217`).
+  certificate, its key against `SigningKeys`, the envelope signature, the
+  statement subject, the predicate type, the timestamp, the chain at `genTime`,
+  or at the current time when no timestamp verifies, and then the revocation of
+  the signing certificate (`pkg/image/verifier.go:253`).
+- **A revoked signer signs nothing after its revocation.** `NewVerifier`
+  refuses a configuration with no `Revocations`, or with a nil pointer there. An attestation whose signing
+  certificate is revoked is refused with `*SignerRevokedError` unless its
+  verified timestamp is from before the revocation. Without a verified
+  timestamp nothing proves when it was signed, so it is refused. A `genTime`
+  usually has whole seconds, so a timestamp from the second of the revocation
+  is refused too. A token that states an accuracy allows a signature as late as
+  `genTime` plus that accuracy, and this latest time is the one that must be
+  before the second of the revocation. A source that cannot be read refuses the attestation; it is
+  never taken as "not revoked" (`checkRevocation`,
+  `pkg/image/verifier.go:320`). Only the signing certificate is looked up, not
+  the intermediates above it.
 - **The chain annotation grants no trust.** It only supplies intermediates.
   Roots come from `RootStore` alone, fetched on each `VerifyImage`
-  (`pkg/image/verifier.go:140`).
+  (`pkg/image/verifier.go:175`).
 - **Credentials stay with the registry host.** A blob upload redirected to
   another host is sent without credentials, and a non-HTTPS upload location
-  is refused (`pkg/image/registry.go:595`, `:641`). Every registry and
+  is refused (`pkg/image/registry.go:673`, `:719`). Every registry and
   token-realm request follows redirects only to HTTPS, at most 10 of them,
   and drops its `Authorization` header on a redirect to another host; any
   other redirect fails with `ErrRedirectRefused`, unretried, before it is
@@ -266,7 +305,7 @@ the context is empty. Both run through `types.SimpleVerifier`. The SDK name is `
   `*secure.Secret`. Each request that carries basic credentials opens it,
   builds the header from a `username:password` copy that is wiped at once,
   and destroys the opened buffer; the client never destroys the Secret
-  itself (`pkg/image/registry.go:808`).
+  itself (`pkg/image/registry.go:902`).
 - **Concurrency.** `Signer` and `Verifier` hold no mutable state after
   construction; the registry client's only state is its token cache, a
   `sync.Map`. All three are safe for concurrent use.
@@ -279,37 +318,40 @@ the context is empty. Both run through `types.SimpleVerifier`. The SDK name is `
 
 All errors are sentinels in `pkg/image/errors.go` and `pkg/signing/errors.go`,
 wrapped in `errs.Detail` or `errs.Joined` so that `errors.Is` matches the
-sentinel. The SDK re-exports them under the `ErrImage` or `ErrSigning`
-prefix, except `ErrRepositoryMismatch`.
+sentinel. `*SignerRevokedError` is a type instead, because it carries a time;
+it unwraps to `ErrSignerRevoked`. The SDK re-exports the sentinels under the
+`ErrImage` or `ErrSigning` prefix, except `ErrRepositoryMismatch`.
 
 | Error | Returned when |
 |---|---|
-| `ErrInvalidReference` (`:21`), `ErrInvalidDigest` (`:25`) | The reference does not parse, or the digest is malformed or not SHA-256 where a tag is derived |
-| `ErrKeyMismatch` (`:70`), `ErrNotCodeSigning` (`:74`), `ErrCertificateNotValid` (`:78`) | The signing certificate fails the code-signing check: `NewSigner` and the verifier both require the codeSigning EKU and digitalSignature usage |
+| `ErrInvalidReference` (`:24`), `ErrInvalidDigest` (`:28`) | The reference does not parse, or the digest is malformed or not SHA-256 where a tag is derived |
+| `ErrKeyMismatch` (`:73`), `ErrNotCodeSigning` (`:77`), `ErrCertificateNotValid` (`:81`) | The signing certificate fails the code-signing check: `NewSigner` and the verifier both require the codeSigning EKU and digitalSignature usage |
 | `ErrSoftwareKey` | `NewSigner`, `NewRepositorySigner` or `RequestCodeSigningCertificate` is given a signer that is not a `KMSSigner` naming a TPM, PKCS#11 or cloud KMS store: an in-memory private key, a wrapper naming no store, or a key of the software backend |
 | `ErrLogRequired` | `NewSigner`, `NewRepositorySigner`, `NewImageSigner` or `NewRepositoryImageSigner` is given a configuration with no `Log` |
 | `*tlog.AppendError` | `SignerConfig.Log` refused the `image-signed` entry; the cause is wrapped and nothing was pushed |
 | `ErrTransparencyLogFailed` | `SignerConfig.TransparencyLog.Append` returned an error; the cause is joined and nothing was pushed |
 | `ca.ErrTenantRequired` | `RequestCodeSigningCertificate` is given a blank tenant |
-| `ErrRepositoryMismatch` (`:48`) | A signer built from a repository's key is asked to sign an image of another repository |
-| `ErrUnsupportedKey` (`:81`) | The key is not RSA, ECDSA (P-224, P-256, P-384, P-521) or Ed25519, or is a repository RSA key that does not sign PKCS#1 v1.5 over SHA-256 |
+| `ErrRepositoryMismatch` (`:51`) | A signer built from a repository's key is asked to sign an image of another repository |
+| `ErrUnsupportedKey` (`:84`) | The key is not RSA, ECDSA (P-224, P-256, P-384, P-521) or Ed25519, or is a repository RSA key that does not sign PKCS#1 v1.5 over SHA-256 |
 | `cryptoagility.ErrNoAllowedAlgorithm`, `cryptoagility.ErrAlgorithmRetired` | A crypto policy does not allow the signature, or its verify-until date has passed |
-| `ErrRegistryUnavailable` (`:109`) | Retries ran out on 5xx or transport errors |
+| `ErrRegistryUnavailable` (`:112`) | Retries ran out on 5xx or transport errors |
 | `ErrRedirectRefused` | A registry or realm redirect leads to a destination other than HTTPS, or past 10 redirects |
 | `ErrRegistryAuth` | A Bearer challenge is malformed or has no HTTPS realm, or the realm issues no token |
-| `ErrRegistryCredentials` (`:117`) | `Auth.Password` cannot be opened, for example after it was destroyed |
-| `ErrNoTrustedRoots` (`:166`) | The root store fails or holds nothing for the purpose |
-| `ErrNoAttestation` (`:170`) | Neither the referrers nor the `.att` tag hold an attestation |
-| `ErrNoValidAttestation` (`:173`) | Attestations exist but none verified; the cause joins each failure |
-| `ErrInvalidAttestation` (`:177`) | The attestation has no certificate or more than one, an undecodable chain, or an undecodable timestamp annotation |
-| `ErrSignatureInvalid` (`:197`) | No envelope signature verifies under the certificate key |
-| `ErrSubjectMismatch` (`:189`), `ErrPredicateTypeMismatch` (`:193`) | The statement names another digest, or has the wrong predicate type |
-| `ErrSigningKeyMismatch` (`:205`) | The certificate carries another key than `SigningKeys` names for the repository |
-| `ErrUntrustedSigner` (`:201`) | The certificate does not chain to a trusted root for codeSigning at the verification time |
-| `ErrTimestampRequired` (`:250`) | `RequireTimestamp` is set and the attestation has no timestamp |
-| `ErrTimestampMismatch` (`:229`), `ErrTimestampUntrusted` (`:237`) | The token does not cover the envelope or echo the nonce, or does not chain to `TimestampRoots` |
+| `ErrRegistryCredentials` (`:120`) | `Auth.Password` cannot be opened, for example after it was destroyed |
+| `ErrNoTrustedRoots` (`:169`) | The root store fails or holds nothing for the purpose |
+| `ErrNoAttestation` (`:173`) | Neither the referrers nor the `.att` tag hold an attestation |
+| `ErrNoValidAttestation` (`:176`) | Attestations exist but none verified; the cause joins each failure |
+| `ErrInvalidAttestation` (`:180`) | The attestation has no certificate or more than one, an undecodable chain, or an undecodable timestamp annotation |
+| `ErrSignatureInvalid` (`:200`) | No envelope signature verifies under the certificate key |
+| `ErrSubjectMismatch` (`:192`), `ErrPredicateTypeMismatch` (`:196`) | The statement names another digest, or has the wrong predicate type |
+| `ErrSigningKeyMismatch` (`:208`) | The certificate carries another key than `SigningKeys` names for the repository |
+| `ErrUntrustedSigner` (`:204`) | The certificate does not chain to a trusted root for codeSigning at the verification time |
+| `ErrRevocationsRequired` (`:213`) | `NewVerifier` is given a configuration with no `Revocations` |
+| `ErrSignerRevoked` (`:218`) | The signing certificate is revoked and no verified timestamp is from before the revocation; the error is a `*SignerRevokedError` with the revocation time in `RevokedAt` |
+| `ErrTimestampRequired` (`:284`) | `RequireTimestamp` is set and the attestation has no timestamp |
+| `ErrTimestampMismatch` (`:263`), `ErrTimestampUntrusted` (`:271`) | The token does not cover the envelope or echo the nonce, or does not chain to `TimestampRoots` |
 | `ErrTimestampExtKeyUsage` | The TSA certificate's extended key usage is not exactly id-kp-timeStamping, marked critical (RFC 3161 section 2.3) |
-| `ErrTimestampRootsRequired` (`:246`) | `RequireTimestamp` is set without `TimestampRoots`, or `VerifyTimestamp` gets no roots |
+| `ErrTimestampRootsRequired` (`:280`) | `RequireTimestamp` is set without `TimestampRoots`, or `VerifyTimestamp` gets no roots |
 | `signing.ErrPublicKeyRequired` (`pkg/signing/errors.go:35`) | The public key is nil |
 | `signing.ErrUnsupportedKeyType` (`:42`) | The key is not RSA or ML-DSA |
 | `signing.ErrInvalidHashFunction` (`:29`) | The hash of an RSA signature is not SHA-256, SHA-384 or SHA-512, or that of an ML-DSA signature is not zero |
@@ -320,20 +362,20 @@ There is no transport mapping; the feature has no route.
 
 ## Configuration
 
-`RegistryOptions` (`pkg/image/registry.go:117`) uses its default for any zero
-field (`pkg/image/registry.go:39`):
+`RegistryOptions` (`pkg/image/registry.go:118`) uses its default for any zero
+field (`pkg/image/registry.go:40`):
 
 | Field | Default |
 |---|---|
 | `Timeout` | 30 s per request |
-| `MaxRetries` | 3 retries |
+| `MaxRetries` | 3 retries; also how often a failed write of the `.att` tag is repeated |
 | `RetryDelay` | 1 s |
 | `UserAgent` | `go-xkms-image` |
 | `RootCAs` | The system pool |
 | `Auth` | No credentials; a Bearer challenge is still followed anonymously |
 
 `NewRFC3161Client` uses a 30 s HTTP timeout when it is given no client
-(`pkg/image/timestamp.go:39`). Manifests are capped at 4 MiB and blobs at
+(`pkg/image/timestamp.go:40`). Manifests are capped at 4 MiB and blobs at
 32 MiB.
 
 ## Persistence
