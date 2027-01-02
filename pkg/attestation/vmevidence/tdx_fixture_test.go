@@ -24,11 +24,18 @@ import (
 // Integers are little-endian; signatures are r||s, 32 bytes each,
 // big-endian; the attestation key is the raw x||y point.
 const (
-	tdxHeaderSize      = 48
-	tdxBodySize        = 584
-	tdxOffBody         = tdxHeaderSize
-	tdxOffMRTD         = tdxOffBody + 136
-	tdxMRTDLen         = 48
+	tdxHeaderSize = 48
+	tdxBodySize   = 584
+	tdxOffBody    = tdxHeaderSize
+	tdxOffMRTD    = tdxOffBody + 136
+	tdxMRTDLen    = 48
+
+	// Offsets into the TD report body.
+	tdxBodyModuleMajor    = 1 // TEE_TCB_SVN[1]
+	tdxBodyMRSignerSEAM   = 64
+	tdxBodySEAMAttributes = 112
+	tdxBodyTDAttributes   = 120
+
 	tdxOffReportData   = tdxOffBody + 520
 	tdxOffSigDataLen   = tdxOffBody + tdxBodySize // 632, also the end of the signed bytes
 	tdxOffSigData      = tdxOffSigDataLen + 4     // 636
@@ -226,6 +233,10 @@ func (f *tdxFixture) quote(t *testing.T, nonce []byte, mods ...func(*quoteParts)
 	for i := range body {
 		body[i] = byte(i * 7) // TEE_TCB_SVN, MRSEAM, ..., RTMRs: any value
 	}
+	// The TDX module Intel's collateral names: its major version 1, of a
+	// zero MRSIGNERSEAM and zero SEAMATTRIBUTES.
+	body[tdxBodyModuleMajor] = 1
+	clear(body[tdxBodyMRSignerSEAM:tdxBodyTDAttributes])
 	copy(body[tdxOffMRTD-tdxOffBody:], tdxMRTD())
 	rd := body[tdxOffReportData-tdxOffBody:]
 	clear(rd)

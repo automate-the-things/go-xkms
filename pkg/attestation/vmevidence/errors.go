@@ -41,7 +41,8 @@ var (
 	// ErrReference reports reference values that would accept every
 	// evidence (no reference values named, no signed TCB minimum, a value of
 	// the wrong size), or stored reference values that name no launch
-	// measurement, cannot be read or are missing.
+	// measurement, state a condition the appraisal does not compare, cannot
+	// be read or are missing.
 	ErrReference = errors.New("vmevidence: reference values name nothing to appraise against")
 
 	// ErrDebugPolicy reports a guest whose policy allows debugging, or a TD

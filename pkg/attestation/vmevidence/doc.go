@@ -18,7 +18,10 @@
 // quote whose Quoting Enclave ISVSVN or PCK TCB is out of date. Only a
 // Verifier built WithCollateral reads the tenant's collateral cache (never
 // the network): AMD's and Intel's revocation lists, and for a quote Intel's
-// TCB info and TD QE identity, where a Revoked level is refused. Without
+// TCB info and TD QE identity. There the TDX module must be one the TCB info
+// names for its major version, by signer and attributes, and the platform, the
+// module and the Quoting Enclave must each meet a level that is not Revoked
+// and whose status Intel defines; any other status is reported. Without
 // it a revoked VCEK, VLEK or PCK verifies too, and Result.CollateralChecked
 // is false.
 //
@@ -52,8 +55,14 @@
 // Quoting Enclave's ISVSVN must be at or above its floor, and one triple must
 // accept the MRTD (register tdx-mrtd) together with every RTMR it names
 // (tdx-rtmr0 to tdx-rtmr3) and its TCB floor, the signed minimum of its MRTD
-// raised by any policy floor. An RTMR that triple does not name, and the
-// TD's MRCONFIGID, are reported and not judged. It does not replay the CCEL
+// raised by any policy floor. Component 0 of a floor, the TDX module's
+// security version number, counts only for a quote of the floor's own module
+// major version: a lower major version is refused, a higher one is graded by
+// Intel's collateral. A triple that states a condition the appraisal does not
+// compare is refused. An RTMR that triple does not name, the TD's MRCONFIGID,
+// MROWNER, MROWNERCONFIG and XFAM, its TDATTRIBUTES but for the debug bits,
+// the module's MRSEAM, and a TCB status other than Revoked are reported and
+// not judged. It does not replay the CCEL
 // event log, so it proves the registers' values and not the events behind
 // them. CCEL replay and SVSM vTPM service attestation are the rest of the
 // confidential-vm-appraisal row's work (#2892).

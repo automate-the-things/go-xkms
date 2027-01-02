@@ -12,16 +12,38 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 )
 
-// Intel's TCB statuses this package names.
+// Intel's TCB statuses. A platform's level carries any of them; a level of an
+// enclave identity or of a TDX module identity is UpToDate, OutOfDate or
+// Revoked.
 const (
-	statusRevoked = "Revoked"
-	tcbInfoTDX    = "TDX"
-	qeIDTDQE      = "TD_QE"
+	statusUpToDate                          = "UpToDate"
+	statusSWHardeningNeeded                 = "SWHardeningNeeded"
+	statusConfigurationNeeded               = "ConfigurationNeeded"
+	statusConfigurationAndSWHardeningNeeded = "ConfigurationAndSWHardeningNeeded"
+	statusOutOfDate                         = "OutOfDate"
+	statusOutOfDateConfigurationNeeded      = "OutOfDateConfigurationNeeded"
+	statusRevoked                           = "Revoked"
+)
+
+// The statuses, other than Revoked, that Intel defines for a platform's TCB
+// level, and for a level of an enclave or TDX module identity.
+var (
+	platformStatuses = []string{
+		statusUpToDate, statusSWHardeningNeeded, statusConfigurationNeeded,
+		statusConfigurationAndSWHardeningNeeded, statusOutOfDate, statusOutOfDateConfigurationNeeded,
+	}
+	identityStatuses = []string{statusUpToDate, statusOutOfDate}
+)
+
+const (
+	tcbInfoTDX = "TDX"
+	qeIDTDQE   = "TD_QE"
 
 	// tcbSignerCN is the subject of the certificate, issued by Intel's root
 	// itself, whose key signs TCB info and enclave identities.
@@ -30,6 +52,17 @@ const (
 	// tcbComponents is how many component SVNs a TCB level states for SGX,
 	// and how many for TDX.
 	tcbComponents = 16
+
+	// moduleIDPrefix and the TDX module's major version as two hex digits
+	// make the id of an entry of tdxModuleIdentities.
+	moduleIDPrefix = "TDX_"
+
+	// The first two TEE_TCB_SVN components are the TDX module's own: its
+	// SVN, which each major version counts for itself, then its major
+	// version.
+	moduleSVNComponent   = 0
+	moduleMajorComponent = 1
+	moduleComponents     = 2
 )
 
 // oidSGXExtensions is the SGX extensions of an Intel PCK certificate.
@@ -163,6 +196,110 @@ type tcbInfo struct {
 		} `json:"tcb"`
 		TCBStatus string `json:"tcbStatus"`
 	} `json:"tcbLevels"`
+	// TDXModule is the module of major version 0, TDXModuleIdentities the
+	// modules of every other one.
+	TDXModule           tdxModule           `json:"tdxModule"`
+	TDXModuleIdentities []tdxModuleIdentity `json:"tdxModuleIdentities"`
+}
+
+// tdxModule is what TCB info says of a TDX module: who signed it, and its
+// attributes under their mask.
+type tdxModule struct {
+	MRSigner       string `json:"mrsigner"`
+	Attributes     string `json:"attributes"`
+	AttributesMask string `json:"attributesMask"`
+
+	mrSigner, attributes, attributesMask []byte
+}
+
+// tdxModuleIdentity is the TDX module of one major version, with the levels
+// its SVN is graded against.
+type tdxModuleIdentity struct {
+	ID string `json:"id"`
+	tdxModule
+	TCBLevels []isvLevel `json:"tcbLevels"`
+}
+
+// isvLevel is a TCB level stated by one ISVSVN.
+type isvLevel struct {
+	TCB struct {
+		ISVSVN *uint16 `json:"isvsvn"`
+	} `json:"tcb"`
+	TCBStatus string `json:"tcbStatus"`
+}
+
+// statedISV checks that every level states its ISVSVN and its status.
+func statedISV(levels []isvLevel) error {
+	for i, l := range levels {
+		if l.TCB.ISVSVN == nil || l.TCBStatus == "" {
+			return fmt.Errorf("TCB level %d lacks its ISVSVN or status", i)
+		}
+	}
+	return nil
+}
+
+// hexField is a document's field that holds size bytes in hex.
+type hexField struct {
+	name string
+	hex  string
+	dst  *[]byte
+	size int
+}
+
+// decodeHex decodes every field, refusing one that is absent or of another
+// size.
+func decodeHex(fields ...hexField) error {
+	for _, f := range fields {
+		b, err := hex.DecodeString(f.hex)
+		if err != nil || len(b) != f.size {
+			return fmt.Errorf("%s %q", f.name, f.hex)
+		}
+		*f.dst = b
+	}
+	return nil
+}
+
+func (m *tdxModule) decode() error {
+	return decodeHex(
+		hexField{"mrsigner", m.MRSigner, &m.mrSigner, len(TDReport{}.MRSignerSEAM)},
+		hexField{"attributes", m.Attributes, &m.attributes, len(TDReport{}.SEAMAttributes)},
+		hexField{"attributesMask", m.AttributesMask, &m.attributesMask, len(TDReport{}.SEAMAttributes)},
+	)
+}
+
+// decodeModules decodes what the document says of the TDX module. It must
+// state tdxModule and tdxModuleIdentities, and one entry at most for each
+// major version.
+func (ti *tcbInfo) decodeModules() error {
+	if err := ti.TDXModule.decode(); err != nil {
+		return fmt.Errorf("tdxModule: %w", err)
+	}
+	if ti.TDXModuleIdentities == nil {
+		return errors.New("no tdxModuleIdentities")
+	}
+	seen := make(map[string]bool, len(ti.TDXModuleIdentities))
+	for i := range ti.TDXModuleIdentities {
+		m := &ti.TDXModuleIdentities[i]
+		digits, ok := strings.CutPrefix(m.ID, moduleIDPrefix)
+		if version, err := hex.DecodeString(digits); !ok || err != nil || len(version) != 1 {
+			return fmt.Errorf("TDX module identity id %q", m.ID)
+		}
+		m.ID = strings.ToUpper(m.ID)
+		if seen[m.ID] {
+			return fmt.Errorf("TDX module identity %s stated twice", m.ID)
+		}
+		seen[m.ID] = true
+		if err := m.decode(); err != nil {
+			return fmt.Errorf("TDX module identity %s: %w", m.ID, err)
+		}
+		if m.TCBLevels == nil {
+			return fmt.Errorf("TDX module identity %s has no tcbLevels", m.ID)
+		}
+		if err := statedISV(m.TCBLevels); err != nil {
+			return fmt.Errorf("TDX module identity %s: %w", m.ID, err)
+		}
+	}
+	return nil
 }
 
 func parseDates(issue, next string) (time.Time, time.Time, error) {
@@ -202,27 +339,25 @@ func parseTCBInfo(raw []byte) (tcbInfo, time.Time, time.Time, error) {
 			return ti, time.Time{}, time.Time{}, fmt.Errorf("TCB level %d lacks its PCESVN or status", i)
 		}
 	}
+	if err := ti.decodeModules(); err != nil {
+		return ti, time.Time{}, time.Time{}, err
+	}
 	issued, next, err := parseDates(ti.IssueDate, ti.NextUpdate)
 	return ti, issued, next, err
 }
 
 // qeIdentity is Intel's enclave identity document for the TD QE.
 type qeIdentity struct {
-	ID             string `json:"id"`
-	IssueDate      string `json:"issueDate"`
-	NextUpdate     string `json:"nextUpdate"`
-	MiscSelect     string `json:"miscselect"`
-	MiscSelectMask string `json:"miscselectMask"`
-	Attributes     string `json:"attributes"`
-	AttributesMask string `json:"attributesMask"`
-	MRSigner       string `json:"mrsigner"`
-	ISVProdID      uint16 `json:"isvprodid"`
-	TCBLevels      []struct {
-		TCB struct {
-			ISVSVN *uint16 `json:"isvsvn"`
-		} `json:"tcb"`
-		TCBStatus string `json:"tcbStatus"`
-	} `json:"tcbLevels"`
+	ID             string     `json:"id"`
+	IssueDate      string     `json:"issueDate"`
+	NextUpdate     string     `json:"nextUpdate"`
+	MiscSelect     string     `json:"miscselect"`
+	MiscSelectMask string     `json:"miscselectMask"`
+	Attributes     string     `json:"attributes"`
+	AttributesMask string     `json:"attributesMask"`
+	MRSigner       string     `json:"mrsigner"`
+	ISVProdID      uint16     `json:"isvprodid"`
+	TCBLevels      []isvLevel `json:"tcbLevels"`
 
 	miscSelect, miscSelectMask uint32
 	attributes, attributesMask []byte
@@ -249,26 +384,15 @@ func parseQEIdentity(raw []byte) (qeIdentity, time.Time, time.Time, error) {
 		return fail(fmt.Errorf("miscselectMask: %w", err))
 	}
 	id.miscSelect, id.miscSelectMask = uint32(ms), uint32(mask)
-	for _, f := range []struct {
-		name string
-		hex  string
-		dst  *[]byte
-		size int
-	}{
-		{"attributes", id.Attributes, &id.attributes, 16},
-		{"attributesMask", id.AttributesMask, &id.attributesMask, 16},
-		{"mrsigner", id.MRSigner, &id.mrSigner, 32},
-	} {
-		b, err := hex.DecodeString(f.hex)
-		if err != nil || len(b) != f.size {
-			return fail(fmt.Errorf("%s %q", f.name, f.hex))
-		}
-		*f.dst = b
+	if err := decodeHex(
+		hexField{"attributes", id.Attributes, &id.attributes, 16},
+		hexField{"attributesMask", id.AttributesMask, &id.attributesMask, 16},
+		hexField{"mrsigner", id.MRSigner, &id.mrSigner, 32},
+	); err != nil {
+		return fail(err)
 	}
-	for i, l := range id.TCBLevels {
-		if l.TCB.ISVSVN == nil || l.TCBStatus == "" {
-			return fail(fmt.Errorf("TCB level %d lacks its ISVSVN or status", i))
-		}
+	if err := statedISV(id.TCBLevels); err != nil {
+		return fail(err)
 	}
 	issued, next, err := parseDates(id.IssueDate, id.NextUpdate)
 	return id, issued, next, err
@@ -345,13 +469,31 @@ func parsePCK(pck *x509.Certificate) (pckTCB, error) {
 	return out, fmt.Errorf("no SGX extensions")
 }
 
+// TDReport is what a quote's TD report body says of the platform that made
+// it: its TCB and its TDX module.
+type TDReport struct {
+	TEETCBSVN      [tcbComponents]byte
+	MRSignerSEAM   [48]byte
+	SEAMAttributes [8]byte
+}
+
 // CheckTDXPlatform finds the tenant's TDX TCB info for the PCK
 // certificate's FMSPC, checks it (signer under root, lists, signature,
-// dates at now), and returns the status of the first TCB level the
-// platform meets: the PCK's SGX components and PCESVN and teeTCBSVN, the
-// quote's TEE_TCB_SVN. Missing or invalid TCB info wraps
-// ErrCollateralUnavailable; a Revoked level or none met wraps ErrTCBStatus.
-func (v *View) CheckTDXPlatform(pck *x509.Certificate, teeTCBSVN [16]byte, root *x509.Certificate, now time.Time) (string, error) {
+// dates at now), and grades the platform in two parts.
+//
+// The TDX module must be the one the TCB info names for its major version,
+// which is TEE_TCB_SVN component 1 (checkModule).
+//
+// The platform's level is the first one it meets: the PCK's SGX components
+// and PCESVN, and the quote's TEE_TCB_SVN. For a module of major version 0
+// all sixteen of its components are compared. Above 0 the first two are not:
+// they are the module's own, graded against its identity.
+//
+// The status returned is the worse of the two (worseStatus). Missing or
+// invalid TCB info wraps ErrCollateralUnavailable; another module, a part
+// that is Revoked or meets no level, and a status Intel does not define wrap
+// ErrTCBStatus. Any other status is returned for the caller to judge.
+func (v *View) CheckTDXPlatform(pck *x509.Certificate, td TDReport, root *x509.Certificate, now time.Time) (string, error) {
 	tcb, err := parsePCK(pck)
 	if err != nil {
 		return "", fmt.Errorf("%w: PCK certificate: %w", ErrTCBStatus, err)
@@ -368,18 +510,105 @@ func (v *View) CheckTDXPlatform(pck *x509.Certificate, teeTCBSVN [16]byte, root 
 		if err := d.check(e, "TCB info for FMSPC "+tcb.fmspc, root, now); err != nil {
 			return err
 		}
+		module, err := d.body.checkModule(td)
+		if err != nil {
+			return err
+		}
+		from := 0
+		if td.TEETCBSVN[moduleMajorComponent] > 0 {
+			from = moduleComponents
+		}
 		for _, l := range d.body.TCBLevels {
-			if meets(tcb.sgx[:], l.TCB.SGX) && tcb.pcesvn >= *l.TCB.PCESVN && meetsBytes(teeTCBSVN[:], l.TCB.TDX) {
-				status = l.TCBStatus
-				if status == statusRevoked {
-					return fmt.Errorf("%w: the platform's TCB level is %s", ErrTCBStatus, status)
+			if meets(tcb.sgx[:], l.TCB.SGX) && tcb.pcesvn >= *l.TCB.PCESVN && meetsBytes(td.TEETCBSVN[from:], l.TCB.TDX[from:]) {
+				if err := checkStatus("the platform's TCB level", l.TCBStatus, platformStatuses); err != nil {
+					return err
 				}
+				status = worseStatus(l.TCBStatus, module)
 				return nil
 			}
 		}
 		return fmt.Errorf("%w: the platform meets no TCB level for FMSPC %s", ErrTCBStatus, tcb.fmspc)
 	})
 	return status, err
+}
+
+// checkModule checks td's TDX module against the one ti names for its major
+// version, and returns the module's status. Major version 0 is tdxModule,
+// whose SVN the platform's levels grade, so its status is UpToDate here. Any
+// other is the entry of tdxModuleIdentities with its id, whose own levels
+// grade the SVN; a version with no entry is refused.
+func (ti *tcbInfo) checkModule(td TDReport) (string, error) {
+	major := td.TEETCBSVN[moduleMajorComponent]
+	if major == 0 {
+		return statusUpToDate, ti.TDXModule.check("the TDX module", td)
+	}
+	id := fmt.Sprintf("%s%02X", moduleIDPrefix, major)
+	what := "the TDX module " + id
+	for i := range ti.TDXModuleIdentities {
+		m := &ti.TDXModuleIdentities[i]
+		if m.ID != id {
+			continue
+		}
+		if err := m.check(what, td); err != nil {
+			return "", err
+		}
+		return gradeISV(what, uint16(td.TEETCBSVN[moduleSVNComponent]), m.TCBLevels)
+	}
+	return "", fmt.Errorf("%w: the TCB info names no TDX module %s", ErrTCBStatus, id)
+}
+
+// check compares td's MRSIGNERSEAM, and its SEAMATTRIBUTES under the mask,
+// with m's.
+func (m *tdxModule) check(what string, td TDReport) error {
+	if !bytes.Equal(td.MRSignerSEAM[:], m.mrSigner) {
+		return fmt.Errorf("%w: MRSIGNERSEAM %x is not the signer of %s", ErrTCBStatus, td.MRSignerSEAM, what)
+	}
+	for i, b := range td.SEAMAttributes {
+		if b&m.attributesMask[i] != m.attributes[i] {
+			return fmt.Errorf("%w: SEAMATTRIBUTES %x are not those of %s", ErrTCBStatus, td.SEAMAttributes, what)
+		}
+	}
+	return nil
+}
+
+// gradeISV returns the status of the first level svn meets. None met, a
+// Revoked one and a status Intel does not define are refused.
+func gradeISV(what string, svn uint16, levels []isvLevel) (string, error) {
+	for _, l := range levels {
+		if svn >= *l.TCB.ISVSVN {
+			if err := checkStatus(fmt.Sprintf("the level of %s at SVN %d", what, svn), l.TCBStatus, identityStatuses); err != nil {
+				return "", err
+			}
+			return l.TCBStatus, nil
+		}
+	}
+	return "", fmt.Errorf("%w: %s at SVN %d meets no level", ErrTCBStatus, what, svn)
+}
+
+// checkStatus refuses Revoked and every status that is not in defined.
+func checkStatus(what, status string, defined []string) error {
+	if status == statusRevoked {
+		return fmt.Errorf("%w: %s is %s", ErrTCBStatus, what, status)
+	}
+	if !slices.Contains(defined, status) {
+		return fmt.Errorf("%w: %s has the status %q, which Intel does not define for it", ErrTCBStatus, what, status)
+	}
+	return nil
+}
+
+// worseStatus is the platform's status, made no better than the module's:
+// an OutOfDate module makes the whole OutOfDate, and keeps the platform's
+// need of configuration (OutOfDateConfigurationNeeded).
+func worseStatus(platform, module string) string {
+	if module != statusOutOfDate {
+		return platform
+	}
+	switch platform {
+	case statusConfigurationNeeded, statusConfigurationAndSWHardeningNeeded, statusOutOfDateConfigurationNeeded:
+		return statusOutOfDateConfigurationNeeded
+	default:
+		return statusOutOfDate
+	}
 }
 
 // meets reports whether have is at or above level in every component. The
@@ -416,8 +645,9 @@ type QEReport struct {
 // CheckTDQE checks qe against the tenant's TD QE identity document (signer
 // under root, lists, signature, dates at now) and returns the status of
 // the first level qe's ISVSVN meets. Missing or invalid identity wraps
-// ErrCollateralUnavailable; another enclave, a Revoked level or none met
-// wraps ErrTCBStatus.
+// ErrCollateralUnavailable; another enclave, a Revoked level, none met or a
+// status Intel does not define wraps ErrTCBStatus. An OutOfDate status is
+// returned for the caller to judge.
 func (v *View) CheckTDQE(qe QEReport, root *x509.Certificate, now time.Time) (string, error) {
 	var status string
 	err := v.read(func(e *entries) error {
@@ -443,16 +673,9 @@ func (v *View) CheckTDQE(qe QEReport, root *x509.Certificate, now time.Time) (st
 				return fmt.Errorf("%w: QE ATTRIBUTES %x", ErrTCBStatus, qe.Attributes)
 			}
 		}
-		for _, l := range id.TCBLevels {
-			if qe.ISVSVN >= *l.TCB.ISVSVN {
-				status = l.TCBStatus
-				if status == statusRevoked {
-					return fmt.Errorf("%w: the QE's ISVSVN %d level is %s", ErrTCBStatus, qe.ISVSVN, status)
-				}
-				return nil
-			}
-		}
-		return fmt.Errorf("%w: the QE's ISVSVN %d meets no level", ErrTCBStatus, qe.ISVSVN)
+		var err error
+		status, err = gradeISV("the QE", qe.ISVSVN, id.TCBLevels)
+		return err
 	})
 	return status, err
 }

@@ -108,7 +108,7 @@ type tdxReg struct {
 // minimum testMinSVN; edit may change it.
 func tdxTriple(t *testing.T, edit func(*comid.ReferenceValue), regs ...tdxReg) comid.ReferenceValue {
 	t.Helper()
-	class := comid.NewClassOID("1.2.840.113741")
+	class := &comid.Class{}
 	class.SetVendor(vmevidence.TDXReferenceVendor).SetModel(vmevidence.TDXReferenceModel)
 	ms := comid.NewMeasurements()
 	for _, reg := range regs {
@@ -177,9 +177,16 @@ func tdxAppraiser(t *testing.T, f *tdxFixture, edit func(*collateral.Bundle)) *v
 	return collateralVerifier(t, f.root, viewOf(t, testTenant, tdxBundle(t, f, edit)))
 }
 
+// tdxAppraiserOf is tdxAppraiser with edit applied to what the signed Intel
+// documents say.
+func tdxAppraiserOf(t *testing.T, f *tdxFixture, edit func(*tdxDocs)) *vmevidence.Verifier {
+	t.Helper()
+	return collateralVerifier(t, f.root, viewOf(t, testTenant, tdxBundleOf(t, f, edit)))
+}
+
 func TestAppraiseTDX_AffirmsAQuoteMeetingItsReference(t *testing.T) {
 	f := newTDXFixture(t)
-	v := tdxAppraiser(t, f, nil)
+	v := tdxAppraiserOf(t, f, func(d *tdxDocs) { d.modules = collateraltest.IntelModules(1, 2) })
 
 	got, err := v.AppraiseTDX(context.Background(), tdxStore(t), f.quote(t, tdxBound(t), tdBody(nil)), testBinding(), tdxReference())
 	if err != nil {
@@ -202,6 +209,9 @@ func TestAppraiseTDX_AffirmsAQuoteMeetingItsReference(t *testing.T) {
 
 	if !bytes.Equal(got.MRConfigID, testMRConfigID()) {
 		t.Errorf("MRCONFIGID = %x, want %x", got.MRConfigID, testMRConfigID())
+	}
+	if got.QEStatus != "UpToDate" {
+		t.Errorf("QE status %q, want the QE identity's", got.QEStatus)
 	}
 
 	above := f.quote(t, tdxBound(t), tdBody(func(b []byte) {
@@ -430,6 +440,196 @@ func TestAppraiseTDX_ReportsWhatItDidNotJudge(t *testing.T) {
 	}
 }
 
+// The other fields of the TD report are reported with the values the quote
+// holds, whatever these are.
+func TestAppraiseTDX_ReportsTheOtherTDFields(t *testing.T) {
+	f := newTDXFixture(t)
+	v := tdxAppraiser(t, f, nil)
+	mr := func(b byte) []byte { return bytes.Repeat([]byte{b}, 48) }
+	const attributes, xfam = 0x8877665544332200, 0x1122334455667788
+	quote := f.quote(t, tdxBound(t), tdBody(func(b []byte) {
+		copy(b[16:], mr(0xD1))
+		binary.LittleEndian.PutUint64(b[tdBodyOffTDAttributes:], attributes)
+		binary.LittleEndian.PutUint64(b[128:], xfam)
+		copy(b[232:], mr(0xD2))
+		copy(b[280:], mr(0xD3))
+	}))
+	got, err := v.AppraiseTDX(context.Background(), tdxStore(t), quote, testBinding(), tdxReference())
+	if err != nil {
+		t.Fatalf("AppraiseTDX: %v", err)
+	}
+	if got.TDAttributes != attributes || got.XFAM != xfam {
+		t.Errorf("TDATTRIBUTES %#x XFAM %#x, want %#x and %#x", got.TDAttributes, got.XFAM, uint64(attributes), uint64(xfam))
+	}
+	for _, field := range []struct {
+		name      string
+		got, want []byte
+	}{{"MRSEAM", got.MRSEAM, mr(0xD1)}, {"MROWNER", got.MROwner, mr(0xD2)}, {"MROWNERCONFIG", got.MROwnerConfig, mr(0xD3)}} {
+		if !bytes.Equal(field.got, field.want) {
+			t.Errorf("%s = %x, want %x", field.name, field.got, field.want)
+		}
+	}
+}
+
+// The TDX module of a quote is held to the signer, attributes and levels the
+// TCB info signs for its major version, and its status and the Quoting
+// Enclave's are reported when they are not refused.
+func TestAppraiseTDX_GradesTheModuleAndTheQE(t *testing.T) {
+	f := newTDXFixture(t)
+	moduleLevel := func(levels ...collateraltest.QELevel) func(*tdxDocs) {
+		return func(d *tdxDocs) { d.modules.Identities[0].Levels = levels }
+	}
+	qeLevel := func(status string) func(*tdxDocs) {
+		return func(d *tdxDocs) { d.qe.Levels[0].Status = status }
+	}
+	for _, tc := range []struct {
+		name    string
+		docs    func(*tdxDocs)
+		body    func([]byte)
+		tcb, qe string
+		want    error
+	}{
+		{name: "module at its current level", docs: moduleLevel(collateraltest.QELevel{ISVSVN: 3, Status: "UpToDate"}), tcb: "SWHardeningNeeded", qe: "UpToDate"},
+		{name: "module out of date", docs: moduleLevel(collateraltest.QELevel{ISVSVN: 4, Status: "UpToDate"}, collateraltest.QELevel{ISVSVN: 3, Status: "OutOfDate"}), tcb: "OutOfDate", qe: "UpToDate"},
+		{name: "module revoked", docs: moduleLevel(collateraltest.QELevel{ISVSVN: 3, Status: "Revoked"}), want: collateral.ErrTCBStatus},
+		{name: "module below every level", docs: moduleLevel(collateraltest.QELevel{ISVSVN: 4, Status: "UpToDate"}), want: collateral.ErrTCBStatus},
+		{name: "module of an unknown major version", body: func(b []byte) { b[tdxBodyModuleMajor] = 5 }, want: collateral.ErrTCBStatus},
+		{name: "module of another signer", body: func(b []byte) { b[tdxBodyMRSignerSEAM] = 1 }, want: collateral.ErrTCBStatus},
+		{name: "module with other attributes", body: func(b []byte) { b[tdxBodySEAMAttributes] = 1 }, want: collateral.ErrTCBStatus},
+		{name: "QE out of date", docs: qeLevel("OutOfDate"), tcb: "SWHardeningNeeded", qe: "OutOfDate"},
+		{name: "QE of a status Intel does not define", docs: qeLevel("Testing"), want: collateral.ErrTCBStatus},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quote := f.quote(t, tdxBound(t), tdBody(tc.body))
+			got, err := tdxAppraiserOf(t, f, tc.docs).AppraiseTDX(context.Background(), tdxStore(t), quote, testBinding(), tdxReference())
+			if !errors.Is(err, tc.want) || (got == nil) != (tc.want != nil) {
+				t.Fatalf("AppraiseTDX = %v, %v; want %v", got, err, tc.want)
+			}
+			if got != nil && (got.Result.TCBStatus != tc.tcb || got.QEStatus != tc.qe) {
+				t.Errorf("TCB status %q, QE status %q; want %q and %q", got.Result.TCBStatus, got.QEStatus, tc.tcb, tc.qe)
+			}
+		})
+	}
+}
+
+// A floor is read by the TDX module's major version: component 0 counts only
+// within one.
+func TestAppraiseTDX_TheFloorIsReadByMajorVersion(t *testing.T) {
+	f := newTDXFixture(t)
+	v := tdxAppraiserOf(t, f, func(d *tdxDocs) { d.modules = collateraltest.IntelModules(1, 2) })
+	tcb := func(edit func(*vmevidence.TDXTCB)) vmevidence.TDXTCB {
+		c := testTEETCB()
+		edit(&c)
+		return c
+	}
+	module := func(svn, major byte) vmevidence.TDXTCB {
+		return tcb(func(c *vmevidence.TDXTCB) { c[0], c[1] = svn, major })
+	}
+	second := func(min uint64) comid.ReferenceValue { // a triple whose second MRTD signs min
+		return tdxTriple(t, func(rv *comid.ReferenceValue) {
+			m, err := refvalue.NewRegisterMeasurement(refvalue.RegisterTDXMRTD)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rv.Measurements.AddMeasurement(m.AddDigest(swid.Sha384, rtmr(3)).SetMinSVN(min))
+		}, mrtdReg())
+	}
+	for _, tc := range []struct {
+		name   string
+		quote  vmevidence.TDXTCB
+		policy *vmevidence.TDXTCB
+		store  vmevidence.ReferenceStore
+		want   error
+	}{
+		{name: "a higher major version with a lower component 0", quote: module(0, 2)},
+		{name: "a lower major version with a higher component 0", quote: module(9, 0), want: vmevidence.ErrTCBBelowFloor},
+		{name: "a higher major version with a lower component 2", quote: tcb(func(c *vmevidence.TDXTCB) { c[1], c[2] = 2, 6 }), want: vmevidence.ErrTCBBelowFloor},
+		{name: "a policy floor of a higher major version, met", quote: module(1, 2), policy: &vmevidence.TDXTCB{1, 2}},
+		{name: "a policy floor of a higher major version, component 0 below it", quote: module(1, 2), policy: &vmevidence.TDXTCB{2, 2}, want: vmevidence.ErrTCBBelowFloor},
+		{name: "a policy floor of a higher major version, major below it", quote: module(3, 1), policy: &vmevidence.TDXTCB{1, 2}, want: vmevidence.ErrTCBBelowFloor},
+		{name: "a policy floor of a lower major version", quote: module(3, 1), policy: &vmevidence.TDXTCB{9, 0}},
+		{name: "a policy floor of a lower major version, the signed one not met", quote: module(2, 1), policy: &vmevidence.TDXTCB{9, 0}, want: vmevidence.ErrTCBBelowFloor},
+		{name: "a policy floor of the same major version", quote: module(3, 1), policy: &vmevidence.TDXTCB{4, 1}, want: vmevidence.ErrTCBBelowFloor},
+		{name: "two signed minimums of two major versions, met", quote: module(1, 2), store: tdxStore(t, second(0x0201))},
+		{name: "two signed minimums, the other MRTD's the higher", quote: module(3, 1), store: tdxStore(t, second(0x0201)), want: vmevidence.ErrTCBBelowFloor},
+		{name: "two signed minimums, one of them zero", quote: module(3, 1), store: tdxStore(t, second(0))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ref := tdxReference()
+			ref.TEETCBFloor = tc.policy
+			store := tc.store
+			if store == nil {
+				store = tdxStore(t)
+			}
+			quote := f.quote(t, tdxBound(t), tdBody(func(b []byte) { copy(b[tdBodyOffTEETCBSVN:], tc.quote[:]) }))
+			got, err := v.AppraiseTDX(context.Background(), store, quote, testBinding(), ref)
+			if !errors.Is(err, tc.want) || (got == nil) != (tc.want != nil) {
+				t.Fatalf("AppraiseTDX = %v, %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// RTMR[1] and RTMR[3] are judged when the accepting reference value names
+// them.
+func TestAppraiseTDX_JudgesRTMR1And3(t *testing.T) {
+	f := newTDXFixture(t)
+	v := tdxAppraiser(t, f, nil)
+	store := tdxStore(t, tdxTriple(t, nil, mrtdReg(),
+		tdxReg{refvalue.RegisterTDXRTMR1, [][]byte{rtmr(1)}},
+		tdxReg{refvalue.RegisterTDXRTMR3, [][]byte{rtmr(3)}}))
+	got, err := v.AppraiseTDX(context.Background(), store, f.quote(t, tdxBound(t), tdBody(nil)), testBinding(), tdxReference())
+	if err != nil {
+		t.Fatalf("AppraiseTDX: %v", err)
+	}
+	if !slices.Equal(got.AppraisedRTMRs, []int{1, 3}) {
+		t.Errorf("appraised RTMRs = %v, want [1 3]", got.AppraisedRTMRs)
+	}
+	for _, n := range []int{1, 3} {
+		quote := f.quote(t, tdxBound(t), tdBody(func(b []byte) { b[tdBodyOffRTMR0+n*tdRTMRLen] ^= 0xFF }))
+		if got, err := v.AppraiseTDX(context.Background(), store, quote, testBinding(), tdxReference()); !errors.Is(err, vmevidence.ErrMeasurement) || got != nil {
+			t.Errorf("another RTMR[%d]: %v, %v; want ErrMeasurement", n, got, err)
+		}
+	}
+}
+
+// A condition a signer wrote that the appraisal does not compare refuses its
+// triple, and only that one.
+func TestAppraiseTDX_RefusesAConditionItDoesNotCompare(t *testing.T) {
+	f := newTDXFixture(t)
+	v := tdxAppraiser(t, f, nil)
+	quote := f.quote(t, tdxBound(t), tdBody(nil))
+	onMRTD := func(set func(*comid.Measurement)) func(*comid.ReferenceValue) {
+		return func(rv *comid.ReferenceValue) { set(&rv.Measurements[0]) }
+	}
+	for name, edit := range map[string]func(*comid.ReferenceValue){
+		"a serial number":  onMRTD(func(m *comid.Measurement) { m.SetSerialNumber("A1") }),
+		"a version":        onMRTD(func(m *comid.Measurement) { m.SetVersion("1.2.3", swid.VersionSchemeSemVer) }),
+		"flags":            onMRTD(func(m *comid.Measurement) { m.SetFlagsTrue(comid.FlagIsConfigured) }),
+		"flags on an RTMR": func(rv *comid.ReferenceValue) { rv.Measurements[1].SetFlagsTrue(comid.FlagIsConfigured) },
+		"a measurement keyed by a number": func(rv *comid.ReferenceValue) {
+			rv.Measurements.AddMeasurement(comid.MustNewUintMeasurement(uint64(1)).AddDigest(swid.Sha384, rtmr(1)))
+		},
+		"a measurement with no key": func(rv *comid.ReferenceValue) {
+			rv.Measurements.AddMeasurement((&comid.Measurement{}).AddDigest(swid.Sha384, rtmr(1)))
+		},
+		"a class ID": func(rv *comid.ReferenceValue) {
+			rv.Environment.Class.ClassID = comid.MustNewOIDClassID("1.2.840.113741")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			regs := []tdxReg{mrtdReg(), {refvalue.RegisterTDXRTMR0, [][]byte{rtmr(0)}}}
+			if got, err := v.AppraiseTDX(context.Background(), tdxStore(t, tdxTriple(t, edit, regs...)), quote, testBinding(), tdxReference()); !errors.Is(err, vmevidence.ErrReference) || got != nil {
+				t.Errorf("AppraiseTDX = %v, %v; want ErrReference", got, err)
+			}
+			both := tdxStore(t, tdxTriple(t, edit, regs...), tdxTriple(t, nil, regs...))
+			if _, err := v.AppraiseTDX(context.Background(), both, quote, testBinding(), tdxReference()); err != nil {
+				t.Errorf("AppraiseTDX beside a triple without the condition: %v", err)
+			}
+		})
+	}
+}
+
 // Of several triples that state the MRTD, one that accepts the quote is
 // enough, and the refusal when none does is the same in either order.
 func TestAppraiseTDX_TripleOrderDoesNotMatter(t *testing.T) {
@@ -465,13 +665,20 @@ func TestAppraiseTDX_CollateralRefusals(t *testing.T) {
 	f := newTDXFixture(t)
 	quote := f.quote(t, tdxBound(t), tdBody(nil))
 	from, to := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
+	otherTenant := collateral.NewCache(nil)
+	if err := otherTenant.Put("other-"+testTenant, tdxBundle(t, f, nil)); err != nil {
+		t.Fatalf("Put: %v", err)
+	}
+	if _, err := collateralVerifier(t, f.root, otherTenant.Tenant("other-"+testTenant)).AppraiseTDX(context.Background(), tdxStore(t), quote, testBinding(), tdxReference()); err != nil {
+		t.Fatalf("AppraiseTDX for the tenant that has the collateral: %v", err)
+	}
 	for _, tc := range []struct {
 		name string
 		v    *vmevidence.Verifier
 		want error
 	}{
 		{"no collateral view", newVerifier(t, newRoots(truststore.PurposeVMVendor, f.root)), collateral.ErrCollateralUnavailable},
-		{"another tenant's collateral", collateralVerifier(t, f.root, viewOf(t, "other-"+testTenant, collateral.Bundle{})), collateral.ErrCollateralUnavailable},
+		{"another tenant's collateral", collateralVerifier(t, f.root, otherTenant.Tenant(testTenant)), collateral.ErrCollateralUnavailable},
 		{"no PCK list", tdxAppraiser(t, f, func(b *collateral.Bundle) { b.RevocationLists = b.RevocationLists[:1] }), collateral.ErrCollateralUnavailable},
 		{"no TCB info", tdxAppraiser(t, f, func(b *collateral.Bundle) { b.TCBInfo = nil }), collateral.ErrCollateralUnavailable},
 		{"PCK certificate revoked", tdxAppraiser(t, f, func(b *collateral.Bundle) {
@@ -480,6 +687,13 @@ func TestAppraiseTDX_CollateralRefusals(t *testing.T) {
 		{"platform CA revoked", tdxAppraiser(t, f, func(b *collateral.Bundle) {
 			b.RevocationLists[0] = collateraltest.CRL(t, f.root, f.rootKey, from, to, f.platformCA.SerialNumber)
 		}), collateral.ErrRevoked},
+		{"platform level revoked", tdxAppraiserOf(t, f, func(d *tdxDocs) { d.levels[0].Status = "Revoked" }), collateral.ErrTCBStatus},
+		{"QE level revoked", tdxAppraiserOf(t, f, func(d *tdxDocs) { d.qe.Levels[0].Status = "Revoked" }), collateral.ErrTCBStatus},
+		{"QE identity of another enclave", tdxAppraiserOf(t, f, func(d *tdxDocs) { d.qe.ISVProdID++ }), collateral.ErrTCBStatus},
+		{"expired TCB info and QE identity", tdxAppraiserOf(t, f, func(d *tdxDocs) { d.from, d.to = from.Add(-time.Hour), from }), collateral.ErrCollateralUnavailable},
+		{"expired PCK list", tdxAppraiser(t, f, func(b *collateral.Bundle) {
+			b.RevocationLists[1] = collateraltest.CRL(t, f.platformCA, f.caKey, from.Add(-time.Hour), from)
+		}), collateral.ErrCollateralUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := tc.v.AppraiseTDX(context.Background(), tdxStore(t), quote, testBinding(), tdxReference())

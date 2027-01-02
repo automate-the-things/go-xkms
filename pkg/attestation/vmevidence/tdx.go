@@ -25,11 +25,15 @@ const (
 	tdxOffSigDataLen = tdxOffBody + tdxBodySize // also the end of the signed bytes
 	tdxOffSigData    = tdxOffSigDataLen + 4
 
-	tdxBodyOffTEETCBSVN  = 0
-	tdxTEETCBSVNLen      = 16
-	tdxBodyOffMRTD       = 136
-	tdxMRTDLen           = 48
-	tdxBodyOffReportData = 520
+	tdxBodyOffTEETCBSVN = 0
+	tdxTEETCBSVNLen     = 16
+	// MRSIGNERSEAM and SEAMATTRIBUTES: who signed the TDX module that made
+	// the report, and the module's attributes.
+	tdxBodyOffMRSignerSEAM   = 64
+	tdxBodyOffSEAMAttributes = 112
+	tdxBodyOffMRTD           = 136
+	tdxMRTDLen               = 48
+	tdxBodyOffReportData     = 520
 
 	tdxVersion          = 4
 	tdxKeyTypeECDSAP256 = 2
@@ -140,28 +144,28 @@ func (v *Verifier) verifyTDX(quote []byte, chain [][]byte, nonce []byte) (*Resul
 		if res.chain, err = v.unrevokedPath(collateral.VendorIntel, paths); err != nil {
 			return nil, err
 		}
-		status, err := v.checkTDXCollateral(q, res.chain)
-		if err != nil {
+		if res.TCBStatus, res.qeStatus, err = v.checkTDXCollateral(q, res.chain); err != nil {
 			return nil, err
 		}
 		res.CollateralChecked = true
-		res.TCBStatus = status
 	}
 	return res, nil
 }
 
 // checkTDXCollateral checks the quote against the tenant's collateral: the
-// platform's TCB against the TCB info for its FMSPC, and the QE report
-// against the TD QE identity. path is the PCK path that passed Intel's
-// lists. It returns the platform's TCB status.
-func (v *Verifier) checkTDXCollateral(q *tdxQuote, path []*x509.Certificate) (string, error) {
+// platform's TCB and its TDX module against the TCB info for its FMSPC, and
+// the QE report against the TD QE identity. path is the PCK path that passed
+// Intel's lists. It returns the status of the platform with its module, and
+// that of the Quoting Enclave.
+func (v *Verifier) checkTDXCollateral(q *tdxQuote, path []*x509.Certificate) (platform, qeStatus string, err error) {
 	now := v.now()
 	root := path[len(path)-1]
-	var teeTCBSVN [tdxTEETCBSVNLen]byte
-	copy(teeTCBSVN[:], q.body[tdxBodyOffTEETCBSVN:])
-	status, err := v.coll.CheckTDXPlatform(path[0], teeTCBSVN, root, now)
-	if err != nil {
-		return "", err
+	var td collateral.TDReport
+	copy(td.TEETCBSVN[:], q.body[tdxBodyOffTEETCBSVN:])
+	copy(td.MRSignerSEAM[:], q.body[tdxBodyOffMRSignerSEAM:])
+	copy(td.SEAMAttributes[:], q.body[tdxBodyOffSEAMAttributes:])
+	if platform, err = v.coll.CheckTDXPlatform(path[0], td, root, now); err != nil {
+		return "", "", err
 	}
 	qe := collateral.QEReport{
 		MiscSelect: binary.LittleEndian.Uint32(q.qeReport[qeReportOffMiscSelect:]),
@@ -170,10 +174,10 @@ func (v *Verifier) checkTDXCollateral(q *tdxQuote, path []*x509.Certificate) (st
 	}
 	copy(qe.Attributes[:], q.qeReport[qeReportOffAttributes:])
 	copy(qe.MRSigner[:], q.qeReport[qeReportOffMRSigner:])
-	if _, err := v.coll.CheckTDQE(qe, root, now); err != nil {
-		return "", err
+	if qeStatus, err = v.coll.CheckTDQE(qe, root, now); err != nil {
+		return "", "", err
 	}
-	return status, nil
+	return platform, qeStatus, nil
 }
 
 // parseTDXQuote splits a version 4 TDX quote whose certification data is a

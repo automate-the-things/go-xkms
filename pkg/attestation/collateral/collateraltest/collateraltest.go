@@ -96,9 +96,70 @@ type TCBLevel struct {
 	Status string
 }
 
-// TCBInfo returns a TDX TCB info document for fmspc, signed with key.
+// TDXModule is a TCB info document's tdxModule: the signer and attributes of
+// a TDX module.
+type TDXModule struct {
+	MRSigner                   [48]byte
+	Attributes, AttributesMask [8]byte
+}
+
+// TDXModuleIdentity is an entry of a TCB info document's
+// tdxModuleIdentities, the module of one major version.
+type TDXModuleIdentity struct {
+	ID string // "TDX_" and the major version as two hex digits
+	TDXModule
+	Levels []QELevel
+}
+
+// TDXModules is what a TCB info document says of the TDX module.
+type TDXModules struct {
+	Module     TDXModule // major version 0
+	Identities []TDXModuleIdentity
+}
+
+// IntelModules names the modules as Intel's documents do: an MRSIGNER and
+// attributes of zero under a full mask, for major version 0 and for majors,
+// each up to date from SVN 0 on.
+func IntelModules(majors ...byte) TDXModules {
+	intel := TDXModule{AttributesMask: [8]byte{0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF}}
+	out := TDXModules{Module: intel}
+	for _, major := range majors {
+		out.Identities = append(out.Identities, TDXModuleIdentity{
+			ID:        fmt.Sprintf("TDX_%02X", major),
+			TDXModule: intel,
+			Levels:    []QELevel{{ISVSVN: 0, Status: "UpToDate"}},
+		})
+	}
+	return out
+}
+
+// TCBInfo returns a TDX TCB info document for fmspc, signed with key, that
+// names Intel's modules of major versions 0 and 1 (IntelModules).
 func TCBInfo(t testing.TB, key *ecdsa.PrivateKey, fmspc [6]byte, issue, next time.Time, levels ...TCBLevel) []byte {
 	t.Helper()
+	return TCBInfoWithModules(t, key, fmspc, issue, next, IntelModules(1), levels...)
+}
+
+// TCBInfoWithModules is TCBInfo with the TDX modules it names.
+func TCBInfoWithModules(t testing.TB, key *ecdsa.PrivateKey, fmspc [6]byte, issue, next time.Time, modules TDXModules, levels ...TCBLevel) []byte {
+	t.Helper()
+	type module struct {
+		MRSigner       string `json:"mrsigner"`
+		Attributes     string `json:"attributes"`
+		AttributesMask string `json:"attributesMask"`
+	}
+	type identity struct {
+		ID string `json:"id"`
+		module
+		TCBLevels []isvLevel `json:"tcbLevels"`
+	}
+	moduleOf := func(m TDXModule) module {
+		return module{upperHex(m.MRSigner[:]), upperHex(m.Attributes[:]), upperHex(m.AttributesMask[:])}
+	}
+	identities := make([]identity, len(modules.Identities))
+	for i, m := range modules.Identities {
+		identities[i] = identity{ID: m.ID, module: moduleOf(m.TDXModule), TCBLevels: isvLevels(issue, m.Levels)}
+	}
 	type svn struct {
 		SVN int `json:"svn"`
 	}
@@ -131,10 +192,12 @@ func TCBInfo(t testing.TB, key *ecdsa.PrivateKey, fmspc [6]byte, issue, next tim
 		"version":                 3,
 		"issueDate":               issue.UTC().Format(time.RFC3339),
 		"nextUpdate":              next.UTC().Format(time.RFC3339),
-		"fmspc":                   strings.ToUpper(hex.EncodeToString(fmspc[:])),
+		"fmspc":                   upperHex(fmspc[:]),
 		"pceId":                   "0000",
 		"tcbType":                 0,
 		"tcbEvaluationDataNumber": 17,
+		"tdxModule":               moduleOf(modules.Module),
+		"tdxModuleIdentities":     identities,
 		"tcbLevels":               ls,
 	})
 	if err != nil {
@@ -143,11 +206,33 @@ func TCBInfo(t testing.TB, key *ecdsa.PrivateKey, fmspc [6]byte, issue, next tim
 	return signed(t, key, "tcbInfo", body)
 }
 
-// QELevel is one level of a QE identity document.
+// QELevel is one level of a QE identity document, or of a TDX module
+// identity.
 type QELevel struct {
 	ISVSVN int
 	Status string
 }
+
+// isvLevel is a QELevel as a document states it.
+type isvLevel struct {
+	TCB struct {
+		ISVSVN int `json:"isvsvn"`
+	} `json:"tcb"`
+	TCBDate   string `json:"tcbDate"`
+	TCBStatus string `json:"tcbStatus"`
+}
+
+func isvLevels(issue time.Time, levels []QELevel) []isvLevel {
+	out := make([]isvLevel, len(levels))
+	for i, l := range levels {
+		out[i].TCB.ISVSVN = l.ISVSVN
+		out[i].TCBDate = issue.UTC().Format(time.RFC3339)
+		out[i].TCBStatus = l.Status
+	}
+	return out
+}
+
+func upperHex(b []byte) string { return strings.ToUpper(hex.EncodeToString(b)) }
 
 // QEIdentity is the content of an Intel TD QE identity document.
 type QEIdentity struct {
@@ -161,20 +246,6 @@ type QEIdentity struct {
 // QEIdentityDocument returns a TD_QE identity document, signed with key.
 func QEIdentityDocument(t testing.TB, key *ecdsa.PrivateKey, issue, next time.Time, id QEIdentity) []byte {
 	t.Helper()
-	type level struct {
-		TCB struct {
-			ISVSVN int `json:"isvsvn"`
-		} `json:"tcb"`
-		TCBDate   string `json:"tcbDate"`
-		TCBStatus string `json:"tcbStatus"`
-	}
-	ls := make([]level, len(id.Levels))
-	for i, l := range id.Levels {
-		ls[i].TCB.ISVSVN = l.ISVSVN
-		ls[i].TCBDate = issue.UTC().Format(time.RFC3339)
-		ls[i].TCBStatus = l.Status
-	}
-	up := func(b []byte) string { return strings.ToUpper(hex.EncodeToString(b)) }
 	body, err := json.Marshal(map[string]any{
 		"id":                      "TD_QE",
 		"version":                 2,
@@ -183,11 +254,11 @@ func QEIdentityDocument(t testing.TB, key *ecdsa.PrivateKey, issue, next time.Ti
 		"tcbEvaluationDataNumber": 17,
 		"miscselect":              fmt.Sprintf("%08X", id.MiscSelect),
 		"miscselectMask":          fmt.Sprintf("%08X", id.MiscSelectMask),
-		"attributes":              up(id.Attributes[:]),
-		"attributesMask":          up(id.AttributesMask[:]),
-		"mrsigner":                up(id.MRSigner[:]),
+		"attributes":              upperHex(id.Attributes[:]),
+		"attributesMask":          upperHex(id.AttributesMask[:]),
+		"mrsigner":                upperHex(id.MRSigner[:]),
 		"isvprodid":               id.ISVProdID,
-		"tcbLevels":               ls,
+		"tcbLevels":               isvLevels(issue, id.Levels),
 	})
 	if err != nil {
 		t.Fatalf("marshal QE identity: %v", err)

@@ -91,8 +91,12 @@ type Result struct {
 	// found current, and revokes no certificate of the chain.
 	CollateralChecked bool
 	// TCBStatus is the status Intel's TCB info gives the platform's TCB
-	// level, for a TDX quote whose collateral was checked; empty otherwise.
+	// level or its TDX module's, whichever is worse, for a TDX quote whose
+	// collateral was checked; empty otherwise.
 	TCBStatus string
+	// qeStatus is the status Intel's TD QE identity gives the Quoting
+	// Enclave's level, set when TCBStatus is (TDXAppraisal.QEStatus).
+	qeStatus string
 }
 
 // Verify verifies ev against chain and nonce. chain is the DER certificate

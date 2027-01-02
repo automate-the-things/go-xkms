@@ -77,11 +77,46 @@ func collateralVerifier(t *testing.T, root *x509.Certificate, view *collateral.V
 	return v
 }
 
+// tdxDocs is what the Intel documents of a tdxBundle say.
+type tdxDocs struct {
+	from, to time.Time
+	levels   []collateraltest.TCBLevel
+	modules  collateraltest.TDXModules
+	qe       collateraltest.QEIdentity
+}
+
 // tdxBundle is current Intel collateral for f; edit changes it.
 func tdxBundle(t *testing.T, f *tdxFixture, edit func(*collateral.Bundle)) collateral.Bundle {
 	t.Helper()
+	b := tdxBundleOf(t, f, nil)
+	if edit != nil {
+		edit(&b)
+	}
+	return b
+}
+
+// tdxBundleOf is Intel collateral for f, current and listing no certificate;
+// edit, when set, changes what the signed TCB info and TD QE identity say.
+func tdxBundleOf(t *testing.T, f *tdxFixture, edit func(*tdxDocs)) collateral.Bundle {
+	t.Helper()
 	now := time.Now()
 	from, to := now.Add(-time.Hour), now.Add(time.Hour)
+	d := tdxDocs{
+		from: from, to: to,
+		levels:  []collateraltest.TCBLevel{{SGX: tdxPCKTCB.SGX, PCESVN: tdxPCKTCB.PCESVN, Status: "SWHardeningNeeded"}},
+		modules: collateraltest.IntelModules(1),
+		qe: collateraltest.QEIdentity{
+			MiscSelectMask: 0xFFFFFFFF,
+			Attributes:     [16]byte{0x11},
+			AttributesMask: [16]byte{0xFB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
+			MRSigner:       [32]byte(intelTDQEMRSigner),
+			ISVProdID:      tdxQEISVProdID,
+			Levels:         []collateraltest.QELevel{{ISVSVN: 0, Status: "UpToDate"}},
+		},
+	}
+	if edit != nil {
+		edit(&d)
+	}
 	signerKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
@@ -94,32 +129,20 @@ func tdxBundle(t *testing.T, f *tdxFixture, edit func(*collateral.Bundle)) colla
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 	}, f.root, &signerKey.PublicKey, f.rootKey)
 	issuers := [][]byte{signer.Raw, f.root.Raw}
-	b := collateral.Bundle{
+	return collateral.Bundle{
 		RevocationLists: [][]byte{
 			collateraltest.CRL(t, f.root, f.rootKey, from, to),
 			collateraltest.CRL(t, f.platformCA, f.caKey, from, to),
 		},
 		TCBInfo: []collateral.Signed{{
-			Document: collateraltest.TCBInfo(t, signerKey, tdxPCKTCB.FMSPC, from, to,
-				collateraltest.TCBLevel{SGX: tdxPCKTCB.SGX, PCESVN: tdxPCKTCB.PCESVN, Status: "SWHardeningNeeded"}),
+			Document:    collateraltest.TCBInfoWithModules(t, signerKey, tdxPCKTCB.FMSPC, d.from, d.to, d.modules, d.levels...),
 			IssuerChain: issuers,
 		}},
 		QEIdentity: []collateral.Signed{{
-			Document: collateraltest.QEIdentityDocument(t, signerKey, from, to, collateraltest.QEIdentity{
-				MiscSelectMask: 0xFFFFFFFF,
-				Attributes:     [16]byte{0x11},
-				AttributesMask: [16]byte{0xFB, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF},
-				MRSigner:       [32]byte(intelTDQEMRSigner),
-				ISVProdID:      tdxQEISVProdID,
-				Levels:         []collateraltest.QELevel{{ISVSVN: 0, Status: "UpToDate"}},
-			}),
+			Document:    collateraltest.QEIdentityDocument(t, signerKey, d.from, d.to, d.qe),
 			IssuerChain: issuers,
 		}},
 	}
-	if edit != nil {
-		edit(&b)
-	}
-	return b
 }
 
 func TestAppraiseSNP_WithoutCollateralIsRefused(t *testing.T) {

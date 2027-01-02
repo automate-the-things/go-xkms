@@ -12,6 +12,7 @@ import (
 	"errors"
 	"math/big"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +30,9 @@ var (
 	pckTCB = collateraltest.PCKTCB{FMSPC: fmspc, SGX: [16]byte{3, 3, 2, 2, 4, 1, 0, 3}, PCESVN: 11}
 	teeSVN = [16]byte{5, 0, 2}
 	qeSign = [32]byte{0xdc, 0x9e, 0x2a, 0x7c}
+
+	// tdReport is a TD under Intel's TDX module of major version 0.
+	tdReport = collateral.TDReport{TEETCBSVN: teeSVN}
 )
 
 // hwID is the chip identifier extension that a VCEK carries and a VLEK does
@@ -164,7 +168,7 @@ func (p *pki) appraise(view *collateral.View, now time.Time) error {
 	if err := view.CheckRevocation(collateral.VendorIntel, p.intelChain(), now); err != nil {
 		return err
 	}
-	if _, err := view.CheckTDXPlatform(p.pck, teeSVN, p.root, now); err != nil {
+	if _, err := view.CheckTDXPlatform(p.pck, tdReport, p.root, now); err != nil {
 		return err
 	}
 	if _, err := view.CheckTDQE(p.qeReport(4), p.root, now); err != nil {
@@ -188,7 +192,7 @@ func TestCompleteCollateralPasses(t *testing.T) {
 	if err := p.appraise(c.Tenant(tenantA), p.now); err != nil {
 		t.Fatalf("appraise with complete collateral: %v", err)
 	}
-	status, err := c.Tenant(tenantA).CheckTDXPlatform(p.pck, teeSVN, p.root, p.now)
+	status, err := c.Tenant(tenantA).CheckTDXPlatform(p.pck, tdReport, p.root, p.now)
 	if err != nil || status != "UpToDate" {
 		t.Fatalf("CheckTDXPlatform = %q, %v; want UpToDate", status, err)
 	}
@@ -242,6 +246,96 @@ func TestRevokedKeyIsRefused(t *testing.T) {
 			err := p.appraise(c.Tenant(tenantA), p.now)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("appraise = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
+// The TDX module is the one the TCB info names for its major version:
+// tdxModule for 0, whose SVN the platform's levels grade, and above 0 the
+// identity with its id, whose own levels grade it.
+func TestTDXModuleIsGraded(t *testing.T) {
+	p := newPKI(t)
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+	intel := collateraltest.IntelModules().Module
+	signer := [48]byte{0xA1, 47: 0xA2}
+	debug := [8]byte{0x01}
+	modules := collateraltest.TDXModules{
+		Module: intel,
+		Identities: []collateraltest.TDXModuleIdentity{
+			{ID: "TDX_01", TDXModule: intel, Levels: []collateraltest.QELevel{
+				{ISVSVN: 6, Status: "UpToDate"}, {ISVSVN: 4, Status: "OutOfDate"}, {ISVSVN: 2, Status: "Revoked"},
+			}},
+			{ID: "TDX_0A", TDXModule: collateraltest.TDXModule{
+				MRSigner: signer, Attributes: [8]byte{0x10}, AttributesMask: [8]byte{0xF0},
+			}, Levels: []collateraltest.QELevel{{ISVSVN: 0, Status: "UpToDate"}}},
+			{ID: "TDX_0B", TDXModule: intel, Levels: []collateraltest.QELevel{{ISVSVN: 0, Status: "SWHardeningNeeded"}}},
+		},
+	}
+	// The platform's level asks 5 of component 0, 0 of component 1 and 2 of
+	// component 2.
+	for _, tc := range []struct {
+		name     string
+		platform string // the level's status; UpToDate when empty
+		td       collateral.TDReport
+		want     string // empty: refused
+	}{
+		{name: "version 0", td: collateral.TDReport{TEETCBSVN: [16]byte{5, 0, 2}}, want: "UpToDate"},
+		{name: "version 0 below component 0", td: collateral.TDReport{TEETCBSVN: [16]byte{4, 0, 2}}},
+		{name: "version 0 of another signer", td: collateral.TDReport{TEETCBSVN: [16]byte{5, 0, 2}, MRSignerSEAM: signer}},
+		{name: "version 0 with other attributes", td: collateral.TDReport{TEETCBSVN: [16]byte{5, 0, 2}, SEAMAttributes: debug}},
+		{name: "version 1", td: collateral.TDReport{TEETCBSVN: [16]byte{6, 1, 2}}, want: "UpToDate"},
+		{name: "version 1 of another signer", td: collateral.TDReport{TEETCBSVN: [16]byte{6, 1, 2}, MRSignerSEAM: signer}},
+		{name: "version 1 with other attributes", td: collateral.TDReport{TEETCBSVN: [16]byte{6, 1, 2}, SEAMAttributes: debug}},
+		{name: "version 1 out of date, below the platform's component 0", td: collateral.TDReport{TEETCBSVN: [16]byte{4, 1, 2}}, want: "OutOfDate"},
+		{name: "version 1 revoked", td: collateral.TDReport{TEETCBSVN: [16]byte{3, 1, 2}}},
+		{name: "version 1 below every level", td: collateral.TDReport{TEETCBSVN: [16]byte{1, 1, 2}}},
+		{name: "version 1 on a platform below component 2", td: collateral.TDReport{TEETCBSVN: [16]byte{6, 1, 1}}},
+		{name: "an unknown version", td: collateral.TDReport{TEETCBSVN: [16]byte{6, 2, 2}}},
+		{name: "version 10 under its own signer and mask", td: collateral.TDReport{TEETCBSVN: [16]byte{0, 10, 2}, MRSignerSEAM: signer, SEAMAttributes: [8]byte{0x1F, 0xFF}}, want: "UpToDate"},
+		{name: "version 10 of version 1's signer", td: collateral.TDReport{TEETCBSVN: [16]byte{0, 10, 2}, SEAMAttributes: [8]byte{0x10}}},
+		{name: "a module status Intel does not define", td: collateral.TDReport{TEETCBSVN: [16]byte{0, 11, 2}}},
+		{name: "a platform status Intel does not define", platform: "Fine", td: collateral.TDReport{TEETCBSVN: [16]byte{6, 1, 2}}},
+		{name: "the platform worse", platform: "SWHardeningNeeded", td: collateral.TDReport{TEETCBSVN: [16]byte{6, 1, 2}}, want: "SWHardeningNeeded"},
+		{name: "the module worse", platform: "SWHardeningNeeded", td: collateral.TDReport{TEETCBSVN: [16]byte{4, 1, 2}}, want: "OutOfDate"},
+		{name: "the module out of date, the platform to be configured", platform: "ConfigurationNeeded", td: collateral.TDReport{TEETCBSVN: [16]byte{4, 1, 2}}, want: "OutOfDateConfigurationNeeded"},
+		{name: "the module out of date, the platform to be configured and hardened", platform: "ConfigurationAndSWHardeningNeeded", td: collateral.TDReport{TEETCBSVN: [16]byte{4, 1, 2}}, want: "OutOfDateConfigurationNeeded"},
+		{name: "both out of date, the platform to be configured", platform: "OutOfDateConfigurationNeeded", td: collateral.TDReport{TEETCBSVN: [16]byte{4, 1, 2}}, want: "OutOfDateConfigurationNeeded"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			status := tc.platform
+			if status == "" {
+				status = "UpToDate"
+			}
+			b := p.bundle(t)
+			b.TCBInfo[0].Document = collateraltest.TCBInfoWithModules(t, p.tcbSignerKey, fmspc, from, to, modules,
+				collateraltest.TCBLevel{SGX: pckTCB.SGX, PCESVN: pckTCB.PCESVN, TDX: [16]byte{5, 0, 2}, Status: status})
+			got, err := newCache(t, p, tenantA, b).Tenant(tenantA).CheckTDXPlatform(p.pck, tc.td, p.root, p.now)
+			if tc.want == "" {
+				if !errors.Is(err, collateral.ErrTCBStatus) || got != "" {
+					t.Fatalf("CheckTDXPlatform = %q, %v; want ErrTCBStatus", got, err)
+				}
+				return
+			}
+			if err != nil || got != tc.want {
+				t.Fatalf("CheckTDXPlatform = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// A status Intel does not define for an enclave is no verdict on one.
+func TestUndefinedQEStatusIsRefused(t *testing.T) {
+	p := newPKI(t)
+	for _, status := range []string{"Fine", "ConfigurationNeeded"} {
+		t.Run(status, func(t *testing.T) {
+			id := p.qeIdentity()
+			id.Levels[0].Status = status
+			b := p.bundle(t)
+			b.QEIdentity[0].Document = collateraltest.QEIdentityDocument(t, p.tcbSignerKey, p.now.Add(-time.Hour), p.now.Add(24*time.Hour), id)
+			got, err := newCache(t, p, tenantA, b).Tenant(tenantA).CheckTDQE(p.qeReport(4), p.root, p.now)
+			if !errors.Is(err, collateral.ErrTCBStatus) || got != "" {
+				t.Fatalf("CheckTDQE = %q, %v; want ErrTCBStatus", got, err)
 			}
 		})
 	}
@@ -674,7 +768,59 @@ func TestPutRefusesMalformedCollateral(t *testing.T) {
 		}
 		return out
 	}
+	// withoutIn renames the first field that follows after in the document.
+	withoutIn := func(doc []byte, after, field string) []byte {
+		at := bytes.Index(doc, []byte(`"`+after+`"`))
+		if at < 0 || !bytes.Contains(doc[at:], []byte(`"`+field+`"`)) {
+			t.Fatalf("the document has no %q after %q", field, after)
+		}
+		return append(bytes.Clone(doc[:at]), bytes.Replace(doc[at:], []byte(`"`+field+`"`), []byte(`"unstated"`), 1)...)
+	}
+	from, to := p.now.Add(-time.Hour), p.now.Add(24*time.Hour)
+	// modules is a TCB info document that says edit of the TDX modules.
+	modules := func(edit func(m *collateraltest.TDXModules)) func(b *collateral.Bundle) {
+		return func(b *collateral.Bundle) {
+			m := collateraltest.IntelModules(1)
+			edit(&m)
+			b.TCBInfo[0].Document = collateraltest.TCBInfoWithModules(t, p.tcbSignerKey, fmspc, from, to, m, collateraltest.TCBLevel{Status: "UpToDate"})
+		}
+	}
+	lacking := func(after, field string) func(b *collateral.Bundle) {
+		return func(b *collateral.Bundle) {
+			b.TCBInfo[0].Document = withoutIn(b.TCBInfo[0].Document, after, field)
+		}
+	}
+	replaced := func(old, repl string) func(b *collateral.Bundle) {
+		return func(b *collateral.Bundle) {
+			doc := bytes.Replace(b.TCBInfo[0].Document, []byte(old), []byte(repl), 1)
+			if bytes.Equal(doc, b.TCBInfo[0].Document) {
+				t.Fatalf("the document has no %s", old)
+			}
+			b.TCBInfo[0].Document = doc
+		}
+	}
+	zeros := strings.Repeat("00", 48)
 	cases := map[string]func(b *collateral.Bundle){
+		"an SGX component without its SVN":                lacking("sgxtcbcomponents", "svn"),
+		"a TDX component without its SVN":                 lacking("tdxtcbcomponents", "svn"),
+		"a platform level without its status":             lacking("tcbLevels", "tcbStatus"),
+		"no tdxModule":                                    lacking("tcbLevels", "tdxModule"),
+		"a tdxModule without its MRSIGNER":                lacking("tdxModule", "mrsigner"),
+		"a tdxModule without its attributes":              lacking("tdxModule", "attributes"),
+		"a tdxModule without its attributes mask":         lacking("tdxModule", "attributesMask"),
+		"a tdxModule with a short MRSIGNER":               replaced(`"tdxModule":{"mrsigner":"`+zeros, `"tdxModule":{"mrsigner":"`+zeros[2:]),
+		"a tdxModule whose MRSIGNER is not hex":           replaced(`"tdxModule":{"mrsigner":"00`, `"tdxModule":{"mrsigner":"zz`),
+		"no tdxModuleIdentities":                          lacking("tdxModule", "tdxModuleIdentities"),
+		"a module identity without its id":                lacking("tdxModuleIdentities", "id"),
+		"a module identity without its MRSIGNER":          lacking("tdxModuleIdentities", "mrsigner"),
+		"a module identity without its attributes":        lacking("tdxModuleIdentities", "attributes"),
+		"a module identity without its attributes mask":   lacking("tdxModuleIdentities", "attributesMask"),
+		"a module identity without its levels":            lacking("tdxModuleIdentities", "tcbLevels"),
+		"a module identity level without its ISVSVN":      lacking("tdxModuleIdentities", "isvsvn"),
+		"a module identity level without its status":      lacking("tdxModuleIdentities", "tcbStatus"),
+		"a module identity whose id names no version":     modules(func(m *collateraltest.TDXModules) { m.Identities[0].ID = "TDX_1" }),
+		"a module identity whose id has no TDX_":          modules(func(m *collateraltest.TDXModules) { m.Identities[0].ID = "01" }),
+		"two module identities of the same major version": modules(func(m *collateraltest.TDXModules) { m.Identities = append(m.Identities, m.Identities[0]) }),
 		"a TCB level without its SGX components": func(b *collateral.Bundle) {
 			b.TCBInfo[0].Document = without(b.TCBInfo[0].Document, "sgxtcbcomponents")
 		},
