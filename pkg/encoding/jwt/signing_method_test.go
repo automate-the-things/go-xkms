@@ -1086,7 +1086,8 @@ func TestSignWithSigner_NilSigner(t *testing.T) {
 }
 
 // TestSignWithSigner_KeyDoesNotFit pins that a key of another family, curve or
-// size than the algorithm asks for is refused and never asked to sign.
+// size than the algorithm asks for, or with a part missing, is refused and never
+// asked to sign.
 func TestSignWithSigner_KeyDoesNotFit(t *testing.T) {
 	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -1094,11 +1095,17 @@ func TestSignWithSigner_KeyDoesNotFit(t *testing.T) {
 	require.NoError(t, err)
 	edPub, _, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	// Only the modulus length is read, so no small key is generated: FIPS mode
+	// Of the modulus only the length is read, so no small key is generated: FIPS mode
 	// refuses to make one.
 	rsaPub := func(bits uint) *rsa.PublicKey {
 		n := new(big.Int).Lsh(big.NewInt(1), bits-1)
 		return &rsa.PublicKey{N: n.SetBit(n, 0, 1), E: 65537}
+	}
+	// p256With returns a P-256 key with only the coordinates of the JSON object.
+	p256With := func(coordinates string) *ecdsa.PublicKey {
+		key := &ecdsa.PublicKey{Curve: elliptic.P256()}
+		require.NoError(t, json.Unmarshal([]byte(coordinates), key))
+		return key
 	}
 
 	type refusal struct {
@@ -1118,6 +1125,16 @@ func TestSignWithSigner_KeyDoesNotFit(t *testing.T) {
 		{"Ed25519 with ES256", edPub, x509.ECDSAWithSHA256},
 		{"no public key", nil, x509.SHA256WithRSA},
 		{"RSA without a modulus", &rsa.PublicKey{}, x509.SHA256WithRSA},
+		{"RSA without an exponent with RS256", &rsa.PublicKey{N: rsaPub(2048).N}, x509.SHA256WithRSA},
+		{"RSA without an exponent with PS256", &rsa.PublicKey{N: rsaPub(2048).N}, x509.SHA256WithRSAPSS},
+		{"P-256 without a point", &ecdsa.PublicKey{Curve: elliptic.P256()}, x509.ECDSAWithSHA256},
+		{"P-256 without X", p256With(`{"Y": 1}`), x509.ECDSAWithSHA256},
+		{"P-256 without Y", p256With(`{"X": 1}`), x509.ECDSAWithSHA256},
+		{"P-256 at infinity", p256With(`{"X": 0, "Y": 0}`), x509.ECDSAWithSHA256},
+		{"P-256 off the curve", p256With(`{"X": 1, "Y": 1}`), x509.ECDSAWithSHA256},
+		{"empty Ed25519", ed25519.PublicKey{}, x509.PureEd25519},
+		{"short Ed25519", edPub[:ed25519.PublicKeySize-1], x509.PureEd25519},
+		{"long Ed25519", append(edPub[:len(edPub):len(edPub)], 0), x509.PureEd25519},
 	}
 	for _, sigAlgo := range []x509.SignatureAlgorithm{
 		x509.SHA256WithRSA, x509.SHA384WithRSA, x509.SHA512WithRSA,

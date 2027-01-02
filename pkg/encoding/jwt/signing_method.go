@@ -117,7 +117,8 @@ func (sm *SigningMethodSigner) Digest(signingString string) ([]byte, error) {
 // CheckKey reports whether the key of pub can make a signature of the method's
 // algorithm, and returns ErrInvalidKey when it cannot. RS* and PS* take an RSA
 // key of 2048 bits or more (RFC 7518 Sections 3.3 and 3.5), each ES* algorithm
-// takes a key of its own curve (Section 3.4) and EdDSA takes an Ed25519 key.
+// takes a key of its own curve (Section 3.4) and EdDSA takes an Ed25519 key. A
+// key with a part missing, or an Ed25519 key of another length, is refused.
 func (sm *SigningMethodSigner) CheckKey(pub crypto.PublicKey) error {
 	fits := false
 	switch key := pub.(type) {
@@ -130,13 +131,23 @@ func (sm *SigningMethodSigner) CheckKey(pub crypto.PublicKey) error {
 				return fmt.Errorf("%w: %s needs an RSA key of %d bits or more, this one has %d",
 					ErrInvalidKey, sm.algorithm, types.RSAKeySize2048, bits)
 			}
+			if key.E < 2 {
+				return fmt.Errorf("%w: the RSA key has no public exponent", ErrInvalidKey)
+			}
 			fits = true
 		}
 	case *ecdsa.PublicKey:
 		curve := curveForAlgorithm(sm.algorithm)
 		fits = key != nil && curve != nil && key.Curve == curve
+		if fits && !hasPoint(key) {
+			return fmt.Errorf("%w: the ECDSA key has no point of its curve", ErrInvalidKey)
+		}
 	case ed25519.PublicKey:
 		fits = sm.algorithm == string(EdDSA)
+		if fits && len(key) != ed25519.PublicKeySize {
+			return fmt.Errorf("%w: an Ed25519 key has %d bytes, this one has %d",
+				ErrInvalidKey, ed25519.PublicKeySize, len(key))
+		}
 	}
 	if !fits {
 		return fmt.Errorf("%w: a signer with a %T cannot sign %s", ErrInvalidKey, pub, sm.algorithm)
@@ -186,6 +197,18 @@ func (sm *SigningMethodSigner) Sign(signingString string, key interface{}) ([]by
 		return ECDSASignatureForDigest(sig, public, digest)
 	}
 	return sig, nil
+}
+
+// hasPoint reports whether key holds a point of its curve. PublicKey.Bytes
+// checks the point, and panics when a coordinate is missing.
+func hasPoint(key *ecdsa.PublicKey) (ok bool) {
+	defer func() {
+		if recover() != nil {
+			ok = false
+		}
+	}()
+	_, err := key.Bytes()
+	return err == nil
 }
 
 // isNilSigner reports whether signer holds no key: (*ecdsa.PrivateKey)(nil) is a
