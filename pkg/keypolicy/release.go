@@ -212,15 +212,20 @@ func uncheckedMembers(data []byte) (unknown map[string]json.RawMessage, repeated
 	return unknown, repeated, nil
 }
 
+// ambiguousMember is the member wholeCondition marks a condition with that is
+// one reading of several. It must never name a field of ReleaseCondition.
+const ambiguousMember = "ambiguous_release"
+
 // wholeCondition returns the condition document of a record that names
 // release once for each of occurrences, nil when none states a condition. A
 // single one is the document itself, unless the policy holding it is named
 // more than once (ambiguous). More are ambiguous too: the last one may
 // state less than an earlier one, and even members that do not overlap can
 // widen each other, as a root class does the default of an occurrence without
-// one. The document then holds the members of all of them, the first one
-// twice, so it always reads as a condition with a repeated member: it
-// releases nothing, and no restriction is lost when it is stored.
+// one. The document then holds the members of all of them, so no restriction
+// is lost when it is stored, and the member ambiguousMember, which no build
+// has a field for: also a build that reads the last of two members named
+// alike refuses it for a release.
 func wholeCondition(occurrences []json.RawMessage, ambiguous bool) (json.RawMessage, error) {
 	ambiguous = ambiguous || len(occurrences) > 1
 	var members []member
@@ -242,8 +247,7 @@ func wholeCondition(occurrences []json.RawMessage, ambiguous bool) (json.RawMess
 	if !stated {
 		return nil, nil
 	}
-	first := members[:min(1, len(members))]
-	return joinMembers(slices.Concat(first, members))
+	return joinMembers(append(members, member{name: ambiguousMember, value: json.RawMessage("true")}))
 }
 
 // UnmarshalJSON decodes a condition with its launch measurements in either
@@ -500,6 +504,9 @@ func (c *ReleaseCondition) EffectiveMinRootClass() claims.RootClass {
 func (c *ReleaseCondition) Validate() error {
 	if c == nil {
 		return &InvalidReleaseConditionError{Reason: "no release condition"}
+	}
+	if _, ok := c.unknown[ambiguousMember]; ok {
+		return &InvalidReleaseConditionError{Reason: "the record named it, or its policy, more than once"}
 	}
 	if len(c.unknown) > 0 {
 		return &InvalidReleaseConditionError{Reason: fmt.Sprintf("unknown field %q", slices.Sorted(maps.Keys(c.unknown))[0])}
