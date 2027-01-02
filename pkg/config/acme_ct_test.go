@@ -21,8 +21,11 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"errors"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/jeremyhahn/go-xkms/pkg/acme/ct"
 
 	"gopkg.in/yaml.v3"
 )
@@ -184,6 +187,44 @@ func TestACMECTConfig_Invalid(t *testing.T) {
 			}
 			if _, err := cfg.PolicyConfig(); !errors.Is(err, tt.want) {
 				t.Fatalf("PolicyConfig() = %v, want %v", err, tt.want)
+			}
+		})
+	}
+}
+
+func TestACMECTConfig_Validate_NegativeLimits(t *testing.T) {
+	_, der := ctLogKey(t)
+	log := ACMECTLogConfig{
+		Name:      "log",
+		URL:       "https://log.example.com",
+		PublicKey: base64.StdEncoding.EncodeToString(der),
+		Enabled:   true,
+	}
+	tests := []struct {
+		key  string
+		edit func(*ACMECTConfig)
+		want error
+	}{
+		{"min_scts", func(c *ACMECTConfig) { c.MinSCTs = -1 }, ct.ErrInvalidPolicyConfig},
+		{"min_operators", func(c *ACMECTConfig) { c.MinOperators = -1 }, ct.ErrInvalidPolicyConfig},
+		{"submission_timeout", func(c *ACMECTConfig) { c.SubmissionTimeout = -time.Second }, ct.ErrInvalidPolicyConfig},
+		{"stagger_delay", func(c *ACMECTConfig) { c.StaggerDelay = -time.Second }, ct.ErrInvalidPolicyConfig},
+		{"max_parallel_submissions", func(c *ACMECTConfig) { c.MaxParallelSubmissions = -1 }, ct.ErrInvalidPolicyConfig},
+		{"log max_chain_length", func(c *ACMECTConfig) { c.Logs[0].MaxChainLength = -1 }, ct.ErrInvalidLogConfig},
+	}
+	for _, tt := range tests {
+		t.Run(tt.key, func(t *testing.T) {
+			cfg := ACMECTConfig{Logs: []ACMECTLogConfig{log}}
+			if err := cfg.Validate(); err != nil {
+				t.Fatalf("Validate() without a limit = %v", err)
+			}
+			tt.edit(&cfg)
+			err := cfg.Validate()
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("Validate() = %v, want %v", err, tt.want)
+			}
+			if !strings.Contains(err.Error(), tt.key+" must not be negative") {
+				t.Errorf("Validate() = %q, does not name %s", err, tt.key)
 			}
 		})
 	}

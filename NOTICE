@@ -33,6 +33,11 @@ Copyright (c) 2013 Miek Gieben
 License: BSD 3-Clause
 https://github.com/miekg/pkcs11
 
+## ebitengine/purego
+Copyright The Ebitengine Authors
+License: Apache License 2.0; the files it takes from the Go runtime: BSD 3-Clause, The Go Authors
+https://github.com/ebitengine/purego
+
 ## AWS SDK for Go
 Copyright (c) 2015 Amazon.com, Inc. or its affiliates
 License: Apache License 2.0

@@ -25,8 +25,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"time"
 
@@ -91,7 +93,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 		return nil, ErrTCGInvalidPublicKey
 	}
 
-	// TCG EK Credential Profile v2.6 §2.2: the issuer must be satisfied the
+	// TCG EK Credential Profile v2.7 §2.2: the issuer must be satisfied the
 	// key is a TPM EK. Credential activation (BeginEKActivation,
 	// CompleteEKActivation) is that proof; the token it minted is spent here
 	// and must name this key and the request's tenant (#2875).
@@ -142,7 +144,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 		return nil, err
 	}
 
-	// TCG EK Credential Profile v2.6 TPM specification attribute: the family,
+	// TCG EK Credential Profile v2.7 TPM specification attribute: the family,
 	// level and revision of the TPM specification the TPM implements, as the
 	// request states them.
 	specExt, err := CreateTPMSpecificationExtension(*request.TPMSpecification)
@@ -160,7 +162,7 @@ func (ca *CA) IssueEKCertificate(ctx context.Context, request *CertificateReques
 	// which no reader recognises, and every IDevID enrollment of a TPM
 	// endorsed here was refused with ErrTCGEKManufacturerUnknown.
 	//
-	// TCG EK Credential Profile v2.6 §3.2.9: the subjectAltName MUST carry the
+	// TCG EK Credential Profile v2.7 §3.2.9: the subjectAltName MUST carry the
 	// TPM manufacturer, its part number (model) and its firmware version, all
 	// three in one directoryName (tcg-at-tpmManufacturer, tcg-at-tpmModel,
 	// tcg-at-tpmVersion). validateEKTPMIdentity refused a request without them.
@@ -281,7 +283,7 @@ func (ca *CA) endorsementIssuerCN() string {
 }
 
 // validateEKTPMIdentity refuses an EK certificate request that does not name
-// the TPM: TCG EK Credential Profile v2.6 §3.2.9 makes the TPM manufacturer,
+// the TPM: TCG EK Credential Profile v2.7 §3.2.9 makes the TPM manufacturer,
 // model and firmware version mandatory in the subjectAltName. The
 // manufacturer must also be in the form tcg-at-tpmManufacturer carries
 // (ValidateTCGTPMManufacturer).
@@ -306,7 +308,7 @@ func validateEKTPMIdentity(request *CertificateRequest) error {
 }
 
 // validateEKTPMSpecification refuses an EK certificate request without the
-// TPM specification attribute (TCG EK Credential Profile v2.6, TPM
+// TPM specification attribute (TCG EK Credential Profile v2.7, TPM
 // specification attribute): family, level and revision come from the request
 // and are never defaulted.
 func validateEKTPMSpecification(spec *TCGTPMSpecification) error {
@@ -353,13 +355,22 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 	return ca.issueAKCertificateNamingEK(ctx, request, pubKey, nil)
 }
 
-// verifiedEK is what an AK certificate records of the EK certificate the CA
-// verified for it: the TCG permanent identifier of that certificate. It is
-// computed when the EK is verified and owns its value, so nothing the
-// caller does with its input afterwards changes it.
+// verifiedEK is what the CA records of the EK certificate it verified for an
+// AK. It is computed when the EK is verified and owns its values, so nothing
+// the caller does with its input afterwards changes it.
 type verifiedEK struct {
 	// permanentID is the hex SHA-256 of the EK certificate's DER.
 	permanentID string
+
+	// virtual is true when the EK certificate carries the virtual TPM
+	// policy: the AK certificate then carries it too.
+	virtual bool
+
+	// commonName and serial are the EK certificate's subject common name and
+	// serial number. The CA names a virtual TPM's AK after the first and
+	// reads the EK's revocation by the second.
+	commonName string
+	serial     *big.Int
 }
 
 // newVerifiedEK records the EK certificate the CA has just verified; nil
@@ -369,7 +380,15 @@ func newVerifiedEK(ekCert *x509.Certificate) *verifiedEK {
 		return nil
 	}
 	digest := sha256.Sum256(ekCert.Raw)
-	return &verifiedEK{permanentID: hex.EncodeToString(digest[:])}
+	ek := &verifiedEK{
+		permanentID: hex.EncodeToString(digest[:]),
+		virtual:     evidence.HasVirtualTPMPolicy(ekCert),
+		commonName:  ekCert.Subject.CommonName,
+	}
+	if ekCert.SerialNumber != nil {
+		ek.serial = new(big.Int).Set(ekCert.SerialNumber)
+	}
+	return ek
 }
 
 // issueAKCertificateNamingEK issues the AK certificate as
@@ -380,6 +399,17 @@ func newVerifiedEK(ekCert *x509.Certificate) *verifiedEK {
 // certificate digest, so it is written only for an EK the CA itself
 // verified, never from a caller-supplied identifier. An appraiser ties the
 // AK to that EK, and so reads the EK's root class, through it.
+//
+// For the EK of a virtual TPM the certificate also carries the virtual TPM
+// policy, and the CA writes its whole subject: the common name is
+// virtualAKCommonNamePrefix and the EK certificate's, and the subject and
+// alternative names of the request are not used, because a name the caller
+// chose could be another machine's. The signed certificate is checked for the
+// policy before it is stored or returned.
+//
+// The certificate replaces an earlier one of the same tenant and name; when
+// the name is another tenant's certificate, that one stays and this issuance
+// is refused with ErrCertificateAlreadyExists.
 func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey, ek *verifiedEK) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
@@ -428,7 +458,12 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 		return nil, err
 	}
 
-	akSubject, _, err := StampTenant(request.TenantID, request.Subject.ToPkixName(), nil)
+	subject, sans := request.Subject.ToPkixName(), request.SANS
+	if ek != nil && ek.virtual {
+		profile = virtualTPMProfile{ProfileProvider: profile}
+		subject, sans = pkix.Name{CommonName: virtualAKCommonNamePrefix + ek.commonName}, nil
+	}
+	akSubject, _, err := StampTenant(request.TenantID, subject, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -451,15 +486,24 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 		SignatureAlgorithm: sigAlg,
 		Profile:            profile,
 		Request:            request,
-		SANS:               request.SANS,
+		SANS:               sans,
 		OtherNames:         otherNames,
+		virtualTPM:         ek != nil && ek.virtual,
 	})
 	if err != nil {
 		return nil, err
 	}
+	if ek != nil && ek.virtual {
+		if err := requireVirtualAKPolicy(cert); err != nil {
+			return nil, err
+		}
+	}
 
-	// Store the certificate
-	if err := ca.storeCertificateLocked(ctx, cert); err != nil {
+	// Store the certificate, unless another tenant's holds its name.
+	if err := ca.storeAKCertificateLocked(ctx, cert, request.TenantID); err != nil {
+		if errors.Is(err, ErrCertificateAlreadyExists) {
+			return nil, err
+		}
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
 
@@ -804,7 +848,7 @@ type tcgCredentialPurpose int
 
 const (
 	// tcgPurposeEndorsement is an EK certificate, issued by the TPM
-	// endorsement intermediate (TCG EK Credential Profile v2.6 §2.2).
+	// endorsement intermediate (TCG EK Credential Profile v2.7 §2.2).
 	tcgPurposeEndorsement tcgCredentialPurpose = iota + 1
 	// tcgPurposeAttestation is an AK or LAK certificate.
 	tcgPurposeAttestation

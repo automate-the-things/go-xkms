@@ -83,6 +83,10 @@ type PolicyFields struct {
 	// EnableResidentKey indicates whether discoverable credentials may be created.
 	EnableResidentKey bool `json:"enableResidentKey"`
 
+	// RequireResidentKey indicates whether a credential that is not
+	// discoverable is refused.
+	RequireResidentKey bool `json:"requireResidentKey"`
+
 	// EnableHMACSecret indicates whether the hmac-secret extension is offered.
 	EnableHMACSecret bool `json:"enableHMACSecret"`
 
@@ -104,9 +108,12 @@ type PolicyFields struct {
 // signed under a different field set reports ErrPolicySchemaChanged rather than
 // failing to verify for a reason indistinguishable from tampering.
 //
-// Whoever bumps this to 2 against real signed policies is the one who will know
+// Version 2 added requireResidentKey. A policy signed under version 1 is
+// reported as ErrPolicySchemaChanged until the SO signs it again.
+//
+// Whoever bumps this against real signed policies is the one who will know
 // what that transition needs; the seam is here, the flow is not.
-const PolicyFieldsSchemaVersion = 1
+const PolicyFieldsSchemaVersion = 2
 
 // signedSchemaVersion reports the schema version of a stored snapshot,
 // treating a missing snapshot as the current version: without a snapshot there
@@ -145,6 +152,7 @@ func ExtractPolicyFields(cfg *Config) *PolicyFields {
 		AttestationFormat:           cfg.AttestationFormat,
 		EnablePIN:                   cfg.EnablePIN,
 		EnableResidentKey:           cfg.EnableResidentKey,
+		RequireResidentKey:          cfg.RequireResidentKey,
 		EnableHMACSecret:            cfg.EnableHMACSecret,
 		SupportedAlgorithms:         cfg.SupportedAlgorithms,
 		AAGUID:                      hex.EncodeToString(cfg.AAGUID[:]),
@@ -275,15 +283,18 @@ type PolicyDiagnostics struct {
 // It bridges the authenticator configuration, state, and the integrity
 // provider to ensure SO-controlled policy fields are tamper-detected.
 type PolicyManager struct {
-	config   *Config
+	// fields returns the current policy fields. Sign and Verify call it once
+	// each and work on what it returned.
+	fields   func() *PolicyFields
 	provider PolicyIntegrityProvider
 }
 
 // NewPolicyManager creates a new PolicyManager with the given configuration
-// and integrity provider.
+// and integrity provider. The manager reads config each time it signs or
+// verifies, without a lock: the caller must not change config meanwhile.
 func NewPolicyManager(config *Config, provider PolicyIntegrityProvider) *PolicyManager {
 	return &PolicyManager{
-		config:   config,
+		fields:   func() *PolicyFields { return ExtractPolicyFields(config) },
 		provider: provider,
 	}
 }
@@ -315,7 +326,7 @@ func (pm *PolicyManager) Verify(state *AuthenticatorState) (*PolicyDiagnostics, 
 		}, ErrPolicySchemaChanged
 	}
 
-	current := ExtractPolicyFields(pm.config)
+	current := pm.fields()
 	canonical, err := current.Canonical()
 	if err != nil {
 		return nil, err
@@ -340,7 +351,7 @@ func (pm *PolicyManager) Verify(state *AuthenticatorState) (*PolicyDiagnostics, 
 // Sign computes the HMAC tag for the current policy fields and stores
 // it in the state. This is called when SO installs or modifies policy.
 func (pm *PolicyManager) Sign(state *AuthenticatorState) error {
-	current := ExtractPolicyFields(pm.config)
+	current := pm.fields()
 	canonical, err := current.Canonical()
 	if err != nil {
 		return err
@@ -462,6 +473,13 @@ func computeMismatches(current, signed *PolicyFields) []PolicyMismatch {
 			Field:    "enableResidentKey",
 			Expected: signed.EnableResidentKey,
 			Actual:   current.EnableResidentKey,
+		})
+	}
+	if current.RequireResidentKey != signed.RequireResidentKey {
+		mismatches = append(mismatches, PolicyMismatch{
+			Field:    "requireResidentKey",
+			Expected: signed.RequireResidentKey,
+			Actual:   current.RequireResidentKey,
 		})
 	}
 	if current.EnableHMACSecret != signed.EnableHMACSecret {

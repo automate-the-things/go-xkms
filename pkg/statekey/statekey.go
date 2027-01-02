@@ -48,6 +48,7 @@ var (
 	ErrWrapFailed             = sdkstatekey.ErrWrapFailed
 	ErrUnwrapFailed           = sdkstatekey.ErrUnwrapFailed
 	ErrDataKeySize            = sdkstatekey.ErrDataKeySize
+	ErrPolicyUnreadable       = sdkstatekey.ErrPolicyUnreadable
 )
 
 // Run is sdk/go/statekey.Run.

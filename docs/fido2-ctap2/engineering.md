@@ -102,15 +102,15 @@ Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_Send
 
 ## `Config` (`config.go`)
 
-`DefaultConfig` holds the defaults; a nil `*Config` selects it.
+`DefaultConfig` holds the defaults. `NewHandler` and `NewHandlerWithLogger`
+select it for a nil `*Config`; `NewCTAPHIDDevice` does not, and needs a non-nil
+one.
 
 | Field | YAML key | Default / meaning |
 |---|---|---|
-| `Timeout` | `timeout` | `30s`; timeout of an operation, the wait for the touch included. A positive `Timeout` in the ceremony's own config replaces it for that ceremony |
-| `UserPresenceTimeout` | `user-presence-timeout` | `30s`; the handler does not read it, `Timeout` bounds the wait |
-| `RetryCount` | `retry-count` | `3`; attempts of `UnlockWithKey` and `DeriveHMACSecret` when the touch is missing or times out |
-| `RetryDelay` | `retry-delay` | `100ms`; delay between these attempts |
-| `Debug` | `debug` | `false`; the handler does not read it |
+| `Timeout` | `timeout` | `30s`; bound on each exchange with the key: its writes, and the wait for the answer, a touch included. A positive `Timeout` in the ceremony's own config replaces it for that ceremony once the channel is set up and `authenticatorGetInfo` has answered |
+| `RetryCount` | `retry-count` | `3`; attempts `DeriveHMACSecret` and `UnlockWithKey` make in all when an attempt times out or lacks user presence; channel setup and `authenticatorGetInfo` come before the first attempt and are not retried |
+| `RetryDelay` | `retry-delay` | `100ms`; delay between those attempts |
 | `DevicePath` | `device-path` | pin to a specific device; empty enumerates |
 | `RelyingPartyID` | `relying-party-id` | `go-xkms`; RP id recorded on credentials |
 | `RelyingPartyName` | `relying-party-name` | `Go xKMS`; display name |
@@ -122,6 +122,54 @@ Run: `go test ./pkg/fido2 -run 'TestLinuxHIDDevice_Write|TestLinuxHIDDevice_Send
 control against unknown hardware, not a cryptographic one — a VID/PID is
 asserted by the device. For a cryptographic control, verify attestation at the
 relying party.
+
+### A command that times out (`device.go`)
+
+`CTAPHIDDevice.sendCommand` returns `ErrOperationTimeout` when `Timeout` ends.
+The command takes at most `cancelWait` (500 ms) longer than `Timeout`, and a
+close that follows within that time ends by the same moment. After a key that
+let all of it pass unanswered, the close has up to `cancelWait` of its own.
+
+- **A `CTAPHID_CBOR` command is cancelled first.** `CTAPHID_CANCEL` goes out on
+  the command's channel (CTAP 2.1 §11.2.9.1.5), so a later touch completes
+  nothing. Sending it and waiting for the cancelled command's answer take at
+  most `cancelWait` together. `CTAPHID_INIT` and `CTAPHID_PING` get no cancel:
+  the specification defines it for `CTAPHID_CBOR` only.
+- **An answer that beats the cancel counts.** A key that completed the command
+  before it processed the cancel sends that answer, and `sendCommand` returns
+  it. The same holds when the write of the command's last packet has not
+  returned at the timeout, and when the cancel cannot be written. Only
+  `CTAP2_ERR_KEEPALIVE_CANCEL`, a transport error or no answer within
+  `cancelWait` leaves the timeout.
+- **The channel is used again only once the old reader has ended.** Until
+  then the next command fails at once with an error that wraps
+  `ErrOperationTimeout`, so no command reads the answer of an earlier one.
+- **A response not read to its end retires the channel**, with or without a
+  timeout: after a short packet, a packet of another channel, a first packet
+  without the request's command byte or a sequence error the final response may
+  still arrive, so every later command on that `CTAPHIDDevice` fails. A
+  `CTAPHID_ERROR` with its one-byte code is a final response.
+- **A cancel that cannot be written retires the channel**, also when the
+  command's answer still arrives.
+- **A stalled write gives the device up.** No packet follows it and no later
+  command uses the device. If the command's last packet still goes out, a
+  cancel follows it.
+- **`Close` leaves the device to a stalled writer.** The device is closed once
+  the write has returned and its cancel is out. A process that exits before
+  then sends no cancel.
+- **`Close` is bounded with or without a stalled write.** It waits until the
+  device itself has closed, within the bound above, then returns an error that
+  wraps `ErrOperationTimeout` and the close goes on in the background. A
+  repeated `Close` waits for the same close and returns its result once there
+  is one. When no command timed out, or that bound has passed and no write is
+  stalled, `Close` waits at most `cancelWait` from its own start.
+- **`NewCTAPHIDDevice` owns the handle it is given.** When channel setup fails,
+  it closes the handle itself and its caller must not. It does so at once also
+  when the setup stalls, because no cancel is owed, and waits for that close
+  within the same bound.
+
+Tests: `pkg/fido2/operation_timeout_test.go`,
+`pkg/fido2/operation_teardown_test.go`.
 
 ## Invariants
 
@@ -211,7 +259,7 @@ Typed errors throughout. The categories a caller must distinguish:
 | PIN invalid (`*PINAttemptsError`, which wraps `ErrInvalidPIN`) | wrong PIN | surface its `Retries` — the key blocks the PIN (`ErrPINBlocked`) when none is left |
 | credential not found (`ErrCredentialNotFound`) | wrong RP id, or the credential is not on this key | do not retry blindly |
 | `ErrOriginRequired` / `ErrInvalidOrigin` / `ErrRPIDOriginMismatch` | no origin, a malformed one, or a server rpId the origin does not cover | supply the real origin; a mismatch is a hostile or misconfigured relying party — do not retry |
-| CTAP protocol error | transport or firmware level | not retried by the handler |
+| CTAP protocol error | transport or firmware level | not retried by the handler; report it |
 
 **Fail closed:** an absent device, a timed-out touch, a failed PIN or a missing
 credential all return an error. Nothing degrades to a software key.
