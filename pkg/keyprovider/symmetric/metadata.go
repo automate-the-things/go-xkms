@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
@@ -158,6 +159,44 @@ func (b *Backend) loadKeyMetadata(ctx context.Context, keyID string) (*keyMetada
 		}
 		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to read key metadata for %s", keyID), Err: err}
 	}
+	return parseKeyMetadata(keyID, data)
+}
+
+// scanKeyMetadata reads the store's metadata records in one call, keyed by
+// storage path, for a listing that needs the record of every key. Reading
+// them one by one costs one authorized, audited read per key on the qrdb
+// store, each of them waiting for a disk sync, so resolving one key in a
+// store of a few hundred took longer than an API response may (#4159).
+//
+// It reports no error: a scan that fails returns the records it reached, and
+// the caller reads a record missing here on its own, which reports the error
+// of that key's record.
+func (b *Backend) scanKeyMetadata(ctx context.Context) map[string][]byte {
+	records := make(map[string][]byte)
+	if err := b.storage.Scan(ctx, metadataPrefix, func(path string, data []byte) error {
+		records[path] = data
+		return nil
+	}); err != nil {
+		slog.Debug("symmetric: key metadata scan incomplete; missing records are read one by one", "error", err)
+	}
+	return records
+}
+
+// metadataPrefix is the storage prefix of every storage.MetadataPath.
+const metadataPrefix = "meta/"
+
+// listedKeyMetadata returns the metadata of keyID from records, the result of
+// scanKeyMetadata, or reads it when records does not hold it.
+func (b *Backend) listedKeyMetadata(ctx context.Context, keyID string, records map[string][]byte) (*keyMetadata, error) {
+	if data, ok := records[storage.MetadataPath(keyID)]; ok {
+		return parseKeyMetadata(keyID, data)
+	}
+	return b.loadKeyMetadata(ctx, keyID)
+}
+
+// parseKeyMetadata decodes keyID's metadata record, refusing one that is not
+// of the current schema version (see loadKeyMetadata).
+func parseKeyMetadata(keyID string, data []byte) (*keyMetadata, error) {
 	var metadata keyMetadata
 	if err := json.Unmarshal(data, &metadata); err != nil {
 		return nil, &errs.Wrapped{Msg: fmt.Sprintf("failed to parse key metadata for %s", keyID), Err: err}

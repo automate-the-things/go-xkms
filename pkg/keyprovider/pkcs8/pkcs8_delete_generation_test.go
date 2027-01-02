@@ -66,6 +66,16 @@ func (s *pathFaultStorage) Get(ctx context.Context, key string) ([]byte, error) 
 	return s.Backend.Get(ctx, key)
 }
 
+// Scan fails at the first record Get would fail to read.
+func (s *pathFaultStorage) Scan(ctx context.Context, prefix string, fn func(key string, value []byte) error) error {
+	return s.Backend.Scan(ctx, prefix, func(key string, value []byte) error {
+		if s.failReads && strings.HasPrefix(key, s.prefix) {
+			return errInjectedPathFault
+		}
+		return fn(key, value)
+	})
+}
+
 // Delete fails removals under the prefix unless failReads is set.
 func (s *pathFaultStorage) Delete(ctx context.Context, key string) error {
 	if !s.failReads && strings.HasPrefix(key, s.prefix) {
