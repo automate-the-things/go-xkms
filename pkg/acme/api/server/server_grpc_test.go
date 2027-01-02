@@ -35,19 +35,74 @@ import (
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
+// grpcRun is one run of startGRPC. err is what it returned, and may be read
+// once done is closed.
+type grpcRun struct {
+	done chan struct{}
+	err  error
+}
+
+// startGRPCUntilCleanup runs startGRPC and registers its end: when the test is
+// over, also after a failed check, the servers are stopped and startGRPC must
+// return nil. A directory the server uses is made before this call, so that it
+// is removed after the server has ended.
+func startGRPCUntilCleanup(t *testing.T, server *MultiProtocolServer) *grpcRun {
+	t.Helper()
+
+	run := &grpcRun{done: make(chan struct{})}
+	result := runStartGRPC(server)
+	go func() {
+		defer close(run.done)
+		run.err = <-result
+	}()
+
+	t.Cleanup(func() {
+		limit := time.After(startGRPCReturnLimit)
+		for {
+			// Stopped again on each pass: after a failed check startGRPC may
+			// not have assigned its server yet.
+			stopGRPCServers(server)
+			select {
+			case <-run.done:
+				assert.NoError(t, run.err)
+				return
+			case <-limit:
+				assert.Fail(t, "startGRPC is still blocked after its servers were stopped")
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
+		}
+	})
+	return run
+}
+
+// stopGRPCServers stops the gRPC servers that are assigned.
+func stopGRPCServers(server *MultiProtocolServer) {
+	server.mu.RLock()
+	grpcServer, grpcUnixServer := server.grpcServer, server.grpcUnixServer
+	server.mu.RUnlock()
+
+	if grpcServer != nil {
+		grpcServer.Stop()
+	}
+	if grpcUnixServer != nil {
+		grpcUnixServer.Stop()
+	}
+}
+
 // awaitListener returns once address accepts a connection on network, and
 // closes that connection. It fails the test if startGRPC returns first, with
 // what it returned, or if no connection is accepted within the limit. An empty
 // address means that the listener is not open yet.
-func awaitListener(t *testing.T, result <-chan error, network string, address func() string) {
+func awaitListener(t *testing.T, run *grpcRun, network string, address func() string) {
 	t.Helper()
 
 	var lastErr error
 	deadline := time.Now().Add(startGRPCReturnLimit)
 	for time.Now().Before(deadline) {
 		select {
-		case err := <-result:
-			require.FailNow(t, "startGRPC returned before its listener accepted a connection", "error: %v", err)
+		case <-run.done:
+			require.FailNow(t, "startGRPC returned before its listener accepted a connection", "error: %v", run.err)
 		default:
 		}
 		if addr := address(); addr != "" {
@@ -173,17 +228,9 @@ func TestGRPC_StaleSocketRemovalError(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start gRPC - should succeed after removing the stale file
-	result := runStartGRPC(server)
-	awaitListener(t, result, "unix", func() string { return unixSocketPath })
+	run := startGRPCUntilCleanup(t, server)
+	awaitListener(t, run, "unix", func() string { return unixSocketPath })
 	awaitServing(t, "unix:"+unixSocketPath)
-
-	server.mu.RLock()
-	grpcUnixServer := server.grpcUnixServer
-	server.mu.RUnlock()
-
-	// Stop the server, and wait for its end before the directory is removed
-	grpcUnixServer.Stop()
-	require.NoError(t, awaitStartGRPC(t, result))
 }
 
 // TestDefaultConfig_Values tests the DefaultConfig function.
@@ -221,8 +268,8 @@ func TestGRPC_ServerCreation(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start gRPC and wait until it answers a call
-	result := runStartGRPC(server)
-	awaitListener(t, result, "tcp", func() string { return grpcTCPAddress(server) })
+	run := startGRPCUntilCleanup(t, server)
+	awaitListener(t, run, "tcp", func() string { return grpcTCPAddress(server) })
 	awaitServing(t, grpcTCPAddress(server))
 
 	server.mu.RLock()
@@ -230,10 +277,6 @@ func TestGRPC_ServerCreation(t *testing.T) {
 	server.mu.RUnlock()
 
 	require.NotNil(t, grpcServer, "gRPC server was not created")
-
-	// Stop the server and wait for its end
-	grpcServer.Stop()
-	require.NoError(t, awaitStartGRPC(t, result))
 }
 
 // TestGRPC_UnixServerCreation tests that gRPC Unix socket server is created correctly.
@@ -259,8 +302,8 @@ func TestGRPC_UnixServerCreation(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start gRPC and wait until it answers a call on the socket
-	result := runStartGRPC(server)
-	awaitListener(t, result, "unix", func() string { return unixSocketPath })
+	run := startGRPCUntilCleanup(t, server)
+	awaitListener(t, run, "unix", func() string { return unixSocketPath })
 	awaitServing(t, "unix:"+unixSocketPath)
 
 	// Verify gRPC Unix server was created
@@ -269,10 +312,6 @@ func TestGRPC_UnixServerCreation(t *testing.T) {
 	server.mu.RUnlock()
 
 	require.NotNil(t, grpcUnixServer)
-
-	// Stop the server, and wait for its end before the directory is removed
-	grpcUnixServer.Stop()
-	require.NoError(t, awaitStartGRPC(t, result))
 }
 
 // TestGRPC_TLSServerCreation tests that gRPC server with TLS is created correctly.
@@ -295,8 +334,8 @@ func TestGRPC_TLSServerCreation(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start gRPC and wait until it answers a call
-	result := runStartGRPC(server)
-	awaitListener(t, result, "tcp", func() string { return grpcTCPAddress(server) })
+	run := startGRPCUntilCleanup(t, server)
+	awaitListener(t, run, "tcp", func() string { return grpcTCPAddress(server) })
 	awaitServingTLS(t, grpcTCPAddress(server), tlsConfig)
 
 	server.mu.RLock()
@@ -304,10 +343,6 @@ func TestGRPC_TLSServerCreation(t *testing.T) {
 	server.mu.RUnlock()
 
 	require.NotNil(t, grpcServer, "gRPC server was not created")
-
-	// Stop the server and wait for its end
-	grpcServer.Stop()
-	require.NoError(t, awaitStartGRPC(t, result))
 }
 
 // TestGRPC_NilRoleMapping tests that default role mapping is used when nil.
@@ -328,8 +363,8 @@ func TestGRPC_NilRoleMapping(t *testing.T) {
 	require.NoError(t, err)
 
 	// Start gRPC and wait until it answers a call
-	result := runStartGRPC(server)
-	awaitListener(t, result, "tcp", func() string { return grpcTCPAddress(server) })
+	run := startGRPCUntilCleanup(t, server)
+	awaitListener(t, run, "tcp", func() string { return grpcTCPAddress(server) })
 	awaitServing(t, grpcTCPAddress(server))
 
 	server.mu.RLock()
@@ -337,8 +372,4 @@ func TestGRPC_NilRoleMapping(t *testing.T) {
 	server.mu.RUnlock()
 
 	require.NotNil(t, grpcServer, "gRPC server was not created")
-
-	// Stop the server and wait for its end
-	grpcServer.Stop()
-	require.NoError(t, awaitStartGRPC(t, result))
 }
