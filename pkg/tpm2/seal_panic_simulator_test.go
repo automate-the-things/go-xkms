@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -667,6 +668,60 @@ func TestSealKey_FailedRandomReadWipesSecret(t *testing.T) {
 			require.False(t, bytes.Equal(zero, written), "the source must have written the secret")
 			require.True(t, bytes.Equal(zero, secret), "the generated secret is left in memory")
 			require.True(t, attrs.SealData == nil, "the caller must receive no sealed data")
+		})
+	}
+}
+
+// TestReadChunk_WipesResponse reads random bytes and looks at the buffer of the
+// TPM's response while the session that encrypted them is closed. The buffer
+// must be wiped by then, so that a panic in the close leaves nothing in it.
+func TestReadChunk_WipesResponse(t *testing.T) {
+	const panicValue = "panic while the GetRandom session closes"
+	for _, panics := range []bool{false, true} {
+		t.Run(fmt.Sprintf("close panics %t", panics), func(t *testing.T) {
+			h := newSimHarness(t, nil)
+			sim := h.TPM.transport
+			t.Cleanup(func() { h.TPM.transport = sim })
+
+			var response, received []byte
+			getRandom := func(cmd tpm2.GetRandom, tr transport.TPM, sess ...tpm2.Session) (*tpm2.GetRandomResponse, error) {
+				rsp, err := cmd.Execute(tr, sess...)
+				if err == nil {
+					response = rsp.RandomBytes.Buffer
+					received = bytes.Clone(response)
+				}
+				return rsp, err
+			}
+			var atClose []byte
+			h.TPM.transport = &flushHookTransport{TPM: sim, afterFlush: func() {
+				if response == nil {
+					return
+				}
+				atClose = bytes.Clone(response)
+				if panics {
+					panic(panicValue)
+				}
+			}}
+
+			data := make([]byte, 32)
+			read := func() {
+				n, err := h.TPM.readChunkWith(getRandom, data, len(data))
+				require.NoError(t, err)
+				require.Equal(t, len(data), n)
+			}
+			if panics {
+				require.PanicsWithValue(t, panicValue, read)
+			} else {
+				read()
+			}
+
+			zero := make([]byte, len(data))
+			require.Len(t, received, len(data))
+			require.False(t, bytes.Equal(zero, received), "the TPM must have returned random bytes")
+			require.True(t, bytes.Equal(received, data), "the caller must receive the random bytes")
+			require.Len(t, atClose, len(data), "the session must be closed after the response arrived")
+			require.True(t, bytes.Equal(zero, atClose), "the response still held the random bytes while the session closed")
+			require.True(t, bytes.Equal(zero, response), "the random bytes are left in the response")
 		})
 	}
 }
