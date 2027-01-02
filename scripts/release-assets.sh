@@ -14,8 +14,8 @@
 #	scripts/release-assets.sh download        DIR [GLOB]
 #	scripts/release-assets.sh upload          FILE...
 #
-# Environment (all required except DRY_RUN and PER_PUSH; nothing else is
-# read; verify-images reads only PER_PUSH):
+# Environment (all required except DRY_RUN and PER_PUSH;
+# nothing else is read; verify-images reads only PER_PUSH):
 #	RELEASE_API   API root (github.api_url): https://api.github.com on GitHub,
 #	              e.g. http://forge.example.invalid/api/v1 on Gitea
 #	RELEASE_REPO  owner/repo (github.repository)
@@ -104,15 +104,49 @@ release_id() {
 	release_json | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])'
 }
 
+# SIGNER_SINCE — the first version whose release has xkms-kubernetes-signer.
+# release.yml repairs an older tag with the current copy of this script, so
+# the versions before it stay repairable without the signer.
+readonly SIGNER_SINCE=0.70.192
+
+# signer_absent VERSION — true when VERSION is older than SIGNER_SINCE. The
+# version alone decides. One that is not MAJOR.MINOR.PATCH, with or without a
+# suffix, excuses nothing: the signer stays expected.
+signer_absent() {
+	local re='^([0-9]+)\.([0-9]+)\.([0-9]+)([-+].*)?$' i
+	local -a have since
+	[[ $1 =~ $re ]] || return 1
+	have=("${BASH_REMATCH[@]:1:3}")
+	IFS=. read -r -a since <<<"$SIGNER_SINCE"
+	for i in 0 1 2; do
+		if ((10#${have[i]} != 10#${since[i]})); then
+			((10#${have[i]} < 10#${since[i]}))
+			return
+		fi
+	done
+	return 1
+}
+
+# note_signer_absent VERSION prints a line when the expected set leaves the
+# signer out.
+note_signer_absent() {
+	if signer_absent "$1"; then
+		echo "not expecting xkms-kubernetes-signer: releases have it from ${SIGNER_SINCE} on, this is $1"
+	fi
+}
+
 # expected VERSION — the asset names the build matrix produces. This is the
 # one statement of the matrix outside the workflow; keep it in step with the
 # `include:` list of build-binaries in .github/workflows/release.yml and with
 # the binaries its "for binary in" loop renames and uploads (every matrix leg
-# builds all three). test/scripts/release-assets.test.sh checks the binaries.
+# builds all four). test/scripts/release-assets.test.sh checks the binaries.
 cmd_expected() {
 	local version="$1" arch binary variant
 	for arch in amd64 arm64; do
-		for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+		for binary in xkmsctl xkmsd xkms-kubernetes-kms xkms-kubernetes-signer; do
+			if [ "$binary" = xkms-kubernetes-signer ] && signer_absent "$version"; then
+				continue
+			fi
 			for variant in "" "-fips"; do
 				echo "${binary}-${version}-linux-${arch}${variant}"
 				echo "${binary}-${version}-linux-${arch}${variant}.sha256"
@@ -153,6 +187,7 @@ cmd_list() {
 # lacks; each NAME is expected on top of the build matrix.
 cmd_verify() {
 	need_env
+	note_signer_absent "$1"
 	local missing=0 name
 	local present
 	present="$(release_assets | cut -f2)"
@@ -187,6 +222,7 @@ expected_with() {
 # NAME after VERSION is expected too (release.yml passes the `sdk` pair).
 cmd_verify_complete() {
 	need_env
+	note_signer_absent "$1"
 	local name rc=0
 	local present expected
 	present="$(release_assets | cut -f2 | sort)"

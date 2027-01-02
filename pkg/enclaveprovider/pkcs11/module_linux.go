@@ -1,7 +1,10 @@
+//go:build !android
+
 package pkcs11
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -9,8 +12,7 @@ import (
 
 	"github.com/ebitengine/purego"
 
-	enclave "github.com/jeremyhahn/go-enclave"
-
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
 
@@ -20,7 +22,8 @@ import (
 // module is one user's hold on a PKCS#11 module that is loaded and
 // initialized. Its methods are safe for concurrent use.
 type module struct {
-	lib *library
+	lib  *library
+	hold *pkcs11module.Hold
 
 	// mu lets calls run side by side and has close wait for them.
 	mu     sync.RWMutex
@@ -40,27 +43,36 @@ func openModule(path string) (*module, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := lib.acquire(path); err != nil {
+	hold, err := pkcs11module.Acquire(path, func() (bool, error) { return lib.initialize(path) }, lib.finalize)
+	if err != nil {
 		return nil, err
 	}
-	return &module{lib: lib}, nil
+	return &module{lib: lib, hold: hold}, nil
 }
 
 // call calls f and returns what it answered. Every argument that is an
 // address is one of locked memory (see [withLocked]). After close it answers
 // CKR_CRYPTOKI_NOT_INITIALIZED and does not reach the module.
+//
+// Calls run side by side in a module that was initialized with the operating
+// system's locks, as each counted user does. In one that another part of the
+// program initialized, the package's calls run one at a time.
 func (m *module) call(f function, args ...uintptr) ulong {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	if m.closed {
 		return ckrCryptokiNotInitialized
 	}
+	if m.hold.Foreign() {
+		m.lib.single.Lock()
+		defer m.lib.single.Unlock()
+	}
 	return m.lib.call(f, args...)
 }
 
-// close ends this user's hold once its calls have returned. The last user's
-// close finalizes the module, if this package initialized it. A second close
-// does nothing.
+// close ends this user's hold once its calls have returned. The module's last
+// user in the process finalizes it (see [pkcs11module]). A second close does
+// nothing.
 func (m *module) close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -68,21 +80,17 @@ func (m *module) close() error {
 		return nil
 	}
 	m.closed = true
-	return m.lib.release()
+	return m.hold.Release()
 }
 
 // library is a PKCS#11 module mapped into the process.
 type library struct {
 	functions [functionCount]uintptr
 
-	// mu guards the members below, and is held through C_Initialize and
-	// C_Finalize so that neither runs beside the other.
-	mu sync.Mutex
-	// users counts the open modules.
-	users int
-	// initialized is whether this package's C_Initialize initialized the
-	// module, so that finalizing it is this package's to do.
-	initialized bool
+	// single is held through each call of a user whose hold is foreign. The
+	// part of the program that initialized the module may have left it to
+	// assume that calls come one at a time, and nothing says whether it did.
+	single sync.Mutex
 }
 
 // libraries holds every module this process has loaded, by the loader's
@@ -144,6 +152,11 @@ func readFunctionList(handle uintptr) (*library, error) {
 		if cell.list == nil {
 			return &errs.Message{Msg: "C_GetFunctionList answered CKR_OK and no list"}
 		}
+		// The version stands alone in the first bytes of the list. Nothing
+		// after it is read before it says that there is something.
+		if v := *(*version)(unsafe.Pointer(cell.list)); !v.hasFunctionList() {
+			return &errs.Message{Msg: fmt.Sprintf("the function list is of version %d.%d, which this package does not know", v.major, v.minor)}
+		}
 		lib.functions = cell.list.functions
 		return nil
 	})
@@ -153,48 +166,36 @@ func readFunctionList(handle uintptr) (*library, error) {
 	return lib, nil
 }
 
-// acquire adds a user and initializes the module for the first one. path is
-// the name that user gave, for the error.
-func (l *library) acquire(path string) error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.users == 0 {
-		var rv ulong
-		err := withLocked(func(args *initializeArgs) error {
-			args.flags = ckfOSLockingOK
-			rv = l.call(fnInitialize, addressOf(args))
-			return nil
-		})
-		if err != nil {
-			return err
-		}
-		switch rv {
-		case ckrCryptokiAlreadyInitialized:
-			// Another part of the program uses the module, and it is that
-			// part's to finalize.
-		case ckrCantLock:
-			return &ModuleError{Path: path, Reason: ErrNoOSLocking, Err: answered(fnInitialize, rv)}
-		default:
-			if err := answered(fnInitialize, rv); err != nil {
-				return err
-			}
-			l.initialized = true
-		}
+// initialize initializes the module, and reports whether it did. It can have
+// done so and return an error: that the memory of the arguments could not be
+// released. path is the name the user gave, for the error.
+func (l *library) initialize(path string) (bool, error) {
+	var rv ulong
+	called := false
+	err := withLocked(func(args *initializeArgs) error {
+		args.flags = ckfOSLockingOK
+		rv, called = l.call(fnInitialize, addressOf(args)), true
+		return nil
+	})
+	if !called {
+		return false, err
 	}
-	l.users++
-	return nil
+	switch rv {
+	case ckrOK:
+		return true, err
+	case ckrCryptokiAlreadyInitialized:
+		// Another part of the program initialized the module, or a C_Finalize
+		// of its counted users failed: pkcs11module knows which.
+		return false, err
+	case ckrCantLock:
+		return false, errors.Join(&ModuleError{Path: path, Reason: ErrNoOSLocking, Err: answered(fnInitialize, rv)}, err)
+	default:
+		return false, errors.Join(answered(fnInitialize, rv), err)
+	}
 }
 
-// release takes a user away, and finalizes the module after the last one if
-// this package initialized it.
-func (l *library) release() error {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	l.users--
-	if l.users > 0 || !l.initialized {
-		return nil
-	}
-	l.initialized = false
+// finalize finalizes the module.
+func (l *library) finalize() error {
 	return answered(fnFinalize, l.call(fnFinalize, 0))
 }
 
@@ -209,40 +210,3 @@ func (l *library) call(f function, args ...uintptr) ulong {
 	rv, _, _ := purego.SyscallN(entry, args...)
 	return ulong(rv)
 }
-
-// answered is nil for CKR_OK and a [TokenError] for any other value.
-func answered(f function, rv ulong) error {
-	if rv == ckrOK {
-		return nil
-	}
-	return &TokenError{Function: functionNames[f], Value: uint64(rv)}
-}
-
-// lockedAlign is the alignment of the memory of withLocked, that of the
-// strictest C type.
-const lockedAlign = 16
-
-// withLocked calls fn with a zeroed T in locked memory outside the Go heap,
-// and wipes and releases it when fn returns. The module may read and write it
-// during fn; fn keeps no reference to it. T holds no pointer into the Go heap.
-func withLocked[T any](fn func(*T) error) error {
-	allocator, err := enclave.ProcessAllocator()
-	if err != nil {
-		return &errs.Joined{Lead: ErrLockedMemory, Cause: err}
-	}
-	// The allocator may place the memory against its end, so its size is
-	// rounded up to keep its start aligned.
-	size := (unsafe.Sizeof(*new(T)) + lockedAlign - 1) &^ (lockedAlign - 1)
-	memory, err := allocator.NewSized(int(size))
-	if err != nil {
-		return &errs.Joined{Lead: ErrLockedMemory, Cause: err}
-	}
-	err = memory.WithBytes(func(view []byte) error {
-		return fn((*T)(unsafe.Pointer(unsafe.SliceData(view))))
-	})
-	return errors.Join(err, memory.Destroy())
-}
-
-// addressOf is the address of p, which lies in locked memory, as an argument
-// of a call.
-func addressOf[T any](p *T) uintptr { return uintptr(unsafe.Pointer(p)) }
