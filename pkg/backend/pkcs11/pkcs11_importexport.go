@@ -106,6 +106,9 @@ func (b *Backend) GetImportParameters(ctx context.Context, attrs *types.KeyAttri
 	default:
 		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("%s for PKCS#11", algorithm)}
 	}
+	if err := b.transport.checkImport(attrs, algorithm); err != nil {
+		return nil, err
+	}
 
 	// Find or create wrapping key in HSM
 	wrappingKeyID := []byte(wrappingKeyLabel)
@@ -266,6 +269,9 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 	if !bytes.Equal(wrapped.ImportToken, []byte(wrappingKeyLabel)) {
 		return &errs.Detail{Err: ErrImportTokenMismatch, Detail: wrappingKeyLabel}
 	}
+	if err := b.transport.checkImport(attrs, wrapped.Algorithm); err != nil {
+		return err
+	}
 
 	// Initialize low-level PKCS#11 context if not already done
 	if b.p11ctx == nil {
@@ -422,9 +428,8 @@ func (b *Backend) ImportKey(ctx context.Context, attrs *types.KeyAttributes, wra
 
 	case backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_1,
 		backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256:
-		// Hybrid unwrapping using two-step process (works with SoftHSM2):
-		// 1. Unwrap the AES key using RSA-OAEP
-		// 2. Unwrap the target key using the AES key
+		// Hybrid unwrapping: in one step where the token has it, and otherwise
+		// the AES key with RSA-OAEP and then the target key with the AES key.
 		keyHandle, err = b.importKeyHybrid(session, attrs, wrapped, wrappingKeyHandle, keyID, keyLabel, keyTemplate)
 		if err != nil {
 			return &errs.Wrapped{Msg: "failed to import key with hybrid unwrapping", Err: err}
@@ -503,8 +508,9 @@ func (b *Backend) verifyImportedKeyIdentity(session pkcs11.SessionHandle, keyHan
 	return nil
 }
 
-// importKeyHybrid implements the two-step hybrid unwrapping process for PKCS#11.
-// SoftHSM2 Compatibility Workaround:
+// importKeyHybrid unwraps the hybrid form for PKCS#11. A token that unwraps
+// with CKM_RSA_AES_KEY_WRAP is handed the blob without its length, and the AES
+// key never leaves it. Any other token takes two steps:
 //  1. Parse the wrapped key material to extract wrapped AES key and wrapped target key
 //  2. Use C_Decrypt with CKM_RSA_PKCS_OAEP to decrypt the AES key (workaround for SoftHSM2)
 //  3. Hand the plaintext key-encryption key to unwrapWithEphemeralKEK, which
@@ -517,10 +523,8 @@ func (b *Backend) verifyImportedKeyIdentity(session pkcs11.SessionHandle, keyHan
 // of the result, so there is no statement in between that could return early
 // and strand the plaintext for the garbage collector.
 //
-// Note that this detour exists only because SoftHSM2 rejects C_UnwrapKey with
-// CKM_RSA_PKCS_OAEP for secret keys. A token that implements that call would
-// keep the key-encryption key inside the hardware boundary from end to end,
-// and would never need step 2 at all.
+// Note that this detour exists only for a token without the one step, which
+// SoftHSM2 has from 2.7.0 on.
 func (b *Backend) importKeyHybrid(session pkcs11.SessionHandle, attrs *types.KeyAttributes, wrapped *backend.WrappedKeyMaterial, wrappingKeyHandle pkcs11.ObjectHandle, keyID, keyLabel []byte, keyTemplate []*pkcs11.Attribute) (pkcs11.ObjectHandle, error) {
 	// Parse the hybrid wrapped format: [4-byte length][wrapped AES key][wrapped key material]
 	if len(wrapped.WrappedKey) < 4 {
@@ -540,28 +544,33 @@ func (b *Backend) importKeyHybrid(session pkcs11.SessionHandle, attrs *types.Key
 	wrappedAESKey := wrapped.WrappedKey[4 : 4+wrappedAESKeyLen]
 	wrappedTargetKey := wrapped.WrappedKey[4+wrappedAESKeyLen:]
 
-	// Step 1: recover the AES key-encryption key with RSA-OAEP. The hash must
-	// match the one wrapping.WrapRSAAES used.
-	var hashMech, mgfMech uint
-	switch wrapped.Algorithm {
-	case backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_256:
-		hashMech = pkcs11.CKM_SHA256
-		mgfMech = pkcs11.CKG_MGF1_SHA256
-	case backend.WrappingAlgorithmRSA_AES_KEY_WRAP_SHA_1:
-		hashMech = pkcs11.CKM_SHA_1
-		mgfMech = pkcs11.CKG_MGF1_SHA1
-	default:
-		return 0, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: wrapped.Algorithm.String()}
+	// The hash must match the one wrapping.WrapRSAAES used.
+	oaep, err := hybridOAEPParams(wrapped.Algorithm)
+	if err != nil {
+		return 0, err
 	}
 
+	// The PKCS#11 binding takes the address of the blob's first byte.
+	if len(wrappedTargetKey) == 0 {
+		return 0, &errs.Message{Msg: "wrapped key corrupted: insufficient data"}
+	}
+
+	if b.transport.unwrapsInOneStep() {
+		mechanism := rsaAESMechanism(oaep)
+		// The mechanism takes the two parts without the length in front: the
+		// size of the wrapping key says where the first one ends.
+		handle, err := b.p11ctx.UnwrapKey(session, []*pkcs11.Mechanism{mechanism}, wrappingKeyHandle, wrapped.WrappedKey[4:], keyTemplate)
+		if err != nil {
+			return 0, &errs.Wrapped{Msg: "failed to unwrap key with RSA-AES key wrap", Err: err}
+		}
+		return handle, nil
+	}
+
+	// Step 1: recover the AES key-encryption key with RSA-OAEP.
+	//
 	// SoftHSM2 doesn't support C_UnwrapKey with CKM_RSA_PKCS_OAEP for secret keys.
 	// Workaround: Use C_Decrypt to decrypt the wrapped AES key, then C_CreateObject to import it.
-	decryptMech := pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS_OAEP, pkcs11.NewOAEPParams(
-		hashMech,
-		mgfMech,
-		pkcs11.CKZ_DATA_SPECIFIED,
-		[]byte{},
-	))
+	decryptMech := pkcs11.NewMechanism(pkcs11.CKM_RSA_PKCS_OAEP, oaep)
 
 	// Decrypt the wrapped AES key using the wrapping private key
 	if err := b.p11ctx.DecryptInit(session, []*pkcs11.Mechanism{decryptMech}, wrappingKeyHandle); err != nil {
@@ -761,7 +770,7 @@ func (b *Backend) ExportKey(ctx context.Context, attrs *types.KeyAttributes, alg
 
 	// Check if backend supports export
 	if !b.Capabilities().Export {
-		return nil, backend.ErrExportNotSupported
+		return nil, &errs.Joined{Lead: backend.ErrOperationNotSupported, Cause: backend.ErrExportNotSupported}
 	}
 
 	// Check if key is marked as exportable
@@ -1018,7 +1027,7 @@ func (b *Backend) findOneObject(session pkcs11.SessionHandle, template []*pkcs11
 // This is used for import/export operations. The key pair is created using the raw PKCS#11 API
 // with explicit wrap/unwrap attributes, then wrapped in a pkcs11RSASigner.
 func (b *Backend) generateWrappingKeyPair(keyID []byte) (crypto.Signer, error) {
-	signer, err := generateRSAWrappingKeyPair(b.pool, keyID, wrappingKeySize)
+	signer, err := generateRSAWrappingKeyPair(b.pool, keyID, wrappingKeySize, b.transport.unwrapsInOneStep())
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to generate wrapping key pair", Err: err}
 	}

@@ -164,7 +164,7 @@ when the algorithm is unknown; `keyIDToCN` is its exact inverse. The login CA
 and device-policy keys of a tenant other than the system tenant are stored under
 `tenant=<tenant id>/` in front of that identifier. An ML-DSA key uses its
 parameter set as the suffix (`createQuantumKeyID`).
-`resolveKeyID` (`pkcs11.go:2252`) overrides this for PIV, in priority order:
+`resolveKeyID` (`pkcs11.go:2375`) overrides this for PIV, in priority order:
 `KeyAttributes.PIVSlot` → single-byte `CKA_ID` via `PIVSlotToCKAID`;
 `Config.Slot` when the library is `libykcs11` → `createSlotID(slot)`;
 otherwise `createKeyID(attrs)`. Import verifies the identifier afterward
