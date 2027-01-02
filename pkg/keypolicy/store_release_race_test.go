@@ -143,6 +143,35 @@ func TestStorePutTakesNoCountedReleaseOff(t *testing.T) {
 
 // A Put is judged against the record it lands over: a release counted, or a
 // first record stored, between its read and its write is not overwritten.
+// A Put that read no condition, and states none, does not erase one installed
+// after its read: it is judged again against the record that has it.
+func TestStorePutErasesNoConditionInstalledMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	s, raw := newTestStore(t)
+	rec := Implicit("k", "software")
+	require.NoError(t, s.Put(ctx, "acme", rec))
+
+	installed := loadKey(t, s)
+	installed.Policy = &Policy{Version: 1, MaxUsageCount: 1, Release: validCondition()}
+	installed.UseMetered(OpReleaseKey, false, 0, time.Unix(1_700_000_000, 0))
+	s.records = &afterReadDAO{GenericDAO: s.records, onRead: func() {
+		require.NoError(t, raw.Save(ctx, &Entity{Name: "acme/software/k", Record: *installed}))
+	}}
+	rec.Description = "edited"
+	var refused *StoreError
+	require.ErrorAs(t, s.Put(ctx, "acme", rec), &refused)
+	assert.Equal(t, installed, loadKey(t, s))
+
+	// Without a condition on either side the write lands on its second try.
+	s, raw = newTestStore(t)
+	require.NoError(t, s.Put(ctx, "acme", rec))
+	s.records = &afterReadDAO{GenericDAO: s.records, onRead: func() {
+		require.NoError(t, raw.Save(ctx, &Entity{Name: "acme/software/k", Record: *Implicit("k", "software")}))
+	}}
+	require.NoError(t, s.Put(ctx, "acme", rec))
+	assert.Equal(t, "edited", loadKey(t, s).Description)
+}
+
 func TestStorePutOverwritesNoRecordStoredMeanwhile(t *testing.T) {
 	ctx := context.Background()
 	for _, first := range []bool{true, false} {
