@@ -260,9 +260,11 @@ type tokenInfo struct {
 	utcTime            [16]byte
 }
 
-// sessionInfo is CK_SESSION_INFO.
+// sessionInfo is CK_SESSION_INFO. Its last member holds the place of the
+// device's error, which the provider does not read.
 type sessionInfo struct {
-	slot, state, flags, deviceError ulong
+	slot, state, flags ulong
+	_                  ulong
 }
 
 // mechanismInfo is CK_MECHANISM_INFO.
