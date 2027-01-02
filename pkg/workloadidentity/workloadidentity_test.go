@@ -844,25 +844,30 @@ func TestDecide_ResultChangesBetweenTheLastTwoReads(t *testing.T) {
 	}
 }
 
-// releasesFunc is a Releases of one function.
-// A result that had grown too old when the signed set was last asked is not made
-// good by a later time in the read that follows.
-// A signed set that cannot be read is an outage, also when the result read after
-// it no longer holds the entry.
-func TestDecide_StoreFailureIsNotHiddenByAMissingEntry(t *testing.T) {
-	boom := errors.New("store down")
-	for name, change := range map[string]func(*Result){
-		"the entry is still there":      func(*Result) {},
-		"the entry is gone":             func(r *Result) { r.LogEntries = r.LogEntries[:1] },
-		"the entry is no longer listed": func(r *Result) { r.LogEntries[1].Listed = false },
+// A signed set that cannot be read is an outage, whatever the read of the result
+// after it says.
+func TestDecide_SignedSetOutageIsNotHiddenByTheResult(t *testing.T) {
+	boom, other := errors.New("store down"), errors.New("result store down")
+	for name, after := range map[string]func(*Result) error{
+		"the entry is still there":      func(*Result) error { return nil },
+		"the entry is gone":             func(r *Result) error { r.LogEntries = r.LogEntries[:1]; return nil },
+		"the entry is no longer listed": func(r *Result) error { r.LogEntries[1].Listed = false; return nil },
+		"superseded":                    func(*Result) error { return ErrResultNotFound },
+		"another identifier":            func(r *Result) error { r.ID = "res-2"; return nil },
+		"put on hold":                   func(r *Result) error { r.Affirming = false; return nil },
+		"changed times":                 func(r *Result) error { r.ValidUntil = r.ValidUntil.Add(time.Second); return nil },
+		"the result store fails too":    func(*Result) error { return other },
 	} {
 		t.Run(name, func(t *testing.T) {
-			failed, calls := false, 0
+			failed, calls, reads := false, 0, 0
 			gate := NewGate(
 				storeFunc(func(string, string) (Result, error) {
+					reads++
 					res := affirming()
 					if failed {
-						change(&res)
+						if err := after(&res); err != nil {
+							return Result{}, err
+						}
 					}
 					return res, nil
 				}),
@@ -878,13 +883,42 @@ func TestDecide_StoreFailureIsNotHiddenByAMissingEntry(t *testing.T) {
 			g, err := gate.Decide(context.Background(), attestedRequest())
 			wantRefusal(t, g, err, ErrAppraisalUnavailable)
 			wantRefusal(t, g, err, boom)
-			if errors.Is(err, ErrSVIDLogValueAbsent) {
-				t.Fatalf("an outage is reported as a refusal of the log value: %v", err)
+			if errors.Is(err, ErrSVIDLogValueAbsent) || errors.Is(err, ErrSVIDAttestationNotAffirming) {
+				t.Fatalf("an outage is reported as a refusal: %v", err)
+			}
+			if calls != 2 || reads != 3 {
+				t.Fatalf("the set was asked %d times and the result read %d times, want 2 and 3", calls, reads)
 			}
 		})
 	}
 }
 
+// The outage of the last question to the signed set is not hidden either, by a
+// clock that was set back before the appraisal meanwhile.
+func TestDecide_LastOutageIsNotHiddenByTheStanding(t *testing.T) {
+	boom := errors.New("store down")
+	now, calls := testNow, 0
+	gate := NewGate(
+		fakeResults{results: map[string]Result{"res-1": affirming()}},
+		releasesFunc(func(LogEntry, string) (bool, error) {
+			if calls++; calls == 3 {
+				now = testNow.Add(-time.Hour)
+				return false, boom
+			}
+			return true, nil
+		}),
+		WithClock(func() time.Time { return now }),
+	)
+	g, err := gate.Decide(context.Background(), attestedRequest())
+	wantRefusal(t, g, err, ErrAppraisalUnavailable)
+	wantRefusal(t, g, err, boom)
+	if errors.Is(err, ErrSVIDAttestationNotAffirming) {
+		t.Fatalf("an outage is reported as a refusal: %v", err)
+	}
+}
+
+// A result that had grown too old when the signed set was last asked is not made
+// good by a later time in the read that follows.
 func TestDecide_LaterTimesDoNotRenewAnOldResult(t *testing.T) {
 	for name, old := range map[string]func(*Result){
 		"end of the validity": func(r *Result) { r.ValidUntil = testNow.Add(-time.Second) },
@@ -1063,7 +1097,8 @@ func TestDecide_ClosingAnswersTakeTooLong(t *testing.T) {
 		res  func(*Result)
 		want error
 	}{
-		{"at the limit", decisionLimit / 4, nil, nil},
+		{"just inside the limit", decisionLimit/4 - time.Nanosecond, nil, nil},
+		{"at the limit", decisionLimit / 4, nil, ErrAppraisalUnavailable},
 		{"past the limit", decisionLimit/4 + time.Nanosecond, nil, ErrAppraisalUnavailable},
 		{"past the limit, on old evidence", decisionLimit/4 + time.Nanosecond, func(r *Result) { r.ValidUntil = testNow }, ErrAppraisalUnavailable},
 	} {
@@ -1092,6 +1127,149 @@ func TestDecide_ClosingAnswersTakeTooLong(t *testing.T) {
 	}
 }
 
+// An answer that comes after its deadline is not used in any call, whatever it
+// says, also when the store does not look at its context.
+func TestDecide_LateAnswerIsNotUsed(t *testing.T) {
+	boom := errors.New("store down")
+	answers := map[string]map[string]error{
+		"result":     {"success": nil, "refusal": ErrResultNotFound, "failure": boom},
+		"signed set": {"success": nil, "refusal": nil, "failure": boom},
+	}
+	for store, byName := range answers {
+		for name, answer := range byName {
+			for n := 1; n <= 3; n++ {
+				for wait, late := range map[time.Duration]bool{decisionLimit - time.Nanosecond: false, decisionLimit: true, decisionLimit + time.Nanosecond: true} {
+					t.Run(fmt.Sprintf("%s, %s, call %d, after %v", store, name, n, wait), func(t *testing.T) {
+						synctest.Test(t, func(t *testing.T) {
+							sets := webSet()
+							hooks := map[int]func(context.Context) error{n: func(context.Context) error {
+								time.Sleep(wait)
+								if store == "signed set" && name == "refusal" {
+									sets = nil
+								}
+								return answer
+							}}
+							h := callHooks{result: hooks}
+							if store == "signed set" {
+								h = callHooks{signed: hooks}
+							}
+							gate, _, _ := h.gate(resultHistory{testNode: {affirming()}}, &sets)
+							g, err := gate.Decide(context.Background(), attestedRequest())
+							if late {
+								wantRefusal(t, g, err, ErrAppraisalUnavailable)
+								wantRefusal(t, g, err, context.DeadlineExceeded)
+							}
+							if refused := errors.Is(err, ErrSVIDAttestationNotAffirming) || errors.Is(err, ErrSVIDReleaseNotSigned); refused != (!late && name == "refusal") {
+								t.Fatalf("an ordinary refusal = %t: %v", refused, err)
+							}
+							if granted := err == nil; granted != (!late && name == "success") {
+								t.Fatalf("granted = %t: %v", granted, err)
+							}
+						})
+					})
+				}
+			}
+		}
+	}
+}
+
+// lateEnd is a context that ends at once by its Err and its cause, and whose Done
+// channel, through which a context derived from it learns of the end, is closed
+// later.
+type lateEnd struct {
+	context.Context
+	done chan struct{}
+}
+
+func (c lateEnd) Done() <-chan struct{} { return c.done }
+
+// The caller's own context ends while a store is asked: the answer is not used,
+// and the refusal carries the caller's cause.
+func TestDecide_CallersContextEndsDuringACall(t *testing.T) {
+	gone := errors.New("the caller has gone")
+	const limit = decisionLimit / 2
+	for end, begin := range map[string]func() (ctx context.Context, end func(), stop func()){
+		"cancelled": func() (context.Context, func(), func()) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			return ctx, func() { cancel(gone) }, func() { cancel(nil) }
+		},
+		"past its deadline": func() (context.Context, func(), func()) {
+			ctx, cancel := context.WithTimeoutCause(context.Background(), limit, gone)
+			return ctx, func() { time.Sleep(limit + time.Nanosecond) }, cancel
+		},
+		"cancelled, passed on late": func() (context.Context, func(), func()) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			late := lateEnd{ctx, make(chan struct{})}
+			return late, func() {
+				cancel(gone)
+				time.AfterFunc(time.Second, func() { close(late.done) })
+			}, func() { cancel(nil) }
+		},
+	} {
+		for _, store := range []string{"result", "signed set"} {
+			for _, refusal := range []bool{false, true} {
+				for n := 1; n <= 3; n++ {
+					t.Run(fmt.Sprintf("%s, %s, refusal %t, call %d", end, store, refusal, n), func(t *testing.T) {
+						synctest.Test(t, func(t *testing.T) {
+							ctx, end, stop := begin()
+							defer stop()
+							sets := webSet()
+							var h callHooks
+							if store == "result" {
+								h.result = map[int]func(context.Context) error{n: func(context.Context) error {
+									end()
+									if refusal {
+										return ErrResultNotFound
+									}
+									return nil
+								}}
+							} else {
+								h.signed = map[int]func(context.Context) error{n: func(context.Context) error {
+									end()
+									if refusal {
+										sets = nil
+									}
+									return nil
+								}}
+							}
+							gate, reads, calls := h.gate(resultHistory{testNode: {affirming()}}, &sets)
+							g, err := gate.Decide(ctx, attestedRequest())
+							wantRefusal(t, g, err, ErrAppraisalUnavailable)
+							wantRefusal(t, g, err, gone)
+							if errors.Is(err, ErrSVIDAttestationNotAffirming) || errors.Is(err, ErrSVIDReleaseNotSigned) || errors.Is(err, ErrResultNotFound) {
+								t.Fatalf("a late answer is reported as a refusal: %v", err)
+							}
+							if store == "result" && *reads != n || store != "result" && *calls != n {
+								t.Fatalf("the result was read %d times and the set asked %d times, want %d of the %s", *reads, *calls, n, store)
+							}
+						})
+					})
+				}
+			}
+		}
+	}
+}
+
+// lateTimer is a context whose deadline has passed and whose timer has not fired
+// yet.
+type lateTimer struct {
+	context.Context
+	deadline time.Time
+}
+
+func (c lateTimer) Deadline() (time.Time, bool) { return c.deadline, true }
+
+func TestDecide_DeadlineCountsBeforeItsTimerFires(t *testing.T) {
+	ctx := lateTimer{context.Background(), time.Now().Add(-time.Second)}
+	if ctx.Err() != nil {
+		t.Fatalf("the timer has fired: %v", ctx.Err())
+	}
+	g, err := gateWith(affirming()).Decide(ctx, attestedRequest())
+	wantRefusal(t, g, err, ErrAppraisalUnavailable)
+	wantRefusal(t, g, err, context.DeadlineExceeded)
+}
+
+// releasesFunc is a Releases of one function.
 type releasesFunc func(entry LogEntry, service string) (bool, error)
 
 func (f releasesFunc) Signed(_ context.Context, entry LogEntry, service string) (bool, error) {
