@@ -19,6 +19,7 @@ import (
 	"encoding/binary"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -836,6 +837,128 @@ func TestLinuxHIDDevice_GetRawInfo_WithFile(t *testing.T) {
 	_, _, _, err = device.GetRawInfo()
 	assert.Error(t, err)
 	assert.Contains(t, err.Error(), "ioctl HIDIOCGRAWINFO failed")
+}
+
+// TestLinuxHIDDevice_CloseDuringControl proves a Close that runs between two
+// control syscalls, or during one, leaves the descriptor to them: its number
+// still names the device, not a file opened since.
+func TestLinuxHIDDevice_CloseDuringControl(t *testing.T) {
+	realFcntl, realIoctl := fcntl, rawInfoIoctl
+	defer func() { fcntl, rawInfoIoctl = realFcntl, realIoctl }()
+
+	cases := map[string]func(d *LinuxHIDDevice, atSyscall func(fd uintptr)) error{
+		"SetNonBlocking": func(d *LinuxHIDDevice, atSyscall func(fd uintptr)) error {
+			fcntl = func(fd, cmd, arg uintptr) (uintptr, error) {
+				if cmd == syscall.F_SETFL {
+					atSyscall(fd)
+				}
+				return realFcntl(fd, cmd, arg)
+			}
+			return d.SetNonBlocking(true)
+		},
+		"GetRawInfo": func(d *LinuxHIDDevice, atSyscall func(fd uintptr)) error {
+			rawInfoIoctl = func(fd uintptr, _ *hidrawDevInfo) error {
+				atSyscall(fd)
+				return nil
+			}
+			_, _, _, err := d.GetRawInfo()
+			return err
+		},
+	}
+	for name, call := range cases {
+		t.Run(name, func(t *testing.T) {
+			// Close waits for no call on a regular file, so it can run to its
+			// end inside the syscall.
+			path := filepath.Join(t.TempDir(), "hidraw")
+			file, err := os.Create(path)
+			require.NoError(t, err)
+			var device, now syscall.Stat_t
+			require.NoError(t, syscall.Stat(path, &device))
+			d := &LinuxHIDDevice{path: path, file: file}
+
+			var held uintptr
+			err = call(d, func(fd uintptr) {
+				held = fd
+				require.NoError(t, d.Close())
+				require.NoError(t, syscall.Fstat(int(fd), &now), "the descriptor must still be open")
+			})
+
+			require.NoError(t, err)
+			assert.Equal(t, device.Ino, now.Ino, "the descriptor must still name the device")
+			if syscall.Fstat(int(held), &now) == nil {
+				assert.NotEqual(t, device.Ino, now.Ino, "the descriptor must be released after the call")
+			}
+			assert.ErrorContains(t, d.SetNonBlocking(true), "device not open")
+		})
+	}
+}
+
+// openPipeDevice returns a device whose reads wait for input, as those of a
+// hidraw node do. Its input ends with the test.
+func openPipeDevice(t *testing.T) *LinuxHIDDevice {
+	t.Helper()
+	input, output, err := os.Pipe()
+	require.NoError(t, err)
+	device := &LinuxHIDDevice{path: "pipe", file: input}
+	t.Cleanup(func() {
+		assert.NoError(t, output.Close())
+		assert.NoError(t, device.Close())
+	})
+	return device
+}
+
+// TestLinuxHIDDevice_GetRawInfoKeepsReadsInterruptible proves Close still ends a
+// waiting Read after GetRawInfo, which leaves the mode of the device alone.
+func TestLinuxHIDDevice_GetRawInfoKeepsReadsInterruptible(t *testing.T) {
+	device := openPipeDevice(t)
+	_, _, _, err := device.GetRawInfo()
+	require.ErrorIs(t, err, syscall.ENOTTY)
+
+	require.NoError(t, device.control(func(_ *os.File, fd uintptr) error {
+		flags, err := fcntl(fd, syscall.F_GETFL, 0)
+		assert.NotZero(t, flags&syscall.O_NONBLOCK, "a read must wait where Close can end it")
+		return err
+	}))
+	read := make(chan error, 1)
+	go func() {
+		_, err := device.Read(make([]byte, HIDPacketSize))
+		read <- err
+	}()
+	require.NoError(t, device.Close())
+	select {
+	case err := <-read:
+		require.Error(t, err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close did not end the read")
+	}
+}
+
+// TestLinuxHIDDevice_CloseInBlockingMode proves Close does not wait for a call
+// that holds the descriptor of a device in blocking mode, as a Read that the
+// kernel does not return from does.
+func TestLinuxHIDDevice_CloseInBlockingMode(t *testing.T) {
+	device := openPipeDevice(t)
+	require.NoError(t, device.SetNonBlocking(false))
+
+	inCall, goOn, called := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		called <- device.control(func(*os.File, uintptr) error {
+			close(inCall)
+			<-goOn
+			return nil
+		})
+	}()
+	<-inCall
+	closed := make(chan error, 1)
+	go func() { closed <- device.Close() }()
+	select {
+	case err := <-closed:
+		assert.NoError(t, err)
+	case <-time.After(10 * time.Second):
+		t.Error("Close waited for the call")
+	}
+	close(goOn)
+	require.NoError(t, <-called)
 }
 
 // TestIsFIDODevice_EmptyDescriptor tests isFIDODevice with empty descriptor.
