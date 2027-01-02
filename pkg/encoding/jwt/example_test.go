@@ -16,13 +16,20 @@ package jwt_test
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/x509"
 	"fmt"
 	"log"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	xkmsjwt "github.com/jeremyhahn/go-xkms/pkg/encoding/jwt"
+	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
+
+// rs256 are the attributes of an RSA key that signs with RS256. The examples
+// use a software key; a backend's Signer method returns a handle that takes its
+// place.
+var rs256 = &types.KeyAttributes{SignatureAlgorithm: x509.SHA256WithRSA}
 
 // Example_basicSigning demonstrates basic JWT signing and verification
 func Example_basicSigning() {
@@ -44,7 +51,7 @@ func Example_basicSigning() {
 	}
 
 	// Sign the token
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, rs256)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -82,7 +89,7 @@ func Example_withKID() {
 	}
 
 	// Sign with Key ID
-	tokenString, err := signer.SignWithKID(privateKey, claims, "pkcs11:signing-key")
+	tokenString, err := signer.SignWithSignerAndKID(privateKey, claims, rs256, "pkcs11:signing-key")
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -130,7 +137,7 @@ func Example_customClaims() {
 		},
 	}
 
-	_, err = signer.Sign(privateKey, claims)
+	_, err = signer.SignWithSigner(privateKey, claims, rs256)
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -159,7 +166,7 @@ func Example_verifyWithOptions() {
 		IssuedAt:  jwt.NewNumericDate(now),
 	}
 
-	tokenString, err := signer.Sign(privateKey, claims)
+	tokenString, err := signer.SignWithSigner(privateKey, claims, rs256)
 	if err != nil {
 		log.Fatal(err)
 	}
