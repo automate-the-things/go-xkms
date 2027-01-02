@@ -5848,8 +5848,10 @@ endef
 
 # Trap body of every API suite: on a failed run, print the xkms-server's own
 # log (the start script's boot, unseal and failure lines) before the stack and
-# its volumes are removed, so a red suite carries the server side with it.
-API_STACK_TEARDOWN = rc=$$?; if [ "$$rc" -ne 0 ]; then ( $(API_COMPOSE) logs --no-color --tail=300 xkms-server ); fi; ( $(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1 )
+# its volumes are removed, so a red suite carries the server side with it. The
+# tail is long enough to reach back to the failed requests of a long suite, and
+# bounded so a server that logs in a loop cannot flood the job log.
+API_STACK_TEARDOWN = rc=$$?; if [ "$$rc" -ne 0 ]; then ( $(API_COMPOSE) logs --no-color --tail=5000 xkms-server ); fi; ( $(API_COMPOSE) down -v --remove-orphans >/dev/null 2>&1 )
 
 .PHONY: integration-test-api-kill
 ## integration-test-api-kill: Force kill all integration test containers
