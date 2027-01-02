@@ -1428,9 +1428,6 @@ jobs:
       RELEASE_API: ${{ github.api_url }}
       RELEASE_REPO: ${{ github.repository }}
       RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # The checkout of the tag, where every step runs: decides which
-      # binaries it can have.
-      RELEASE_SOURCE: "."
     steps:
       - name: Require the release object
         run: |
@@ -1595,9 +1592,6 @@ jobs:
       RELEASE_API: ${{ github.api_url }}
       RELEASE_REPO: ${{ github.repository }}
       RELEASE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # The checkout of the tag, where every step runs: decides which
-      # binaries it can have.
-      RELEASE_SOURCE: "."
       IMAGE_NAME_SERVER: ${{ needs.create-release.outputs.image_owner }}/xkms-server
       IMAGE_NAME_CLI: ${{ needs.create-release.outputs.image_owner }}/xkms-cli
     steps:
