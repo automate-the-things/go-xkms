@@ -134,6 +134,9 @@ factory, because the seal barrier's views need fenced creates
 and nothing in remote mode: see *The service principal* below.
 `closeQRDBStorage` closes the embedded node first, which drains the requests
 in flight, then the backend, then the datastore (which closes a dialed client).
+A start that fails before the server owns its backends goes through
+`closeFailedStart` (`pkg/server/server.go`): `closeQRDBStorage`, then the
+PKCS#11 provider opened before the node for the Raft key, if there is one.
 
 ### `pkg/embeddednode` — mapping the datastore onto go-qrdb's own config
 
@@ -205,7 +208,12 @@ A clustered node's principal is `xkms-cluster-member`, audited as
 `qrdb-service:xkms-cluster-member`. It holds `Grant()` and `ClusterGrant()`:
 `databases:create_raft`, to create a named database on Raft,
 `databases:read`, to read the backend a database is recorded on, and
-`databases:list`, to read every record at start. go-qrdb keeps grants
+`databases:list`, to read every record at start. go-qrdb asks for
+`databases:create` and `databases:create_raft` on a create on Raft, so the
+principal holds both, and they do not keep it from a create on a local
+backend: `pkg/datastore` refuses that one before the call. Code that calls
+`Client().Database().CreateDatabase` itself goes past this check; the
+member's next start then refuses the record. go-qrdb keeps grants
 process-wide by the principal's name, so the name of its own is what keeps
 `ClusterGrant()` from a standalone node in the same process.
 
@@ -303,7 +311,9 @@ func (d *Datastore) Close() error
   3. ensures `name` exists, on the call context:
      `client.Database().GetDatabase(ctx, name)`; on
      any error, creates it with `client.Database().CreateDatabase` on
-     `resolveDatabaseBackend`'s resolved backend. A
+     `resolveDatabaseBackend`'s resolved backend. Under
+     `WithClustered(true)`, `createDatabase` refuses any backend but `raft`
+     before that call, so no record is left. A
      `*qrdbsdk.DBAlreadyExistsError` from `CreateDatabase` (a concurrent
      composition root ensuring the same database) is treated as success —
      the postcondition is "the database exists", not "this call created it".
@@ -553,7 +563,7 @@ read/write linearizability.
 | `dao.ErrNilFactory` / `*dao.DatabaseUnavailableError{Database}` / `*dao.NewDAOError{EntityType, Err}` | `pkg/dao/dao.go` | `dao.New` got no factory, a named database the factory does not serve, or go-qrdb refused the DAO |
 | `compose.ErrNilDAOFactory` / `qrdbstorage.ErrNilKVStore` | `pkg/compose/errors.go`, `pkg/storage/qrdb/kvstore_backend.go` | `FactoryBackend` got no factory, or the factory serves no default store |
 | `*datastore.ErrEnsureDatabase{Name, Err}` | `pkg/datastore/database.go` | `DatabaseKVStore` could not confirm or create the named database; `Err` is go-qrdb's underlying cause (not `*qrdbsdk.DBAlreadyExistsError`, which is treated as success) |
-| `*datastore.ErrDatabaseNotClustered{Name, Backend}` | `pkg/datastore/database.go`, `pkg/server/qrdb_storage.go` | the node is clustered and the database is recorded on a backend other than `raft`; a member's start reports one for each such database |
+| `*datastore.ErrDatabaseNotClustered{Name, Backend}` | `pkg/datastore/database.go`, `pkg/server/qrdb_storage.go` | the node is clustered and the database is recorded, or was to be created, on a backend other than `raft`; a member's start reports one for each such database |
 | `*config.ErrClusteredDatabaseBackend{Name, Backend}` | `pkg/config/datastore.go`, from `config.Validate` | `cluster.enabled` with a `datastore.databases` entry whose backend is not `raft` |
 | `*datastore.ErrDatabaseScope{Name, Err}` | `pkg/datastore/database.go` | the client could not be scoped to the database, which `DatabaseKVStore` does before it looks the database up; the transport has no database plane, for instance |
 | `*datastore.ErrCallContext{Err}` | `pkg/datastore/errors.go` | the bind function of `WithCallContext` failed; the call never reached go-qrdb |
@@ -769,7 +779,9 @@ key-prefixed view over `Datastore` (`storage.NewPrefixBackend(config.Datastore,
 factory as `config["key_storage"]` (a `storage.Backend`) — the SDK-facing
 equivalent of `"key_dir"` before this batch, which every `register_*.go`
 factory (`register_pkcs8`, `register_software`, `register_symmetric`,
-`register_tpm2`) now reads instead. `pkg/backend/tpm2.Config` has exactly
+`register_tpm2`) now reads instead. A host that builds a backend through its
+factory can also pass `config["daos"]`, a DAO factory of the backend's own
+database (`tpm2`, `frost`). `pkg/backend/tpm2.Config` has exactly
 ONE key store: `Keys`, a `pkg/tpm2/store.BlobStore` keeping every blob as a
 `TPMBlob` entity (natural key `<tenant>/<CN>/<ext>`) in the `tpm2` database
 (`store.DatabaseName`). `register_tpm2` builds it over `key_storage` with
@@ -814,7 +826,7 @@ caller's behalf.
 ```go
 func OpenEmbeddedNode(ctx context.Context, opts EmbeddedNodeOptions) (*qrdbnode.Node, ResolvedNodeSeal, error)
 func EmbeddedNodeStorageConfig(cfg *config.Config, sealRes ResolvedNodeSeal) *qrdbsdk.DaemonConfig
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error)
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error)
 ```
 
 (`pkg/embeddednode/embedded_node.go`, moved out of `pkg/server` in this
