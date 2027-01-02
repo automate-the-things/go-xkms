@@ -677,6 +677,83 @@ func TestFederation_AWS_ScopesShareOneSession(t *testing.T) {
 	})
 }
 
+// roundTripFunc is an http.RoundTripper.
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// The provider's refusal has arrived, its body has not, and the caller that
+// asked gives up. The refusal holds for the caller that waits too.
+func TestFederation_RefusalBodyStalls_WaiterGetsRefusal(t *testing.T) {
+	ca := newTenantCA(t)
+	cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), accountID(t, "acme", testAccount))
+	for _, p := range federated {
+		t.Run(string(p), func(t *testing.T) {
+			var asked atomic.Int32
+			srv := startProvider(t, ca, func(w http.ResponseWriter, r *http.Request) {
+				n := asked.Add(1)
+				switch {
+				case n == 2:
+					_, _ = io.Copy(io.Discard, r.Body) // so that the end of the connection is seen
+					w.Header().Set("Content-Length", "100")
+					w.WriteHeader(http.StatusForbidden)
+					_ = http.NewResponseController(w).Flush()
+					<-r.Context().Done()
+				case p == ProviderAWS:
+					answer(w, http.StatusCreated, awsAnswer(time.Now().Add(federationMargin-time.Minute)))
+				default:
+					answer(w, http.StatusOK, `{"access_token":"t","token_type":"Bearer","expires_in":240}`)
+				}
+			})
+
+			src, err := newFederationSource(federationConfig(t, p, srv, cert))
+			if err != nil {
+				t.Fatal(err)
+			}
+			refused := make(chan struct{}) // closed once the status is with the client
+			exchange := src.exchange
+			src.exchange = func(ctx context.Context, client *http.Client, cert *tls.Certificate, scope string) (*Credential, error) {
+				next := client.Transport
+				client.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {
+					resp, err := next.RoundTrip(req)
+					if err == nil && resp.StatusCode == http.StatusForbidden {
+						close(refused)
+					}
+					return resp, err
+				})
+				return exchange(ctx, client, cert, scope)
+			}
+			cache := newCachingSource(src, federationMargin, notRefused).(*cachingSource)
+			wantHeld(t, cache)
+
+			wantRefusal := func(ctx context.Context, who string) {
+				if cred, err := cache.Credential(ctx, testScope); cred != nil || !errors.Is(err, ErrAuthentication) {
+					t.Errorf("%s: Credential = %v, %v; want an AuthError alone", who, cred, err)
+				}
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var wg sync.WaitGroup
+			wg.Go(func() { wantRefusal(ctx, "the caller that asked") })
+			<-refused
+			wg.Go(func() { wantRefusal(t.Context(), "the caller that waited") })
+			waits := func() bool {
+				cache.mu.Lock()
+				defer cache.mu.Unlock()
+				return cache.inFlight[testScope].refs == 2
+			}
+			for !waits() {
+				time.Sleep(time.Millisecond)
+			}
+			cancel()
+			wg.Wait()
+			if n := asked.Load(); n != 2 {
+				t.Errorf("the provider was asked %d times, want 2", n)
+			}
+		})
+	}
+}
+
 func TestFederation_RefreshOutage_ServesHeldCredential(t *testing.T) {
 	for _, p := range federated {
 		t.Run(string(p), func(t *testing.T) {

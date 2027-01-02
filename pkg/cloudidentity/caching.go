@@ -129,8 +129,8 @@ func (s *cachingSource) run(ctx context.Context, scope string, ex *exchange) {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if returned {
-			ex.cred, ex.err = s.settle(ctx, scope, cred, err)
-			ex.abandoned = ex.err != nil && ctx.Err() != nil
+			ex.abandoned = gaveUp(ctx, err)
+			ex.cred, ex.err = s.settle(scope, cred, err, ex.abandoned)
 		} else {
 			ex.abandoned = true
 		}
@@ -141,11 +141,19 @@ func (s *cachingSource) run(ctx context.Context, scope string, ex *exchange) {
 	returned = true
 }
 
+// gaveUp reports whether err, from a source asked with ctx, was caused by the
+// end of ctx. Any other error is the source's own answer, though ctx may have
+// ended since. net/http reports the end of a context by its cause.
+func gaveUp(ctx context.Context, err error) bool {
+	return ctx.Err() != nil && (errors.Is(err, ctx.Err()) || errors.Is(err, context.Cause(ctx)))
+}
+
 // settle turns what the wrapped source returned into the outcome of the
 // exchange, and holds a new credential. When the refresh failed and a held
-// credential stands in, it returns both that credential and the failure. ctx
-// is the one the source was asked with. The caller holds s.mu.
-func (s *cachingSource) settle(ctx context.Context, scope string, cred *Credential, err error) (*Credential, error) {
+// credential stands in, it returns both that credential and the failure.
+// abandoned says that err is the end of the asking caller's context. The
+// caller holds s.mu.
+func (s *cachingSource) settle(scope string, cred *Credential, err error, abandoned bool) (*Credential, error) {
 	switch {
 	case err != nil:
 		cred.Zero()
@@ -170,11 +178,10 @@ func (s *cachingSource) settle(ctx context.Context, scope string, cred *Credenti
 		if held != nil {
 			// A caller that gave up learned nothing about the credential: it
 			// stays held, and a caller that waits asks again.
-			gaveUp := ctx.Err() != nil && errors.Is(err, ctx.Err())
 			switch {
-			case s.bridges == nil, !gaveUp && s.bridges(err):
+			case s.bridges == nil, !abandoned && s.bridges(err):
 				return held.clone(), err
-			case !gaveUp:
+			case !abandoned:
 				held.Zero()
 				delete(s.held, scope)
 			}
