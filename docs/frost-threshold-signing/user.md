@@ -200,7 +200,7 @@ rather than the CLI's own `openFrostShareBackend`
 — the same fail-closed rule applies one level lower: its internal `pkcs8`
 secret store refuses to persist the wrapping key at all unless you set
 `"allow_plaintext_keys": true` in that backend's config
-(`pkg/xkms/register_frost.go:56`), and you accept that this in-memory,
+(`pkg/xkms/register_frost.go`), and you accept that this in-memory,
 per-process store has no other encryption-at-rest layer underneath it (see
 [`engineering.md`](engineering.md)'s "Daemon backend registration" section).
 There is no way to make it silently store the wrapping key in the clear —
