@@ -67,6 +67,7 @@ func TestCredentialSourceExports_NoProviderSDKType(t *testing.T) {
 		reflect.TypeFor[*CloudCredential](),
 		reflect.TypeFor[CloudProvider](),
 		reflect.TypeFor[*CloudAuthError](),
+		reflect.TypeOf(NewFederationCredentialSource),
 	} {
 		exportedPackages(exported, seen, pkgs)
 	}
