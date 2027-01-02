@@ -25,8 +25,10 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math/big"
 	"strings"
 	"time"
 
@@ -353,13 +355,22 @@ func (ca *CA) issueAKCertificate(ctx context.Context, request *CertificateReques
 	return ca.issueAKCertificateNamingEK(ctx, request, pubKey, nil)
 }
 
-// verifiedEK is what an AK certificate records of the EK certificate the CA
-// verified for it: the TCG permanent identifier of that certificate. It is
-// computed when the EK is verified and owns its value, so nothing the
-// caller does with its input afterwards changes it.
+// verifiedEK is what the CA records of the EK certificate it verified for an
+// AK. It is computed when the EK is verified and owns its values, so nothing
+// the caller does with its input afterwards changes it.
 type verifiedEK struct {
 	// permanentID is the hex SHA-256 of the EK certificate's DER.
 	permanentID string
+
+	// virtual is true when the EK certificate carries the virtual TPM
+	// policy: the AK certificate then carries it too.
+	virtual bool
+
+	// commonName and serial are the EK certificate's subject common name and
+	// serial number. The CA names a virtual TPM's AK after the first and
+	// reads the EK's revocation by the second.
+	commonName string
+	serial     *big.Int
 }
 
 // newVerifiedEK records the EK certificate the CA has just verified; nil
@@ -369,7 +380,15 @@ func newVerifiedEK(ekCert *x509.Certificate) *verifiedEK {
 		return nil
 	}
 	digest := sha256.Sum256(ekCert.Raw)
-	return &verifiedEK{permanentID: hex.EncodeToString(digest[:])}
+	ek := &verifiedEK{
+		permanentID: hex.EncodeToString(digest[:]),
+		virtual:     evidence.HasVirtualTPMPolicy(ekCert),
+		commonName:  ekCert.Subject.CommonName,
+	}
+	if ekCert.SerialNumber != nil {
+		ek.serial = new(big.Int).Set(ekCert.SerialNumber)
+	}
+	return ek
 }
 
 // issueAKCertificateNamingEK issues the AK certificate as
@@ -380,6 +399,17 @@ func newVerifiedEK(ekCert *x509.Certificate) *verifiedEK {
 // certificate digest, so it is written only for an EK the CA itself
 // verified, never from a caller-supplied identifier. An appraiser ties the
 // AK to that EK, and so reads the EK's root class, through it.
+//
+// For the EK of a virtual TPM the certificate also carries the virtual TPM
+// policy, and the CA writes its whole subject: the common name is
+// virtualAKCommonNamePrefix and the EK certificate's, and the subject and
+// alternative names of the request are not used, because a name the caller
+// chose could be another machine's. The signed certificate is checked for the
+// policy before it is stored or returned.
+//
+// The certificate replaces an earlier one of the same tenant and name; when
+// the name is another tenant's certificate, that one stays and this issuance
+// is refused with ErrCertificateAlreadyExists.
 func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *CertificateRequest, pubKey crypto.PublicKey, ek *verifiedEK) (*x509.Certificate, error) {
 	if !ca.initialized.Load() {
 		return nil, ErrNotInitialized
@@ -428,7 +458,12 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 		return nil, err
 	}
 
-	akSubject, _, err := StampTenant(request.TenantID, request.Subject.ToPkixName(), nil)
+	subject, sans := request.Subject.ToPkixName(), request.SANS
+	if ek != nil && ek.virtual {
+		profile = virtualTPMProfile{ProfileProvider: profile}
+		subject, sans = pkix.Name{CommonName: virtualAKCommonNamePrefix + ek.commonName}, nil
+	}
+	akSubject, _, err := StampTenant(request.TenantID, subject, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -451,15 +486,24 @@ func (ca *CA) issueAKCertificateNamingEK(ctx context.Context, request *Certifica
 		SignatureAlgorithm: sigAlg,
 		Profile:            profile,
 		Request:            request,
-		SANS:               request.SANS,
+		SANS:               sans,
 		OtherNames:         otherNames,
+		virtualTPM:         ek != nil && ek.virtual,
 	})
 	if err != nil {
 		return nil, err
 	}
+	if ek != nil && ek.virtual {
+		if err := requireVirtualAKPolicy(cert); err != nil {
+			return nil, err
+		}
+	}
 
-	// Store the certificate
-	if err := ca.storeCertificateLocked(ctx, cert); err != nil {
+	// Store the certificate, unless another tenant's holds its name.
+	if err := ca.storeAKCertificateLocked(ctx, cert, request.TenantID); err != nil {
+		if errors.Is(err, ErrCertificateAlreadyExists) {
+			return nil, err
+		}
 		return nil, &errs.Detail{Err: ErrStorageError, Detail: fmt.Sprintf("%v", err)}
 	}
 
