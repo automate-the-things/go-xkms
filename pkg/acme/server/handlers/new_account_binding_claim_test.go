@@ -124,8 +124,8 @@ func (d *claimRendezvousDAO) Get(ctx context.Context, id uint64) (*entities.Exte
 	return binding, err
 }
 
-func (d *claimRendezvousDAO) OpenMACKey(binding *entities.ExternalAccountBinding) (string, error) {
-	return d.GenericDAO.(storage.BindingKeyOpener).OpenMACKey(binding)
+func (d *claimRendezvousDAO) OpenMACKey(ctx context.Context, binding *entities.ExternalAccountBinding) (string, error) {
+	return d.GenericDAO.(storage.BindingKeyOpener).OpenMACKey(ctx, binding)
 }
 
 // TestNewAccount_TwoServersOneStoreCreateOneAccount: two servers on one store

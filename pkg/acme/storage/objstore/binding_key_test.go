@@ -17,34 +17,29 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
-	"encoding/json"
-	"log/slog"
+	"errors"
 	"testing"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
-	qrdbnode "github.com/jeremyhahn/go-qrdb/sdk/go/node"
 	"github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/storage"
-	"github.com/jeremyhahn/go-xkms/pkg/embeddednode/serviceprincipal"
-	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	xkmsstorage "github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/kvadapter"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil"
-	"github.com/jeremyhahn/go-xkms/pkg/testutil/barriertest"
+	"github.com/jeremyhahn/go-xkms/pkg/testutil/dektest"
 )
 
 const testBindingKey = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY"
 
 // bindingKeyFixture is a tenant-aware factory over a raw store the test can
-// read, sealing on a real barrier registry.
+// read, encrypting under a keyring the test can make unavailable.
 type bindingKeyFixture struct {
-	raw      xkmsstorage.Backend
-	registry *seal.BarrierRegistry
-	factory  *TenantAwareFactory
+	raw     xkmsstorage.Backend
+	keyring *dektest.Keyring
+	factory *TenantAwareFactory
 }
 
 func newBindingKeyFixture(t *testing.T) *bindingKeyFixture {
@@ -52,12 +47,12 @@ func newBindingKeyFixture(t *testing.T) *bindingKeyFixture {
 	raw := xkmsstorage.NewMemory()
 	kv, err := kvadapter.New(raw)
 	require.NoError(t, err)
-	registry := barriertest.NewRegistry(t)
-	sealer, err := NewBarrierKeySealer(registry)
+	keyring := dektest.New(t)
+	sealer, err := NewKeyringKeySealer(keyring, dektest.ServiceContext)
 	require.NoError(t, err)
 	factory, err := NewTenantAwareFactoryFromKVStore(kv, WithBindingKeySealer(sealer))
 	require.NoError(t, err)
-	return &bindingKeyFixture{raw: raw, registry: registry, factory: factory}
+	return &bindingKeyFixture{raw: raw, keyring: keyring, factory: factory}
 }
 
 func (f *bindingKeyFixture) dao(t *testing.T, tenantID string) *bindingDAO {
@@ -110,9 +105,8 @@ func TestBindingKey_StoredEncrypted(t *testing.T) {
 		},
 	}
 	f := newBindingKeyFixture(t)
-	barriertest.RegisterTenant(t, f.registry, "own-barrier")
 	for name, write := range writes {
-		for _, tenantID := range []string{"", "no-barrier", "own-barrier"} {
+		for _, tenantID := range []string{"", "tenant-a", "tenant-b"} {
 			t.Run(name+"/"+tenantID, func(t *testing.T) {
 				kid := "kid-" + name + "-" + tenantID
 				d := f.dao(t, tenantID)
@@ -122,7 +116,7 @@ func TestBindingKey_StoredEncrypted(t *testing.T) {
 				stored, err := d.Get(ctx, entities.StringToEntityID(kid))
 				require.NoError(t, err)
 				assert.Empty(t, stored.MACKey, "a read does not open the key")
-				key, err := d.OpenMACKey(stored)
+				key, err := d.OpenMACKey(ctx, stored)
 				require.NoError(t, err)
 				assert.Equal(t, testBindingKey, key)
 
@@ -138,111 +132,103 @@ func TestBindingKey_StoredEncrypted(t *testing.T) {
 	}
 }
 
-// TestBindingKey_TenantBarrierNotLoaded: on a node whose registry places
-// tenant barriers in the volume catalog, a tenant that has a barrier which is
-// not loaded is refused, and a tenant without one is sealed on the system
-// barrier. The registry's lookup gives the same error for both.
-func TestBindingKey_TenantBarrierNotLoaded(t *testing.T) {
-	node := newBarrierTenantNode(t)
-	registry := node.BarrierRegistry()
-	require.NotNil(t, registry)
-	ctx, err := node.ServiceContext(t.Context())
-	require.NoError(t, err)
-	_, err = node.Services().Tenant.CreateTenant(ctx, "own-barrier", "Own Barrier",
-		qrdbsdk.TenantIsolationBarrier, qrdbsdk.WithBarrierAutoUnseal(true), testutil.NoFirstAdmin())
-	require.NoError(t, err)
-
-	sealer, err := NewBarrierKeySealer(registry)
-	require.NoError(t, err)
-	envelope := func(tenantID string) sealedBindingKey {
-		t.Helper()
-		sealed, err := sealer.SealBindingKey(ctx, tenantID, "kid", testBindingKey)
-		require.NoError(t, err)
-		var out sealedBindingKey
-		require.NoError(t, json.Unmarshal(sealed, &out))
-		return out
-	}
-	require.True(t, envelope("own-barrier").TenantBarrier)
-
-	// The barrier leaves the registry; the tenant's catalog record stays.
-	require.NoError(t, registry.RemoveTenant("own-barrier"))
-	for _, tenantID := range []string{"own-barrier", "no-barrier"} {
-		_, err = registry.Tenant(tenantID)
-		require.ErrorIs(t, err, seal.ErrTenantNotFound)
-	}
-
-	sealed, err := sealer.SealBindingKey(ctx, "own-barrier", "kid", testBindingKey)
-	require.ErrorIs(t, err, errTenantBarrierNotLoaded)
-	require.Empty(t, sealed)
-	require.False(t, envelope("no-barrier").TenantBarrier)
+// requestRecorder keeps the requests a sealer makes of its keyring.
+type requestRecorder struct {
+	*dektest.Keyring
+	encrypted []*transport.TenantDEKEncryptRequest
+	decrypted []*transport.TenantDEKDecryptRequest
 }
 
-// newBarrierTenantNode boots a real standalone node that hosts tenants with
-// barriers of their own. A node serves a volume pool from the boot after the
-// one that added it to the catalog, so the node is booted twice.
-func newBarrierTenantNode(t *testing.T) *qrdbnode.Node {
-	t.Helper()
-	cfg := qrdbsdk.DefaultDaemonConfig()
-	cfg.Raft.DataDir = t.TempDir()
-	cfg.Databases = []qrdbsdk.DaemonDatabaseConfig{{Name: "default", Backend: "pebble"}}
-	cfg.Protocols.REST = false
-	cfg.Protocols.GRPC = false
-	cfg.Protocols.QUIC = false
-	cfg.Protocols.Unix = false
-	cfg.Protocols.MCP = false
-	cfg.Storage.VolumePools = []qrdbsdk.DaemonVolumePoolConfig{{Name: "default", Path: t.TempDir()}}
-	cfg.Seal.Enabled = true
-	cfg.Seal.Strategy = string(seal.StrategyPassphrase)
-	boot := func() *qrdbnode.Node {
-		t.Helper()
-		node, err := qrdbnode.NewStandaloneNode(context.Background(), cfg, nil, serviceprincipal.Option(),
-			qrdbnode.WithSealPassphrase([]byte("node-passphrase")),
-			qrdbnode.WithTenantIsolation(),
-			qrdbnode.WithDefaultTenantEntitlements(&qrdbsdk.Entitlements{
-				AllowedIsolationModes:     []string{string(qrdbsdk.TenantIsolationBarrier)},
-				AllowVolumeStorage:        true,
-				AllowSystemManagedBarrier: true,
-			}))
-		require.NoError(t, err)
-		return node
-	}
-
-	first := boot()
-	services := first.Services()
-	_, bootErr := qrdbsdk.FirstBootInitialize(context.Background(), qrdbsdk.FirstBootDependencies{
-		Tenants: services.Tenant,
-		Users:   services.User,
-		Roles:   services.Role,
-		Logger:  slog.New(slog.DiscardHandler),
-	})
-	admin := qrdbsdk.ContextWithTenant(qrdbsdk.WithIdentity(context.Background(), &qrdbsdk.Identity{
-		Subject:  "pool-admin",
-		TenantID: qrdbsdk.SystemTenantID,
-		Roles:    []string{qrdbsdk.SystemRoleID(qrdbsdk.SystemTenantID, qrdbsdk.RoleNameAdmin)},
-	}), qrdbsdk.SystemTenantID)
-	_, createErr := first.Client().VolumePools().CreatePool(admin, &transport.CreateVolumePoolRequest{Name: "default"})
-	require.NoError(t, first.Close())
-	require.NoError(t, bootErr)
-	require.NoError(t, createErr)
-
-	node := boot()
-	t.Cleanup(func() { require.NoError(t, node.Close()) })
-	require.False(t, node.IsSealed())
-	return node
+func (r *requestRecorder) TenantDEKEncrypt(ctx context.Context, req *transport.TenantDEKEncryptRequest) (*transport.TenantDEKEncryptResponse, error) {
+	r.encrypted = append(r.encrypted, req)
+	return r.Keyring.TenantDEKEncrypt(ctx, req)
 }
 
-// TestBindingKey_LaterTenantBarrier: a key sealed before its tenant had a
-// barrier still opens once the tenant has one.
-func TestBindingKey_LaterTenantBarrier(t *testing.T) {
+func (r *requestRecorder) TenantDEKDecrypt(ctx context.Context, req *transport.TenantDEKDecryptRequest) (*transport.TenantDEKDecryptResponse, error) {
+	r.decrypted = append(r.decrypted, req)
+	return r.Keyring.TenantDEKDecrypt(ctx, req)
+}
+
+// TestBindingKey_SystemTenantKeyring: the records of every ACME tenant are in
+// the system tenant's store, so its keyring is the one used, and the ACME
+// tenant and the key identifier are in the associated data.
+func TestBindingKey_SystemTenantKeyring(t *testing.T) {
+	keyring := &requestRecorder{Keyring: dektest.New(t)}
+	sealer, err := NewKeyringKeySealer(keyring, dektest.ServiceContext)
+	require.NoError(t, err)
+	seen := map[string]bool{}
+	for _, b := range [][2]string{{"", "kid"}, {"tenant-a", "kid"}, {"tenant-b", "kid"}, {"tenant-a", "kid-2"}, {"tenant-a/kid", "2"}} {
+		sealed, err := sealer.SealBindingKey(t.Context(), b[0], b[1], testBindingKey)
+		require.NoError(t, err)
+		_, err = sealer.OpenBindingKey(t.Context(), b[0], b[1], sealed)
+		require.NoError(t, err)
+		enc, dec := keyring.encrypted[len(keyring.encrypted)-1], keyring.decrypted[len(keyring.decrypted)-1]
+		assert.Equal(t, qrdbsdk.SystemTenantID, enc.TenantID)
+		assert.Equal(t, qrdbsdk.SystemTenantID, dec.TenantID)
+		assert.Empty(t, enc.KeyName)
+		assert.Empty(t, dec.KeyName)
+		assert.Equal(t, enc.AAD, dec.AAD)
+		assert.False(t, seen[string(enc.AAD)], "associated data is one binding's alone")
+		seen[string(enc.AAD)] = true
+	}
+}
+
+// TestBindingKey_KeyringUnavailable: a keyring that cannot be read is an
+// error on every write path and on open, and nothing is stored.
+func TestBindingKey_KeyringUnavailable(t *testing.T) {
 	ctx := context.Background()
 	f := newBindingKeyFixture(t)
-	d := f.dao(t, "late")
-	binding := testBinding("late", "kid-late")
+	d := f.dao(t, "tenant-a")
+	binding := testBinding("tenant-a", "kid-a")
 	require.NoError(t, d.Save(ctx, binding))
-	barriertest.RegisterTenant(t, f.registry, "late")
-	key, err := d.OpenMACKey(binding)
+	before, err := f.raw.List(ctx, "")
+	require.NoError(t, err)
+
+	unavailable := errors.New("keyring unavailable")
+	f.keyring.SetUnavailable(unavailable)
+	_, err = d.OpenMACKey(ctx, binding)
+	require.ErrorIs(t, err, unavailable)
+	refused := testBinding("tenant-a", "kid-c")
+	require.ErrorIs(t, d.Save(ctx, refused), unavailable)
+	_, err = d.SaveIfAbsent(ctx, refused)
+	require.ErrorIs(t, err, unavailable)
+	_, err = d.CompareAndSwap(ctx, binding, refused)
+	require.ErrorIs(t, err, unavailable)
+	assert.Empty(t, refused.SealedMACKey)
+	after, err := f.raw.List(ctx, "")
+	require.NoError(t, err)
+	assert.Equal(t, before, after, "a refused binding stores nothing")
+
+	f.keyring.SetUnavailable(nil)
+	key, err := d.OpenMACKey(ctx, binding)
 	require.NoError(t, err)
 	assert.Equal(t, testBindingKey, key)
+}
+
+// TestBindingKey_ServiceContext: the keyring is called on the context the
+// node's binder returns, and not called when the binder fails.
+func TestBindingKey_ServiceContext(t *testing.T) {
+	keyring := &requestRecorder{Keyring: dektest.New(t)}
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	sealer, err := NewKeyringKeySealer(keyring, func(context.Context) (context.Context, error) { return canceled, nil })
+	require.NoError(t, err)
+	_, err = sealer.SealBindingKey(t.Context(), "tenant-a", "kid", testBindingKey)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = sealer.OpenBindingKey(t.Context(), "tenant-a", "kid", []byte("sealed"))
+	require.ErrorIs(t, err, context.Canceled)
+	require.Len(t, keyring.encrypted, 1)
+	require.Len(t, keyring.decrypted, 1)
+
+	noPrincipal := errors.New("no service principal")
+	sealer, err = NewKeyringKeySealer(keyring, func(context.Context) (context.Context, error) { return nil, noPrincipal })
+	require.NoError(t, err)
+	_, err = sealer.SealBindingKey(t.Context(), "tenant-a", "kid", testBindingKey)
+	require.ErrorIs(t, err, noPrincipal)
+	_, err = sealer.OpenBindingKey(t.Context(), "tenant-a", "kid", []byte("sealed"))
+	require.ErrorIs(t, err, noPrincipal)
+	assert.Len(t, keyring.encrypted, 1)
+	assert.Len(t, keyring.decrypted, 1)
 }
 
 // TestBindingKey_Refusals: a key is never written in the clear, and never
@@ -250,7 +236,6 @@ func TestBindingKey_LaterTenantBarrier(t *testing.T) {
 func TestBindingKey_Refusals(t *testing.T) {
 	ctx := context.Background()
 	f := newBindingKeyFixture(t)
-	barriertest.RegisterTenant(t, f.registry, "tenant-a")
 	d := f.dao(t, "tenant-a")
 	binding := testBinding("tenant-a", "kid-a")
 	require.NoError(t, d.Save(ctx, binding))
@@ -258,25 +243,34 @@ func TestBindingKey_Refusals(t *testing.T) {
 	t.Run("another binding", func(t *testing.T) {
 		other := *binding
 		other.ID = "kid-b"
-		_, err := d.OpenMACKey(&other)
-		require.ErrorIs(t, err, ErrBindingKeyMismatch)
+		_, err := d.OpenMACKey(ctx, &other)
+		require.ErrorIs(t, err, dektest.ErrAuthenticationFailed)
 	})
 	t.Run("another tenant", func(t *testing.T) {
 		other := *binding
 		other.TenantID = "tenant-b"
-		_, err := d.OpenMACKey(&other)
-		require.ErrorIs(t, err, seal.ErrTenantNotFound)
+		_, err := d.OpenMACKey(ctx, &other)
+		require.ErrorIs(t, err, dektest.ErrAuthenticationFailed)
 	})
-	t.Run("a sealed tenant barrier is not replaced by the system barrier", func(t *testing.T) {
-		tb, err := f.registry.Tenant("tenant-a")
-		require.NoError(t, err)
-		require.NoError(t, tb.Barrier().Seal())
-		_, err = d.OpenMACKey(binding)
-		require.ErrorIs(t, err, seal.ErrSealed)
-		require.ErrorIs(t, d.Save(ctx, testBinding("tenant-a", "kid-c")), seal.ErrSealed)
+	t.Run("moved to another stored record", func(t *testing.T) {
+		for _, target := range []*entities.ExternalAccountBinding{
+			testBinding("tenant-a", "kid-moved"), testBinding("tenant-b", "kid-a"),
+		} {
+			to := f.dao(t, target.TenantID)
+			target.MACKey, target.SealedMACKey = "", binding.SealedMACKey
+			require.NoError(t, to.Save(ctx, target))
+			stored, err := to.Get(ctx, entities.StringToEntityID(target.ID))
+			require.NoError(t, err)
+			_, err = to.OpenMACKey(ctx, stored)
+			require.ErrorIs(t, err, dektest.ErrAuthenticationFailed)
+		}
+	})
+	t.Run("another keyring", func(t *testing.T) {
+		_, err := newBindingKeyFixture(t).dao(t, "tenant-a").OpenMACKey(ctx, binding)
+		require.ErrorIs(t, err, dektest.ErrAuthenticationFailed)
 	})
 	t.Run("a record without an encrypted key", func(t *testing.T) {
-		_, err := d.OpenMACKey(&entities.ExternalAccountBinding{ID: "old"})
+		_, err := d.OpenMACKey(ctx, &entities.ExternalAccountBinding{ID: "old"})
 		require.ErrorIs(t, err, ErrBindingKeyNotSealed)
 	})
 	t.Run("no sealer", func(t *testing.T) {
@@ -289,11 +283,13 @@ func TestBindingKey_Refusals(t *testing.T) {
 		require.ErrorIs(t, unsealed.Save(ctx, testBinding("", "kid-n")), ErrNoBindingKeySealer)
 		_, err = unsealed.SaveIfAbsent(ctx, testBinding("", "kid-n"))
 		require.ErrorIs(t, err, ErrNoBindingKeySealer)
-		_, err = unsealed.(storage.BindingKeyOpener).OpenMACKey(binding)
+		_, err = unsealed.(storage.BindingKeyOpener).OpenMACKey(ctx, binding)
 		require.ErrorIs(t, err, ErrNoBindingKeySealer)
 	})
-	t.Run("no registry", func(t *testing.T) {
-		_, err := NewBarrierKeySealer(nil)
-		require.ErrorIs(t, err, seal.ErrNilSystemBarrier)
+	t.Run("no keyring or service context", func(t *testing.T) {
+		_, err := NewKeyringKeySealer(nil, dektest.ServiceContext)
+		require.ErrorIs(t, err, ErrNoKeyring)
+		_, err = NewKeyringKeySealer(dektest.New(t), nil)
+		require.ErrorIs(t, err, ErrNoKeyring)
 	})
 }

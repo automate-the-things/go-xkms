@@ -14,6 +14,8 @@
 package storage
 
 import (
+	"context"
+
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 	"github.com/jeremyhahn/go-xkms/pkg/acme/entities"
 )
@@ -48,7 +50,7 @@ type Factory interface {
 // records hold the MAC key encrypted. OpenMACKey returns the base64url MAC key
 // of a binding the DAO read; only the check of a binding's MAC calls it.
 type BindingKeyOpener interface {
-	OpenMACKey(binding *entities.ExternalAccountBinding) (string, error)
+	OpenMACKey(ctx context.Context, binding *entities.ExternalAccountBinding) (string, error)
 }
 
 // TenantAwareFactory extends Factory with tenant-scoped DAO creation.

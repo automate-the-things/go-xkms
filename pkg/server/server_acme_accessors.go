@@ -14,6 +14,7 @@
 package server
 
 import (
+	"context"
 	"log/slog"
 
 	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
@@ -43,6 +44,21 @@ func (s *Server) QRDBClient() *qrdbsdk.Client {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.qrdbClient
+}
+
+// SystemServiceContext returns the binder that puts the embedded node's
+// service principal, in the system tenant, on a context, or nil when the
+// server hosts no node. A composing binary hands it to a feature that calls
+// QRDBClient as the server itself and not as the caller of a request -- e.g.
+// the ACME store, which encrypts external account binding MAC keys under the
+// system tenant's data-encryption keyring.
+func (s *Server) SystemServiceContext() func(context.Context) (context.Context, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.qrdbNode == nil {
+		return nil
+	}
+	return s.systemServiceContext()
 }
 
 // Datastore returns the server's single shared datastore -- its go-qrdb
