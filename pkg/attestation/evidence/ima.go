@@ -143,7 +143,7 @@ type IMAEntry struct {
 	PCR int
 	// Template is the template name, one of the IMATemplate constants, as
 	// the list supplies it. Neither the entry's template digest nor the
-	// register covers it: Kind says what the entry measures.
+	// register covers it, so it does not prove what the entry measures.
 	Template string
 	// Data is the template data, which the register's bank hashes.
 	Data []byte
@@ -176,65 +176,6 @@ type IMAEntry struct {
 	// file was open for writing while it was read).
 	Violation bool
 }
-
-// IMAEntryKind is what an entry measures: a file or a buffer.
-type IMAEntryKind int
-
-const (
-	// IMAKindUnknown: the entry's data fits a file and a buffer alike.
-	IMAKindUnknown IMAEntryKind = iota
-	// IMAKindFile: the entry measures a file.
-	IMAKindFile
-	// IMAKindBuffer: the entry measures a buffer.
-	IMAKindBuffer
-)
-
-// Kind reports what the entry measures, from its template data alone. The
-// list's template name is not covered by the quote, and ima-sig and ima-buf
-// data have the same three fields, so either name can be written over the
-// other; the result is the same under both. A file's third field is empty or
-// a signature the kernel took from an extended attribute, whose first byte
-// is its type. A buffer's is the measured buffer, which the kernel never
-// records empty and whose digest is the entry's own. An entry both fit is
-// IMAKindUnknown. The other templates have field counts of their own and
-// measure files.
-func (e *IMAEntry) Kind() IMAEntryKind {
-	var field []byte
-	switch e.Template {
-	case IMATemplateNG, IMATemplateModsig:
-		return IMAKindFile
-	case IMATemplateSig:
-		field = e.Signature
-	case IMATemplateBuf:
-		field = e.Buffer
-	default:
-		return IMAKindUnknown
-	}
-	if len(field) == 0 {
-		return IMAKindFile
-	}
-	// A digest this process cannot compute rules nothing out.
-	if e.FileHash.Available() {
-		h := e.FileHash.New()
-		h.Write(field)
-		if !bytes.Equal(h.Sum(nil), e.FileDigest) {
-			return IMAKindFile
-		}
-	}
-	switch field[0] {
-	case imaXattrDigsig, imaXattrPortableDigsig, imaXattrVerityDigsig:
-		return IMAKindUnknown
-	}
-	return IMAKindBuffer
-}
-
-// The types of the signatures the kernel records in a sig field
-// (security/integrity/integrity.h, enum evm_ima_xattr_type).
-const (
-	imaXattrDigsig         = 3 // EVM_IMA_XATTR_DIGSIG
-	imaXattrPortableDigsig = 5 // EVM_XATTR_PORTABLE_DIGSIG
-	imaXattrVerityDigsig   = 6 // IMA_VERITY_DIGSIG
-)
 
 // IMALog is a parsed measurement list.
 type IMALog struct {

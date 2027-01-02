@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
@@ -130,6 +131,41 @@ type phoneTransport interface {
 	Send(ctx context.Context, message []byte) error
 	Receive(ctx context.Context) ([]byte, error)
 	SendAndReceive(ctx context.Context, message []byte) ([]byte, error)
+}
+
+// userVerbTimeout is how long a verb the phone may ask its user about first,
+// for at most 60 seconds, has for its request and the answer together.
+const userVerbTimeout = 120 * time.Second
+
+// timedBus gives each Send and each Receive on a bus its own timeout. An
+// operation that runs into it ends with pairingproto.ErrTimeout as its cause,
+// as the bus's own operation timeout does.
+type timedBus struct {
+	phoneTransport
+	timeout time.Duration
+}
+
+// Send sends one message within the timeout.
+func (b *timedBus) Send(ctx context.Context, message []byte) error {
+	ctx, cancel := context.WithTimeoutCause(ctx, b.timeout, pairingproto.ErrTimeout)
+	defer cancel()
+	return b.phoneTransport.Send(ctx, message)
+}
+
+// Receive receives one message within the timeout.
+func (b *timedBus) Receive(ctx context.Context) ([]byte, error) {
+	ctx, cancel := context.WithTimeoutCause(ctx, b.timeout, pairingproto.ErrTimeout)
+	defer cancel()
+	return b.phoneTransport.Receive(ctx)
+}
+
+// SendAndReceive sends a message and receives the answer, each within the
+// timeout.
+func (b *timedBus) SendAndReceive(ctx context.Context, message []byte) ([]byte, error) {
+	if err := b.Send(ctx, message); err != nil {
+		return nil, err
+	}
+	return b.Receive(ctx)
 }
 
 // Transport implements the transport.Transport interface over USB AOA.
@@ -307,6 +343,77 @@ func (t *Transport) WithNoiseConfig(cfg *NoiseConfig) *Transport {
 	return t
 }
 
+// operationTimeout is the timeout of one Send or Receive on the bus, for the
+// handshake and for every verb without a longer one of its own.
+func (t *Transport) operationTimeout() time.Duration {
+	if t.config.Timeout > 0 {
+		return t.config.Timeout
+	}
+	return pairingproto.DefaultUSBOperationTimeout
+}
+
+// asksUser reports whether the phone may ask its user about a verb before it
+// answers.
+func asksUser(method string) bool {
+	switch method {
+	case methodPasswordStoreUnlock,
+		methodPasswordVaultStatus,
+		methodPasswordVaultEnroll,
+		methodPasswordVaultRotate,
+		methodPasswordVaultRemoveFactor,
+		methodPasswordVaultRecover:
+		return true
+	default:
+		return false
+	}
+}
+
+// exchange sends the message of a verb on bus and receives the answer. A verb
+// the phone may ask its user about has userVerbTimeout for both together; any
+// other has the operation timeout for each.
+func (t *Transport) exchange(ctx context.Context, bus phoneTransport, method string, message []byte) ([]byte, error) {
+	if !asksUser(method) {
+		timed := &timedBus{phoneTransport: bus, timeout: t.operationTimeout()}
+		return timed.SendAndReceive(ctx, message)
+	}
+	ctx, cancel := context.WithTimeoutCause(ctx, userVerbTimeout, pairingproto.ErrTimeout)
+	defer cancel()
+	if err := bus.Send(ctx, message); err != nil {
+		return nil, err
+	}
+	return bus.Receive(ctx)
+}
+
+// decodeReply decodes the reply to the request with the given ID. The ID is
+// compared before the rest is decoded, so matched is right even when a reply
+// that belongs to the request fails to decode.
+func decodeReply(plaintext []byte, id uint64) (resp *pairingproto.Response, matched bool, err error) {
+	var envelope struct {
+		ID uint64 `json:"id"`
+	}
+	if err := json.Unmarshal(plaintext, &envelope); err != nil {
+		return nil, false, fmt.Errorf("failed to decode response: %w", err)
+	}
+	if envelope.ID != id {
+		return nil, false, fmt.Errorf("response has ID %d, the request has %d", envelope.ID, id)
+	}
+	resp, err = pairingproto.DecodeResponse(plaintext)
+	if err != nil {
+		return nil, true, fmt.Errorf("failed to decode response: %w", err)
+	}
+	return resp, true, nil
+}
+
+// busConfig configures the bus. Its operation timeout bounds each Send and
+// each Receive of every verb, so it is the longest a verb may need; exchange
+// applies the verb's own.
+func (t *Transport) busConfig() *pairingproto.USBTransportConfig {
+	cfg := pairingproto.DefaultUSBTransportConfig()
+	cfg.OperationTimeout = max(t.operationTimeout(), userVerbTimeout)
+	cfg.Logger = t.log
+	return cfg
+}
+
 // Connect opens the USB AOA channel, performs the identity exchange, and runs
 // the Noise XX handshake. It fails without touching the bus when no pairing
 // keys are configured.
@@ -358,13 +465,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	}()
 
 	if t.phoneUSB == nil {
-		usbCfg := pairingproto.DefaultUSBTransportConfig()
-		if t.config.Timeout > 0 {
-			usbCfg.OperationTimeout = t.config.Timeout
-		}
-		usbCfg.Logger = t.log
-
-		usb, err := pairingproto.NewUSBTransport(usbCfg)
+		usb, err := pairingproto.NewUSBTransport(t.busConfig())
 		if err != nil {
 			return fmt.Errorf("%w: %w", transport.ErrConnectionFailed, err)
 		}
@@ -398,7 +499,7 @@ func (t *Transport) Connect(ctx context.Context) error {
 	// responder always expects it, and it binds the phone's attestation
 	// fingerprint into the prologue.
 	if err := pairingproto.PerformHandshake(ctx, &pairingproto.HandshakeConfig{
-		Transport:                 t.phoneUSB,
+		Transport:                 &timedBus{phoneTransport: t.phoneUSB, timeout: t.operationTimeout()},
 		Session:                   session,
 		Logger:                    t.log,
 		LocalStaticPublicKey:      session.LocalStaticPublicKey(),
@@ -543,8 +644,16 @@ func (t *Transport) Conn() interface{} {
 // Request performs a unary request/response operation over the encrypted USB
 // channel. The method parameter becomes the JSON-RPC method name and req its
 // params; the JSON-RPC result is unmarshalled into resp.
+//
+// Sending the request and receiving the answer each have the configured
+// timeout; a verb the phone may ask its user about has userVerbTimeout for
+// both together. An earlier end of ctx wins, but a request that waits behind
+// another one notices it only when its own turn comes. A reply that cannot be
+// matched to the request by its ID is refused with ErrInvalidResponse and
+// leaves the transport disconnected: Close it and connect again.
 func (t *Transport) Request(ctx context.Context, method string, req, resp interface{}) error {
-	plaintext, err := pairingproto.EncodeRequest(pairingproto.NewRequest(method, req))
+	rpcReq := pairingproto.NewRequest(method, req)
+	plaintext, err := pairingproto.EncodeRequest(rpcReq)
 	if err != nil {
 		return &errs.Detail{Err: transport.ErrInvalidRequest, Detail: fmt.Sprintf("failed to marshal request: %v", err)}
 	}
@@ -571,7 +680,7 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 	// The snapshot, not the field: Close nils the field under busMu to end a
 	// stalled request, and this call must still be operating on the bus it
 	// started against.
-	responseCiphertext, err := bus.SendAndReceive(ctx, ciphertext)
+	responseCiphertext, err := t.exchange(ctx, bus, method, ciphertext)
 	if err != nil {
 		t.connected = false
 		return &errs.Detail{Err: transport.ErrConnectionFailed, Detail: fmt.Sprintf("%v", err)}
@@ -579,12 +688,18 @@ func (t *Transport) Request(ctx context.Context, method string, req, resp interf
 
 	responsePlaintext, err := t.session.Decrypt(responseCiphertext)
 	if err != nil {
+		t.connected = false
 		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("failed to decrypt response: %v", err)}
 	}
 
-	rpcResp, err := pairingproto.DecodeResponse(responsePlaintext)
+	rpcResp, matched, err := decodeReply(responsePlaintext, rpcReq.ID)
+	if !matched {
+		// The exchange is out of step: the reply to this request may still
+		// come, and the next request would read it.
+		t.connected = false
+	}
 	if err != nil {
-		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: fmt.Sprintf("failed to decode response: %v", err)}
+		return &errs.Detail{Err: transport.ErrInvalidResponse, Detail: err.Error()}
 	}
 	if rpcResp.Error != nil {
 		return rpcError(rpcResp.Error)
