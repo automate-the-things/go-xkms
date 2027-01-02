@@ -52,6 +52,19 @@ func TestEnsureFrostSecretSealKey_SymmetricBackends(t *testing.T) {
 	}
 }
 
+// TestEnsureFrostSecretSealKey_OperatorKeyStaysTheBarriers checks that the CMK
+// an operator configured for the barrier is not stored as the FROST key, which
+// is created instead.
+func TestEnsureFrostSecretSealKey_OperatorKeyStaysTheBarriers(t *testing.T) {
+	s := newMinimalServer(t, &config.Config{})
+	provider := &awsKMSProvider{operatorKeyID: "alias/barrier"}
+
+	_, err := s.ensureFrostSecretSealKey("awskms", provider)
+	require.NoError(t, err)
+	assert.False(t, provider.saveCalled)
+	assert.True(t, provider.generateCalled)
+}
+
 // TestInitializeBackends_FrostFailureWraps names a FROST secret backend that
 // was never initialized: backend initialization fails and names FROST.
 func TestInitializeBackends_FrostFailureWraps(t *testing.T) {
