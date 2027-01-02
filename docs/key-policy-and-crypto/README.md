@@ -2,7 +2,7 @@
 
 > **Status: NORMATIVE** · Feature: `key-policy-and-crypto` · Repo: `go-xkms` · Last verified: 2026-12-27
 
-Status: shipped ([#1681](../../../../issues/1681)): the key management RPCs
+Status: shipped ([#1733](../../../../issues/1733)): the key management RPCs
 and the crypto utilities are served. SPEC row:
 [key-policy-and-crypto](../SPEC.md#features). Key states, scheduled deletion,
 the key quota and deletion protection: [engineering.md](engineering.md).
@@ -116,7 +116,9 @@ without a key-version store are refused when the policy is set. A policy without
 the scheduler, is never rotated by it. A disabled, revoked or pending-deletion
 key is skipped, and so is a key whose whole-key deletion is unresolved. On several nodes a due key is rotated once. Each tick rotates
 at most 100 keys per tenant, oldest due date first, and leaves the rest to the
-next tick.
+next tick. A tick more than one minute ahead of the process clock is refused
+with `RotationTickAheadError` and rotates nothing; `xkmsd` logs it and carries
+on with the next tick. A host that embeds the service passes the current time.
 
 A key with usage limits also rotates because of use (`kms-rotate-on-limit`).
 `rotate_at_percent`, set with the limits by `SetKeySafety`, is the usage
@@ -171,7 +173,7 @@ written to the audit log with the actor `scheduler`, the actions
 `target_tenant`; a failure is recorded with the outcome `deny` and its error.
 The gauge `xkms_keys_rotation_overdue` is the number of due keys the last tick
 did not rotate: those whose rotation failed, and those past the per-tenant
-limit.
+limit. A refused tick leaves it at the last complete tick's count.
 
 A pinned or certified key that is due is skipped with the reason
 `RotateScopeKeys` gives, audited as `keys:rotate:scheduled:skip`. The scheduler

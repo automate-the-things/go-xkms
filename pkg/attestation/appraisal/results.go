@@ -50,7 +50,8 @@ const resultsEntityType = "attestation_results"
 const maxResultAttempts = 4
 
 var (
-	// ErrResultsConfig is returned by NewResults without a store.
+	// ErrResultsConfig is returned by NewResults without a store, a nil
+	// *DAOResultStore included.
 	ErrResultsConfig = errors.New("attestation results: a result store is required")
 
 	// ErrResultContended reports that the latest result of an attestation
@@ -132,7 +133,7 @@ type Results struct {
 
 // NewResults returns the attestation results kept in store.
 func NewResults(store ResultStore) (*Results, error) {
-	if store == nil {
+	if s, ok := store.(*DAOResultStore); store == nil || ok && s == nil {
 		return nil, ErrResultsConfig
 	}
 	return &Results{store: store}, nil
@@ -180,9 +181,136 @@ func resultPrefix(tenant string) (string, error) {
 	return tenant + resultSegment, nil
 }
 
+// checkResultFormat refuses a result format version that is not the one
+// this code reads and writes.
+func checkResultFormat(version int) error {
+	if version != ResultFormatVersion {
+		return fmt.Errorf("%w: %d, want %d", ErrUnsupportedResultFormat, version, ResultFormatVersion)
+	}
+	return nil
+}
+
+// exactMembers returns the members of the JSON object data by their exact
+// names, and refuses an object that has another spelling of one of names.
+// encoding/json matches a member to a struct field without regard to case,
+// and the last match counts, so FORMAT_VERSION could stand in for
+// format_version or override it. No writer of this format writes another
+// spelling, so an object with one is ErrUnsupportedResultFormat.
+func exactMembers(data []byte, names ...string) (map[string]json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(data, &members); err != nil {
+		return nil, err
+	}
+	for member := range members {
+		for _, name := range names {
+			if member != name && strings.EqualFold(member, name) {
+				return nil, fmt.Errorf("%w: member %q is not spelled %q", ErrUnsupportedResultFormat, member, name)
+			}
+		}
+	}
+	return members, nil
+}
+
+// decodeResult is the one decoder of a stored result. It reads the format
+// version before anything else, so a result of another version, 0 included,
+// is ErrUnsupportedResultFormat whatever the rest of it looks like, and is
+// never read as if it were current. The version counts under its exact
+// member name only.
+func decodeResult(data []byte) (*AttestationResult, error) {
+	members, err := exactMembers(data, "format_version")
+	if err != nil {
+		return nil, err
+	}
+	version := 0
+	if member, ok := members["format_version"]; ok {
+		if err := json.Unmarshal(member, &version); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkResultFormat(version); err != nil {
+		return nil, err
+	}
+	var result AttestationResult
+	if err := json.Unmarshal(data, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// decodeQuoteClock reads the clock of a stored ResultRecord and nothing else
+// of it. The clock is a member of the record, outside the versioned result.
+func decodeQuoteClock(data []byte) (QuoteClock, error) {
+	members, err := exactMembers(data, "quote_clock")
+	if err != nil {
+		return QuoteClock{}, err
+	}
+	return quoteClockMember(members)
+}
+
+// quoteClockMember reads the clock from the members of a stored
+// ResultRecord. A clock, or a counter of it, that is left out is zero, as
+// QuoteClock writes it. One that is an explicit null is not: it cannot be
+// read, and neither can a clock with another spelling of a counter.
+func quoteClockMember(members map[string]json.RawMessage) (QuoteClock, error) {
+	stored, ok := members["quote_clock"]
+	if !ok {
+		return QuoteClock{}, nil
+	}
+	if isNull(stored) {
+		return QuoteClock{}, errors.New("quote_clock is null")
+	}
+	names := []string{"reset_count", "restart_count", "clock"}
+	counters, err := exactMembers(stored, names...)
+	if err != nil {
+		return QuoteClock{}, err
+	}
+	for _, name := range names {
+		if isNull(counters[name]) {
+			return QuoteClock{}, fmt.Errorf("quote_clock: %s is null", name)
+		}
+	}
+	var clock QuoteClock
+	if err := json.Unmarshal(stored, &clock); err != nil {
+		return QuoteClock{}, err
+	}
+	return clock, nil
+}
+
+// isNull reports whether member is an explicit JSON null, which
+// encoding/json would read as the zero value.
+func isNull(member json.RawMessage) bool {
+	return bytes.Equal(member, []byte("null"))
+}
+
+// decodeRecord decodes a stored ResultRecord. Its result goes through
+// decodeResult first: a record of another version is refused as such,
+// whatever its subject and its clock look like.
+func decodeRecord(data []byte) (*ResultRecord, error) {
+	members, err := exactMembers(data, "subject", "result", "quote_clock")
+	if err != nil {
+		return nil, err
+	}
+	result, err := decodeResult(members["result"])
+	if err != nil {
+		return nil, err
+	}
+	clock, err := quoteClockMember(members)
+	if err != nil {
+		return nil, err
+	}
+	record := &ResultRecord{Result: *result, QuoteClock: clock}
+	if subject, ok := members["subject"]; ok {
+		if err := json.Unmarshal(subject, &record.Subject); err != nil {
+			return nil, err
+		}
+	}
+	return record, nil
+}
+
 // Latest returns the latest result recorded for the tenant's attestation
 // key whose certificate is akCertificate; found is false when none is
-// recorded.
+// recorded. A record of another format version is
+// ErrUnsupportedResultFormat.
 func (r *Results) Latest(ctx context.Context, tenant string, akCertificate []byte) (*ResultRecord, bool, error) {
 	prefix, err := resultPrefix(tenant)
 	if err != nil {
@@ -192,15 +320,16 @@ func (r *Results) Latest(ctx context.Context, tenant string, akCertificate []byt
 	if err != nil || !found {
 		return nil, false, err
 	}
-	var record ResultRecord
-	if err := json.Unmarshal(data, &record); err != nil {
+	record, err := decodeRecord(data)
+	if err != nil {
 		return nil, false, fmt.Errorf("attestation results: decode stored record: %w", err)
 	}
-	return &record, true, nil
+	return record, true, nil
 }
 
 // List returns the latest result of every attestation key of the tenant,
-// ordered by subject. Records that do not decode are left out.
+// ordered by subject. Records that do not decode, those of another format
+// version among them, are left out.
 func (r *Results) List(ctx context.Context, tenant string) ([]ResultRecord, error) {
 	prefix, err := resultPrefix(tenant)
 	if err != nil {
@@ -212,11 +341,11 @@ func (r *Results) List(ctx context.Context, tenant string) ([]ResultRecord, erro
 	}
 	out := make([]ResultRecord, 0, len(records))
 	for _, data := range records {
-		var record ResultRecord
-		if err := json.Unmarshal(data, &record); err != nil {
+		record, err := decodeRecord(data)
+		if err != nil {
 			continue
 		}
-		out = append(out, record)
+		out = append(out, *record)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Subject < out[j].Subject })
 	return out, nil
@@ -224,8 +353,10 @@ func (r *Results) List(ctx context.Context, tenant string) ([]ResultRecord, erro
 
 // Record writes result as the latest of the tenant's attestation key in
 // akCertificate, appraised from a quote taken at quoteClock. A stored
-// result of a newer quote is kept: a replayed older quote is appraised but
-// does not replace it. A result that could not be recorded is an error.
+// result of a newer quote is kept, also one of another format version: a
+// replayed older quote is appraised but does not replace it. A result that
+// could not be recorded is an error, and one of another format version is
+// ErrUnsupportedResultFormat.
 func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byte, result *AttestationResult, quoteClock QuoteClock) error {
 	return r.recordSubject(ctx, tenant, AttestationSubject(akCertificate), result, quoteClock)
 }
@@ -233,9 +364,21 @@ func (r *Results) Record(ctx context.Context, tenant string, akCertificate []byt
 // recordSubject is Record for the attestation key whose subject is
 // subject. The appraisal records under the subject of the leaf DER it
 // verified, so the leaf is never read as PEM a second time.
+//
+// The clock of the stored record is read apart from its result, so a record
+// orders the same whether or not this code can read the result in it: one of
+// another format version is replaced by the appraisal of a quote that is not
+// older, and kept against an older one. Replacing it whatever its clock says
+// would let an older passing appraisal take the place of a newer failing one
+// after a format change. Until a quote that is not older is recorded, Latest
+// refuses the kept record and List leaves it out. A record whose clock cannot
+// be read orders nothing and is replaced.
 func (r *Results) recordSubject(ctx context.Context, tenant, subject string, result *AttestationResult, quoteClock QuoteClock) error {
 	if result == nil {
 		return ErrNilRequest
+	}
+	if err := checkResultFormat(result.FormatVersion); err != nil {
+		return err
 	}
 	prefix, err := resultPrefix(tenant)
 	if err != nil {
@@ -253,10 +396,7 @@ func (r *Results) recordSubject(ctx context.Context, tenant, subject string, res
 			return err
 		}
 		if found {
-			var record ResultRecord
-			// A record that does not decode carries no clock to order by,
-			// so it is replaced.
-			if json.Unmarshal(existing, &record) == nil && quoteClock.Before(record.QuoteClock) {
+			if kept, err := decodeQuoteClock(existing); err == nil && quoteClock.Before(kept) {
 				return nil
 			}
 		}
@@ -315,10 +455,14 @@ func (r *Results) atomicStore() (AtomicResultStore, bool) {
 // Unlike Record it keeps every result, not the latest per attestation key:
 // an audit record or a relying party reads back the exact result a decision
 // used. A kept result is never replaced: an identifier already kept is
-// ErrResultExists.
+// ErrResultExists. A result of another format version is
+// ErrUnsupportedResultFormat.
 func (r *Results) Keep(ctx context.Context, tenant string, result *AttestationResult) error {
 	if result == nil {
 		return ErrNilRequest
+	}
+	if err := checkResultFormat(result.FormatVersion); err != nil {
+		return err
 	}
 	key, err := resultIDKey(tenant, result.ID)
 	if err != nil {
@@ -346,7 +490,7 @@ func (r *Results) Keep(ctx context.Context, tenant string, result *AttestationRe
 }
 
 // Get returns the tenant's result kept under id; found is false when none
-// is kept.
+// is kept. A result of another format version is ErrUnsupportedResultFormat.
 func (r *Results) Get(ctx context.Context, tenant, id string) (*AttestationResult, bool, error) {
 	key, err := resultIDKey(tenant, id)
 	if err != nil {
@@ -356,11 +500,11 @@ func (r *Results) Get(ctx context.Context, tenant, id string) (*AttestationResul
 	if err != nil || !found {
 		return nil, false, err
 	}
-	var result AttestationResult
-	if err := json.Unmarshal(data, &result); err != nil {
+	result, err := decodeResult(data)
+	if err != nil {
 		return nil, false, fmt.Errorf("attestation results: decode kept result: %w", err)
 	}
-	return &result, true, nil
+	return result, true, nil
 }
 
 // LayerResultID is the identifier a layer result of an appraisal is kept
@@ -377,9 +521,16 @@ func LayerResultID(appraisalID, layer string) string {
 // A layer is read from the record kept under its own identifier
 // (LayerResultID), as a vTPM appraisal keeps its vm layer, or else from the
 // record of the whole appraisal, kept under appraisalID, as the Appraiser
-// keeps a quote appraisal with its hardware and boot layers: the result is
-// that record with Results narrowed to the one layer's signed result, the
-// one whose jti is the layer's identifier.
+// keeps a quote appraisal with its hardware and boot layers. Either way the
+// result is that record with Results narrowed to the one layer's signed
+// result, the one whose jti is the layer's identifier.
+//
+// A layer result is one signed token (docs/SPEC.md attestation-results), so
+// a record without the token of the layer does not hold the layer, whatever
+// name it is kept under. That is no error: an appraisal's own identifier may
+// have the form of a layer's, and its record is sound. Such a record says
+// nothing of the appraisal asked for either, so the record of the whole
+// appraisal is still looked at.
 func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer string) (*AttestationResult, bool, error) {
 	if err := ValidateName(appraisalID); err != nil {
 		return nil, false, err
@@ -392,63 +543,60 @@ func (r *Results) GetLayer(ctx context.Context, tenant, appraisalID, layer strin
 	// the layer, if signed, is inside the whole-appraisal record.
 	if ValidateName(id) == nil {
 		kept, found, err := r.Get(ctx, tenant, id)
-		if err != nil || found {
-			return kept, found, err
+		if err != nil {
+			return nil, false, err
+		}
+		if found {
+			if out, ok := narrowToLayer(kept, id); ok {
+				return out, true, nil
+			}
 		}
 	}
 	whole, found, err := r.Get(ctx, tenant, appraisalID)
 	if err != nil || !found {
 		return nil, false, err
 	}
-	// A record kept before the layer results carried the appraisal
-	// identifier in their jti names each layer only by its layer claim:
-	// the one token of that layer is the layer, when no token of the
-	// record carries the appraisal identifier.
-	var byLayer []string
-	current := false
-	for _, token := range whole.Results {
-		jti, tokenLayer := signedResultClaims(token)
-		if jti == id {
-			out := *whole
-			out.Results = []string{token}
-			return &out, true, nil
-		}
-		if strings.HasPrefix(jti, appraisalID+".") {
-			current = true
-		}
-		if tokenLayer == layer {
-			byLayer = append(byLayer, token)
-		}
-	}
-	if current || len(byLayer) != 1 {
-		return nil, false, nil
-	}
-	out := *whole
-	out.Results = byLayer
-	return &out, true, nil
+	out, ok := narrowToLayer(whole, id)
+	return out, ok, nil
 }
 
-// signedResultClaims are the jti and the layer of a signed layer result (a
-// compact JWS), read without verifying the signature: they only pick a
-// layer out of a record this store kept, and the reader verifies the token
-// it is handed. A token that does not decode has neither.
-func signedResultClaims(token string) (id, layer string) {
+// narrowToLayer returns record with Results narrowed to the signed result
+// whose jti is id, and false when record holds no such result.
+func narrowToLayer(record *AttestationResult, id string) (*AttestationResult, bool) {
+	for _, token := range record.Results {
+		if signedResultClaims(token) == id {
+			out := *record
+			out.Results = []string{token}
+			return &out, true
+		}
+	}
+	return nil, false
+}
+
+// signedResultClaims reads the jti of a signed layer result (a compact JWS)
+// without verifying the signature: it only picks a layer out of a record
+// this store kept, and the reader verifies the token it is handed. The jti
+// counts under its exact member name only: a payload with another spelling
+// of it, beside the exact one too, has none, and neither has a token that
+// does not decode.
+func signedResultClaims(token string) string {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return "", ""
+		return ""
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return "", ""
+		return ""
 	}
-	var claims struct {
-		ID    string `json:"jti"`
-		Layer string `json:"layer"`
+	members, err := exactMembers(payload, "jti")
+	if err != nil {
+		return ""
 	}
-	if json.Unmarshal(payload, &claims) != nil {
-		return "", ""
+	id := ""
+	if json.Unmarshal(members["jti"], &id) != nil {
+		return ""
 	}
-	return claims.ID, claims.Layer
+	return id
 }
 
 // resultEntity is the DAO entity of one stored result record.
@@ -470,23 +618,25 @@ func (e *resultEntity) SetEntityID(id uint64) { e.ID = id }
 type DAOResultStore struct {
 	records qrdbsdk.GenericDAO[*resultEntity]
 
-	// unguarded reports that the datastore client has no guarded writes, so
-	// PutIfAbsent and CompareAndSwap would fail on every call.
+	// unguarded reports that the datastore client lacks a guarded write, so
+	// PutIfAbsent or CompareAndSwap would fail on every call.
 	unguarded bool
 }
 
-// guardedWriteProbeTimeout bounds the question NewDAOResultStore asks its
-// datastore.
+// guardedWriteProbeTimeout bounds the questions NewDAOResultStore asks its
+// datastore, both together.
 const guardedWriteProbeTimeout = 2 * time.Second
 
-// guardedWriteProbeKey is the key of the record that question names. No
-// result is kept under it: every result key starts with a tenant name.
+// guardedWriteProbeKey is the key the swap of that question names. No record
+// is stored under it: every key of a DAO starts with its entity type.
 const guardedWriteProbeKey = "/guarded-write-probe"
 
 // NewDAOResultStore opens the result-record DAO on daos. DatabaseName must
-// already be ensured on it. It asks the datastore once whether its client
-// has the guarded writes a kept result needs, so NewAppraiser refuses a
-// store over one that does not (ErrResultKeepNotAtomic).
+// already be ensured on it. It asks the datastore whether its client has the
+// guarded writes of an AtomicResultStore, the insert a kept result needs and
+// the swap, so NewAppraiser refuses a store over one that lacks either
+// (ErrResultKeepNotAtomic). A datastore that does not answer within
+// guardedWriteProbeTimeout is not refused.
 func NewDAOResultStore(daos *qrdbsdk.DAOFactory) (*DAOResultStore, error) {
 	if daos == nil {
 		return nil, &ConfigError{Field: "DAOs", Reason: "is required"}
@@ -496,20 +646,58 @@ func NewDAOResultStore(daos *qrdbsdk.DAOFactory) (*DAOResultStore, error) {
 	if err != nil {
 		return nil, &ConfigError{Field: "DAOs", Reason: "cannot open the " + resultsEntityType + " DAO", Cause: err}
 	}
-	return &DAOResultStore{records: records, unguarded: lacksGuardedWrites(records)}, nil
+	return &DAOResultStore{records: records, unguarded: lacksGuardedWrites(daos.KVStoreForPartition(DatabaseName, 0))}, nil
 }
 
-// lacksGuardedWrites reports whether the client under records has no guarded
-// writes. A store offers them by type whatever its client can do, so it is
-// asked to swap a record that is not there, which stores nothing. Only the
-// answer that it has none counts: a datastore that cannot answer now (sealed,
-// without a leader) may have them, and fails the write itself if not.
-func lacksGuardedWrites(records qrdbsdk.GenericDAO[*resultEntity]) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), guardedWriteProbeTimeout)
-	defer cancel()
-	probe := &resultEntity{ID: 1, Key: guardedWriteProbeKey}
-	_, err := records.CompareAndSwap(ctx, probe, probe)
+// lacksGuardedWrites reports whether store cannot insert a record only where
+// none is, or cannot swap one. A store of the SDK has both methods whatever
+// its client can do, and nothing but a call tells: it answers that its client
+// has none before it looks at the context or the key. So each write is asked
+// on a context that has already ended, which reaches no storage in a store
+// that honours it, and neither can store anything in one that does not:
+//
+//   - The swap names a record that is not there, and would replace a value
+//     with itself.
+//   - The insert names no key, and is asked only of a store that refused the
+//     swap for the ended context. A store that runs a call regardless may put
+//     a prefix before the key and keep the record; its methods are taken at
+//     their word.
+//
+// Only the answer that the write is unsupported counts. A datastore that
+// cannot answer now (sealed, without a leader, blocked) may have both, and
+// fails the write itself if not.
+func lacksGuardedWrites(store qrdbsdk.KVStore) bool {
+	atomic, ok := store.(qrdbsdk.AtomicKVStore)
+	if !ok {
+		return true
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	probe := []byte("{}")
+	err := askWithin(guardedWriteProbeTimeout, func() error {
+		_, err := atomic.CompareAndSwap(ended, guardedWriteProbeKey, probe, probe)
+		if errors.Is(err, context.Canceled) {
+			_, err = atomic.PutIfAbsent(ended, "", probe)
+		}
+		return err
+	})
 	return errors.Is(err, qrdbsdk.ErrKVAtomicWriteUnsupported)
+}
+
+// askWithin returns the answer of ask, or context.DeadlineExceeded when it
+// gives none within limit. An ask that blocks is left behind and ends when
+// its store lets go of it, so it must not be able to write.
+func askWithin(limit time.Duration, ask func() error) error {
+	answer := make(chan error, 1)
+	go func() { answer <- ask() }()
+	timer := time.NewTimer(limit)
+	defer timer.Stop()
+	select {
+	case err := <-answer:
+		return err
+	case <-timer.C:
+		return context.DeadlineExceeded
+	}
 }
 
 // Get reads the record under key.

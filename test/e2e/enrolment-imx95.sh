@@ -24,17 +24,45 @@
 #                chain unauthenticated: the run presents no ADMIN_CERT and
 #                reports no issuance (step 6 and step ca stop)
 #   ORDER_TIMEOUT  seconds the whole ACME order may take (default 300):
-#                past it the ACME path stops at step 3
+#                past it the ACME path stops at step 3; each call of
+#                ATTESTED_ENROL has the same limit
+#   ATTESTED_ENROL  path of the built test/e2e/attestedenrol program, and
+#   ATTESTED_TPM the TPM 2.0 it enrols: the path of its unix socket (*.sock)
+#                or its TCP address host:port. There is no default, and the
+#                in-memory simulator is refused: with neither the attested
+#                steps are not reached, with one of them they stop. They also
+#                need ADMIN_CERT and ADMIN_KEY, whose admin approves the
+#                endorsement of that TPM
+#   ATTESTED_IDENTIFIER  name or address at which the board reaches this host
+#                for enroll-01 (default: ACME_IDENTIFIER)
+#   ENROLL01_HOST  address the enroll-01 listener binds (default: all)
+#   ENROLL01_PORT  its port (default 8080: xkmsd validates enroll-01 on port
+#                8080, so another port needs a redirect from 8080 on this host)
+#   ENDORSE01_EAB_KID  key ID of the external account binding the board
+#                issued for endorse-01: it names the tenant (TENANT:...) in
+#                which the admin approves the endorsement, and
+#   ENDORSE01_EAB_KEY_FILE  the file of its base64url HMAC key: a board asks
+#                for one unless acme.endorse_eab_required is false
 #   WORK         scratch directory (default: a new mktemp -d): each run
-#                writes into a new private subdirectory of it
+#                writes into a new private subdirectory of it. The account key
+#                of the attested steps and the endorsement request sent for
+#                approval stay in its attested-state: a run that failed after
+#                the approval is repeated with the same WORK
 #   STRICT=1     treat the first step that does not work as a failure:
-#                print FAIL and exit 1 there
+#                print FAIL and exit 1 there. A run that does not reach both
+#                "OK step endorse" and "OK step enroll" exits 1, whatever
+#                its http-01 order did
 #
 # Each step prints "OK step N", "STOP step N: <call> -> <answer>" (the step
 # does not work yet: the run ends its path there), "NOT REACHED step N" or
 # "BOUNDARY ca: ..." (the expected rejection of a call made without
-# credentials). The ACME path stops at its first step that does not work and
-# the certificate-authority path (SignCSR) runs next. With ACME_CLIENT and
+# credentials). The ACME path stops at its first step that does not work, the
+# attested steps run next and the certificate-authority path (SignCSR) last.
+# In "endorse" the admin approves the endorsement request of ATTESTED_TPM and
+# the board issues the certificate of its endorsement key (endorse-01); in
+# "enroll" it issues the IAK and IDevID certificates (enroll-01). Each is OK
+# once the certificates chain to the authenticated board CA alone and certify
+# the keys that TPM holds. With ACME_CLIENT and
 # ACME_IDENTIFIER the ACME path ends at "OK step 6" once the certificate the
 # client deploys chains to the authenticated board CA alone, certifies the
 # deployed key, names ACME_IDENTIFIER as a DNS SAN and system as its
@@ -44,7 +72,8 @@
 # last working step with exit 0; it exits 1 when the board is unreachable,
 # when a call that must be refused succeeds ("FAIL step N"), or, with
 # STRICT=1, at the first STOP. It never runs init, never changes the board's
-# configuration and never prints a token, key or secret.
+# configuration (the approval of the endorsement is a record it adds) and never
+# prints a token, key or secret.
 set -euo pipefail
 
 : "${BOARD:?export BOARD=host:port of the board}"
@@ -61,10 +90,13 @@ mkdir -m 700 "$CAPATH"
 FAILS=0
 LAST_OK=none
 CA_TRUSTED=0
+ENDORSED=0
+ENROLLED=0
 # The scripted ACME account is new and has no external account binding, so
 # the board issues for the system tenant (docs/SPEC.md: tenant in OU[0]).
 # Fixed, not taken from the environment: an override would let step 6 accept
-# a certificate scoped to another tenant.
+# a certificate scoped to another tenant. The attested steps have an account
+# of their own: attested_tenant.
 ACME_TENANT=system
 
 ok() {
@@ -594,6 +626,198 @@ step6_certificate() {
 	ok 6
 }
 
+# attested_not_reached N WHY reports the attested steps from N on as not
+# reached.
+attested_not_reached() {
+	if [[ "$1" == "endorse" ]]; then echo "NOT REACHED step endorse: $2"; fi
+	echo "NOT REACHED step enroll: $2"
+}
+
+# attested_program STEP runs one step of ATTESTED_ENROL on ATTESTED_TPM and
+# shows what it reports, the TPM it opened first. Its log stays in
+# $ATTESTED/STEP.log, whose last line is its error.
+attested_program() {
+	local rc=0 deadline=${ORDER_TIMEOUT:-300}
+	local args=(-tpm "$ATTESTED_TPM" -work "$ATTESTED" -directory "$ACME_DIR" -ca "$CA_PEM"
+		-identifier "${ATTESTED_IDENTIFIER:-${ACME_IDENTIFIER:-}}"
+		-listen "${ENROLL01_HOST:-}" -port "${ENROLL01_PORT:-8080}" -timeout "${deadline}s")
+	if [[ -n "${ENDORSE01_EAB_KID:-}" || -n "${ENDORSE01_EAB_KEY_FILE:-}" ]]; then
+		args+=(-eab-kid "${ENDORSE01_EAB_KID:-}" -eab-key-file "${ENDORSE01_EAB_KEY_FILE:-}")
+	fi
+	timeout --kill-after=5 "$deadline" "$ATTESTED_ENROL" "${args[@]}" "$1" \
+		>"$ATTESTED/$1.out" 2>"$ATTESTED/$1.log" </dev/null || rc=$?
+	tail -n 5 "$ATTESTED/$1.out"
+	if ((rc == 124 || rc == 137)); then
+		echo "no end within ${deadline} s (ORDER_TIMEOUT)" >>"$ATTESTED/$1.log"
+	fi
+	return "$rc"
+}
+
+# attested_certificate STEP WHAT CERT CHAIN PUB fails STEP and returns 1
+# unless the certificate CERT, with the untrusted intermediates CHAIN, chains
+# to the board CA authenticated in step 0 and certifies PUB, the public key
+# the TPM reported.
+attested_certificate() {
+	local step=$1 what=$2 crt="$ATTESTED/$3" chain="$ATTESTED/$4" pub="$ATTESTED/$5" want
+	if ! openssl x509 -in "$crt" -noout 2>/dev/null; then
+		fail "$step" "ATTESTED_ENROL ended well without the ${what} certificate"
+		return 1
+	fi
+	if ! verify_board_ca "$crt" "$chain" "$crt.verify.log"; then
+		fail "$step" "the ${what} certificate does not chain to the board CA: $(tail -n 1 "$crt.verify.log")"
+		return 1
+	fi
+	want=$(openssl pkey -pubin -in "$pub" -pubout 2>/dev/null) || want=""
+	if [[ -z "$want" || "$(openssl x509 -in "$crt" -noout -pubkey)" != "$want" ]]; then
+		fail "$step" "the ${what} certificate does not certify the TPM's ${what} key"
+		return 1
+	fi
+	echo "issued ${what}: $(openssl x509 -in "$crt" -noout -subject -serial | tr '\n' ' ')"
+}
+
+# attested_tenant prints the tenant of the account the attested steps use: the
+# one that issued its external account binding. A board writes the key ID as
+# TENANT:RANDOM; one without a tenant, or no binding, is the system tenant's.
+# It returns 1 for a tenant that is no plain path segment.
+attested_tenant() {
+	local kid="${ENDORSE01_EAB_KID:-}" tenant=system
+	if [[ "$kid" == *:* ]]; then tenant="${kid%%:*}"; fi
+	[[ "$tenant" =~ ^[A-Za-z0-9_-][A-Za-z0-9._-]*$ ]] || return 1
+	printf '%s\n' "$tenant"
+}
+
+# attested_state sets STATE, the directory that outlives this run, and puts
+# the program's account key there. The board takes a binding once and holds
+# one approval for a TPM, of one request: a repeat needs the same key and the
+# same request. Another board or binding is another account, with its own
+# directory. It returns 1 when others can reach the directory.
+attested_state() {
+	local base="${WORK%/}/attested-state" id mode
+	mkdir -m 700 "$base" 2>/dev/null || true
+	[[ -d "$base" && ! -L "$base" && -O "$base" ]] || return 1
+	mode=$(stat -c %a "$base") || return 1
+	[[ "$mode" == "700" ]] || return 1
+	base=$(cd -- "$base" && pwd -P) || return 1
+	id=$(printf '%s\n%s\n' "$ACME_DIR" "${ENDORSE01_EAB_KID:-}" | openssl dgst -sha256 -r) || return 1
+	STATE="$base/${id%% *}"
+	[[ -d "$STATE" ]] || mkdir -m 700 "$STATE" || return 1
+	# The program makes the key at its first use, through this link.
+	ln -s "$STATE/account.key" "$ATTESTED/account.key"
+}
+
+# step_attested is the attested enrolment of ATTESTED_TPM: endorse, then
+# enroll. It is apart from the http-01 order: neither needs the other.
+step_attested() {
+	echo "== attested steps: endorse-01, then enroll-01"
+	if [[ -z "${ATTESTED_ENROL:-}" && -z "${ATTESTED_TPM:-}" ]]; then
+		attested_not_reached endorse "ATTESTED_ENROL and ATTESTED_TPM unset: no TPM to enrol"
+		return 0
+	fi
+	local missing=""
+	if [[ -z "${ATTESTED_ENROL:-}" ]]; then
+		missing="ATTESTED_ENROL unset: no program for endorse-01 and enroll-01"
+	elif [[ -z "${ATTESTED_TPM:-}" ]]; then
+		missing="ATTESTED_TPM unset: no TPM to enrol, and there is no default"
+	elif [[ -z "${ATTESTED_IDENTIFIER:-${ACME_IDENTIFIER:-}}" ]]; then
+		missing="ATTESTED_IDENTIFIER and ACME_IDENTIFIER unset: the board cannot reach this host for enroll-01"
+	elif [[ -z "${ADMIN_CERT:-}" || -z "${ADMIN_KEY:-}" ]]; then
+		missing="ADMIN_CERT and ADMIN_KEY unset: no admin approves the endorsement"
+	elif ((CA_TRUSTED != 1)); then
+		missing="the board CA is not authenticated (BOARD_CA or BOARD_CA_SHA256 unset): the admin client certificate is not presented"
+	elif ! command -v timeout >/dev/null 2>&1; then
+		missing="timeout not installed: the attested steps cannot be bounded"
+	fi
+	if [[ -n "$missing" ]]; then
+		stop endorse "$missing"
+		attested_not_reached enroll "the endorse step stopped"
+		return 0
+	fi
+	ATTESTED="$RUN/attested"
+	mkdir -m 700 "$ATTESTED"
+	if ! attested_state; then
+		stop endorse "${WORK%/}/attested-state is not a private directory of this user: no account key goes there"
+		attested_not_reached enroll "the endorse step stopped"
+		return 0
+	fi
+	step_endorse
+	if ((ENDORSED != 1)); then
+		attested_not_reached enroll "the TPM has no endorsement key certificate of the board"
+		return 0
+	fi
+	step_enroll
+}
+
+# step_endorse: the TPM's endorsement request, the admin's approval of it in
+# the tenant of the attested account, then endorse-01. A request is kept from
+# before its approval until the board issued with it, so a repeat of a failed
+# run sends the same one: the board approves it, or answers 409 when its
+# approval of it still waits for the order.
+step_endorse() {
+	local request code tenant route ek kept repeated=0
+	if ! tenant=$(attested_tenant); then
+		stop endorse "ENDORSE01_EAB_KID names no usable tenant before its colon"
+		return 0
+	fi
+	route="/api/v1/tenants/${tenant}/endorsements"
+	if ! attested_program request; then
+		stop endorse "endorsement request -> $(tail -n 1 "$ATTESTED/request.log")"
+		return 0
+	fi
+	if ! ek=$(openssl dgst -sha256 -r "$ATTESTED/ek.pub" 2>/dev/null); then
+		stop endorse "ATTESTED_ENROL wrote no endorsement key"
+		return 0
+	fi
+	kept="$STATE/request-${ek%% *}.txt"
+	if [[ -s "$kept" ]]; then
+		repeated=1
+		cp "$kept" "$ATTESTED/endorsement-request.txt"
+		echo "the endorsement request of an earlier run is used again"
+	fi
+	request=$(tr -d '\n' <"$ATTESTED/endorsement-request.txt" 2>/dev/null) || request=""
+	if [[ -z "$request" || "$request" == *[\"\\]* ]]; then
+		stop endorse "ATTESTED_ENROL wrote no endorsement request"
+		return 0
+	fi
+	if ((repeated == 0)); then
+		cp "$ATTESTED/endorsement-request.txt" "$kept.new"
+		mv "$kept.new" "$kept"
+	fi
+	printf '{"request":"%s"}' "$request" >"$ATTESTED/approve.json"
+	code=$(curl_board --cert "$ADMIN_CERT" --key "$ADMIN_KEY" -o "$ATTESTED/approved.json" -w '%{http_code}' \
+		-H 'Content-Type: application/json' --data @"$ATTESTED/approve.json" "https://${BOARD}${route}" || true)
+	echo "POST ${route} with the admin client certificate: HTTP ${code}"
+	if [[ "$code" == "409" ]] && ((repeated == 1)); then
+		echo "the approval of the earlier run still waits for its order"
+	elif [[ "$code" != "201" ]]; then
+		# 409 to a new request: the approval that waits is of another one.
+		if [[ "$code" == "409" ]]; then rm -f -- "$kept"; fi
+		stop endorse "POST ${route} -> HTTP ${code} $(body "$ATTESTED/approved.json" 2>/dev/null || true)"
+		return 0
+	fi
+	if ! attested_program endorse; then
+		echo "the approved request is kept: repeat the run with WORK=${WORK}"
+		stop endorse "endorse-01 -> $(tail -n 1 "$ATTESTED/endorse.log")"
+		return 0
+	fi
+	# The certificate used the approval up.
+	rm -f -- "$kept"
+	attested_certificate endorse EK ek.crt ek-chain.pem ek.pub || return 0
+	ok endorse
+	ENDORSED=1
+}
+
+# step_enroll: enroll-01 for the IAK and the IDevID of the endorsed TPM.
+step_enroll() {
+	if ! attested_program enroll; then
+		stop enroll "enroll-01 -> $(tail -n 1 "$ATTESTED/enroll.log")"
+		return 0
+	fi
+	attested_certificate enroll IAK iak.crt enroll-chain.pem iak.pub || return 0
+	attested_certificate enroll IDevID idevid.crt enroll-chain.pem idevid.pub || return 0
+	ok enroll
+	ENROLLED=1
+}
+
 # CSR request body of POST /api/v1/ca/sign-csr: transport.SignCSRRequest
 # carries the PEM CSR as bytes, so JSON sends it base64-encoded in csr_pem.
 # The CSR asks for CSR_OU, an OU that names no tenant: the board must stamp
@@ -745,10 +969,19 @@ if step1_directory; then
 	else
 		not_reached_from 3
 	fi
+	step_attested
 else
 	not_reached_from 2
+	attested_not_reached endorse "no ACME directory"
 fi
 step_ca_signcsr
+if [[ "${STRICT:-0}" == "1" ]]; then
+	if ((ENDORSED != 1)); then
+		fail endorse "STRICT=1 and no endorsement key certificate issued"
+	elif ((ENROLLED != 1)); then
+		fail enroll "STRICT=1 and no IAK and IDevID certificates issued"
+	fi
+fi
 echo "== done: last working step: ${LAST_OK}; ${FAILS} failed step(s); work dir ${RUN}"
 if ((FAILS > 0)); then exit 1; fi
 exit 0
