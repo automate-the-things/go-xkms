@@ -740,6 +740,7 @@ field xkms.v1.IsRevokedRequest 1 serial_number json=serialNumber singular string
 field xkms.v1.IsRevokedResponse 1 revoked json=revoked singular bool
 field xkms.v1.IsRevokedResponse 2 reason json=reason singular int32
 field xkms.v1.IsRevokedResponse 3 message json=message singular string
+field xkms.v1.IsRevokedResponse 4 revoked_at json=revokedAt singular google.protobuf.Timestamp
 field xkms.v1.IssueAKCertificateRequest 1 common_name json=commonName singular string
 field xkms.v1.IssueAKCertificateRequest 2 organization json=organization singular string
 field xkms.v1.IssueAKCertificateRequest 3 public_key json=publicKey singular bytes

@@ -18,7 +18,12 @@ package pkcs11
 import (
 	"bytes"
 	"context"
+	"crypto"
+	"crypto/elliptic"
+	"crypto/sha256"
+	"encoding/asn1"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
 	"testing"
@@ -202,6 +207,89 @@ func TestRejectsCiphertext(t *testing.T) {
 			require.Equal(t, tc.want, rejectsCiphertext(tc.err))
 		})
 	}
+}
+
+// TestRejectsCiphertext_SignatureInvalid proves that CKR_SIGNATURE_INVALID,
+// which OP-TEE's token answers from C_Decrypt for an altered AES-GCM
+// ciphertext, is a rejected ciphertext there and sealed data that Unseal
+// reports as not authentic, while a device error from the same call is neither.
+func TestRejectsCiphertext_SignatureInvalid(t *testing.T) {
+	f := newGCMDecryptFixture(t, "gcm-sig-invalid")
+	tampered := bytes.Clone(f.ciphertext)
+	tampered[0] ^= 0x01
+
+	_, err := decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: pkcs11.CKR_SIGNATURE_INVALID}, f.session, f.mechanism, f.key, tampered)
+	require.ErrorIs(t, err, ErrCiphertextRejected)
+	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_SIGNATURE_INVALID), "the token's own answer must stay reachable")
+	require.NotErrorIs(t, err, backend.ErrSignatureInvalid, "no signature was checked")
+	require.True(t, rejectsSealedData(err))
+
+	_, err = decryptGCM(&conformantToken{Ctx: f.backend.p11ctx, rejectAs: pkcs11.CKR_DEVICE_ERROR}, f.session, f.mechanism, f.key, tampered)
+	require.ErrorIs(t, err, pkcs11.Error(pkcs11.CKR_DEVICE_ERROR))
+	require.NotErrorIs(t, err, ErrCiphertextRejected)
+	require.False(t, rejectsSealedData(err))
+}
+
+// TestVerify_SignatureInvalidKeepsItsMeaning proves that the same value from
+// C_Verify stays a signature that does not verify, and is no rejected
+// ciphertext. The check of a post-quantum signature is the one that asks the
+// token, and SoftHSM holds no such key, so the check runs with CKM_ECDSA.
+func TestVerify_SignatureInvalidKeepsItsMeaning(t *testing.T) {
+	b := newProvisionedBackend(t, "verify-sig-invalid")
+	attrs := ecdsaKeyAttrs("verify-sig-invalid", elliptic.P256())
+	_, err := b.GenerateKey(context.Background(), attrs)
+	require.NoError(t, err)
+
+	digest := sha256.Sum256([]byte("signed message"))
+	other := sha256.Sum256([]byte("another message"))
+	der, err := b.Sign(attrs, digest[:], crypto.SHA256)
+	require.NoError(t, err)
+	var parsed struct{ R, S *big.Int }
+	_, err = asn1.Unmarshal(der, &parsed)
+	require.NoError(t, err)
+	signature := make([]byte, 64) // CKM_ECDSA takes r and s, 32 bytes each.
+	parsed.R.FillBytes(signature[:32])
+	parsed.S.FillBytes(signature[32:])
+
+	id, err := b.resolveKeyID(attrs)
+	require.NoError(t, err)
+	valueIsPoint(t)
+	value, handle := pointOf(t, b, id)
+
+	mechanism := pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil)
+	pub := &pkcs11QuantumPublicKey{
+		pool:      b.pool,
+		handle:    handle,
+		label:     string(id),
+		algorithm: "ECDSA",
+		family:    &quantumFamily{operation: pkcs11.CKM_ECDSA, signs: true},
+		value:     value,
+	}
+	require.NoError(t, verifyQuantum(pub, digest[:], signature))
+
+	native := b.pool.WithSession(func(session pkcs11.SessionHandle) error {
+		if err := b.p11ctx.VerifyInit(session, []*pkcs11.Mechanism{mechanism}, pub.handle); err != nil {
+			return err
+		}
+		return b.p11ctx.Verify(session, other[:], signature)
+	})
+	require.ErrorIs(t, native, pkcs11.Error(pkcs11.CKR_SIGNATURE_INVALID), "the token must answer with the value under test")
+
+	err = verifyQuantum(pub, other[:], signature)
+	require.ErrorIs(t, err, backend.ErrSignatureInvalid)
+	require.NotErrorIs(t, err, ErrCiphertextRejected)
+	require.NotErrorIs(t, err, types.ErrSealedDataAuthentication)
+
+	// The check finds the key by its name, so the token is given handle 0 here.
+	prev := ctxVerifyInit
+	ctxVerifyInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, _ pkcs11.ObjectHandle) error {
+		return prev(ctx, session, mech, 0)
+	}
+	t.Cleanup(func() { ctxVerifyInit = prev })
+	err = verifyQuantum(pub, digest[:], signature)
+	require.Error(t, err)
+	require.NotErrorIs(t, err, backend.ErrSignatureInvalid, "a refused key handle says nothing about the signature")
+	require.NotErrorIs(t, err, ErrCiphertextRejected)
 }
 
 // TestRejectsSealedData pins which Decrypt errors Unseal reports as

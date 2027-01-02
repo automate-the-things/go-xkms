@@ -66,6 +66,13 @@ func noAnswerCases(t *testing.T, printed string) map[string]func() (string, erro
 			}
 			return out, err
 		},
+		"held output after a failure code": func() (string, error) {
+			out, err := runStandIn(t, echo+"sleep "+standInSleep+" &\nexit 7", 0)
+			if !errors.Is(err, exec.ErrWaitDelay) || !strings.Contains(err.Error(), "exit status 7") {
+				t.Fatalf("error %v, want exec.ErrWaitDelay and the exit status", err)
+			}
+			return out, err
+		},
 		"signal": func() (string, error) {
 			out, err := runStandIn(t, echo+"kill -9 $$", 0)
 			var exitErr *exec.ExitError
@@ -104,13 +111,33 @@ func TestSubcommandCompiled_Answers(t *testing.T) {
 	}{
 		{"help", "echo usage", true},
 		{"help says not compiled", "echo 'frost: not compiled'", false},
-		{"unknown command", "echo unknown >&2; exit 1", false},
+		{"unknown command", `echo 'Error: unknown command "frost" for "xkmsctl"' >&2; exit 1`, false},
 		{"refusal says not compiled", "echo 'frost: not compiled' >&2; exit 1", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := SubcommandCompiled(runStandIn(t, tc.body, 0))
+			out, runErr := runStandIn(t, tc.body, 0)
+			got, err := SubcommandCompiled("frost", out, runErr)
 			if err != nil || got != tc.want {
 				t.Errorf("compiled %v, error %v; want %v", got, err, tc.want)
+			}
+		})
+	}
+}
+
+// TestSubcommandCompiled_OtherFailureIsAnError: a probe that failed without
+// saying that the command asked for is absent drops no family.
+func TestSubcommandCompiled_OtherFailureIsAnError(t *testing.T) {
+	for name, body := range map[string]string{
+		"no text":               "exit 1",
+		"another error":         "echo 'Error: unknown' >&2; exit 1",
+		"another command":       `echo 'Error: unknown command "fido2" for "xkmsctl"' >&2; exit 1`,
+		"longer command's name": `echo 'Error: unknown command "frosty" for "xkmsctl"' >&2; exit 1`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, runErr := runStandIn(t, body, 0)
+			compiled, err := SubcommandCompiled("frost", out, runErr)
+			if compiled || !errors.Is(err, runErr) || !strings.Contains(err.Error(), strings.TrimSpace(out)) {
+				t.Errorf("compiled %v, error %v; want the error %v with the output %q", compiled, err, runErr, out)
 			}
 		})
 	}
@@ -122,7 +149,7 @@ func TestSubcommandCompiled_NoAnswerIsAnError(t *testing.T) {
 	for name, run := range noAnswerCases(t, "frost: not compiled") {
 		t.Run(name, func(t *testing.T) {
 			out, runErr := run()
-			compiled, err := SubcommandCompiled(out, runErr)
+			compiled, err := SubcommandCompiled("frost", out, runErr)
 			if compiled || !errors.Is(err, runErr) {
 				t.Errorf("compiled %v, error %v; want the error %v", compiled, err, runErr)
 			}
