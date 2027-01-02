@@ -41,6 +41,9 @@ var (
 	// errStreamingUnsupported is returned by toolConn.NewStream: a derived
 	// MCP tool is one request and one result.
 	errStreamingUnsupported = errors.New("mcp: streaming RPCs have no MCP tool")
+	// errEmptyResult is returned when a tool answers without content where the
+	// zero reply would be a statement of its own.
+	errEmptyResult = errors.New("mcp: tool result has no content")
 	// errNotProtoMessage is returned when Invoke is handed a request or
 	// reply that is not a protobuf message.
 	errNotProtoMessage = errors.New("mcp: request and reply must be protobuf messages")
@@ -81,6 +84,9 @@ func derivedToolName(fullMethod string) string {
 // reports server refusals the way this transport always has.
 type toolConn struct {
 	core *mcptool.Client
+	// requireResult refuses a tool result without content, which otherwise
+	// reads as the zero reply.
+	requireResult bool
 }
 
 var _ grpc.ClientConnInterface = (*toolConn)(nil)
@@ -106,6 +112,9 @@ func (c *toolConn) Invoke(ctx context.Context, method string, args, reply interf
 		return appraiseRequestError(err)
 	}
 	if len(result) == 0 {
+		if c.requireResult {
+			return &UnmarshalError{Operation: "result", Err: errEmptyResult}
+		}
 		proto.Reset(resp)
 		return nil
 	}

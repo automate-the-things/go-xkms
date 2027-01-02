@@ -1735,10 +1735,14 @@ func (ca *CA) lookupRevocation(ctx context.Context, serial *big.Int) (*Revocatio
 // a caller asks it only about certificates that chain to this CA.
 //
 // It fails closed: the bool is false with a nil error only when the store
-// definitively has no record for the certificate. Returns:
+// definitively has no record for the certificate. In a cluster this node's
+// replica may lag behind a revocation, so its miss is confirmed by a
+// linearizable read, which needs the leader. Without a leader a revocation
+// this node knows is still answered, and any other certificate is an error
+// after at most 10 seconds, or earlier when ctx ends. Returns:
 //   - ErrNotInitialized if the CA has not been initialized
 //   - ErrInvalidCertificate if cert is nil or has no serial number
-//   - ErrStorageError if the revocation store cannot be read
+//   - ErrStorageError if the revocation store cannot be read in time
 //   - ErrRevocationRecordCorrupt if the certificate's record cannot be decoded
 //
 // Thread-safe: Yes
@@ -1749,7 +1753,12 @@ func (ca *CA) RevokedAt(ctx context.Context, cert *x509.Certificate) (time.Time,
 	if cert == nil || cert.SerialNumber == nil {
 		return time.Time{}, false, ErrInvalidCertificate
 	}
+	ctx, cancel := context.WithTimeout(ctx, revokedAtTimeout)
+	defer cancel()
 	info, err := ca.lookupRevocation(ctx, cert.SerialNumber)
+	if err == nil && info == nil {
+		info, err = ca.confirmNotRevoked(ctx, cert.SerialNumber)
+	}
 	if err != nil {
 		return time.Time{}, false, err
 	}
@@ -1757,6 +1766,38 @@ func (ca *CA) RevokedAt(ctx context.Context, cert *x509.Certificate) (time.Time,
 		return time.Time{}, false, nil
 	}
 	return info.RevocationTime, true, nil
+}
+
+// revokedAtTimeout bounds the store reads of one RevokedAt. A linearizable
+// read needs the cluster's leader and would otherwise wait for it without
+// end.
+const revokedAtTimeout = 10 * time.Second
+
+// confirmNotRevoked repeats lookupRevocation's miss as a linearizable read,
+// because the store's Get may be answered by a replica that lags behind a
+// committed revocation. It returns the revocation such a replica missed, or
+// nil when there is none. A read that fails or does not finish is an error.
+//
+// A store that is no storage.LinearizableGetter has no replica that can lag,
+// so the miss stands.
+func (ca *CA) confirmNotRevoked(ctx context.Context, serial *big.Int) (*RevocationInfo, error) {
+	store, ok := ca.revocationStore.(storage.LinearizableGetter)
+	if !ok {
+		return nil, nil
+	}
+	key := revocationKey(serial) + ".json"
+	data, err := store.GetLinearizable(ctx, key)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, &errs.Joined{Lead: ErrStorageError, Detail: "confirm that the certificate is not revoked", Cause: err}
+	}
+	info, err := decodeRevocationRecord(key, data)
+	if err != nil {
+		return nil, err
+	}
+	return ca.cacheRevocation(info), nil
 }
 
 // loadPersistedRevocations reads every revocation record from the

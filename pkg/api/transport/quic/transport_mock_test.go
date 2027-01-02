@@ -156,12 +156,12 @@ func mockHandler() http.Handler {
 			respond(transport.SignCSRResponse{CertificatePEM: []byte("signed")})
 		case strings.Contains(path, "/ca/issue"):
 			respond(transport.IssueCertificateResponse{CertificatePEM: []byte("issued")})
+		case strings.Contains(path, "/ca/revoked/"):
+			respond(transport.IsRevokedResponse{Revoked: false})
 		case strings.Contains(path, "/ca/revoke"):
 			respond(transport.RevokeCertificateResponse{Success: true})
 		case strings.Contains(path, "/ca/crl"):
 			respond(transport.GenerateCRLResponse{CRLPEM: []byte("crl")})
-		case strings.Contains(path, "/ca/is-revoked"):
-			respond(transport.IsRevokedResponse{Revoked: false})
 		case strings.Contains(path, "/passwords/generate"):
 			respond(transport.PasswordGenerateResponse{Password: "gen-pw"})
 		case strings.Contains(path, "/password-vault/session"):

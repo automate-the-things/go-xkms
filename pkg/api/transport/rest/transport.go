@@ -45,6 +45,10 @@ var (
 	ErrNotSupported = errors.New("operation not supported by this protocol")
 	// ErrConnectionFailed is returned when a connection fails.
 	ErrConnectionFailed = errors.New("connection failed")
+
+	// errRevokedMissing refuses a revocation status that does not say whether
+	// the certificate is revoked.
+	errRevokedMissing = errors.New("revocation status without the field \"revoked\"")
 )
 
 // ErrMalformedLeaderAddress indicates the leader API address advertised in
@@ -1742,12 +1746,21 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 		return nil, err
 	}
 
-	var resp transport.IsRevokedResponse
+	// The shallower Revoked takes the JSON field, so that an answer without one
+	// is told apart from "not revoked".
+	var resp struct {
+		transport.IsRevokedResponse
+		Revoked *bool `json:"revoked"`
+	}
 	if err := json.Unmarshal(data, &resp); err != nil {
 		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: err}
 	}
+	if resp.Revoked == nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse response", Err: errRevokedMissing}
+	}
+	resp.IsRevokedResponse.Revoked = *resp.Revoked
 
-	return &resp, nil
+	return &resp.IsRevokedResponse, nil
 }
 
 // TCG CA Operations

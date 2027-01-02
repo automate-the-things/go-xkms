@@ -784,8 +784,13 @@ func (s *XKMSService) CRL(ctx context.Context) ([]byte, error) {
 	return crlDER, nil
 }
 
+// errRevocationWithoutTime refuses to report a stored revocation that carries
+// no time: the zero time would read as a revocation in the year one.
+var errRevocationWithoutTime = errors.New("the certificate is revoked, but its record carries no time")
+
 // IsRevoked checks whether a certificate has been revoked, and since when. A
-// revocation store that cannot answer is an error, never "not revoked".
+// revocation store that cannot answer is an error, never "not revoked", and so
+// is a stored revocation without its time.
 func (s *XKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedRequest) (resp *transport.IsRevokedResponse, err error) {
 	start := time.Now()
 	defer func() { recordServiceOp(metrics.OpGet, caMetricsBackend, start, err) }()
@@ -810,6 +815,12 @@ func (s *XKMSService) IsRevoked(ctx context.Context, req *transport.IsRevokedReq
 	revokedAt, revoked, err := ca.RevokedAt(ctx, &x509.Certificate{SerialNumber: serial})
 	if err != nil {
 		return nil, &ErrCAOperation{Operation: "is revoked", Err: err}
+	}
+
+	// The CA still holds the certificate as revoked. Only the time is unknown,
+	// and that is what this answer carries.
+	if revoked && revokedAt.IsZero() {
+		return nil, &ErrCAOperation{Operation: "is revoked", Err: errRevocationWithoutTime}
 	}
 
 	resp = &transport.IsRevokedResponse{

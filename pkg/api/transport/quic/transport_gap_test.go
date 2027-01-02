@@ -61,12 +61,12 @@ func gapMockHandler() http.Handler {
 			respond(transport.GetCABundleResponse{BundlePEM: []byte("bundle")})
 		case strings.Contains(path, "/ca/certificate"):
 			respond(transport.GetCACertificateResponse{CertificatePEM: []byte("ca-cert")})
+		case strings.Contains(path, "/ca/revoked/"):
+			respond(transport.IsRevokedResponse{Revoked: false})
 		case strings.Contains(path, "/ca/revoke"):
 			respond(transport.RevokeCertificateResponse{Success: true})
 		case strings.Contains(path, "/ca/crl"):
 			respond(transport.GenerateCRLResponse{CRLPEM: []byte("crl")})
-		case strings.Contains(path, "/ca/revoked"):
-			respond(transport.IsRevokedResponse{Revoked: false})
 		case strings.Contains(path, "/ca/sign-csr"):
 			respond(transport.SignCSRResponse{CertificatePEM: []byte("signed")})
 		case strings.Contains(path, "/ca/issue"):

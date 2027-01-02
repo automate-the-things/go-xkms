@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	grpcapi "github.com/jeremyhahn/go-xkms/pkg/api/grpc"
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
@@ -43,6 +45,9 @@ const (
 	unrevokedSerial  = "d4e5f6"
 	unreadableSerial = "badbad"
 )
+
+// isRevokedTool is the derived MCP tool of IsRevoked.
+const isRevokedTool = "xkms_v1_KeystoreService_IsRevoked"
 
 // revocationCA answers RevokedAt from fixed records, and fails for the serial
 // whose record its store cannot read. No other method of the CA is reached.
@@ -90,7 +95,41 @@ func isRevokedTransports(t *testing.T, svc *xkms.XKMSService) map[string]isRevok
 	require.NoError(t, err)
 	handler := server.Handler()
 
-	// REST over TCP.
+	grpcServer := grpc.NewServer()
+	pb.RegisterKeystoreServiceServer(grpcServer, keystore())
+
+	// The Unix socket.
+	socket := filepath.Join(t.TempDir(), "x.sock")
+	unixServer, err := unixapi.NewGRPCServer(&unixapi.GRPCConfig{SocketPath: socket, XKMSService: svc, CA: svc})
+	require.NoError(t, err)
+	started := make(chan error, 1)
+	go func() { started <- unixServer.Start() }()
+	t.Cleanup(func() { _ = unixServer.Stop(context.Background()) })
+	require.NoError(t, awaitSocket(socket, started), "the unix socket must be served")
+	// Embedded.
+	embeddedClient, err := embedded.NewWithService(svc)
+	embeddedClient = connected(t, embeddedClient, err)
+
+	// The derived MCP tools.
+	toolServer := mcpserver.NewMCPServer("xkms-parity-test", "1.0.0")
+	derivedmcp.Register(toolServer, func(r grpc.ServiceRegistrar) {
+		pb.RegisterKeystoreServiceServer(r, keystore())
+	})
+	require.Contains(t, toolServer.ListTools(), isRevokedTool)
+
+	return map[string]isRevokedFunc{
+		"rest":     isRevokedOverREST(t, handler),
+		"quic":     isRevokedOverQUIC(t, handler),
+		"grpc":     isRevokedOverGRPC(t, grpcServer),
+		"unix":     isRevokedOverUnix(t, socket),
+		"mcp":      isRevokedOverMCP(t, toolServer),
+		"embedded": embeddedClient.IsRevoked,
+	}
+}
+
+// isRevokedOverREST serves handler over TCP.
+func isRevokedOverREST(t *testing.T, handler http.Handler) isRevokedFunc {
+	t.Helper()
 	restServer := httptest.NewServer(handler)
 	t.Cleanup(restServer.Close)
 	restCfg := transport.DefaultConfig()
@@ -99,7 +138,13 @@ func isRevokedTransports(t *testing.T, svc *xkms.XKMSService) map[string]isRevok
 	restClient, err := resttransport.NewWithConfig(restCfg)
 	restClient = connected(t, restClient, err)
 
-	// The same handler over HTTP/3, with httptest's loopback certificate.
+	return restClient.IsRevoked
+}
+
+// isRevokedOverQUIC serves handler over HTTP/3, with httptest's loopback
+// certificate.
+func isRevokedOverQUIC(t *testing.T, handler http.Handler) isRevokedFunc {
+	t.Helper()
 	tlsServer := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(tlsServer.Close)
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -122,11 +167,14 @@ func isRevokedTransports(t *testing.T, svc *xkms.XKMSService) map[string]isRevok
 	quicClient, err := quictransport.NewWithConfig(quicCfg)
 	quicClient = connected(t, quicClient, err)
 
-	// gRPC over TCP.
+	return quicClient.IsRevoked
+}
+
+// isRevokedOverGRPC serves grpcServer over TCP.
+func isRevokedOverGRPC(t *testing.T, grpcServer *grpc.Server) isRevokedFunc {
+	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
-	grpcServer := grpc.NewServer()
-	pb.RegisterKeystoreServiceServer(grpcServer, keystore())
 	go func() { _ = grpcServer.Serve(listener) }()
 	t.Cleanup(grpcServer.Stop)
 	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -134,33 +182,27 @@ func isRevokedTransports(t *testing.T, svc *xkms.XKMSService) map[string]isRevok
 	t.Cleanup(func() { _ = conn.Close() })
 	grpcClient := grpctransport.NewWithClient(transport.DefaultConfig(), pb.NewKeystoreServiceClient(conn))
 
-	// The Unix socket.
-	socket := filepath.Join(t.TempDir(), "x.sock")
-	unixServer, err := unixapi.NewGRPCServer(&unixapi.GRPCConfig{SocketPath: socket, XKMSService: svc, CA: svc})
-	require.NoError(t, err)
-	started := make(chan error, 1)
-	go func() { started <- unixServer.Start() }()
-	t.Cleanup(func() { _ = unixServer.Stop(context.Background()) })
-	require.NoError(t, awaitSocket(socket, started), "the unix socket must be served")
+	return grpcClient.IsRevoked
+}
+
+// isRevokedOverUnix connects to the server on the Unix socket at path.
+func isRevokedOverUnix(t *testing.T, path string) isRevokedFunc {
+	t.Helper()
 	unixCfg := transport.DefaultConfig()
-	unixCfg.Address = socket
+	unixCfg.Address = path
 	unixClient, err := unixtransport.NewWithConfig(unixCfg)
 	unixClient = connected(t, unixClient, err)
 
-	// Embedded.
-	embeddedClient, err := embedded.NewWithService(svc)
-	embeddedClient = connected(t, embeddedClient, err)
+	return unixClient.IsRevoked
+}
 
-	// MCP. The client's Connect reads xkms_health; the derived tools carry the
-	// rest of the service.
-	toolServer := mcpserver.NewMCPServer("xkms-parity-test", "1.0.0")
+// isRevokedOverMCP serves toolServer over HTTP, with the xkms_health tool that
+// the client's Connect reads.
+func isRevokedOverMCP(t *testing.T, toolServer *mcpserver.MCPServer) isRevokedFunc {
+	t.Helper()
 	toolServer.AddTool(mcpgo.Tool{Name: "xkms_health"}, func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
 		return mcpgo.NewToolResultText(`{"status":"ok","version":"1.0.0"}`), nil
 	})
-	derivedmcp.Register(toolServer, func(r grpc.ServiceRegistrar) {
-		pb.RegisterKeystoreServiceServer(r, keystore())
-	})
-	require.Contains(t, toolServer.ListTools(), "xkms_v1_KeystoreService_IsRevoked")
 	mcpHTTP := httptest.NewServer(mcpserver.NewStreamableHTTPServer(toolServer, mcpserver.WithEndpointPath("/mcp")))
 	t.Cleanup(mcpHTTP.Close)
 	mcpCfg := transport.DefaultConfig()
@@ -169,14 +211,7 @@ func isRevokedTransports(t *testing.T, svc *xkms.XKMSService) map[string]isRevok
 	mcpClient, err := mcptransport.NewWithConfig(mcpCfg)
 	mcpClient = connected(t, mcpClient, err)
 
-	return map[string]isRevokedFunc{
-		"rest":     restClient.IsRevoked,
-		"quic":     quicClient.IsRevoked,
-		"grpc":     grpcClient.IsRevoked,
-		"unix":     unixClient.IsRevoked,
-		"mcp":      mcpClient.IsRevoked,
-		"embedded": embeddedClient.IsRevoked,
-	}
+	return mcpClient.IsRevoked
 }
 
 // TestIsRevoked_CarriesTheTimeOnEveryTransport requires from every transport
@@ -207,6 +242,119 @@ func TestIsRevoked_CarriesTheTimeOnEveryTransport(t *testing.T) {
 			got, err = isRevoked(ctx, &transport.IsRevokedRequest{SerialNumber: unreadableSerial})
 			require.Error(t, err, "a store fault must never read as an answer")
 			assert.Nil(t, got)
+		})
+	}
+}
+
+// TestIsRevoked_RefusesAnEmptyAnswer: a reply that does not say whether the
+// certificate is revoked is an error over every transport that can tell it
+// from "not revoked", and one that says so is still an answer.
+func TestIsRevoked_RefusesAnEmptyAnswer(t *testing.T) {
+	const answer = `{"revoked":false,"message":"certificate is not revoked"}`
+	requireRefused := func(t *testing.T, isRevoked isRevokedFunc, body string) {
+		t.Helper()
+		got, err := isRevoked(context.Background(), &transport.IsRevokedRequest{SerialNumber: revokedSerial})
+		if body == answer {
+			require.NoError(t, err)
+			assert.False(t, got.Revoked)
+			assert.Equal(t, "certificate is not revoked", got.Message)
+			return
+		}
+		require.Error(t, err, "an empty reply must never read as \"not revoked\"")
+		assert.Nil(t, got)
+	}
+
+	for name, body := range map[string]string{
+		"null":         `null`,
+		"empty object": `{}`,
+		"message only": `{"message":"certificate is not revoked"}`,
+		"revoked null": `{"revoked":null}`,
+		"empty body":   ``,
+		"answer":       answer,
+	} {
+		mux := http.NewServeMux()
+		mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, `{"status":"healthy"}`)
+		})
+		mux.HandleFunc("/api/v1/ca/revoked/", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = io.WriteString(w, body)
+		})
+		t.Run("rest "+name, func(t *testing.T) { requireRefused(t, isRevokedOverREST(t, mux), body) })
+		t.Run("quic "+name, func(t *testing.T) { requireRefused(t, isRevokedOverQUIC(t, mux), body) })
+	}
+
+	for name, content := range map[string][]mcpgo.Content{
+		"no content": {},
+		"empty text": {mcpgo.NewTextContent("")},
+		"null":       {mcpgo.NewTextContent("null")},
+		"answer":     {mcpgo.NewTextContent(answer)},
+	} {
+		t.Run("mcp "+name, func(t *testing.T) {
+			toolServer := mcpserver.NewMCPServer("xkms-parity-test", "1.0.0")
+			toolServer.AddTool(mcpgo.Tool{Name: isRevokedTool}, func(context.Context, mcpgo.CallToolRequest) (*mcpgo.CallToolResult, error) {
+				return &mcpgo.CallToolResult{Content: content}, nil
+			})
+			body := name
+			if name == "answer" {
+				body = answer
+			}
+			requireRefused(t, isRevokedOverMCP(t, toolServer), body)
+		})
+	}
+}
+
+// timestampKeystore answers every IsRevoked with a revocation at revokedAt.
+type timestampKeystore struct {
+	pb.UnimplementedKeystoreServiceServer
+	revokedAt *timestamppb.Timestamp
+}
+
+func (k timestampKeystore) Health(context.Context, *pb.HealthRequest) (*pb.HealthResponse, error) {
+	return &pb.HealthResponse{Status: "healthy"}, nil
+}
+
+func (k timestampKeystore) IsRevoked(context.Context, *pb.IsRevokedRequest) (*pb.IsRevokedResponse, error) {
+	return &pb.IsRevokedResponse{Revoked: true, RevokedAt: k.revokedAt}, nil
+}
+
+// TestIsRevoked_RefusesAnInvalidTimestamp: a protobuf timestamp out of its
+// range is an error, not another time.
+func TestIsRevoked_RefusesAnInvalidTimestamp(t *testing.T) {
+	seconds := time.Date(2026, time.March, 4, 5, 6, 7, 0, time.UTC).Unix()
+	for name, tt := range map[string]struct {
+		revokedAt *timestamppb.Timestamp
+		valid     bool
+	}{
+		"nanoseconds above the range": {revokedAt: &timestamppb.Timestamp{Seconds: seconds, Nanos: 1_000_000_000}},
+		"negative nanoseconds":        {revokedAt: &timestamppb.Timestamp{Seconds: seconds, Nanos: -1}},
+		"last nanosecond":             {revokedAt: &timestamppb.Timestamp{Seconds: seconds, Nanos: 999_999_999}, valid: true},
+	} {
+		server := func() *grpc.Server {
+			s := grpc.NewServer()
+			pb.RegisterKeystoreServiceServer(s, timestampKeystore{revokedAt: tt.revokedAt})
+			return s
+		}
+		check := func(t *testing.T, isRevoked isRevokedFunc) {
+			t.Helper()
+			got, err := isRevoked(context.Background(), &transport.IsRevokedRequest{SerialNumber: revokedSerial})
+			if tt.valid {
+				require.NoError(t, err)
+				require.NotNil(t, got.RevokedAt)
+				assert.True(t, tt.revokedAt.AsTime().Equal(*got.RevokedAt))
+				return
+			}
+			require.Error(t, err)
+			assert.Nil(t, got)
+		}
+		t.Run("grpc "+name, func(t *testing.T) { check(t, isRevokedOverGRPC(t, server())) })
+		t.Run("unix "+name, func(t *testing.T) {
+			socket := filepath.Join(t.TempDir(), "x.sock")
+			listener, err := net.Listen("unix", socket)
+			require.NoError(t, err)
+			unixServer := server()
+			go func() { _ = unixServer.Serve(listener) }()
+			t.Cleanup(unixServer.Stop)
+			check(t, isRevokedOverUnix(t, socket))
 		})
 	}
 }
