@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -221,16 +222,18 @@ func TestPresealReader_ReadsAfterAVerifiedPIN(t *testing.T) {
 	assert.Equal(t, pin, string(srk.Password.Bytes()), "the read must leave the verified PIN in place")
 }
 
-// TestPresealReader_KeepsTheBootConfiguration proves a reload that names
-// another datastore.path leaves a running seal on the directory it started
-// on. The read and the reload start together, for the race detector.
+// TestPresealReader_KeepsTheBootConfiguration proves a running seal stays on
+// the directory and the TPM it started on, both when a reload names another
+// datastore.path and when the configuration the server was given changes. The
+// read and the changes start together, for the race detector.
 func TestPresealReader_KeepsTheBootConfiguration(t *testing.T) {
 	s, _, encrypts := newHeldTPMServer(t)
 	sealRootKey := func() error {
 		_, err := s.nodeSealStrategy.SealRootKey(context.Background(), make([]byte, 32), xkmsseal.Credentials{})
 		return err
 	}
-	reloaded := *s.config
+	given := s.config
+	reloaded := *given
 	reloaded.Datastore.Path = t.TempDir()
 	reloaded.Auth = config.AuthConfig{Enabled: true, Type: "mtls"}
 	reloaded.TLS.Enabled = true
@@ -244,6 +247,10 @@ func TestPresealReader_KeepsTheBootConfiguration(t *testing.T) {
 	}()
 	close(start)
 	require.NoError(t, s.Reload(&reloaded))
+	given.Datastore.Path = t.TempDir()
+	given.Backends.TPM2.UseSimulator = false
+	given.Backends.TPM2.DevicePath = filepath.Join(t.TempDir(), "absent")
+	given.Backends.TPM2.SRKHandle = 0x81000099
 	within(t, "sealing during the reload", done)
 
 	require.Equal(t, reloaded.Datastore.Path, s.config.Datastore.Path)

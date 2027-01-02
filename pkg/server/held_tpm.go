@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/config"
 	"github.com/jeremyhahn/go-xkms/pkg/embeddednode"
 	"github.com/jeremyhahn/go-xkms/pkg/preseal"
+	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
@@ -103,9 +105,10 @@ func (h *heldTPM) refuse() {
 }
 
 // presealReader reads the pre-barrier store for the cloud seals of one
-// server, for as long as they run. It keeps the configuration and the logger
-// the server started with: a reload replaces the server's own, and a seal that
-// runs stays on the store it started on.
+// server, for as long as they run. It keeps the logger the server started with
+// and its own copy of the settings a read needs: a reload, or a caller that
+// changes the configuration it passed in, leaves a seal that runs on the store
+// it started on.
 type presealReader struct {
 	held   *heldTPM
 	cfg    *config.Config
@@ -115,7 +118,24 @@ type presealReader struct {
 // presealReader returns the reader of the pre-barrier store the current
 // configuration names. Only the start of the server calls it.
 func (s *Server) presealReader() *presealReader {
-	return &presealReader{held: &s.heldTPM, cfg: s.config, logger: s.logger}
+	cfg := &config.Config{
+		Datastore: config.DatastoreConfig{Path: s.config.Datastore.Path},
+		Barrier:   config.BarrierConfig{Strategy: s.config.Barrier.Strategy},
+	}
+	if tpm := s.config.Backends.TPM2; tpm != nil {
+		cfg.Backends.TPM2 = &config.TPM2Config{
+			DevicePath:    tpm.DevicePath,
+			UseSimulator:  tpm.UseSimulator,
+			SimulatorHost: tpm.SimulatorHost,
+			SimulatorPort: tpm.SimulatorPort,
+			SRKHandle:     tpm.SRKHandle,
+			PlatformPCRSelection: tpm2.PlatformPCRSelection{
+				PlatformPCRs:    slices.Clone(tpm.PlatformPCRs),
+				PlatformPCRBank: tpm.PlatformPCRBank,
+			},
+		}
+	}
+	return &presealReader{held: &s.heldTPM, cfg: cfg, logger: s.logger}
 }
 
 // read releases the secret sealed under name, over the TPM connection the
