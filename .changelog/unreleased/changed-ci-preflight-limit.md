@@ -1,0 +1,1 @@
+- **Preflight may run for 25 minutes.** Its limit was 10 minutes, and on a self-hosted unit the full set of gates takes about that long, so runs were cut before they finished.
