@@ -164,6 +164,56 @@ Attestation* v1.00 r12 §8.1 and §8.2:
   and the OIDs `OIDTCGHwTypeTPM2` (2.23.133.1.2) and
   `OIDTCGOnEKPermIdSha256` (2.23.133.12.1).
 
+**AK certificates by credential activation** (`tcg_ak_activation.go`) —
+`BeginAKActivation(ctx, request, akPublicArea, ekCertChain)`
+verifies the EK certificate and returns a challenge only the TPM holding both
+that EK and the AK can answer; `CompleteAKActivation(ctx, activationID,
+activatedSecret, tenantID)` issues the certificate for the right answer. The
+EK certificate decides which of two kinds of AK certificate this is:
+
+- **A platform TPM's EK certificate** is verified against the TPM
+  manufacturers' anchors (`verifyEKCertificateChain`). The AK certificate has
+  the subject of the request and no virtual TPM policy.
+- **A virtual TPM's EK certificate**, one with the policy
+  1.3.6.1.4.1.29377.101.30 (`evidence.OIDVirtualTPMPolicy`), is verified by
+  `verifyVirtualEKCertificate` against this CA's endorsement intermediate
+  alone, never against the manufacturers' anchors, and with none of the
+  request's intermediates. Its subject must be the one `VTPMEKIssuer` writes,
+  the CA must hold a record of issuing that serial for the request's tenant,
+  and it must not be revoked; it is looked up again at completion. A refusal
+  is `ErrTCGEKCertUntrusted`, or `ErrCertificateRevoked` for a revoked one. A
+  request without a tenant, a certificate without a record, and a tenant or a
+  revocation that cannot be read are refused.
+- **The request is copied.** `BeginAKActivation` keeps its own copy of the
+  names, extensions and issuer certificate of the request, so a caller may
+  reuse its buffers. The `Signer` and the key attributes stay the caller's.
+- The AK certificate of a virtual TPM carries the virtual TPM policy beside
+  the two TCG residency policies. Its common name is `ak-` and the common name
+  of the EK certificate, so it names the VM and the host; the subject and
+  subjectAltName of the request are not used. The signed certificate is
+  checked for the policy before it is stored:
+  `ErrVTPMAKVirtualPolicyMissing`. The profile's own `ValidateTemplate`, when
+  it has one, still judges the template.
+- **One name, one tenant.** Certificates are stored under their common name,
+  which does not name the tenant. An AK certificate of either kind does not
+  replace the stored certificate of another tenant
+  (`ErrCertificateAlreadyExists`); it does replace one of its own tenant.
+- **The virtual TPM policy is reserved.** Only `VTPMEKIssuer` and the AK
+  activation of a virtual TPM's EK write it. `Issuer.Template` refuses it from
+  any other request, extension or profile, and `Issuer.Sign` from any template
+  a caller built, with `ErrInvalidCertificate`; a certificatePolicies
+  extension that does not parse is refused too.
+- Every other path refuses a virtual TPM: `EnrollDevice` its EK certificate,
+  `IssueLAKCertificate` its AK certificate, the attested-caller gate its
+  AK certificate ([attested-peer](../attested-peer/engineering.md)), and
+  `AppraiseHost` and `AppraiseContainer` its AK certificate as a host's. Only
+  the vTPM appraisal, which also requires the host's binding quote, accepts
+  one.
+
+Tests: `pkg/ca/tcg_vtpm_ak_test.go`, `pkg/ca/tcg_vtpm_ak_host_test.go`,
+`pkg/ca/tcg_virtual_policy_test.go`, and the whole path with two software TPMs
+in `pkg/attestation/vtpmappraisal/issued_certificates_simulator_test.go`.
+
 **Local Attestation Key (LAK) certificates** (`tcg_lak.go`) — go-xkms#715.
 TCG DevID v1 r12/v1.10 r9 §8 requires the IAK certificate's Subject to be a
 unique X.500 DN; WebAuthn Level 2 §8.3.1 requires the "tpm" attestation
@@ -185,7 +235,10 @@ Certificate"). The IAK's own certificate is unchanged.
   `signingCert`, this CA's own issuing certificate or the tenant's issuer
   certificate in multi-tenant mode — and is within its validity period
   (`verifyIAKTrustedForLAK`; revocation is deliberately not checked here, the
-  same as every other TCG issuance path in this file), and (b) the
+  same as every other TCG issuance path in this file) and is not a virtual
+  TPM's (`ErrTCGIAKUntrusted`: a LAK certificate carries no virtual TPM
+  policy, so the key would pass for a platform TPM's); each of these is read
+  from the certificate's signed encoding (`Raw`), and (b) the
   TPM2_Certify evidence itself via `tpm2.VerifyCertifyByCertificate`, which
   requires the IAK certificate to carry `tcg-kp-AIKCertificate`
   (2.23.133.8.3), the signature over `CertifyInfo` to verify under the IAK's
@@ -222,8 +275,8 @@ Constructors are `pkg/ca/constructors.go`; configuration types are
 ### Canonical issuance — the `Issuer` seam (`pkg/ca/issuance.go`)
 
 Every X.509 certificate go-xkms signs goes through one seam.
-`Issuer.Sign` (`issuance.go:370`) holds the only `x509.CreateCertificate`
-call in `pkg/ca` (`issuance.go:402`); `Issue` (`issuance.go:326`) is
+`Issuer.Sign` (`issuance.go:385`) holds the only `x509.CreateCertificate`
+call in `pkg/ca` (`issuance.go:420`); `Issue` (`issuance.go:340`) is
 `Template` + `Sign` + parse.
 
 - `Issuer` (`issuance.go:48`) is who signs: `Signer`, `Certificate` (nil means
@@ -237,8 +290,8 @@ call in `pkg/ca` (`issuance.go:402`); `Issue` (`issuance.go:326`) is
   `Request`, and the required `Profile`. It has no key-usage, EKU or
   basic-constraints fields on purpose (`issuance.go:79-82`): those belong to
   the profile, applied by `profile.Apply` inside `Template`
-  (`issuance.go:483`). A spec with no profile is refused
-  (`issuance.go:187`).
+  (`issuance.go:501`). A spec with no profile is refused
+  (`issuance.go:195`).
 - ACME issuance calls `SignCSR` with a linter for the precertificate
   (`pkg/acme/issuance/issuance.go:129`) and again for the final certificate,
   under one reserved serial and one notBefore. Hybrid issuance builds an
@@ -389,17 +442,23 @@ where `truststore` is `sdk/go/truststore`. The SDK re-exports the CA's
 `errors.Is` checks on EK verification failures.
 
 - An IAK certificate's CN is `IAKCommonName(model, serial)` →
-  `iak-<model>-<serial>` (`tcg.go:484`); `IAKCertificateReader`
+  `iak-<model>-<serial>` (`tcg.go:528`); `IAKCertificateReader`
   (`interface.go:870`) reads one back. The SDK re-exports both
   (`sdk/go/acme/ca.go:44`, `:129`).
 - TCG device certificates carry NotAfter `99991231235959Z`, the RFC 5280
-  "no well-defined expiration" value (`tcg.go:49`), and NotBefore one minute
-  in the past to absorb clock skew (`tcg.go:246`, `tcg_lak.go:179`).
+  "no well-defined expiration" value (`tcg.go:51`), and NotBefore one minute
+  in the past to absorb clock skew (`tcg.go:248`, `tcg_lak.go:188`).
 - Private extensions under the arc 1.3.6.1.4.1.29377.101
   (`tcg_oids.go:120-136`): `tp-issuerKeyStore` (.1), `tp-keyStore` (.2),
   `tp-fips140` (.3), `tp-tenantID` (.20), `tp-networkZone` (.21); built by
   `CreateTPIssuerKeyStoreExtension`, `CreateTPKeyStoreExtension` and
   `CreateTPFIPS140Extension` (`tcg_oids.go:314`, `:300`, `:327`).
+  Planned ([plans/4761.md](../plans/4761.md)): `tp-fips140` carries the revision
+  of FIPS 140, the level, the plus flag and the number of the module's
+  certificate, how the level was established, and whether that certificate was
+  historical on the day of issue. The CA writes it and
+  `tp-keyStore` from evidence it has checked; a level that a client of ours
+  states for a software key of its own FIPS build is marked as declared.
   `CreateTPMSpecificationExtension` (`tcg_oids.go:200`) encodes the TCG TPM
   specification attribute.
 - The arc 1.3.6.1.4.1.29377.102 holds EAT profiles. 1.3.6.1.4.1.29377.102.1
@@ -569,7 +628,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   request's, never one the CSR asserts:
   - `SignCSR`/`IssueCertificate*` through the `issueSignedSpec` funnel
     (`pkg/ca/ca.go:3332`) take `SignOptions.TenantID` / `CertificateRequest.TenantID`;
-  - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:238`, `:431`, `:661`, `:694`)
+  - TCG EK, AK, IAK and IDevID (`pkg/ca/tcg.go:240`, `:466`, `:705`, `:738`)
     take `CertificateRequest.TenantID`;
   - the xkms servicers pass the authenticated caller's tenant (`callerTenant`,
     `pkg/xkms/servicer_ca_tcg.go:96`, `:127`, `:159`, `:202`,
@@ -580,7 +639,7 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
     admin enrollment the admin's tenant or the system tenant
     (`pkg/init/firstboot_adapter.go:101`), and the node's own transport and
     server certificates the system tenant (`pkg/server/server.go:3152`,
-    `pkg/trust/clusterca/acme.go:314`);
+    `pkg/trust/clusterca/acme.go:315`);
   - the PIV slot self-signed certificate (`GeneratePIVKey` and
     `SelfSignExistingPIVKey`) the caller's tenant, or the system tenant without
     an identity (`buildAndStoreSelfSigned`, `pkg/xkms/piv_manager.go:932`);
@@ -718,10 +777,10 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   `VerifyPeerCertificate`, OCSP, CRL generation and `Load` report "not
   revoked" only for a definite `storage.ErrNotFound`. A store fault is
   `ErrStorageError` with the storage cause kept in the chain
-  (`pkg/ca/ca_extensions.go:1563`, `pkg/ca/crl_persistence.go:156`); a record
+  (`pkg/ca/ca_extensions.go:1606`, `pkg/ca/crl_persistence.go:156`); a record
   that does not decode, or names a serial other than the one its key is
   for, is `ErrRevocationRecordCorrupt` naming the key
-  (`pkg/ca/ca_extensions.go:1589`, `pkg/ca/errors.go:147`). `Load` refuses to
+  (`pkg/ca/ca_extensions.go:1632`, `pkg/ca/errors.go:147`). `Load` refuses to
   bring up a CA over a corrupt record rather than skip it.
   `VerifyPeerCertificate` returns `ErrPeerVerificationFailed` joined with
   the `IsRevoked` error (`pkg/ca/tls.go:527`, `:563`); OCSP answers
@@ -730,10 +789,10 @@ e-mail addresses are valid tenant names and are not SPIFFE path segments.
   joined with the cause and publishes nothing.
 - **Cluster visibility.** A serial missing from the in-memory map is read
   through to `revocationStore` (`lookupRevocation`,
-  `pkg/ca/ca_extensions.go:1637`), and a CRL is built from the store's full
+  `pkg/ca/ca_extensions.go:1680`), and a CRL is built from the store's full
   record set (`pkg/ca/crl_persistence.go:285`), so a revocation recorded on
   any node is enforced and published by every node. Store hits are cached
-  (`cacheRevocation`, `pkg/ca/ca_extensions.go:1612`); misses never are.
+  (`cacheRevocation`, `pkg/ca/ca_extensions.go:1655`); misses never are.
 - **Staleness is a read-time decision, not a write-time one.** There is no
   leader election and no background CRL scheduler; any instance may sign a
   refresh. A read past the persisted `NextUpdate` regenerates before
@@ -1007,11 +1066,11 @@ config exists for it.
 | `crl/<issuer-ski-hex>` | `persistedCRL{DER, Number, ThisUpdate, NextUpdate}` | `generateAndPersistCRL` (`GenerateCRL`, `CRL`, and the refresh-on-revoke hook in `recordRevocation`) |
 | `cert-tenant/<serial-decimal>.json` | `persistedCertTenant{Serial, TenantID}` | `recordCertTenant`, called from every issuance path before the certificate is stored, and removed again when storing fails (go-xkms#1229) |
 
-`recordRevocation` (`pkg/ca/ca_extensions.go:1146`) persists before it
+`recordRevocation` (`pkg/ca/ca_extensions.go:1189`) persists before it
 caches (go-xkms#1131): it checks for a duplicate via `lookupRevocation` --
 the map, then the store, failing closed on a store read fault -- then
 writes the record with `putRevocationBlobIfAbsent`
-(`pkg/ca/ca_extensions.go:1549`), and only caches the in-memory entry
+(`pkg/ca/ca_extensions.go:1592`), and only caches the in-memory entry
 (`cacheRevocation`) once that write actually lands. A store write failure
 returns a typed `*errs.Joined` wrapping `ErrStorageError` and the
 underlying cause, and leaves the map untouched, so a caller can retry
@@ -1026,7 +1085,7 @@ nodes racing to revoke the same serial can both attempt the write but
 only one succeeds; the loser observes `stored=false` and returns
 `ErrAlreadyRevoked` wrapped in `*errs.Detail` naming the winner's
 original reason and time (`alreadyRevokedError`,
-`pkg/ca/ca_extensions.go:1533`), read back through the same
+`pkg/ca/ca_extensions.go:1576`), read back through the same
 `lookupRevocation` path, instead of silently overwriting it.
 
 The CRL key is the issuing certificate's Subject Key Identifier, hex-encoded

@@ -1,0 +1,1 @@
+- **CI Gate of a merge group may run on a self-hosted unit.** On the first attempt of a `merge_group` run, CI Gate takes the unit that `CI_LIGHT_RUNNER` names, whatever `CI_RUNNER_POOL` holds. Every other job of a merge group stays on GitHub-hosted runners, and while that variable is unset nothing changes.

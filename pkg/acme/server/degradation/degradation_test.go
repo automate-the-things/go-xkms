@@ -142,8 +142,8 @@ func TestCache(t *testing.T) {
 		// Add one more - should trigger eviction
 		cache.Set("key3", []byte("value"), time.Minute)
 
-		// Size should still be reasonable
-		assert.LessOrEqual(t, cache.Size(), int64(4))
+		// The oldest entry made room for the new one
+		assert.Equal(t, int64(3), cache.Size())
 	})
 
 	t.Run("overwrites existing key", func(t *testing.T) {
@@ -505,6 +505,144 @@ func TestEvictRemovesExpiredEntries(t *testing.T) {
 
 	_, err = cache.Get("expired2")
 	assert.ErrorIs(t, err, ErrCacheMiss)
+}
+
+// TestCache_KeepsMaxSize verifies that the cache never holds more entries
+// than its configured maximum, also when none of them has expired.
+func TestCache_KeepsMaxSize(t *testing.T) {
+	// stored counts what the map holds, so that the test does not rest on the
+	// counter alone.
+	stored := func(c *Cache) int64 {
+		var n int64
+		c.entries.Range(func(_, _ any) bool {
+			n++
+			return true
+		})
+		return n
+	}
+
+	t.Run("live entries evict the oldest", func(t *testing.T) {
+		cache := NewCache("keeps-max", 2)
+		for i := range 3 {
+			cache.Set(formatKey(i), []byte("value"), time.Minute)
+		}
+
+		assert.Equal(t, int64(2), cache.Size())
+		assert.Equal(t, int64(2), stored(cache))
+		_, err := cache.Get("key0")
+		assert.ErrorIs(t, err, ErrCacheMiss, "the oldest entry must be the one that leaves")
+		for _, key := range []string{"key1", "key2"} {
+			_, err := cache.Get(key)
+			assert.NoError(t, err, key)
+		}
+	})
+
+	t.Run("overwrite of a full cache evicts nothing", func(t *testing.T) {
+		cache := NewCache("keeps-max-overwrite", 2)
+		cache.Set("key0", []byte("old"), time.Minute)
+		cache.Set("key1", []byte("value"), time.Minute)
+		cache.Set("key0", []byte("new"), time.Minute)
+
+		assert.Equal(t, int64(2), cache.Size())
+		entry, err := cache.Get("key0")
+		require.NoError(t, err)
+		assert.Equal(t, []byte("new"), entry.Value)
+		_, err = cache.Get("key1")
+		assert.NoError(t, err)
+
+		// The overwrite made key0 the newest, so key1 leaves next.
+		cache.Set("key2", []byte("value"), time.Minute)
+		_, err = cache.Get("key1")
+		assert.ErrorIs(t, err, ErrCacheMiss)
+		_, err = cache.Get("key0")
+		assert.NoError(t, err)
+	})
+
+	t.Run("changed key of a returned entry", func(t *testing.T) {
+		cache := NewCache("keeps-max-changed-key", 1)
+		cache.Set("key0", []byte("value"), time.Minute)
+		entry, err := cache.Get("key0")
+		require.NoError(t, err)
+		entry.Key = "other"
+
+		cache.Set("key1", []byte("value"), time.Minute)
+		_, err = cache.Get("key0")
+		assert.ErrorIs(t, err, ErrCacheMiss)
+		_, err = cache.Get("key1")
+		assert.NoError(t, err)
+		assert.Equal(t, int64(1), stored(cache))
+		assert.Equal(t, stored(cache), cache.Size(), "the counter must match what the map holds")
+	})
+
+	// A cache that evicts by CreatedAt fails on both: equal times give it no
+	// order, and falling times the reverse of the order of writing.
+	for name, step := range map[string]time.Duration{
+		"entries that share one time":       0,
+		"changed times of returned entries": -time.Second,
+	} {
+		t.Run(name, func(t *testing.T) {
+			const maxSize = 16
+			cache := NewCache("keeps-max-write-order", maxSize)
+			for i := range maxSize {
+				cache.Set(formatKey(i), []byte("value"), time.Minute)
+			}
+			cache.Set("key0", []byte("refreshed"), time.Minute)
+
+			created := time.Now()
+			for i := range maxSize {
+				entry, err := cache.Get(formatKey(i))
+				require.NoError(t, err)
+				entry.CreatedAt = created.Add(time.Duration(i) * step)
+			}
+
+			// key1 to key15 leave in the order they were written, then key0.
+			for i := 1; i <= maxSize; i++ {
+				oldest := formatKey(i % maxSize)
+				_, err := cache.Get(oldest)
+				require.NoError(t, err, "%s left too early", oldest)
+				cache.Set(formatKey(maxSize+i), []byte("value"), time.Minute)
+				_, err = cache.Get(oldest)
+				require.ErrorIs(t, err, ErrCacheMiss, "%s must be the one that leaves", oldest)
+			}
+			assert.Equal(t, int64(maxSize), stored(cache))
+			assert.Equal(t, int64(maxSize), cache.Size())
+		})
+	}
+
+	t.Run("maximum below one keeps the newest entry", func(t *testing.T) {
+		for _, maxSize := range []int{0, -1} {
+			cache := NewCache("keeps-max-floor", maxSize)
+			cache.Set("key0", []byte("value"), time.Minute)
+			cache.Set("key1", []byte("value"), time.Minute)
+
+			assert.Equal(t, int64(1), cache.Size())
+			_, err := cache.Get("key1")
+			assert.NoError(t, err)
+		}
+	})
+
+	t.Run("concurrent writers", func(t *testing.T) {
+		const maxSize = 4
+		cache := NewCache("keeps-max-concurrent", maxSize)
+		var wg sync.WaitGroup
+		for w := range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range 100 {
+					cache.Set(formatKey(w*100+i), []byte("value"), time.Minute)
+					assert.LessOrEqual(t, cache.Size(), int64(maxSize))
+					if i%10 == 0 {
+						cache.Delete(formatKey(w*100 + i))
+					}
+				}
+			}()
+		}
+		wg.Wait()
+
+		assert.LessOrEqual(t, stored(cache), int64(maxSize))
+		assert.Equal(t, stored(cache), cache.Size(), "the counter must match what the map holds")
+	})
 }
 
 func TestExecuteWithCache_FreshCacheHit(t *testing.T) {

@@ -30,50 +30,17 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ocspHandlerFunc is an adapter that allows us to test the handler with different implementations
+// ocspHandlerFunc is an OCSP responder made of one function
 type ocspHandlerFunc func([]byte) ([]byte, error)
 
-// createTestOCSPHandler creates a handler with a custom OCSP handler function for testing
+// HandleRequest implements OCSPResponderInterface.
+func (f ocspHandlerFunc) HandleRequest(_ context.Context, requestBytes []byte) ([]byte, error) {
+	return f(requestBytes)
+}
+
+// createTestOCSPHandler returns the real OCSPHandler over a responder function
 func createTestOCSPHandler(handleFunc ocspHandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		// Only accept POST requests per RFC 6960 Section 4.2.1
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed. OCSP requires POST.", http.StatusMethodNotAllowed)
-			return
-		}
-
-		// Read OCSP request from request body
-		// Limit to 1MB to prevent abuse
-		requestBytes, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
-		if err != nil {
-			http.Error(w, "Failed to read OCSP request", http.StatusBadRequest)
-			return
-		}
-		defer func() { _ = r.Body.Close() }()
-
-		// Validate request size
-		if len(requestBytes) == 0 {
-			http.Error(w, "Empty OCSP request", http.StatusBadRequest)
-			return
-		}
-
-		// Process OCSP request
-		responseBytes, err := handleFunc(requestBytes)
-		if err != nil {
-			// Log error for debugging
-			// In production, you might want to use structured logging
-			http.Error(w, "Failed to process OCSP request", http.StatusInternalServerError)
-			return
-		}
-
-		// Set response headers per RFC 6960
-		w.Header().Set("Content-Type", "application/ocsp-response")
-		w.Header().Set("Cache-Control", "max-age=3600") // Cache for 1 hour
-
-		// Write OCSP response
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(responseBytes)
-	}
+	return OCSPHandler(handleFunc)
 }
 
 // TestOCSPHandler_SuccessfulRequest tests a successful OCSP request
@@ -343,30 +310,31 @@ func TestOCSPHandler_LargeRequest(t *testing.T) {
 		assert.Equal(t, http.StatusOK, rr.Code)
 		assert.Equal(t, data, receivedRequest)
 	})
+}
 
-	t.Run("over_limit", func(t *testing.T) {
-		var receivedRequest []byte
-		handler := createTestOCSPHandler(func(requestBytes []byte) ([]byte, error) {
-			receivedRequest = requestBytes
-			return []byte("success"), nil
+// TestOCSPHandler_OversizeBody verifies that a request body over the limit is
+// refused with 413 instead of being cut to the limit and answered.
+func TestOCSPHandler_OversizeBody(t *testing.T) {
+	for name, size := range map[string]int{
+		"one byte over": (1 << 20) + 1,
+		"far over":      3 * maxOCSPRequestBytes,
+	} {
+		t.Run(name, func(t *testing.T) {
+			called := false
+			handler := OCSPHandler(ocspHandlerFunc(func([]byte) ([]byte, error) {
+				called = true
+				return []byte("success"), nil
+			}))
+
+			req := httptest.NewRequest(http.MethodPost, "/ocsp", bytes.NewReader(make([]byte, size)))
+			rr := httptest.NewRecorder()
+			handler(rr, req)
+
+			assert.Equal(t, http.StatusRequestEntityTooLarge, rr.Code)
+			assert.Contains(t, rr.Body.String(), "OCSP request too large")
+			assert.False(t, called, "the responder must not see a cut request")
 		})
-
-		// Create a request over 1MB (will be truncated)
-		data := make([]byte, (1<<20)+1000)
-		for i := range data {
-			data[i] = byte(i % 256)
-		}
-
-		req := httptest.NewRequest(http.MethodPost, "/ocsp", bytes.NewReader(data))
-		rr := httptest.NewRecorder()
-
-		handler(rr, req)
-
-		// Should succeed but with truncated data (limited to 1MB)
-		assert.Equal(t, http.StatusOK, rr.Code)
-		assert.Len(t, receivedRequest, 1<<20)
-		assert.Equal(t, data[:1<<20], receivedRequest)
-	})
+	}
 }
 
 // TestOCSPHandler_ResponseHeaders tests that correct headers are set on success
@@ -866,12 +834,6 @@ func TestRealOCSPHandler_ReadError(t *testing.T) {
 
 // TestRealOCSPHandler_SuccessfulResponse tests all paths including success
 func TestRealOCSPHandler_SuccessfulResponse(t *testing.T) {
-	// This test demonstrates the success path coverage by using
-	// the createTestOCSPHandler which has identical logic to OCSPHandler
-	// Since the test handler duplicates the production code exactly,
-	// and this test achieves 100% coverage of the test handler,
-	// it proves the logic correctness of the success path
-
 	var receivedRequest []byte
 	handler := createTestOCSPHandler(func(requestBytes []byte) ([]byte, error) {
 		receivedRequest = requestBytes
@@ -897,9 +859,4 @@ func TestRealOCSPHandler_SuccessfulResponse(t *testing.T) {
 		"Should write response body")
 	require.Equal(t, requestData, receivedRequest,
 		"Should pass request to handler")
-
-	// NOTE: This test uses createTestOCSPHandler which duplicates OCSPHandler logic.
-	// The duplication exists to enable thorough testing without complex mocking.
-	// The createTestOCSPHandler function matches OCSPHandler line-by-line,
-	// so achieving 100% coverage here proves the success path works correctly.
 }
