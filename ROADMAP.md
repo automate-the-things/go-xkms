@@ -49,16 +49,13 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **clustering** — embedded go-qrdb clustered node behind the `raft` tag — [#1393](../../issues/1393) — done
 - **continuous-attestation** — scheduled and on-demand re-attestation of enrolled devices with a published verdict — [#2088](../../issues/2088) — done
 - **device-registry** — paired-device registry, tenant-scoped with go-xkms the verifier in backend mode — [#2093](../../issues/2093) — done
-- **device-security-event-evidence** — a device's tamper-response record reaches go-xkms as RFC 9334 Evidence — [#1817](../../issues/1817) — done
 - **device-share-policy** — device sharing under the `device:*` permissions of tenant Admin and Owner — [#2617](../../issues/2617) — done
 - **dice-device-identity** — alias claims in the one measurements (273) shape, matched against the registered reference; the root type (hardware or software UDS, from DiceTcbInfo) in the evidence, the attestation `Result` and device-attest-01; the `dice-idevid` profile — [#2618](../../issues/2618) — done
 - **dice-tcbinfo-seam** — the `DiceTcbInfo` root-type `vendorInfo` bytes trusted-firmware emits (owner ruling 76, CA m508) — [v0.56.0-alpha](../../releases/tag/v0.56.0-alpha) — done
 - **escrow** — KMIP and xkms-federation key escrow — [v0.3.0-alpha](../../releases/tag/v0.3.0-alpha) — done
 - **fido2-ctap2** — the stack's single FIDO2 CTAP2 client — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
 - **frost-threshold-signing** — RFC 9591 FROST threshold signing under `-tags frost` — [v0.25.0-alpha](../../releases/tag/v0.25.0-alpha) — done
-- **host-embedding** — the `xkms` ServiceModule mounted in a go-qrdb-embedding host — [v0.41.0-alpha](../../releases/tag/v0.41.0-alpha) — done
 - **init-ceremony** — `xkmsd init` single-administrator bootstrap — [#1498](../../issues/1498) — done
-- **key-management** — key lifecycle, rotation, versions and operations on every transport — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
 - **key-policy-and-crypto** — key-management, key-policy, key-safety and crypto-utility RPCs in `xkms.v1` for go-quicbaas (DEK is go-qrdb's `DEKClient`) — [#1733](../../issues/1733) — done
 - **key-version-cas** — `rotateKey` writes the version record as a compare-and-swap, and no cleanup deletes a version recorded elsewhere — [#2218](../../issues/2218) — done
 - **kms-caller-identity** — every KMS call takes its tenant from the ctx identity — [#2415](../../issues/2415) — done
@@ -116,6 +113,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **usb** — the virtual USB CCID smartcard and portable USB disk images — [v0.3.0-alpha](../../releases/tag/v0.3.0-alpha) — done
 - **http3-listener-switch** — `rest.http3: false` keeps the REST port TCP only, no UDP socket or `Alt-Svc` — [#2653](../../issues/2653) — done
 - **virtual-authenticator** — the virtual FIDO2/CTAP2 authenticator over Linux UHID — [v0.9.0-alpha](../../releases/tag/v0.9.0-alpha) — done
+- **fido2-require-resident-key** — a setting of the virtual authenticator that refuses a passkey that is not resident; consumer go-xkey — [#4173](../../issues/4173) — done
 - **authz-trust-write** — DANE TLSA publication and AIA issuer import are gated by their own trust permissions — [#1726](../../issues/1726) — done
 - **ca-ak-enrollment-only** — an attestation key certificate is issued only by device enrollment — [#3140](../../issues/3140) — done
 - **tls-peer-profile** — one built-in certificate profile for a peer that serves and dials mutual TLS — [#3273](../../issues/3273) — done
@@ -138,7 +136,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 ## Now
 
 - **confidential-vm-provider** — go-enclave's confidential-VM Attester (SEV-SNP and TDX over configfs-tsm) and SEV-SNP derived-key KeyProtector as `pkg/enclaveprovider/confidentialvm`, moved with history; open: the hardware round trip on an SNP guest — [#2380](../../issues/2380), ruling 1234 — open
-- **attestation-verifier** — event-log replay against signed CoRIM reference values, and the store and appraisal verbs on every transport, are done; the verify, reference-register and host-appraisal verbs are open — [#1660](../../issues/1660), [docs/plans/2625.md](docs/plans/2625.md) — open
+- **attestation-verifier** — event-log replay against signed CoRIM reference values, and the store and appraisal verbs on every transport but USB, are done; the verify, reference-register and host-appraisal verbs are open — [#1660](../../issues/1660), [docs/plans/2625.md](docs/plans/2625.md) — open
 - **boot-evidence** — boot event log replayed into firmware- and boot-layer claims per stage — [#3212](../../issues/3212) — open
 - **enrolment-imx95-e2e** — an i.MX 95 board enrols by `endorse-01` and then `enroll-01` against the xkmsd on a board of that type; an `http-01` order alone is no enrolment — [#2258](../../issues/2258), [docs/plans/2258.md](docs/plans/2258.md) — open: the attested steps of the script; the board run waits on [#2819](../../issues/2819), trusted-imx95 #378, #380 and #850
 - **ima-evidence** — Linux IMA measurement list appraised as os-layer evidence against reference values — [#3213](../../issues/3213) — open
@@ -170,19 +168,20 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **kms-dek-lifecycle** — named per-tenant DEKs under a KEK: create, rotate, rewrap, destroy — [#2622](../../issues/2622) — open
 - **kubernetes-pki** — certificate profiles for a tenant's Kubernetes cluster — [docs/kubernetes-pki/](docs/kubernetes-pki/) — open
 - **kms-embedded-stores** — `NewEmbeddedService` wires key-version, key-policy stores and audit logger — [#2621](../../issues/2621) — open
+- **key-management** — key lifecycle, rotation, versions and operations on every transport; open: a key's name is unique in its tenant and backend whatever its algorithm, key derivation on every transport, a copy without a named wrapping algorithm — [#1927](../../issues/1927), [#3712](../../issues/3712), [#2283](../../issues/2283) — open
 - **kms-rotation-scheduler** — keys with `AutoRotate` rotated when due by a host tick, once across nodes — [#2417](../../issues/2417) — open
 - **kms-rotate-on-limit** — crossing a usage-limit threshold marks the key due for the next rotation tick — [#2420](../../issues/2420) — open
 - **kms-key-use-audit** — one audit event per key-use decision, allow or deny; no use without its record — [#2419](../../issues/2419) — open
 - **threshold-ca** — CA issuance by a quorum of key shares, with resharing on membership change and every ceremony logged — [#2833](../../issues/2833) — open
 - **pq-signer** — one signer for ML-DSA keys from any backend, for hybrid pairs and for composites, the two keys in two backends if need be — [#3509](../../issues/3509) — open
 - **pq-cloud-hsm** — the post-quantum keys of cloud key services and PKCS#11 v3.2 tokens — [#3515](../../issues/3515) — open
+- **host-embedding** — the `xkms` ServiceModule mounted in a go-qrdb-embedding host; open: `pkg/compose` builds the PKCS#11 remote-state store as well, and `xkmsd` uses that path — [#3717](../../issues/3717) — open
 - **manifest-declarations** — signed, schema-bound, revocable declared claims — [#3502](../../issues/3502) — open
 - **gpu-evidence** — an evidence format for confidential GPU attestation reports, verified against the GPU vendor root and bound to the confidential VM's report — [#2835](../../issues/2835) — open
 - **hsm-device-protocol** — HSM device is an xkmsd node on the existing service API over mTLS, FRDM-IMX95-PRO first — [#1573](../../issues/1573) — open
 - **anonymous-tokens** — issuance and redemption of unlinkable tokens, with a check for double spending — [#2832](../../issues/2832) — open
 - **host-node** — one `sdk/go` entry point starts a go-qrdb node with go-xkms at every seam, for xkmsd and for every host; consumer go-quicbaas `composition` — [#3547](../../issues/3547), [docs/plans/3547.md](docs/plans/3547.md) — open
 - **hsm-self-defence** — lockdown or key wipe as predetermined HSM device responses — [#2655](../../issues/2655) — open
-- **fido2-require-resident-key** — a setting of the virtual authenticator that refuses a passkey that is not resident; consumer go-xkey — [#4173](../../issues/4173) — open
 - **device-policy-document** — a tenant's device-share policy stored, signed and served to its hosts — [#3214](../../issues/3214) — open
 - **attested-workload-identity** — issue a workload's short-lived SVID only on affirming evidence — [#3060](../../issues/3060), [docs/attested-workload-identity/](docs/attested-workload-identity/), [docs/plans/3060.md](docs/plans/3060.md) — open; the condition waits on `identity-standing` and `verifier-appraisal-seam`
 - **trust-root-list-sync** — the trust roots of one purpose are replaced from a signed list, never by an older one; open: a running server takes the authority from its configuration and applies the authority's list — [#2830](../../issues/2830) — open
@@ -197,7 +196,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **authz-permission-vocabulary** — go-qrdb's permission constants, xkms-only ones registered — [#2610](../../issues/2610) — open
 - **authz-tenant-iam** — cross-tenant user and role administration — [#2612](../../issues/2612) — open
 - **authz-tenant-ou** — the tenant as subject OU on every issuance path — [#2613](../../issues/2613) — open
-- **attestation-results** — per-layer attestation results with a trust vector and a class and proof per claim — [#2820](../../issues/2820) — open
+- **attestation-results** — per-layer attestation results with a trust vector and a class and proof per claim, and the state of a system with no trusted hardware — [#2820](../../issues/2820), [#4674](../../issues/4674) — open
 - **ca-host-exports** — `sdk/go` exports `ErrTCGEKCertUntrusted` and `TCGConfig` beside the CA names it has; consumer go-quicbaas — [#3548](../../issues/3548), [docs/plans/3548.md](docs/plans/3548.md) — open
 - **crypto-agility** — every cryptographic choice an identified, policy-limited parameter with a default — [#3211](../../issues/3211), [docs/crypto-agility/](docs/crypto-agility/) — open
 - **hardware-root-endorsement** — endorse a device's attestation key on evidence from its hardware root of trust, by a registered format — [#3491](../../issues/3491), [docs/hardware-root-endorsement/](docs/hardware-root-endorsement/) — open
@@ -209,6 +208,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **verifier-appraisal-seam** — the go-quicbaas appraisal code and reference-values store moved into go-xkms `pkg/attestation` with history, re-exported by go-quicbaas — [#2625](../../issues/2625) — open
 - **luks-key-release** — open a LUKS2 volume with a keyslot credential released on evidence; accept the integrity modes go-luks2 offers ([#4064](../../issues/4064)) — [docs/luks-key-release/](docs/luks-key-release/) — open
 - **setup-wizard** — first-run personal and enterprise setup and SO provisioning — [go-xkey #53](../../../go-xkey/issues/53) — open
+- **device-security-event-evidence** — a device's tamper-response record as RFC 9334 Evidence: its format, its digest and their check are done ([#1817](../../issues/1817)); the two ways a server takes it, beside DICE evidence, are open — [#3721](../../issues/3721) — open; they come with [docs/plans/3650.md](docs/plans/3650.md) and with slice `pulled-evidence-kinds` of [docs/plans/2088.md](docs/plans/2088.md)
 
 ## Later
 
@@ -313,7 +313,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 - **standing-conditions** — the Verifier judges the conditions its owner hands it for a device; the answer is part of the standing — [#4795](../../issues/4795), [docs/plans/4795.md](docs/plans/4795.md) — open
 - **manifest-bundle-verifier** — the bundle and its offline verifier — [#3506](../../issues/3506) — open
 - **build-provenance-claims** — builder, source, SLSA level, SBOM digest and build tag set of a release as verified claims of the application layer — [#3847](../../issues/3847) — blocked: waits on `attestation-manifest`
-- **tcg-rim-import** — a hardware maker's TCG reference manifests and platform certificates taken into the one reference-value store, beside CoRIM — [#3848](../../issues/3848) — open
+- **tcg-rim-import** — a hardware maker's TCG reference manifests and platform certificates taken into the one reference-value store, beside CoRIM — [#3848](../../issues/3848), [docs/plans/3848.md](docs/plans/3848.md) — open
 - **provider-identity** — one credential source by workload identity federation for every cloud backend — [#3495](../../issues/3495) — open
 - **provider-placement-claims** — provider-signed placement claims from the instance identity document — [#3497](../../issues/3497) — open
 - **xkey-pq** — xkey's enrolment, channel, policy and backup algorithms from the allowed set — [#3516](../../issues/3516) — open
@@ -346,7 +346,7 @@ Scope and boundaries: [docs/SPEC.md](docs/SPEC.md).
 
 ## Dependencies
 
-- Up: go-qrdb v0.59.41-alpha (re-exported through `sdk/go`), go-enclave v0.13.17-alpha, go-luks2 v1.0.38-alpha, go-quicraft v1.0.0-rc.2, go-objstore v0.9.2-alpha, go-truststrap v0.7.1-alpha, go-frost v0.3.1-alpha, go-codec v1.5.1-alpha.
+- Up: go-qrdb v0.59.82-alpha (re-exported through `sdk/go`), go-enclave v0.13.23-alpha, go-luks2 v1.0.45-alpha, go-quicraft v1.0.0-rc.2, go-objstore v0.9.2-alpha, go-truststrap v0.7.1-alpha, go-frost v0.3.1-alpha, go-codec v1.5.1-alpha.
 - Up, needed: go-qrdb rows `stored-configuration`, `second-factor-ceremony`, `browser-sign-in`, `sdk-raw-request`, `connection-admission`, `tls13-only`, `holds`, `attested-connection`, `raft-operator`, `module-single-descriptor`, `module-shared-request-policy`, `module-transport-coverage-assert`, `module-client-connections` and `module-embedded-derivation`, and its standalone backup ([#1777](../../../go-qrdb/issues/1777)); go-truststrap two-sided pinned TLS ([#137](../../../go-truststrap/issues/137)), `exported-authenticator` and the validating resolver ([#142](../../../go-truststrap/issues/142)).
 - Down: go-quicbaas (SDK re-exports: [#1494](../../issues/1494), [#1532](../../issues/1532), [#1495](../../issues/1495)), trusted-firmware's xkms adapter ([#28](../../../trusted-firmware/issues/28)), go-xkey through `sdk/go`, xkey-android by wire; go-trusted-platform only through go-quicbaas.
 
