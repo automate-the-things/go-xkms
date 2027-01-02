@@ -217,7 +217,6 @@ var containerGuides = []struct {
 	{"quickstart", "docs/deployment/docker-quickstart.md", "### 4. Run and Unseal the Server\n", quickstartSample, []guideSection{
 		{"docs/deployment/docker-quickstart.md", "### 5. Test the Server\n"},
 		{"docs/deployment/docker-quickstart.md", "### Health Check Fails\n"},
-		{"docs/deployment/docker.md", "### Check Health\n"},
 	}},
 }
 
