@@ -75,6 +75,14 @@ type CertStore interface {
 	// Returns ErrCertNotFound if the certificate does not exist.
 	DeleteCertificate(cn string) error
 
+	// DeleteCertificateIfStored removes cert only when it is the certificate
+	// stored under its CertificateKey, comparing and deleting in one step
+	// under the store's write lock, so a certificate stored under the same
+	// key in the meantime is never deleted in its place. It reports whether
+	// it deleted; a key holding another certificate, or none, deletes
+	// nothing and is not an error.
+	DeleteCertificateIfStored(cert *x509.Certificate) (bool, error)
+
 	// ListCertificates returns all certificates currently stored.
 	// Returns an empty slice if no certificates exist.
 	ListCertificates() ([]*x509.Certificate, error)

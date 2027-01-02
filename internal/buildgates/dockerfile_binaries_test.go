@@ -7,6 +7,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -196,13 +197,15 @@ func dockerfileBinaryProblems(file, content string) (problems []string, matched 
 	return problems, true
 }
 
+// sortedNames returns the names m holds as true, sorted.
 func sortedNames(m map[string]bool) []string {
 	var out []string
-	for _, n := range []string{"xkmsd", "xkmsctl"} {
-		if m[n] {
+	for n, ok := range m {
+		if ok {
 			out = append(out, n)
 		}
 	}
+	slices.Sort(out)
 	return out
 }
 

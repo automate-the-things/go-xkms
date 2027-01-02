@@ -14,9 +14,12 @@
 package client
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/sdk/go/acme/errors"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/rest"
+	"github.com/jeremyhahn/go-xkms/sdk/go/acme/transport/unix"
 )
 
 func TestMapResponse(t *testing.T) {
@@ -155,6 +158,50 @@ func TestMapResponse(t *testing.T) {
 			t.Errorf("expected internal error, got: %v", err)
 		}
 	})
+}
+
+// TestMapResponse_EnvelopeWithoutData pins what a transport envelope without
+// parsed Data maps to: the JSON object in its body, or an error when the body
+// holds none. The envelope's own fields are never the answer.
+func TestMapResponse_EnvelopeWithoutData(t *testing.T) {
+	type target struct {
+		NewNonce string `json:"newNonce"`
+	}
+	const nonceURL = "https://ca.example/acme/new-nonce"
+	body := []byte(`{"newNonce":"` + nonceURL + `"}`)
+
+	for name, raw := range map[string]interface{}{
+		"unix_json_body": &unix.Response{StatusCode: 200, Body: body},
+		"rest_json_body": &rest.Response{StatusCode: 200, Body: body},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var result target
+			if err := MapResponse(raw, &result); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if result.NewNonce != nonceURL {
+				t.Errorf("NewNonce = %q, want %q", result.NewNonce, nonceURL)
+			}
+		})
+	}
+
+	for name, raw := range map[string]interface{}{
+		"rest_no_body":       &rest.Response{StatusCode: 200},
+		"unix_no_body":       &unix.Response{StatusCode: 200},
+		"unix_non_json_body": &unix.Response{StatusCode: 200, Body: []byte("<html></html>")},
+		"unix_null_body":     &unix.Response{StatusCode: 200, Body: []byte("null")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var result target
+			err := MapResponse(raw, &result)
+			if err == nil {
+				t.Fatal("expected an error for an envelope without usable data")
+			}
+			if !errors.IsInternal(err) || !strings.Contains(err.Error(), "no data in transport response") {
+				t.Errorf("error = %v, want the internal error \"no data in transport response\"", err)
+			}
+		})
+	}
 }
 
 func TestExtractNonce(t *testing.T) {

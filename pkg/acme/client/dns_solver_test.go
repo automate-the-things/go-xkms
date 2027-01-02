@@ -23,6 +23,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/acme"
 
 	caerrors "github.com/jeremyhahn/go-xkms/pkg/acme/errors"
@@ -1070,4 +1072,98 @@ func TestCheckDNSFromAuthoritative(t *testing.T) {
 func TestPreCheckDNSSolverInterfaceCompliance(t *testing.T) {
 	// Verify PreCheckDNSSolver implements ChallengeSolver
 	var _ ChallengeSolver = (*PreCheckDNSSolver)(nil)
+}
+
+func TestComputeDNS01ChallengeValue_Coverage90(t *testing.T) {
+	keyAuth := "token.thumbprint"
+	result := ComputeDNS01ChallengeValue(keyAuth)
+	if result == "" {
+		t.Error("expected non-empty challenge value")
+	}
+	// Should be base64url encoded without padding
+	if strings.Contains(result, "=") {
+		t.Error("expected no padding in base64url encoding")
+	}
+}
+
+func TestBuildACMEChallengeFQDN_Coverage90(t *testing.T) {
+	tests := []struct {
+		domain   string
+		expected string
+	}{
+		{"example.com", "_acme-challenge.example.com."},
+		{"example.com.", "_acme-challenge.example.com."},
+		{"sub.example.com", "_acme-challenge.sub.example.com."},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.domain, func(t *testing.T) {
+			result := buildACMEChallengeFQDN(tc.domain)
+			if result != tc.expected {
+				t.Errorf("expected %q, got %q", tc.expected, result)
+			}
+		})
+	}
+}
+
+func TestBuildRecordKey_Coverage90(t *testing.T) {
+	key := buildRecordKey("example.com", "token123")
+	expected := "example.com:token123"
+	if key != expected {
+		t.Errorf("expected %q, got %q", expected, key)
+	}
+}
+
+func TestCoveragePush_DNSSolver_WithOptions(t *testing.T) {
+	provider := &coveragePushDNSProvider{}
+
+	// Test with all options
+	solver, err := NewDNSSolver(provider,
+		WithPropagationWait(5*time.Second),
+		WithPropagationCheck(60*time.Second, 2*time.Second),
+		WithNameservers([]string{"1.1.1.1:53", "8.8.8.8:53"}),
+		WithRecordTTL(300),
+	)
+	require.NoError(t, err)
+	assert.NotNil(t, solver)
+	assert.True(t, solver.checkPropagation)
+	assert.Equal(t, 5*time.Second, solver.propagationWait)
+	assert.Equal(t, 60*time.Second, solver.propagationTimeout)
+	assert.Equal(t, 2*time.Second, solver.propagationInterval)
+	assert.Equal(t, []string{"1.1.1.1:53", "8.8.8.8:53"}, solver.nameservers)
+	assert.Equal(t, 300, solver.recordTTL)
+}
+
+func TestCoveragePush_DNSSolver_NilProvider(t *testing.T) {
+	_, err := NewDNSSolver(nil)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, ErrNilProvider)
+}
+
+func TestCoveragePush_DNSSolver_ActiveRecordCount(t *testing.T) {
+	provider := &coveragePushDNSProvider{}
+	solver, err := NewDNSSolver(provider)
+	require.NoError(t, err)
+
+	assert.Equal(t, 0, solver.ActiveRecordCount())
+
+	challenge := &acme.Challenge{Type: "dns-01", Token: "test"}
+	err = solver.Solve(context.Background(), "example.com", challenge, "key-auth")
+	require.NoError(t, err)
+
+	assert.Equal(t, 1, solver.ActiveRecordCount())
+}
+
+func TestCoveragePush_ComputeDNS01ChallengeValue(t *testing.T) {
+	keyAuth := "test-key-authorization"
+	value := ComputeDNS01ChallengeValue(keyAuth)
+	assert.NotEmpty(t, value)
+
+	// Same input should produce same output
+	value2 := ComputeDNS01ChallengeValue(keyAuth)
+	assert.Equal(t, value, value2)
+
+	// Different input should produce different output
+	value3 := ComputeDNS01ChallengeValue("different-key-auth")
+	assert.NotEqual(t, value, value3)
 }

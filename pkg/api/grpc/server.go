@@ -16,6 +16,7 @@ package grpc
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
@@ -125,11 +126,11 @@ func NewServer(cfg *ServerConfig) (*Server, error) {
 		log.Info("Rate limiting enabled for gRPC")
 	}
 
-	// Metrics interceptor (second to track all requests)
+	// Metrics interceptor (after correlation and rate limiting)
 	unaryInterceptors = append(unaryInterceptors, metrics.GRPCUnaryServerInterceptor())
 	streamInterceptors = append(streamInterceptors, metrics.GRPCStreamServerInterceptor())
 
-	// Authentication interceptor (third to establish identity)
+	// Authentication interceptor (after metrics, to establish identity)
 	unaryInterceptors = append(unaryInterceptors, server.authenticationUnaryInterceptor)
 	streamInterceptors = append(streamInterceptors, server.authenticationStreamInterceptor)
 
@@ -143,7 +144,7 @@ func NewServer(cfg *ServerConfig) (*Server, error) {
 		streamInterceptors = append(streamInterceptors, server.loggingStreamInterceptor)
 	}
 
-	// Recovery interceptor (always enabled for production safety)
+	// Recovery interceptor (runs only when EnableRecovery is set)
 	if cfg.EnableRecovery {
 		unaryInterceptors = append(unaryInterceptors, server.recoveryUnaryInterceptor)
 		streamInterceptors = append(streamInterceptors, server.recoveryStreamInterceptor)
@@ -203,7 +204,9 @@ func (s *Server) Start() error {
 			slog.String("auth", s.authenticator.Name()))
 	}
 
-	if err := s.grpcSrv.Serve(listener); err != nil {
+	// ErrServerStopped means Stop ran before Serve: a clean shutdown, like a
+	// Stop that comes once the server is serving.
+	if err := s.grpcSrv.Serve(listener); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
 		return &errs.Wrapped{Msg: "failed to serve", Err: err}
 	}
 
@@ -306,7 +309,8 @@ func (s *Server) authenticationStreamInterceptor(
 	return handler(srv, wrappedStream)
 }
 
-// authenticatedServerStream wraps ServerStream with an authenticated context
+// authenticatedServerStream wraps ServerStream with the context an interceptor
+// derived: the authenticated identity, or that identity's tenant scope.
 type authenticatedServerStream struct {
 	grpc.ServerStream
 	ctx context.Context

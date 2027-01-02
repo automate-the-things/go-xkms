@@ -20,6 +20,7 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -28,6 +29,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/backend/software"
+	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -142,6 +146,131 @@ func TestNewSigningMethodSigner_InvalidAlgorithm(t *testing.T) {
 // ========================================================================
 // Test Digest
 // ========================================================================
+
+// TestNewSigningMethodSigner_Hash pins that the hash follows the algorithm:
+// attributes that name no hash sign a token golang-jwt's own method verifies,
+// and attributes that name another hash are refused.
+func TestNewSigningMethodSigner_Hash(t *testing.T) {
+	ecKey := func(curve elliptic.Curve) crypto.Signer {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		require.NoError(t, err)
+		return key
+	}
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	rsaKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	require.NoError(t, err)
+
+	unset := []struct {
+		alg     string
+		sigAlgo x509.SignatureAlgorithm
+		keyAlgo x509.PublicKeyAlgorithm
+		key     crypto.Signer
+	}{
+		{"ES256", x509.ECDSAWithSHA256, x509.ECDSA, ecKey(elliptic.P256())},
+		{"ES384", x509.ECDSAWithSHA384, x509.ECDSA, ecKey(elliptic.P384())},
+		{"ES512", x509.ECDSAWithSHA512, x509.ECDSA, ecKey(elliptic.P521())},
+		{"EdDSA", x509.PureEd25519, x509.Ed25519, edKey},
+		{"RS256", x509.SHA256WithRSA, x509.RSA, rsaKey},
+		{"PS384", x509.SHA384WithRSAPSS, x509.RSA, rsaKey},
+	}
+	for _, tc := range unset {
+		t.Run(tc.alg+" with no hash", func(t *testing.T) {
+			attrs := &types.KeyAttributes{SignatureAlgorithm: tc.sigAlgo, KeyAlgorithm: tc.keyAlgo}
+			var signed string
+			require.NotPanics(t, func() {
+				var signErr error
+				signed, signErr = (&Signer{}).SignWithSigner(tc.key, jwt.MapClaims{"sub": "alice"}, attrs)
+				require.NoError(t, signErr)
+			})
+
+			// GetSigningMethod returns golang-jwt's own implementation.
+			parts := strings.Split(signed, ".")
+			require.Len(t, parts, 3)
+			sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+			require.NoError(t, err)
+			require.NoError(t, jwt.GetSigningMethod(tc.alg).Verify(parts[0]+"."+parts[1], sig, tc.key.Public()))
+		})
+	}
+
+	mismatched := []struct {
+		alg     string
+		sigAlgo x509.SignatureAlgorithm
+		keyAlgo x509.PublicKeyAlgorithm
+		hash    crypto.Hash
+	}{
+		{"ES256", x509.ECDSAWithSHA256, x509.ECDSA, crypto.SHA384},
+		{"RS512", x509.SHA512WithRSA, x509.RSA, crypto.SHA256},
+		{"EdDSA", x509.PureEd25519, x509.Ed25519, crypto.SHA512},
+	}
+	for _, tc := range mismatched {
+		t.Run(tc.alg+" with "+tc.hash.String(), func(t *testing.T) {
+			method, err := NewSigningMethodSigner(&types.KeyAttributes{
+				SignatureAlgorithm: tc.sigAlgo,
+				KeyAlgorithm:       tc.keyAlgo,
+				Hash:               tc.hash,
+			})
+			require.ErrorIs(t, err, ErrInvalidSignatureAlgorithm)
+			assert.ErrorContains(t, err, tc.alg)
+			assert.ErrorContains(t, err, tc.hash.String())
+			assert.Nil(t, method)
+		})
+	}
+}
+
+// TestSigningMethodSigner_AlgorithmDecidesForm: attributes that name the
+// signature algorithm but no key algorithm still sign in the form the
+// algorithm fixes: raw r||s for ES*, the unhashed message for EdDSA.
+func TestSigningMethodSigner_AlgorithmDecidesForm(t *testing.T) {
+	ecKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	_, edKey, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+
+	const signingString = "header.payload"
+	digest := sha256.Sum256([]byte(signingString))
+	for _, tc := range []struct {
+		alg        string
+		sigAlgo    x509.SignatureAlgorithm
+		key        crypto.Signer
+		wantDigest []byte
+	}{
+		{"ES256", x509.ECDSAWithSHA256, ecKey, digest[:]},
+		{"EdDSA", x509.PureEd25519, edKey, []byte(signingString)},
+	} {
+		t.Run(tc.alg, func(t *testing.T) {
+			method, err := NewSigningMethodSigner(&types.KeyAttributes{SignatureAlgorithm: tc.sigAlgo})
+			require.NoError(t, err)
+			require.NotPanics(t, func() {
+				got, err := method.Digest(signingString)
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantDigest, got)
+
+				sig, err := method.Sign(signingString, tc.key)
+				require.NoError(t, err)
+				// GetSigningMethod returns golang-jwt's own implementation.
+				require.NoError(t, jwt.GetSigningMethod(tc.alg).Verify(signingString, sig, tc.key.Public()))
+				require.NoError(t, method.Verify(signingString, sig, tc.key.Public()))
+				require.ErrorIs(t, method.Verify("other", sig, tc.key.Public()), jwt.ErrSignatureInvalid)
+			})
+		})
+	}
+}
+
+// TestNewSigningMethodSigner_NilAttributes pins that nil key attributes are an
+// error, not a panic.
+func TestNewSigningMethodSigner_NilAttributes(t *testing.T) {
+	require.NotPanics(t, func() {
+		method, err := NewSigningMethodSigner(nil)
+		assert.ErrorIs(t, err, ErrInvalidSignatureAlgorithm)
+		assert.Nil(t, method)
+	})
+	require.NotPanics(t, func() {
+		alg, err := AlgorithmFromKeyAttributes(nil)
+		assert.ErrorIs(t, err, ErrInvalidSignatureAlgorithm)
+		assert.Empty(t, alg)
+	})
+}
 
 func TestDigest_Ed25519_ReturnsRawMessage(t *testing.T) {
 	keyAttrs := &types.KeyAttributes{
@@ -652,7 +781,6 @@ func TestAlg_ReturnsCorrectAlgorithm(t *testing.T) {
 		t.Run(tc.expected, func(t *testing.T) {
 			keyAttrs := &types.KeyAttributes{
 				SignatureAlgorithm: tc.sigAlgo,
-				Hash:               crypto.SHA256,
 			}
 			method, err := NewSigningMethodSigner(keyAttrs)
 			require.NoError(t, err)
@@ -798,4 +926,55 @@ func TestSignWithSignerAndKID_InvalidKeyAttrs(t *testing.T) {
 
 	_, err = s.SignWithSignerAndKID(key, claims, keyAttrs, "kid")
 	assert.Error(t, err)
+}
+
+// TestSignWithSigner_BackendHandle signs with the handles a software backend
+// returns and verifies under the public half alone.
+func TestSignWithSigner_BackendHandle(t *testing.T) {
+	be, err := software.NewBackend(&software.Config{
+		KeyStorage: storage.New(),
+		Tracker:    backend.NewMemoryAEADTracker(),
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, be.Close()) })
+
+	for _, tc := range []struct {
+		alg   Algorithm
+		attrs types.KeyAttributes
+	}{
+		{RS256, types.KeyAttributes{KeyAlgorithm: x509.RSA, SignatureAlgorithm: x509.SHA256WithRSA, Hash: crypto.SHA256, RSAAttributes: &types.RSAAttributes{KeySize: 2048}}},
+		{PS256, types.KeyAttributes{KeyAlgorithm: x509.RSA, SignatureAlgorithm: x509.SHA256WithRSAPSS, Hash: crypto.SHA256, RSAAttributes: &types.RSAAttributes{KeySize: 2048}}},
+		{ES256, types.KeyAttributes{KeyAlgorithm: x509.ECDSA, SignatureAlgorithm: x509.ECDSAWithSHA256, Hash: crypto.SHA256, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P256()}}},
+		{ES384, types.KeyAttributes{KeyAlgorithm: x509.ECDSA, SignatureAlgorithm: x509.ECDSAWithSHA384, Hash: crypto.SHA384, ECCAttributes: &types.ECCAttributes{Curve: elliptic.P384()}}},
+		{EdDSA, types.KeyAttributes{KeyAlgorithm: x509.Ed25519, SignatureAlgorithm: x509.PureEd25519}},
+	} {
+		t.Run(string(tc.alg), func(t *testing.T) {
+			attrs := tc.attrs
+			attrs.CN = "jwt-" + strings.ToLower(string(tc.alg))
+			attrs.KeyType = types.KeyTypeSigning
+			attrs.StoreType = types.StoreSoftware
+			_, err := be.GenerateKey(t.Context(), &attrs)
+			require.NoError(t, err)
+			handle, err := be.Signer(t.Context(), &attrs)
+			require.NoError(t, err)
+
+			claims := jwt.MapClaims{"sub": "backend-user", "exp": time.Now().Add(time.Hour).Unix()}
+			plain, err := NewSigner().SignWithSigner(handle, claims, &attrs)
+			require.NoError(t, err)
+			withKID, err := NewSigner().SignWithSignerAndKID(handle, claims, &attrs, attrs.CN)
+			require.NoError(t, err)
+
+			for _, tokenString := range []string{plain, withKID} {
+				token, err := NewVerifier().Verify(tokenString, handle.Public())
+				require.NoError(t, err)
+				assert.Equal(t, string(tc.alg), token.Header["alg"])
+				sub, err := token.Claims.GetSubject()
+				require.NoError(t, err)
+				assert.Equal(t, "backend-user", sub)
+			}
+			kid, err := ExtractKID(withKID)
+			require.NoError(t, err)
+			assert.Equal(t, attrs.CN, kid)
+		})
+	}
 }

@@ -216,6 +216,30 @@ jobs:
           trivy fs --scanners vuln,secret --severity CRITICAL,HIGH --exit-code 1 --format table \
             --skip-dirs test --skip-dirs examples --skip-dirs data --skip-dirs bin --skip-dirs build .
 
+  # go-xkms#3956: the release's FIPS build, under test. One leg runs the module
+  # the FIPS artifacts pin, one the module of the toolchain's own source tree,
+  # both with GODEBUG=fips140=only. The packages are FIPS_TEST_PKGS in the
+  # Makefile; the TPM simulator is not among them (go-xkms#23).
+  fips:
+    name: FIPS (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        module: [v1.26.0, latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Unit tests under GODEBUG=fips140=only
+        env:
+          GOFIPS140_FIPS: ${{ matrix.module }}
+        run: make test-fips
+
   # MOVED OFF THE PUSH PATH 2026-08-21 (go-xkms #19, #61).
   #
   # This job was already ADVISORY in ci-gate -- ruled 2026-08-18 because it had
@@ -254,7 +278,9 @@ jobs:
     # Ruling 999, measured reason: the integration image build does not fit a
     # hosted runner's disk, so on GitHub this job takes bigdisk-docker, as
     # ci.yml's runner_integration does (Tenant order 2026-11-27 17:18Z, #2434).
-    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON('["self-hosted","linux","x64","bigdisk-docker"]') || 'bigdisk' }}
+    # CI_PR_RUNNER_LABEL=pr-tier adds that label, as in ci.yml's selection, so
+    # a nightly job cannot take a runner the merge queue waits for.
+    runs-on: ${{ github.server_url == 'https://github.com' && fromJSON(vars.CI_PR_RUNNER_LABEL == 'pr-tier' && '["self-hosted","linux","x64","bigdisk-docker","pr-tier"]' || '["self-hosted","linux","x64","bigdisk-docker"]') || 'bigdisk' }}
     timeout-minutes: 180
     strategy:
       fail-fast: false
@@ -275,7 +301,7 @@ jobs:
           - shard: 7
             suites: integration-test-challenges
           - shard: 8
-            suites: integration-test-awskms integration-test-frost integration-test-initceremony
+            suites: integration-test-awskms integration-test-frost integration-test-initceremony integration-test-vtpm-instances integration-test-ca-continuity
           - shard: 9
             suites: integration-test-cli
           - shard: 10
@@ -426,7 +452,7 @@ jobs:
   # never on a pull request.
   failure-issue:
     name: Failure issue
-    needs: [trivy, integration-test, scans]
+    needs: [trivy, fips, integration-test, scans]
     if: ${{ always() && github.server_url == 'https://github.com' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     permissions:
       issues: write

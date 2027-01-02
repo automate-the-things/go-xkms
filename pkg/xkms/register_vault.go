@@ -23,7 +23,6 @@ package xkms
 
 import (
 	"github.com/jeremyhahn/go-xkms/pkg/backend/vault"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -36,8 +35,8 @@ func init() {
 //
 // Supported configuration keys:
 //   - "address" (string): Vault server address (required)
-//   - "token" (string): Vault authentication token (required)
-//   - "transit_path" (string): Transit secrets engine path (default: "transit")
+//   - "token" (*types.SecretValue): Vault authentication token (required)
+//   - "mount_path" (string): Transit secrets engine path (default: "transit")
 //   - "namespace" (string): Vault namespace (optional, Enterprise feature)
 //   - "tls_ca_file" (string): Path to a PEM-encoded CA certificate (or bundle)
 //     used to verify the Vault server's certificate
@@ -47,35 +46,51 @@ func init() {
 //     Vault (requires "tls_key_file")
 //   - "tls_key_file" (string): Path to the private key for "tls_cert_file"
 //     (requires "tls_cert_file")
+//   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
+//     checks that it is there; the keystore saves certificates elsewhere, see
+//     AutoConfig.BackendConfigs (optional, in memory if absent)
+//
+// A value of another type, or a nil object, fails with
+// ErrInvalidBackendConfigValue. A secret given as a plain string does too: the
+// host owns the secret value and may clear it once the factory has returned.
 func newVaultKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
+	cfg, err := vaultFactoryConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return keyProvider(vault.NewBackend(cfg))
+}
+
+// vaultFactoryConfig builds the Vault backend's configuration from the
+// settings map newVaultKeyProvider receives.
+func vaultFactoryConfig(config map[string]interface{}) (*vault.Config, error) {
+	keyStorage, err := cloudStorage(config, BackendVault, "key_storage")
+	if err != nil {
+		return nil, err
+	}
+	certStorage, err := cloudStorage(config, BackendVault, "cert_storage")
+	if err != nil {
+		return nil, err
+	}
+	r := readSettings(config, BackendVault)
 	vaultConfig := &vault.Config{
-		KeyStorage: storage.New(),
+		Address:     r.text("address"),
+		Token:       r.secretText("token"),
+		TransitPath: r.text("mount_path"),
+		Namespace:   r.text("namespace"),
+		TLSCAFile:   r.text("tls_ca_file"),
+		TLSCAPath:   r.text("tls_ca_path"),
+		TLSCertFile: r.text("tls_cert_file"),
+		TLSKeyFile:  r.text("tls_key_file"),
+		KeyStorage:  keyStorage,
+		CertStorage: certStorage,
 	}
-
-	if address, ok := config["address"].(string); ok {
-		vaultConfig.Address = address
+	if r.err != nil {
+		return nil, r.err
 	}
-	if token, ok := config["token"].(string); ok {
-		vaultConfig.Token = token
+	if vaultConfig.TransitPath == "" {
+		vaultConfig.TransitPath = "transit"
 	}
-	if transitPath, ok := config["transit_path"].(string); ok {
-		vaultConfig.TransitPath = transitPath
-	}
-	if namespace, ok := config["namespace"].(string); ok {
-		vaultConfig.Namespace = namespace
-	}
-	if caFile, ok := config["tls_ca_file"].(string); ok {
-		vaultConfig.TLSCAFile = caFile
-	}
-	if caPath, ok := config["tls_ca_path"].(string); ok {
-		vaultConfig.TLSCAPath = caPath
-	}
-	if certFile, ok := config["tls_cert_file"].(string); ok {
-		vaultConfig.TLSCertFile = certFile
-	}
-	if keyFile, ok := config["tls_key_file"].(string); ok {
-		vaultConfig.TLSKeyFile = keyFile
-	}
-
-	return keyProvider(vault.NewBackend(vaultConfig))
+	return vaultConfig, nil
 }

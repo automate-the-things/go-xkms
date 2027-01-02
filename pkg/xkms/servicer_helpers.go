@@ -141,19 +141,34 @@ func (s *XKMSService) defaultBackendName() string {
 }
 
 // findKeyAttrs searches a backend's key list for the key keyID of the view's
-// tenant (viewTenant): the system tenant's on the unscoped view.
+// tenant (viewTenant): the system tenant's on the unscoped view. It uses an
+// incomplete listing as notListed says.
 func findKeyAttrs(ctx context.Context, b Backend, keyID string) (*types.KeyAttributes, error) {
-	attrs, err := b.ListKeys(ctx)
-	if err != nil {
-		return nil, err
-	}
+	attrs, listErr := b.ListKeys(ctx)
 	tenant := viewTenant(b)
-	for _, attr := range attrs {
-		if attr != nil && attr.CN == keyID && recordTenant(attr.TenantID) == tenant {
+	for _, attr := range keyNameHolders(attrs) {
+		if attr.CN == keyID && recordTenant(attr.TenantID) == tenant {
 			return attr, nil
 		}
 	}
-	return nil, ErrKeyNotFound
+	return nil, notListed(listErr)
+}
+
+// notListed returns the error of a lookup that did not find its key in a
+// listing that returned listErr. A backend that cannot read one of its keys
+// returns the others beside the error. A key among those is found all the
+// same, so that one unreadable object does not take every key of the backend
+// out of use. One that is not among them may be the unreadable one: the lookup
+// then returns the listing error, never ErrKeyNotFound.
+//
+// An unreadable key pair does not keep its name from a secret key that shares
+// it (see keyNameHolders), nor is it seen as ambiguous with a key that was
+// read: the listing does not tell its name.
+func notListed(listErr error) error {
+	if listErr != nil {
+		return listErr
+	}
+	return ErrKeyNotFound
 }
 
 // algorithmString returns a human-readable algorithm string from key attributes.
