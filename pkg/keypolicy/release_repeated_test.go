@@ -342,6 +342,56 @@ func TestStoreWritesARepeatedConditionEveryReaderRefuses(t *testing.T) {
 	}
 }
 
+// A Record and a Policy decoded directly find the repeated members an Entity
+// finds, so the first Put of such a record is refused instead of storing its
+// last occurrence, and an Entity still decodes its own fields.
+func TestRecordAndPolicyDecodeEveryOccurrence(t *testing.T) {
+	ctx := context.Background()
+	const first = `{"max_evidence_age_seconds":60,"min_firmware":"<7"}`
+	const last = `{"platform_classes":["tpm"],"reference_values":["golden"]}`
+	docs := map[string]string{}
+	for name, policy := range repeatedRelease {
+		docs[name] = repeatedEntity(policy, first, last)
+	}
+	for name, policy := range repeatedPolicy {
+		docs["policy "+name] = repeatedEntity(strings.Replace(policy, "RESTRICTED", `{"version":1,"release":FIRST}`, 1), last, "")
+	}
+	for name, doc := range docs {
+		t.Run(name, func(t *testing.T) {
+			var e Entity
+			require.NoError(t, json.Unmarshal([]byte(doc), &e))
+			assert.Equal(t, uint64(1), e.ID)
+			assert.Equal(t, "acme/software/k", e.Name)
+
+			var rec Record
+			require.NoError(t, json.Unmarshal([]byte(doc), &rec))
+			assert.Equal(t, e.Record, rec)
+			assert.Equal(t, "k", rec.KeyID)
+			requireInvalidCondition(t, rec.Policy.Release)
+
+			s, _ := newTestStore(t)
+			requireInvalidWrite(t, s.Put(ctx, "acme", &rec))
+			_, found, err := s.Load(ctx, "acme", "software", "k")
+			require.NoError(t, err)
+			assert.False(t, found)
+		})
+	}
+
+	var p Policy
+	require.NoError(t, json.Unmarshal([]byte(`{"version":3,"release":`+first+`,"Release":`+last+`}`), &p))
+	assert.Equal(t, uint64(3), p.Version)
+	assert.Equal(t, int64(60), p.Release.MaxEvidenceAgeSeconds)
+	assert.Equal(t, []string{"tpm"}, p.Release.PlatformClasses)
+	requireInvalidCondition(t, p.Release)
+	require.NoError(t, json.Unmarshal([]byte(`{"version":3,"release":`+last+`,"release":null}`), &p))
+	requireInvalidCondition(t, p.Release)
+
+	require.NoError(t, json.Unmarshal([]byte(`{"version":4,"release":`+last+`}`), &p))
+	require.NoError(t, p.Release.Validate())
+	require.NoError(t, json.Unmarshal([]byte(`null`), &p))
+	assert.Equal(t, uint64(4), p.Version, "null changes nothing, as for any struct")
+}
+
 func TestDecodingReplacesWhatTheVariableHeld(t *testing.T) {
 	const last = `{"platform_classes":["tpm"],"reference_values":["golden"]}`
 	const full = `{"platform_classes":["sev"],"reference_values":["old"],"max_evidence_age_seconds":60,` +

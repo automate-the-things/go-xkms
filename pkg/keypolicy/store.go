@@ -129,10 +129,9 @@ func (s storedBytesStore) CompareAndSwap(ctx context.Context, key string, expect
 	if err != nil || !bytes.Equal(enc, expected) {
 		return false, err
 	}
-	type plain Entity
 	dec := json.NewDecoder(bytes.NewReader(stored))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(new(plain)); err != nil {
+	if err := dec.Decode(new(entityDoc)); err != nil {
 		return false, err
 	}
 	if next, err = keepReleaseBytes(&e, next); err != nil {
