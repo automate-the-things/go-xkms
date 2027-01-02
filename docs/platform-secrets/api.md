@@ -199,7 +199,8 @@ if err := secrets.CredentialStore(ctx, "db-password", value); err != nil {
   before anything is sent.
 - An empty `Address` means the protocol's default host and port with TLS, for
   REST, gRPC and MCP alike: xkmsd serves secrets on no plaintext listener.
-  Without a CA file or a pin, the system's certificate authorities decide.
+  When the caller supplies no TLS trust of its own, with a CA file, a pin or a
+  `TLSConfig`, the system's certificate authorities decide.
 - A certificate without its key, or a key without its certificate, answers
   `*IncompleteTLSMaterialError`.
 - The caller's tenant picks the store. A client certificate names it, so the
