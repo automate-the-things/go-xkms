@@ -19,8 +19,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -163,9 +165,12 @@ func IsCloudSealStrategy(id StrategyID) bool {
 //     another process made meanwhile is used, and a stored entry whose key is
 //     gone returns the error of that lookup.
 //
-//   - Attributes in external custody (types.KeyCustodyModeExternal) name a key
-//     that is found again by its fixed name when the provider holds no record
-//     of it. Only a name no key has makes a new one.
+//   - For AWS KMS, attributes in external custody (types.KeyCustodyModeExternal)
+//     name a key that is found again by its alias when the provider holds no
+//     record of it. Only an alias no key has makes a new one. An alias that AWS
+//     KMS reports as taken may take seconds to become visible, so that lookup
+//     is repeated for a short time. For every other strategy the custody of the
+//     attributes changes nothing here.
 //
 // Nil keyAttrs return backend.ErrInvalidAttributes before anything else.
 //
@@ -232,10 +237,11 @@ func EnsureSealKey(
 		return &ErrOperatorSealKeyNotFound{Strategy: string(id), KeyID: operatorKeyID, Err: err}
 	}
 
-	// A key in external custody can outlive its record: look for it under its
-	// fixed name before a second one is made.
+	// An AWS KMS key in external custody can outlive its record: look for it
+	// under its alias before a second one is made. No other strategy's
+	// provider is known to find a symmetric key again by its name.
 	var adopter types.KeyAdopter
-	if keyAttrs.Custody.IsExternal() {
+	if id == StrategyAWSKMS && keyAttrs.Custody.IsExternal() {
 		if adopter, ok = provider.(types.KeyAdopter); !ok {
 			return &ErrSealBackendUnavailable{Strategy: string(id), Purpose: "sealing key found again by its name"}
 		}
@@ -247,11 +253,15 @@ func EnsureSealKey(
 		}
 	}
 
-	if _, err := symProvider.GenerateSymmetricKey(ctx, keyAttrs); !errors.Is(err, backend.ErrKeyAlreadyExists) {
-		return err
+	_, taken := symProvider.GenerateSymmetricKey(ctx, keyAttrs)
+	if !errors.Is(taken, backend.ErrKeyAlreadyExists) {
+		return taken
 	}
 	if adopter != nil {
-		if err := adopter.AdoptKey(ctx, keyAttrs); err != nil {
+		if err := adoptTakenKey(ctx, adopter, keyAttrs); errors.Is(err, backend.ErrKeyNotFound) {
+			// taken can name a key the provider kept.
+			return &errs.Joined{Lead: err, Cause: taken}
+		} else if err != nil {
 			return err
 		}
 	}
@@ -259,6 +269,35 @@ func EnsureSealKey(
 	// stored whose key is gone. Only a second lookup tells them apart.
 	_, err := symProvider.GetSymmetricKey(ctx, keyAttrs)
 	return err
+}
+
+// The pauses between the lookups of adoptTakenKey: the first one, doubled
+// after each lookup up to the last one, about 16 seconds in all.
+const (
+	firstAdoptPause = 250 * time.Millisecond
+	lastAdoptPause  = 8 * time.Second
+)
+
+// adoptTakenKey adopts the key whose alias AWS KMS has just reported as taken.
+// AWS KMS is eventually consistent: it documents that a new alias may not be
+// visible to every call for some seconds. Not finding the alias here is
+// therefore an expected answer, not a fault the repeated lookup would hide, and
+// only backend.ErrKeyNotFound is asked again. Any other error returns at once,
+// and so does the end of ctx.
+func adoptTakenKey(ctx context.Context, adopter types.KeyAdopter, keyAttrs *types.KeyAttributes) error {
+	for pause := firstAdoptPause; ; pause *= 2 {
+		err := adopter.AdoptKey(ctx, keyAttrs)
+		if !errors.Is(err, backend.ErrKeyNotFound) || pause > lastAdoptPause {
+			return err
+		}
+		timer := time.NewTimer(pause)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+	}
 }
 
 // EnsurePrivateSealKey guarantees the private key identified by keyAttrs

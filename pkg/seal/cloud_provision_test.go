@@ -19,6 +19,8 @@ import (
 	"crypto/x509"
 	"errors"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
@@ -229,8 +231,115 @@ func TestEnsureSealKey_ExternalCustodyNeedsAdoption(t *testing.T) {
 	keyAttrs := SealKeyAttributes(types.StoreAWSKMS)
 	keyAttrs.Custody = types.KeyCustodyModeExternal
 	var unavailable *ErrSealBackendUnavailable
-	require.ErrorAs(t, EnsureSealKey(context.Background(), StrategyVault, prov, keyAttrs), &unavailable)
+	require.ErrorAs(t, EnsureSealKey(context.Background(), StrategyAWSKMS, prov, keyAttrs), &unavailable)
 	assert.False(t, prov.genKeyCalled)
+}
+
+// adoptingProvider is a cloudProvisionProvider that finds a key by its name
+// once visibleAfter has passed since GenerateSymmetricKey reported it taken.
+type adoptingProvider struct {
+	*cloudProvisionProvider
+	visibleAfter time.Duration
+	// adoptErr is what AdoptKey returns while the key is not found.
+	adoptErr error
+	taken    time.Time
+	adopts   int
+}
+
+func newAdoptingProvider() *adoptingProvider {
+	return &adoptingProvider{
+		cloudProvisionProvider: &cloudProvisionProvider{
+			getKeyErr: backend.ErrKeyNotFound,
+			genKeyErr: backend.ErrKeyAlreadyExists,
+		},
+		adoptErr: backend.ErrKeyNotFound,
+	}
+}
+
+func (p *adoptingProvider) GenerateSymmetricKey(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricKey, error) {
+	p.taken = time.Now()
+	return p.cloudProvisionProvider.GenerateSymmetricKey(ctx, attrs)
+}
+
+func (p *adoptingProvider) AdoptKey(context.Context, *types.KeyAttributes) error {
+	p.adopts++
+	if p.taken.IsZero() {
+		return backend.ErrKeyNotFound
+	}
+	if p.visibleAfter == 0 || time.Since(p.taken) < p.visibleAfter {
+		return p.adoptErr
+	}
+	p.getKeyErr = nil
+	return nil
+}
+
+var _ types.KeyAdopter = (*adoptingProvider)(nil)
+
+// TestEnsureSealKey_TakenAliasBecomesVisible proves that a taken AWS KMS alias
+// is looked up again while it is not visible, for a limited time, and that any
+// other error and the end of the context end the wait.
+func TestEnsureSealKey_TakenAliasBecomesVisible(t *testing.T) {
+	failure := errors.New("kms:DescribeKey denied")
+	tests := []struct {
+		name         string
+		visibleAfter time.Duration
+		adoptErr     error
+		timeout      time.Duration
+		wantErrs     []error
+		minWait      time.Duration
+		maxWait      time.Duration
+	}{
+		{name: "delayed", visibleAfter: 3 * time.Second, minWait: 3 * time.Second, maxWait: 6 * time.Second},
+		{name: "never", wantErrs: []error{backend.ErrKeyNotFound, backend.ErrKeyAlreadyExists}, minWait: 10 * time.Second, maxWait: 20 * time.Second},
+		{name: "context ends", timeout: time.Second, wantErrs: []error{context.DeadlineExceeded}, minWait: time.Second, maxWait: time.Second},
+		{name: "another error", adoptErr: failure, wantErrs: []error{failure}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				prov := newAdoptingProvider()
+				prov.visibleAfter = tt.visibleAfter
+				if tt.adoptErr != nil {
+					prov.adoptErr = tt.adoptErr
+				}
+				ctx := t.Context()
+				if tt.timeout > 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tt.timeout)
+					defer cancel()
+				}
+				keyAttrs := SealKeyAttributes(types.StoreAWSKMS)
+				keyAttrs.Custody = types.KeyCustodyModeExternal
+
+				start := time.Now()
+				err := EnsureSealKey(ctx, StrategyAWSKMS, prov, keyAttrs)
+				waited := time.Since(start)
+				if len(tt.wantErrs) == 0 {
+					require.NoError(t, err)
+				}
+				for _, want := range tt.wantErrs {
+					require.ErrorIs(t, err, want)
+				}
+				assert.GreaterOrEqual(t, waited, tt.minWait)
+				assert.LessOrEqual(t, waited, tt.maxWait)
+			})
+		})
+	}
+}
+
+// TestEnsureSealKey_CustodyChangesNothingForOtherStrategies proves that only an
+// AWS KMS key is looked up by its name: another strategy makes its key as it
+// does for a key in local custody, also over a provider that could adopt one.
+func TestEnsureSealKey_CustodyChangesNothingForOtherStrategies(t *testing.T) {
+	for _, custody := range []types.KeyCustodyMode{types.KeyCustodyModeLocal, types.KeyCustodyModeExternal} {
+		prov := newAdoptingProvider()
+		prov.genKeyErr = nil
+		keyAttrs := SealKeyAttributes(types.StoreGCPKMS)
+		keyAttrs.Custody = custody
+		require.NoError(t, EnsureSealKey(context.Background(), StrategyGCPKMS, prov, keyAttrs), custody)
+		assert.True(t, prov.genKeyCalled, custody)
+		assert.Zero(t, prov.adopts, custody)
+	}
 }
 
 // TestEnsureSealKey_NilAttributes proves that both provisioning functions
