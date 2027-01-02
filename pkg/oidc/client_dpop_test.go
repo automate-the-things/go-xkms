@@ -294,7 +294,7 @@ func TestClient_DPoPRefresh(t *testing.T) {
 	// Verify SetDPoPKey / GetDPoPKey round-trip returns the same key
 	retrievedKey := client.GetDPoPKey()
 	require.NotNil(t, retrievedKey)
-	assert.True(t, dpopKey.PrivateKey.Equal(retrievedKey.PrivateKey),
+	assert.True(t, dpopPrivateKey(t, dpopKey).Equal(dpopPrivateKey(t, retrievedKey)),
 		"GetDPoPKey must return the same key that was set")
 
 	ctx := context.Background()
@@ -520,9 +520,9 @@ func TestTokenResponse_DPoPKeyRoundTrip(t *testing.T) {
 		assert.Equal(t, "https://example.com/token", payload["htu"])
 
 		// Verify the key material matches the original
-		assert.True(t, dpopKey.PrivateKey.Equal(restored.PrivateKey),
+		assert.True(t, dpopPrivateKey(t, dpopKey).Equal(dpopPrivateKey(t, restored)),
 			"restored private key must match original")
-		assert.True(t, dpopKey.PrivateKey.PublicKey.Equal(&restored.PrivateKey.PublicKey),
+		assert.True(t, dpopKey.public.Equal(restored.public),
 			"restored public key must match original")
 	})
 
@@ -670,4 +670,29 @@ func TestClient_DPoPSignerErrorVisible(t *testing.T) {
 		require.ErrorIs(t, err, errHardware)
 		assert.Equal(t, int32(0), requests.Load(), "no request may reach the server")
 	})
+}
+
+// TestRevokeToken_ProofError proves that a DPoP key that cannot sign stops the
+// revocation: the caller sees the signer's error and no request is sent
+// without a proof.
+func TestRevokeToken_ProofError(t *testing.T) {
+	errHardware := errors.New("hardware refused")
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	client := NewClient(newTestProvider(server.URL), newTestConfig(server.URL))
+	signer := newFakeSigner(t, false)
+	signer.signFn = func([]byte) ([]byte, error) { return nil, errHardware }
+	key, err := NewDPoPKeyFromSigner(signer)
+	require.NoError(t, err)
+	client.SetDPoPKey(key)
+
+	err = client.RevokeToken(context.Background(), "access-token", "access_token")
+	assert.ErrorIs(t, err, ErrHTTPRequest)
+	assert.ErrorIs(t, err, errHardware)
+	assert.Equal(t, int32(0), requests.Load(), "no request may reach the server")
 }

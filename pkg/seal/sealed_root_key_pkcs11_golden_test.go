@@ -56,8 +56,9 @@ func goldenPKCS11SealingAttrs() *types.KeyAttributes {
 }
 
 // putGoldenPKCS11SealingKey creates goldenPKCS11SealingKey on the token
-// under the label the PKCS#11 backend finds a secret key by: its CN and a
-// trailing dot for a key with no public-key algorithm.
+// under the label and the ID the PKCS#11 backend finds a secret key by, as its
+// key generation writes both: the CN and a trailing dot for a key with no
+// public-key algorithm.
 func putGoldenPKCS11SealingKey(t *testing.T, token softhsmtest.Token, cn string) {
 	t.Helper()
 	p := pkcs11.New(token.Library)
@@ -105,6 +106,7 @@ func putGoldenPKCS11SealingKey(t *testing.T, token softhsmtest.Token, cn string)
 		pkcs11.NewAttribute(pkcs11.CKA_ENCRYPT, true),
 		pkcs11.NewAttribute(pkcs11.CKA_DECRYPT, true),
 		pkcs11.NewAttribute(pkcs11.CKA_LABEL, cn+"."),
+		pkcs11.NewAttribute(pkcs11.CKA_ID, []byte(cn+".")),
 		pkcs11.NewAttribute(pkcs11.CKA_VALUE, goldenPKCS11SealingKey),
 	}); err != nil {
 		t.Fatalf("C_CreateObject: %v", err)

@@ -48,6 +48,10 @@ type bootReplay struct {
 	// submitted launch log calls them launch registers (see
 	// undeclaredLaunchRegisters).
 	hidden []int
+	// judged are the findings the stage table's own judgment put in a
+	// forged baseline, each named or counted in its reason (see
+	// joinStages).
+	judged []string
 }
 
 // eventDigests returns, per replayed register, the digests in the replayed
@@ -131,6 +135,7 @@ func compareComponents(components []refvalue.Component, replay *bootReplay) Appr
 	forged = append(forged, malformedVariables(replay)...)
 	switch {
 	case len(forged) > 0:
+		replay.judged = forged
 		return AppraisalCheck{Name: AppraisalCheckBaseline, Outcome: AppraisalForged, Reason: joinStages(forged)}
 	case len(absent) > 0:
 		return absentCheck(AppraisalCheckBaseline, joinStages(absent))
@@ -171,7 +176,9 @@ func malformedVariables(replay *bootReplay) []string {
 		switch {
 		case !variableDataParses(ev.Data):
 			out = append(out, place+" does not parse")
-		case !variableDataBound(ev.Data, ev.Digests[replay.bank], replay.bank):
+		case bindingOf(ev, replay.bank, func(digest []byte, bank tpm2.TPMAlgID) bool {
+			return variableDataBound(ev.PCR, ev.Data, digest, bank)
+		}) != bound:
 			out = append(out, place+" does not match its recorded digest")
 		}
 	}
@@ -179,13 +186,15 @@ func malformedVariables(replay *bootReplay) []string {
 }
 
 // variableDataBound reports whether the recorded digest of a parsed EFI
-// variable event, in bank, is the digest of its data: the replay proves the
-// digest, not the data, so data the digest does not bind is not the variable
-// that was measured. The digest covers the whole UEFI_VARIABLE_DATA; for a
-// boot option variable the profile measures the variable's data alone, so
-// that digest is accepted as well. Which form applies is read from the
-// variable, never from the submitted event type.
-func variableDataBound(data, digest []byte, bank tpm2.TPMAlgID) bool {
+// variable event of register pcr, in bank, is the digest of its data: the
+// replay proves the digest, not the data, so data the digest does not bind is
+// not the variable that was measured. The digest covers the whole
+// UEFI_VARIABLE_DATA. The profile measures a boot option variable in PCR 1 by
+// its value alone, so there that digest is accepted as well; it does not
+// cover the vendor and the name, so no other register accepts it. Which form
+// applies is read from the register and the variable, never from the
+// submitted event type.
+func variableDataBound(pcr int, data, digest []byte, bank tpm2.TPMAlgID) bool {
 	hash, err := tpm2.TPMIAlgHash(bank).Hash()
 	if err != nil || !hash.Available() {
 		return false
@@ -198,7 +207,7 @@ func variableDataBound(data, digest []byte, bank tpm2.TPMAlgID) bool {
 	if subtle.ConstantTimeCompare(sum(data), digest) == 1 {
 		return true
 	}
-	if !bootOptionVariable(data) {
+	if pcr != pcrBootOptions || !bootOptionVariable(data) {
 		return false
 	}
 	// variableDataParses passed: the variable's data is the tail of data.
@@ -206,10 +215,10 @@ func variableDataBound(data, digest []byte, bank tpm2.TPMAlgID) bool {
 	return subtle.ConstantTimeCompare(sum(data[uint64(len(data))-dataLen:]), digest) == 1
 }
 
-// variableDataParses reports whether data is exactly one UEFI_VARIABLE_DATA:
-// a 16-byte vendor GUID, the name's length in UTF-16 characters and the
-// data's length in bytes (both little-endian uint64), a non-empty name, then
-// the data, with nothing after it.
+// pcrBootOptions is the register the profile measures boot option variables
+// into.
+const pcrBootOptions = 1
+
 // variableType reports whether eventType is an EFI variable event type.
 func variableType(eventType uint32) bool {
 	switch eventType {
@@ -254,6 +263,10 @@ func bootOptionVariable(data []byte) bool {
 	return true
 }
 
+// variableDataParses reports whether data is exactly one UEFI_VARIABLE_DATA:
+// a 16-byte vendor GUID, the name's length in UTF-16 characters and the
+// data's length in bytes (both little-endian uint64), a non-empty name, then
+// the data, with nothing after it.
 func variableDataParses(data []byte) bool {
 	const header = 16 + 8 + 8
 	if len(data) < header {
@@ -511,6 +524,13 @@ type StageClaim struct {
 	Algorithm string  `json:"algorithm,omitempty"`
 	Digest    []byte  `json:"digest,omitempty"`
 	Report    string  `json:"report,omitempty"`
+	// Contents are the bytes measured, for a PC or UEFI claim that reports
+	// them: the value of a Secure Boot variable or authority, the command
+	// line (UTF-16 with its terminating zero, except a unified kernel
+	// image's own section) or the PCR policy signer's public key. They hash
+	// to the event's digest, alone or as part of the variable. SecureBoot,
+	// PK, KEK, db or dbx claimed without contents was measured empty.
+	Contents []byte `json:"contents,omitempty"`
 }
 
 // StageList is the stages of one layer: the ones the hardware root vouches
@@ -646,9 +666,10 @@ func unlistedStages(events map[int][][]byte, named map[[2]int]bool, algorithm st
 	return out
 }
 
-// collapseUnlisted reports unlisted events by register and layer alone: one
-// claim, with no position or digest, for the unlisted events of each
-// register in each layer, placed where the first of them stands.
+// collapseUnlisted reports unlisted events, or a PC log's unclassified ones,
+// by register and layer alone: one claim of their class, with no position or
+// digest, for the events of each register in each layer, placed where the
+// first of them stands. The events given are all of one class.
 func collapseUnlisted(unlisted []placedStage) []placedStage {
 	type group struct {
 		pcr      int
@@ -666,7 +687,7 @@ func collapseUnlisted(unlisted []placedStage) []placedStage {
 		}
 		first[g] = len(out)
 		out = append(out, placedStage{
-			claim:    StageClaim{Class: StageUnlisted, Register: p.claim.Register},
+			claim:    StageClaim{Class: p.claim.Class, Register: p.claim.Register},
 			firmware: p.firmware, pcr: p.pcr, pos: p.pos,
 		})
 	}
@@ -720,13 +741,10 @@ func eventPlace(register, position uint64) (int, int, bool) {
 
 // bankName names a PCR bank's hash as a stage claim's algorithm.
 func bankName(bank crypto.Hash) string {
-	switch bank {
-	case crypto.SHA256:
-		return "sha256"
-	case crypto.SHA384:
-		return "sha384"
-	case crypto.SHA512:
-		return "sha512"
+	for _, b := range pcrBanks {
+		if b.hash == bank {
+			return b.name
+		}
 	}
 	return bank.String()
 }

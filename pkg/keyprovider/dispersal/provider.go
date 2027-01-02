@@ -20,6 +20,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/cryptoagility"
 )
@@ -48,6 +49,15 @@ type Config struct {
 	// ManifestKey is the manifest key in its hardware backend; its KEM must
 	// be the suite's.
 	ManifestKey ManifestKey
+
+	// OperatorPolicy and TenantPolicy limit the suite (use
+	// key-release-wrap, docs/crypto-agility/engineering.md section 4). A
+	// wrap is a new use, refused with cryptoagility.ErrNoAllowedAlgorithm
+	// outside either policy; a stored wrap still opens under a retired
+	// suite until its VerifyUntil, then
+	// cryptoagility.ErrAlgorithmRetired. A nil policy limits nothing.
+	OperatorPolicy *cryptoagility.Policy
+	TenantPolicy   *cryptoagility.Policy
 }
 
 // Provider wraps the object keys and block-key seeds of dispersed objects
@@ -57,6 +67,9 @@ type Provider struct {
 	hpke  hpkeSuite
 	pub   hpke.PublicKey
 	key   ManifestKey
+
+	operatorPolicy *cryptoagility.Policy
+	tenantPolicy   *cryptoagility.Policy
 
 	// st is the manifest key's shred state, shared with every Provider
 	// over the same key: a Shred through any of them refuses them all.
@@ -72,6 +85,11 @@ type Provider struct {
 // manifest key whose public half does not open through its private half:
 // New wraps a random secret to the public key and opens it through the
 // backend, so no object is ever wrapped to a key the backend cannot open.
+//
+// New refuses an invalid policy, and a suite the policies permit neither to
+// wrap nor to open, before it uses the key. Over a retired suite inside its
+// grace period it returns a provider that opens stored wraps and refuses new
+// ones.
 func New(ctx context.Context, cfg Config) (*Provider, error) {
 	if cfg.ManifestKey == nil {
 		return nil, ErrNoManifestKey
@@ -110,6 +128,18 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 	if err != nil {
 		return nil, err
 	}
+	for _, policy := range []*cryptoagility.Policy{cfg.OperatorPolicy, cfg.TenantPolicy} {
+		if err := policy.Validate(); err != nil {
+			return nil, fmt.Errorf("dispersal: crypto policy: %w", err)
+		}
+	}
+	p := &Provider{
+		suite: suite, hpke: hs, key: cfg.ManifestKey, st: st,
+		operatorPolicy: cfg.OperatorPolicy, tenantPolicy: cfg.TenantPolicy,
+	}
+	if err := p.permitUnwrap(); err != nil {
+		return nil, err
+	}
 	if err := st.begin(); err != nil {
 		return nil, err
 	}
@@ -134,7 +164,28 @@ func New(ctx context.Context, cfg Config) (*Provider, error) {
 			return nil, err
 		}
 	}
-	return &Provider{suite: suite, hpke: hs, pub: pub, key: cfg.ManifestKey, st: st}, nil
+	p.pub = pub
+	return p, nil
+}
+
+// permitWrap refuses a wrap under a suite a policy does not allow for new
+// use, a retired one included.
+func (p *Provider) permitWrap() error {
+	name := cryptoagility.Name(p.suite.String())
+	if err := cryptoagility.Permit(cryptoagility.UseKeyReleaseWrap, name, p.operatorPolicy, p.tenantPolicy); err != nil {
+		return fmt.Errorf("dispersal: wrap: %w", err)
+	}
+	return nil
+}
+
+// permitUnwrap refuses to open a wrap under a suite a policy does not
+// allow, or one it retired once the grace period has ended.
+func (p *Provider) permitUnwrap() error {
+	name := cryptoagility.Name(p.suite.String())
+	if err := cryptoagility.PermitVerify(cryptoagility.UseKeyReleaseWrap, name, p.operatorPolicy, p.tenantPolicy, time.Now()); err != nil {
+		return fmt.Errorf("dispersal: unwrap: %w", err)
+	}
+	return nil
 }
 
 // selfTest wraps a random secret to pub and opens it through priv; it
@@ -201,6 +252,9 @@ func (p *Provider) wrap(info []byte, objectID string, secret []byte) ([]byte, er
 	if objectID == "" || len(secret) == 0 {
 		return nil, ErrInvalidInput
 	}
+	if err := p.permitWrap(); err != nil {
+		return nil, err
+	}
 	if err := p.st.begin(); err != nil {
 		return nil, err
 	}
@@ -215,6 +269,9 @@ func (p *Provider) wrap(info []byte, objectID string, secret []byte) ([]byte, er
 func (p *Provider) unwrap(ctx context.Context, info []byte, objectID string, wrapped []byte) ([]byte, error) {
 	if objectID == "" || len(wrapped) == 0 {
 		return nil, ErrInvalidInput
+	}
+	if err := p.permitUnwrap(); err != nil {
+		return nil, err
 	}
 	if err := p.st.begin(); err != nil {
 		return nil, err

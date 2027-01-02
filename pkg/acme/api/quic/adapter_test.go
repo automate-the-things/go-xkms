@@ -2821,7 +2821,7 @@ func TestAdapterURLPaths(t *testing.T) {
 		},
 		{
 			name:        "ListTenantRoles URL",
-			expectedURL: "https://localhost:9444/api/v1/tenants/t1/roles?page=2&per_page=25",
+			expectedURL: "https://localhost:9444/api/v1/tenants/t1/roles?page=2&page_size=25",
 			execute: func(a *Adapter) error {
 				_, err := a.ListTenantRoles(context.Background(), "t1", &db.ListRolesRequest{Page: 2, PageSize: 25})
 				return err
@@ -2852,7 +2852,7 @@ func TestAdapterURLPaths(t *testing.T) {
 		},
 		{
 			name:        "ListTenantUsers URL",
-			expectedURL: "https://localhost:9444/api/v1/tenants/t1/users?page=1&per_page=20",
+			expectedURL: "https://localhost:9444/api/v1/tenants/t1/users?page=1&page_size=20",
 			execute: func(a *Adapter) error {
 				_, err := a.ListTenantUsers(context.Background(), "t1", &db.ListUsersRequest{Page: 1, PageSize: 20})
 				return err

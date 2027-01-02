@@ -3,7 +3,6 @@ package tpm
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/binary"
 
 	"github.com/google/go-tpm/tpm2"
 )
@@ -110,11 +109,11 @@ func parseBlob(blob []byte) (public, private []byte, err error) {
 		return nil, nil, &authError{reason: "the blob has no version 1 header"}
 	}
 	rest := blob[1:]
-	public, rest, ok := sized(rest)
+	public, rest, ok := cut2B(rest)
 	if !ok {
 		return nil, nil, &authError{reason: "the public area's size runs past the blob"}
 	}
-	private, rest, ok = sized(rest)
+	private, rest, ok = cut2B(rest)
 	if !ok {
 		return nil, nil, &authError{reason: "the private area's size runs past the blob"}
 	}
@@ -128,18 +127,6 @@ func parseBlob(blob []byte) (public, private []byte, err error) {
 		return nil, nil, err
 	}
 	return public, private, nil
-}
-
-// sized reads a TPM2B size field and the bytes it covers.
-func sized(b []byte) (field, rest []byte, ok bool) {
-	if len(b) < 2 {
-		return nil, nil, false
-	}
-	n := int(binary.BigEndian.Uint16(b))
-	if len(b)-2 < n {
-		return nil, nil, false
-	}
-	return b[2 : 2+n], b[2+n:], true
 }
 
 // checkPublic refuses a public area that does not unmarshal or differs from

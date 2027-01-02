@@ -128,7 +128,13 @@ jobs:
           version=${RELEASE_VERSION:-$(<VERSION)}
           suffix=
           [[ "$VARIANT" != fips ]] || suffix=-fips
-          for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+          for binary in xkmsctl xkmsd xkms-kubernetes-kms xkms-kubernetes-signer; do
+            # A commit from before the signer existed has none. With its
+            # directory there, a missing file fails the copy.
+            if [[ "$binary" == xkms-kubernetes-signer && ! -d cmd/xkms-kubernetes-signer ]]; then
+              echo "Left out xkms-kubernetes-signer: this commit has no cmd/xkms-kubernetes-signer"
+              continue
+            fi
             name="$binary-$version-linux-$ARCH$suffix"
             cp "$RUNNER_TEMP/repro-dist/$binary" "$handoff/assets/$name"
             (cd "$handoff/assets"; sha256sum "$name" > "$name.sha256")
@@ -380,6 +386,8 @@ jobs:
       - name: Require byte-identical assets and checksums
         env:
           RELEASE_VERSION: ${{ inputs.version }}
+          # The checkout of the commit: decides which binaries it can have.
+          RELEASE_SOURCE: "."
         run: |
           set -euo pipefail
           version=${RELEASE_VERSION:-$(<VERSION)}
@@ -387,11 +395,25 @@ jobs:
           bash .release-tools/scripts/repro-collect_test.sh
           bash .release-tools/scripts/repro-collect.sh "$RUNNER_TEMP/repro-download" "$version" "$RUNNER_TEMP/repro-verified"
 
+      # The next step reads each binary's build information with the go
+      # command, which the runner image does not promise.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        if: inputs.test-clock
         with:
           go-version-file: go.mod
           cache: false
+
+      # Before the hand-over, so a binary that does not record the module its
+      # name promises never reaches the release (go-xkms#3956). The comparison
+      # above admits exactly the expected binaries, so the directory holds
+      # each of them and no other.
+      - name: Check the FIPS module each binary records
+        run: |
+          set -euo pipefail
+          binaries=()
+          for sidecar in "$RUNNER_TEMP"/repro-verified/xkms*.sha256; do
+            binaries+=("${sidecar%.sha256}")
+          done
+          bash .release-tools/scripts/check-fips-artifacts.sh "${binaries[@]}"
 
       - name: Reject clock-stamped release binaries
         if: inputs.test-clock

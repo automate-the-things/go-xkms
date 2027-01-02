@@ -32,6 +32,85 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
+func init() {
+	FactoryConfigs[BackendAWSKMS] = func(c map[string]interface{}) (interface{}, error) { return awsKMSFactoryConfig(c) }
+	cloudFactoryCases = append(cloudFactoryCases, cloudFactoryCase{
+		backend:  BackendAWSKMS,
+		settings: map[string]interface{}{"region": "us-east-1"},
+		build: func(settings map[string]interface{}) (cloudFactoryConfig, error) {
+			cfg, err := awsKMSFactoryConfig(settings)
+			if err != nil {
+				return cloudFactoryConfig{}, err
+			}
+			return cloudFactoryConfig{validate: cfg.Validate, keyStorage: cfg.KeyStorage, certStorage: cfg.CertStorage}, nil
+		},
+	})
+}
+
+// A config awskms.NewBackend rejects yields a nil interface, not one holding
+// a nil pointer.
+func TestNewAWSKMSKeyProvider_InvalidConfigReturnsNil(t *testing.T) {
+	kp, err := newAWSKMSKeyProvider(map[string]interface{}{})
+	require.Error(t, err)
+	require.True(t, kp == nil, "the factory must return a nil KeyProvider, got %#v", kp)
+}
+
+// TestAWSKMSFactory_SourceLeavesStaticSecretsClosed proves that with a
+// credential source the static secrets are checked but not opened, so one that
+// does not resolve stops only the backend that would use it.
+func TestAWSKMSFactory_SourceLeavesStaticSecretsClosed(t *testing.T) {
+	for _, key := range []string{"secret_key", "session_token"} {
+		settings := map[string]interface{}{
+			"region": "us-east-1", key: &types.SecretValue{Raw: "env://NOT_RESOLVED"},
+		}
+		_, err := awsKMSFactoryConfig(settings)
+		var unresolved *types.SecretReferenceUnresolvedError
+		require.ErrorAs(t, err, &unresolved, key)
+
+		source := &noSource{name: "aws"}
+		settings["credential_source"] = source
+		cfg, err := awsKMSFactoryConfig(settings)
+		require.NoError(t, err, key)
+		require.Same(t, source, cfg.Credentials, key)
+		require.Empty(t, cfg.SecretAccessKey, key)
+		require.Empty(t, cfg.SessionToken, key)
+
+		settings[key] = "plain"
+		_, err = awsKMSFactoryConfig(settings)
+		require.ErrorIs(t, err, ErrInvalidBackendConfigValue, key)
+		delete(settings, "credential_source")
+		_, err = awsKMSFactoryConfig(settings)
+		require.ErrorIs(t, err, ErrInvalidBackendConfigValue, key)
+	}
+}
+
+// TestAutoInitialize_AWSKMSSavesCertInSharedStore proves the same for a cloud
+// backend: with the derived cert_storage and with one the caller gave, the
+// certificate lands in the shared "certs/" view.
+func TestAutoInitialize_AWSKMSSavesCertInSharedStore(t *testing.T) {
+	settings := func() map[string]interface{} {
+		return map[string]interface{}{
+			"region":     "us-east-1",
+			"access_key": "test",
+			"secret_key": testSecret(t, "test"),
+		}
+	}
+
+	t.Run("derived cert_storage", func(t *testing.T) {
+		requireCertInSharedStore(t, BackendAWSKMS, storage.New(), settings())
+	})
+
+	t.Run("caller cert_storage", func(t *testing.T) {
+		callerCerts := storage.New()
+		own := settings()
+		own["cert_storage"] = callerCerts
+		requireCertInSharedStore(t, BackendAWSKMS, storage.New(), own)
+		saved, err := callerCerts.List(context.Background(), "")
+		require.NoError(t, err)
+		require.Empty(t, saved, "the backend must write no certificate to the caller's cert_storage")
+	})
+}
+
 // An AWS KMS key stored under a ChaCha20 name is AES-256-GCM: more
 // operations than AES-GCM allows are refused for it, and it still rotates,
 // to a version stored under the algorithm it has (#3266).
@@ -66,12 +145,4 @@ func TestAWSKMS_KeyStoredAsChaCha20IsLimitedAndRotates(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint32(2), v.number)
 	assert.Equal(t, types.SymmetricAES256GCM, v.attrs.SymmetricAlgorithm)
-}
-
-// A config awskms.NewBackend rejects yields a nil interface, not one holding
-// a nil pointer.
-func TestNewAWSKMSKeyProvider_InvalidConfigReturnsNil(t *testing.T) {
-	kp, err := newAWSKMSKeyProvider(map[string]interface{}{})
-	require.Error(t, err)
-	require.True(t, kp == nil, "the factory must return a nil KeyProvider, got %#v", kp)
 }

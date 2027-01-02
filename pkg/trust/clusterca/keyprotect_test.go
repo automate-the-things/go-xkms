@@ -212,6 +212,71 @@ func TestKeyProtection_TPM2CorruptBlob(t *testing.T) {
 	require.ErrorAs(t, err, &corrupt)
 }
 
+// sealCountingSealer counts the Seal calls that reach the fake sealer, so a
+// test can tell a restart (no seal) from a first boot (one seal).
+type sealCountingSealer struct {
+	*fakeSealer
+	seals int
+}
+
+func (c *sealCountingSealer) Seal(ctx context.Context, data []byte, opts *types.SealOptions) (*types.SealedData, error) {
+	c.seals++
+	return c.fakeSealer.Seal(ctx, data, opts)
+}
+
+// TestResolveSealed_UnreadableBlobIsKept verifies that a sealed password that
+// exists but cannot be read is not taken for a first boot: a new password would
+// replace the only one that opens the existing CA keys. A directory in place of
+// the file fails to read for every user, root included.
+func TestResolveSealed_UnreadableBlobIsKept(t *testing.T) {
+	dataDir := t.TempDir()
+	blobPath := filepath.Join(dataDir, caKeySealFile)
+	marker := filepath.Join(blobPath, "marker")
+	require.NoError(t, os.Mkdir(blobPath, 0o700))
+	require.NoError(t, os.WriteFile(marker, []byte("kept"), 0o600))
+
+	sealer := &sealCountingSealer{fakeSealer: newFakeSealer()}
+	kp := &KeyProtection{Mode: KeyProtectTPM2, DataDir: dataDir, Sealer: sealer}
+	pw, err := kp.resolveSealed(t.Context())
+
+	assert.Zero(t, sealer.seals, "an unreadable blob must not be answered with a new sealed password")
+	assert.Nil(t, pw)
+	require.Error(t, err)
+	assert.NotErrorIs(t, err, os.ErrNotExist)
+	assert.ErrorContains(t, err, "read sealed CA key password "+blobPath)
+	var pathErr *os.PathError
+	assert.ErrorAs(t, err, &pathErr, "the read error must stay in the chain")
+
+	entries, err := os.ReadDir(dataDir)
+	require.NoError(t, err)
+	require.Len(t, entries, 1, "nothing may be written beside the blob")
+	assert.Equal(t, caKeySealFile, entries[0].Name())
+	assert.True(t, entries[0].IsDir(), "the thing at the blob path must be unchanged")
+	kept, err := os.ReadFile(marker)
+	require.NoError(t, err)
+	assert.Equal(t, "kept", string(kept))
+}
+
+// TestResolveSealed_MissingBlobIsFirstBoot verifies that a missing file, in a
+// data directory that does not exist yet either, still makes, seals and stores
+// a new password, and that the next start opens that same one.
+func TestResolveSealed_MissingBlobIsFirstBoot(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "not-yet-made")
+	sealer := &sealCountingSealer{fakeSealer: newFakeSealer()}
+	kp := &KeyProtection{Mode: KeyProtectTPM2, DataDir: dataDir, Sealer: sealer}
+
+	first, err := kp.resolveSealed(t.Context())
+	require.NoError(t, err)
+	assert.Len(t, first.Bytes(), 32)
+	assert.Equal(t, 1, sealer.seals)
+	assert.FileExists(t, filepath.Join(dataDir, caKeySealFile))
+
+	second, err := kp.resolveSealed(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, first.Bytes(), second.Bytes())
+	assert.Equal(t, 1, sealer.seals, "a restart must not seal again")
+}
+
 // TestPasswordFromSecret_NilSecretYieldsNoAuthentication verifies the
 // documented contract: a nil *secure.Secret (KeyProtection.Passphrase never
 // configured) resolves to a usable, passwordless Password rather than an

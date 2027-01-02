@@ -13,7 +13,7 @@ for leg in a b; do
             printf '%s\n' "/checkout-$leg" "/home/builder-$leg" "builder-$leg" "host-$leg" > "$dir/builder.txt"
             suffix=
             [[ "$variant" != fips ]] || suffix=-fips
-            for binary in xkmsctl xkmsd xkms-kubernetes-kms; do
+            for binary in xkmsctl xkmsd xkms-kubernetes-kms xkms-kubernetes-signer; do
                 name="$binary-$version-linux-$arch$suffix"
                 printf '\177ELF%s' "$name" > "$dir/assets/$name"
                 (cd "$dir/assets"; sha256sum "$name" > "$name.sha256")
@@ -30,6 +30,33 @@ done
 bash "$script" "$tmp" "$version" "$tmp/verified"
 (cd "$tmp/verified"; sha256sum -c checksums.txt)
 [[ -f "$tmp/verified/xkms-kubernetes-kms-$version-linux-arm64-fips" ]]
+[[ -f "$tmp/verified/xkms-kubernetes-signer-$version-linux-arm64-fips" ]]
+
+# A commit without the signer's directory has no signer assets. One that has
+# it, or a source that is no source tree, must bring them.
+mkdir -p "$tmp/old/cmd/xkmsd" "$tmp/new/cmd/xkms-kubernetes-signer" "$tmp/nosource" "$tmp/held"
+if result=$(RELEASE_SOURCE="$tmp/old" bash "$script" "$tmp" "$version" "$tmp/refused" 2>&1); then
+    echo "Accepted a signer the commit does not have" >&2
+    exit 1
+fi
+[[ "$result" == *"unexpected asset xkms-kubernetes-signer-$version-linux-amd64"* ]]
+for dir in "$tmp"/repro-leg-*-*-*/assets; do
+    leg=${dir%/assets}
+    mkdir "$tmp/held/${leg##*/}"
+    mv "$dir"/xkms-kubernetes-signer-* "$tmp/held/${leg##*/}/"
+done
+RELEASE_SOURCE="$tmp/old" bash "$script" "$tmp" "$version" "$tmp/verified-old"
+[[ -f "$tmp/verified-old/xkms-kubernetes-kms-$version-linux-arm64-fips" ]]
+for source in "" "$tmp/new" "$tmp/nosource"; do
+    if result=$(RELEASE_SOURCE="$source" bash "$script" "$tmp" "$version" "$tmp/refused" 2>&1); then
+        echo "Accepted a missing signer with RELEASE_SOURCE='$source'" >&2
+        exit 1
+    fi
+    [[ "$result" == *"missing regular asset xkms-kubernetes-signer-$version-linux-amd64"* ]]
+done
+for dir in "$tmp"/held/*; do
+    mv "$dir"/* "$tmp/${dir##*/}/assets/"
+done
 
 asset="$tmp/repro-leg-b-amd64-standard/assets/xkmsctl-$version-linux-amd64"
 mv "$asset" "$tmp/missing"

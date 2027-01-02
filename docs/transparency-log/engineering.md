@@ -1,14 +1,15 @@
 # Transparency Log — Engineering Contract
 
-> **Status: NORMATIVE** · Feature: `transparency-log` · Repo: `go-xkms` · Last verified: 2026-12-20
+> **Status: NORMATIVE** · Feature: `transparency-log` · Repo: `go-xkms` · Last verified: 2026-12-26
 
 This page covers the checkpoint format of the `transparency-log` SPEC row
 (owner ruling 122): `pkg/ca/checkpoint`. go-qrdb's verifiable-log type (go-qrdb #722) is in the
 go-qrdb release go-xkms pins (v0.58.7-alpha): `VlogClient`,
-`vlog.HeadSignerProvider` and `node.WithHeadSignerProvider`. The node CA's
-issuance log is wired (see [CA issuance log](#ca-issuance-log) below); the
-append verbs and the head signer over the CA key are not yet (plan:
-`docs/plans/1601.md`). One blocker remains
+`vlog.HeadSignerProvider` and `node.WithHeadSignerProvider`. The CA key signs
+the log's heads, and the node CA's issuances and revocations are logged (see
+[CA issuance log](#ca-issuance-log) and
+[Revocation entries](#revocation-entries) below); the append, head and proof
+verbs are not there yet (plan: `docs/plans/1601.md`). One blocker remains
 upstream: go-qrdb's head signer accepts only Ed25519 and ECDSA P-256, so until
 a go-qrdb release accepts every algorithm go-xkms offers and those an
 application registers, a configured log key of another algorithm is refused at
@@ -74,8 +75,9 @@ implements `ca.IssuanceLog` over go-qrdb's `VlogClient`:
   `serial` (hex), `profile` and `tenant` when set. An append must answer one
   entry written; any other answer, and every list, create or append error,
   refuses the issuance.
-- Calls run under the node's service context (`qrdb-service:xkms`) bound to
-  the system tenant; the principal holds `vlog:list`, `vlog:create`, `vlog:append`
+- Calls run under the node's service context (`qrdb-service:xkms`, on a
+  cluster member `qrdb-service:xkms-cluster-member`) bound to the system
+  tenant; the principal holds `vlog:list`, `vlog:create`, `vlog:append`
   and `vlog:get`.
 - go-qrdb compiles its log service only with the `qrdb_vlog` build tag. The
   Makefile's `CORE_TAGS`, `SERVER_BUILD_TAGS`, `ALL_TAGS` and `TEST_TAGS`
@@ -115,9 +117,69 @@ wrapping `ErrDigestInvalid`, `ErrSPIFFEIDInvalid`, `ErrReasonEmpty` or
 verbs that append these kinds, each behind its own permission, come with
 the row's verbs.
 
+## Ceremony entries
+
+`threshold.NewTransparencyLog` is the `threshold.CeremonyLog` over a
+`tlog.Appender`: each ceremony of a CA key held by a quorum (SPEC row
+`threshold-ca`) appends one `ca-ceremony` entry to the `ceremony` log. Its
+fields after `kind` are `ceremony` (`keygen`, `sign`, `issue`, `refresh` or
+`reshare`), `key_id`, `suite` for a threshold key or `algorithm` for a whole
+key, `epoch`, `threshold`, `holders`, `participants`, `removed`, `sha256` and
+`serial` (hex) when there are any, and `time`.
+`holders`, `participants` and `removed` are counts: an entry can never be
+removed, so it does not name the share holders.
+
+An `issue` ceremony also appends the certificate's `cert-issued` entry to the
+`issuance` log, after the ceremony entry: `sha256`, `serial`, and `profile` and
+`tenant` when set. The caller of `IssueCertificate` names both with
+`threshold.WithProfile` and `threshold.WithTenant`; a CA certificate with no
+profile named is logged under `ca`. For a whole key the two labels are part of
+the proposal, so the holders approve them: `ProposeIssue` and
+`IssueCertificate` take the same options, and an approval given for other
+labels is refused with `ErrApprovalRefused`. Approvals signed before the labels were
+added are refused too.
+
+A ceremony with an entry that is not written, either one, fails with
+`threshold.ErrCeremonyLog` and hands nothing out. When only the `cert-issued`
+entry fails, the ceremony entry stays in the log for a certificate nobody got. No server or command builds a threshold authority yet.
+
+## Revocation entries
+
+`CA.Revoke` stores the revocation first, marked log-pending, and then appends
+the `revoked` entry (`serial` in hex, `reason`) to the `revocation` log. From
+the first write on, the certificate is revoked in the CRL and in OCSP answers,
+and nothing the log does changes that:
+
+- When the append fails, `Revoke` returns the error and the record stays
+  pending. Calling `Revoke` again with the same reason appends the entry; a
+  revocation already logged answers `ErrAlreadyRevoked`.
+- When the node stops between the two writes, the next start appends the entry
+  (`CA.FlushPendingRevocations`, called once the head signer is bound). What
+  cannot be appended then is retried after one minute, then after twice the last
+  wait, up to 15 minutes, until it is in the log or the node stops, and each
+  failure is logged as a warning.
+- The flush goes through the pending records oldest first. It stops at the
+  first append the log refuses. A record that is corrupt or that another node
+  is completing is reported and does not hold back the others.
+- One completer at a time appends an entry: it claims the record for five
+  minutes, and a claim a stopped node left lapses after that. Until then others
+  get `ErrRevocationLogPending`.
+
+The retry covers only what a start found pending and could not append. A revocation whose append fails while the node runs is retried by the
+caller or at the next start, unless that retry is still running: each round
+goes through every pending record.
+
+## An appender that must not skip
+
+go-qrdb signs log heads with Ed25519 and ECDSA P-256 only. For any other CA
+key `NodeAppender.Append` writes nothing and returns nil, so that the CA goes
+on issuing. `tlog.Required` returns an appender that fails with the
+`*UnsupportedKeyError` instead. Image signing and ceremonies append through
+it, so neither hands out anything that is not in the log.
+
 ## Checkpoint body
 
-tlog-checkpoint §Note text. `ParseCheckpoint` (`checkpoint.go:69`) is strict:
+tlog-checkpoint §Note text. `ParseCheckpoint` (`checkpoint.go:70`) is strict:
 
 - the text must be valid note text that ends in a newline;
 - it must have at least three lines, and none may be empty;
@@ -134,15 +196,15 @@ containing a newline, and a control character. Refusals are typed:
 
 The format follows signed-note §Format and §Signatures.
 
-`Sign` (`note.go:72`):
+`Sign` (`note.go:73`):
 
 - refuses text that is empty, does not end in a newline, is not UTF-8, or
   holds a control character other than newline (`ErrInvalidText`);
 - refuses two signers that share a name and a key ID (`ErrDuplicateSignature`);
 - writes one `— <name> base64(keyID || sig)` line per signer.
 
-`Open` (`note.go:112`) splits the note at its last blank line (`parseNote`,
-`:167`). Every following line must be a signature line:
+`Open` (`note.go:113`) splits the note at its last blank line (`parseNote`,
+`:168`). Every following line must be a signature line:
 
 - the line starts with an em dash and a space;
 - the key name is valid;
@@ -160,14 +222,14 @@ requires at least 16. It also refuses:
 Signatures from unknown keys are not errors. `Open` returns them in
 `Note.Unverified`, so a cosigner can carry them forward.
 
-`Signer.sign` (`signer.go:116`) verifies each signature it produces. A
+`Signer.sign` (`signer.go:117`) verifies each signature it produces. A
 `crypto.Signer` that signs with a scheme other than the selected algorithm's
 fails with `ErrSigningFailed` and never yields a bad note.
 
 ### Verifier keys
 
 signed-note §Verifier keys: `<name>+<hex(key ID)>+<base64(type || public key)>`.
-`NewVerifier` (`signer.go:143`) refuses:
+`NewVerifier` (`signer.go:144`) refuses:
 
 - a key ID that is not exactly eight lowercase hex digits;
 - non-canonical base64;
@@ -176,19 +238,19 @@ signed-note §Verifier keys: `<name>+<hex(key ID)>+<base64(type || public key)>`
   (`ErrKeyIDMismatch`).
 
 The known-answer test is the specification's own example vkey and note
-(`note_test.go:30`).
+(`note_test.go:31`).
 
 ## Algorithms
 
 The algorithm registry is the copy-on-write snapshot `algorithms`
-(`algorithm.go:136`), held in an `atomic.Pointer`:
+(`algorithm.go:137`), held in an `atomic.Pointer`:
 
 - lookups take no lock;
 - `Register` publishes a new snapshot with a compare-and-swap loop;
 - dispatch is by map, keyed both by ID and by type byte.
 
 `NewSigner` takes the algorithm from the key's `Public()`
-(`selectAlgorithm`, `algorithm.go:258`):
+(`selectAlgorithm`, `algorithm.go:259`):
 
 1. The algorithm named by `WithAlgorithm`, if given.
 2. Otherwise, the registered algorithm with an assigned type byte that
@@ -220,13 +282,13 @@ ID hash as:
 
     0xff || uint8(len(ID)) || ID || public key
 
-`Algorithm.keyType` is at `algorithm.go:95`. The key ID is
+`Algorithm.keyType` is at `algorithm.go:96`. The key ID is
 SHA-256(name || 0x0A || type || public key)[:4], where type is that whole
-prefix (`recommendedKeyID`, `algorithm.go:119`). Two extended algorithms
+prefix (`recommendedKeyID`, `algorithm.go:120`). Two extended algorithms
 therefore never share a key ID for the same name and key.
 
 Type `0x02` uses SHA-256(SPKI)[:4], as signed-note requires (`spkiKeyID`,
-`builtin.go:138`).
+`builtin.go:139`).
 
 Pure ML-DSA is not type `0x06`. signed-note assigns that byte to the
 timestamped ML-DSA-44 checkpoint cosignature of c2sp.org/tlog-cosignature,
@@ -234,11 +296,11 @@ which signs a different message.
 
 `NewSigner` accepts a `*mldsa.PublicKey`, or any key with a
 `MLDSA() (*mldsa.PublicKey, error)` method. The software key provider's
-`MLDSAPublicKey` has that method (`pkg/keyprovider/quantum/signer.go:51`).
+`MLDSAPublicKey` has that method (`pkg/keyprovider/quantum/signer.go:52`).
 
 ### Registering an algorithm
 
-`Register` (`algorithm.go:169`) takes an `Algorithm`:
+`Register` (`algorithm.go:170`) takes an `Algorithm`:
 
 - `ID`: 1–255 printable ASCII bytes with no spaces, namespaced
   (`example.com/my-alg`);
@@ -266,3 +328,37 @@ The tests check:
 - malformed verifier keys and malformed checkpoints;
 - registry refusals, a concurrent `Register` under `-race`, and a custom
   Ed25519ph algorithm round trip.
+
+## Entry kinds
+
+`pkg/ca/tlog/entry.go` defines the three kinds go-xkms appends itself. Each
+entry is a JSON object with a `kind` field.
+
+| Kind | Log | Fields |
+|---|---|---|
+| `cert-issued` | `issuance` | `sha256` (of the certificate DER), `serial`, `profile`, `tenant` |
+| `image-signed` | `image-signing` | `image_digest`, `envelope_sha256`, `signer` (SHA-256 of the signing certificate DER) |
+| `revoked` | `revocation` | `serial`, `reason` |
+
+The node's CA also writes a `cert-issued` entry to its own log, `ca-issuance`,
+with the fields listed under [CA issuance log](#ca-issuance-log).
+
+The kinds of the layers above are under
+[Entry kinds of the layers above](#entry-kinds-of-the-layers-above), and the
+`ca-ceremony` kind is under [Ceremony entries](#ceremony-entries).
+
+## Head signer
+
+`pkg/ca/tlog.HeadSignerProvider` implements go-qrdb's `HeadSignerProvider`. It
+returns a signer over the CA key, the same `crypto.Signer` that go-qrdb's
+`cakey.Provider` exposes. Today it signs with Ed25519 and ECDSA P-256 keys
+only. The SPEC row asks for every key go-xkms offers.
+
+## Verbs (planned)
+
+go-xkms will serve four verbs: append an entry, read the signed tree head, get
+an inclusion proof and get a consistency proof. Their new permissions follow
+go-qrdb's built-in role placement.
+
+go-quicbaas is a planned consumer. It appends its admissions, deployments and
+policy changes to the log.

@@ -23,6 +23,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/jeremyhahn/go-xkms/pkg/crypto/kdf"
 	xkms "github.com/jeremyhahn/go-xkms/sdk/go"
 )
 
@@ -377,6 +378,18 @@ func (b *BackendStorage) CountDiscoverable() (int, error) {
 	return count, nil
 }
 
+// storedState is the JSON form of the state: SerializableState and the records
+// that name how the key each PIN protects was derived.
+type storedState struct {
+	SerializableState
+
+	// SOPINDerivation is the record of the SO PIN's Storage Master Key.
+	SOPINDerivation *kdf.PasswordKeyParams `json:"so_pin_derivation,omitempty"`
+
+	// UserPINDerivation is the record of the user PIN's User Master Key.
+	UserPINDerivation *kdf.PasswordKeyParams `json:"user_pin_derivation,omitempty"`
+}
+
 // SaveState persists the authenticator state to the backend storage.
 // The state is serialized to JSON using SerializableState.
 // Returns ErrStorageClosed if the storage has been closed.
@@ -399,7 +412,11 @@ func (b *BackendStorage) SaveState(state *AuthenticatorState) error {
 	}
 
 	// Serialize to JSON
-	data, err := json.Marshal(serializable)
+	stored := storedState{SerializableState: *serializable, UserPINDerivation: state.userPINDerivation}
+	if state.SOPINManager != nil {
+		stored.SOPINDerivation = state.SOPINManager.derivation
+	}
+	data, err := json.Marshal(stored)
 	if err != nil {
 		return ErrSerializationFailed
 	}
@@ -434,8 +451,8 @@ func (b *BackendStorage) LoadState() (*AuthenticatorState, error) {
 		return nil, wrapStorageError(err)
 	}
 
-	var serializable SerializableState
-	if err := json.Unmarshal(data, &serializable); err != nil {
+	var stored storedState
+	if err := json.Unmarshal(data, &stored); err != nil {
 		return nil, ErrIncompatibleState{
 			StorageKey: key,
 			Size:       len(data),
@@ -443,7 +460,15 @@ func (b *BackendStorage) LoadState() (*AuthenticatorState, error) {
 		}
 	}
 
-	return serializableToState(&serializable)
+	state, err := serializableToState(&stored.SerializableState)
+	if err != nil {
+		return nil, err
+	}
+	state.userPINDerivation = stored.UserPINDerivation
+	if state.SOPINManager != nil && stored.SOPINDerivation != nil {
+		state.SOPINManager.adoptDerivation(stored.SOPINDerivation)
+	}
+	return state, nil
 }
 
 // Close releases resources and marks the storage as closed.

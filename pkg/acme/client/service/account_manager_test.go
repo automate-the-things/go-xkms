@@ -14,14 +14,27 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
+	"crypto/hmac"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
 	"testing"
 
 	qrdbstorage "github.com/jeremyhahn/go-qrdb/sdk/go/storage"
@@ -168,6 +181,278 @@ func TestAccountManager_List_Multiple(t *testing.T) {
 	assert.Len(t, accounts, 2)
 	assert.Contains(t, accounts, "alpha")
 	assert.Contains(t, accounts, "beta")
+}
+
+const (
+	eabTestAccount = "bound"
+	eabTestKeyID   = "kid-4089"
+)
+
+// eabTestKey returns an HMAC key whose encoding needs both padding and a
+// character that differs between the base64url and the base64 alphabet.
+func eabTestKey() []byte {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = byte(0xff - i)
+	}
+	return key
+}
+
+// eabJWS is a flattened JWS: the newAccount request and the external account
+// binding inside it both have this form.
+type eabJWS struct {
+	Protected string `json:"protected"`
+	Payload   string `json:"payload"`
+	Signature string `json:"signature"`
+}
+
+// eabDirectory is an ACME server that registers every account and keeps the
+// newAccount requests it was sent.
+type eabDirectory struct {
+	*httptest.Server
+	mu       sync.Mutex
+	hits     int
+	accounts []eabJWS
+}
+
+func newEABDirectory(t *testing.T) *eabDirectory {
+	t.Helper()
+	d := &eabDirectory{}
+	d.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		d.hits++
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Replay-Nonce", fmt.Sprintf("nonce-%d", d.hits))
+		switch r.URL.Path {
+		case "/directory":
+			_ = json.NewEncoder(w).Encode(map[string]string{
+				"newNonce":   d.URL + "/new-nonce",
+				"newAccount": d.URL + "/new-account",
+				"newOrder":   d.URL + "/new-order",
+			})
+		case "/new-nonce":
+		case "/new-account":
+			var request eabJWS
+			if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+				http.Error(w, "malformed", http.StatusBadRequest)
+				return
+			}
+			d.accounts = append(d.accounts, request)
+			w.Header().Set("Location", d.URL+"/acct/1")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]string{"status": "valid"})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(d.Close)
+	return d
+}
+
+func (d *eabDirectory) requests() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.hits
+}
+
+// newAccount returns the single newAccount request the server was sent.
+func (d *eabDirectory) newAccount(t *testing.T) eabJWS {
+	t.Helper()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	require.Len(t, d.accounts, 1, "newAccount requests")
+	return d.accounts[0]
+}
+
+func decodeJWSPart(t *testing.T, part string, into any) {
+	t.Helper()
+	raw, err := base64.RawURLEncoding.DecodeString(part)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(raw, into))
+}
+
+// sentBinding returns the external account binding of a newAccount request,
+// or nil when the request carries none.
+func sentBinding(t *testing.T, request eabJWS) *eabJWS {
+	t.Helper()
+	var payload struct {
+		EAB *eabJWS `json:"externalAccountBinding"`
+	}
+	decodeJWSPart(t, request.Payload, &payload)
+	return payload.EAB
+}
+
+// eabTestConfig is a configuration with one account that registers at
+// directory with the given binding.
+func eabTestConfig(t *testing.T, directory string, eab *EABConfig) *Config {
+	t.Helper()
+	cfg := testConfig()
+	cfg.Storage = StorageConfig{Backend: "local", Options: map[string]interface{}{"path": t.TempDir()}}
+	acct := validAccountConfig()
+	acct.DirectoryURL = directory
+	acct.EAB = eab
+	cfg.Accounts[eabTestAccount] = acct
+	return cfg
+}
+
+// assertNoEABKey fails when text holds the configured key, a part of it, or
+// the decoded key in a form a log or an error would print it in.
+func assertNoEABKey(t *testing.T, text, configured string, key []byte) {
+	t.Helper()
+	const part = 6
+	for i := 0; i+part <= len(configured); i++ {
+		if strings.Contains(text, configured[i:i+part]) {
+			t.Fatalf("the output holds a part of the configured key, at offset %d", i)
+		}
+	}
+	if len(key) == 0 {
+		return
+	}
+	// A []byte logged with %v or slog.Any prints as decimal numbers.
+	decimal := make([]string, len(key))
+	for i, b := range key {
+		decimal[i] = strconv.Itoa(int(b))
+	}
+	for form, value := range map[string]string{
+		"raw":     string(key),
+		"hex":     hex.EncodeToString(key),
+		"base64":  base64.RawStdEncoding.EncodeToString(key),
+		"decimal": strings.Join(decimal, " "),
+	} {
+		if strings.Contains(text, value) {
+			t.Fatalf("the output holds the decoded key (%s)", form)
+		}
+	}
+}
+
+// TestAccountManager_Client_SendsExternalAccountBinding: registering an
+// account configured with an external account binding sends the binding the
+// server issued (RFC 8555 section 7.3.4), and the key reaches no log line.
+func TestAccountManager_Client_SendsExternalAccountBinding(t *testing.T) {
+	key := eabTestKey()
+	for name, encoding := range map[string]*base64.Encoding{
+		"without padding": base64.RawURLEncoding,
+		"with padding":    base64.URLEncoding,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := newEABDirectory(t)
+			configured := encoding.EncodeToString(key)
+			cfg := eabTestConfig(t, server.URL+"/directory", &EABConfig{KID: eabTestKeyID, HMACKey: configured})
+			require.NoError(t, cfg.Validate())
+			var logs bytes.Buffer
+			am := NewAccountManager(cfg, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+			c, err := am.Client(context.Background(), eabTestAccount)
+			require.NoError(t, err)
+			_, err = c.RegisterAccount()
+			require.NoError(t, err)
+
+			request := server.newAccount(t)
+			binding := sentBinding(t, request)
+			require.NotNil(t, binding, "newAccount carries no externalAccountBinding")
+
+			var header struct {
+				Alg string `json:"alg"`
+				KID string `json:"kid"`
+				URL string `json:"url"`
+			}
+			decodeJWSPart(t, binding.Protected, &header)
+			assert.Equal(t, "HS256", header.Alg)
+			assert.Equal(t, eabTestKeyID, header.KID)
+			assert.Equal(t, server.URL+"/new-account", header.URL)
+
+			mac := hmac.New(sha256.New, key)
+			mac.Write([]byte(binding.Protected + "." + binding.Payload))
+			signature, err := base64.RawURLEncoding.DecodeString(binding.Signature)
+			require.NoError(t, err)
+			assert.True(t, hmac.Equal(mac.Sum(nil), signature), "the binding's MAC is not made with the configured key")
+
+			// The binding covers the key that signs the request.
+			var outer struct {
+				JWK map[string]string `json:"jwk"`
+			}
+			decodeJWSPart(t, request.Protected, &outer)
+			var bound map[string]string
+			decodeJWSPart(t, binding.Payload, &bound)
+			require.NotEmpty(t, bound)
+			assert.Equal(t, outer.JWK, bound)
+
+			require.Contains(t, logs.String(), "registering ACME account")
+			assertNoEABKey(t, logs.String(), configured, key)
+		})
+	}
+}
+
+// TestAccountManager_Client_WithoutExternalAccountBinding: an account with no
+// binding registers, and its request carries none.
+func TestAccountManager_Client_WithoutExternalAccountBinding(t *testing.T) {
+	server := newEABDirectory(t)
+	am := NewAccountManager(eabTestConfig(t, server.URL+"/directory", nil), testLogger())
+
+	c, err := am.Client(context.Background(), eabTestAccount)
+	require.NoError(t, err)
+	_, err = c.RegisterAccount()
+	require.NoError(t, err)
+	assert.Nil(t, sentBinding(t, server.newAccount(t)))
+}
+
+// TestAccountManager_RefusesInvalidExternalAccountBinding: a binding the
+// client could not send is refused when it is configured and again when the
+// client is built, before any key is generated or any request is sent, and
+// the key is in no error and no log line.
+func TestAccountManager_RefusesInvalidExternalAccountBinding(t *testing.T) {
+	key := eabTestKey()
+	valid := base64.RawURLEncoding.EncodeToString(key)
+	for name, tc := range map[string]struct {
+		eab   EABConfig
+		field string
+	}{
+		"no values":              {EABConfig{}, "eab.kid"},
+		"key without key ID":     {EABConfig{HMACKey: valid}, "eab.kid"},
+		"key ID without key":     {EABConfig{KID: eabTestKeyID}, "eab.hmac_key"},
+		"key does not decode":    {EABConfig{KID: eabTestKeyID, HMACKey: valid[:20] + "!" + valid[20:]}, "eab.hmac_key"},
+		"key in base64 alphabet": {EABConfig{KID: eabTestKeyID, HMACKey: base64.StdEncoding.EncodeToString(key)}, "eab.hmac_key"},
+		"key with wrong padding": {EABConfig{KID: eabTestKeyID, HMACKey: valid + "=="}, "eab.hmac_key"},
+		"key decodes to nothing": {EABConfig{KID: eabTestKeyID, HMACKey: "\n"}, "eab.hmac_key"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := newEABDirectory(t)
+			cfg := eabTestConfig(t, server.URL+"/directory", &tc.eab)
+			// Generating a key for this algorithm fails with its own error,
+			// so the refusal below shows that no key was asked for.
+			cfg.Accounts[eabTestAccount].Key.Algorithm = "none"
+			var logs bytes.Buffer
+			am := NewAccountManager(cfg, slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+
+			c, clientErr := am.Client(context.Background(), eabTestAccount)
+			assert.Nil(t, c)
+			added := *cfg.Accounts[eabTestAccount]
+			for step, err := range map[string]error{
+				"Client":   clientErr,
+				"Add":      am.Add(context.Background(), "added", &added),
+				"Validate": cfg.Validate(),
+			} {
+				var refused ErrInvalidAccountConfig
+				require.ErrorAs(t, err, &refused, step)
+				assert.Contains(t, refused.Reason, tc.field, step)
+				if step == "Add" {
+					assert.Equal(t, "added", refused.Name)
+				} else {
+					assert.Equal(t, eabTestAccount, refused.Name, step)
+				}
+				if strings.TrimSpace(tc.eab.HMACKey) != "" {
+					assertNoEABKey(t, err.Error(), tc.eab.HMACKey, key)
+				}
+			}
+			_, err := am.Get("added")
+			assert.Error(t, err, "the refused account was added")
+			assert.Zero(t, server.requests(), "requests sent")
+			if strings.TrimSpace(tc.eab.HMACKey) != "" {
+				assertNoEABKey(t, logs.String(), tc.eab.HMACKey, key)
+			}
+		})
+	}
 }
 
 // TestGenerateSigner_ECDSA_P384 verifies that ECDSA with P-384 curve produces

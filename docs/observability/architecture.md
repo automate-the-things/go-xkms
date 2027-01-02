@@ -1,6 +1,6 @@
 # Observability — Architecture
 
-> **Status: NORMATIVE** · Feature: `observability` · Repo: `go-xkms` · Last verified: 2026-09-23
+> **Status: NORMATIVE** · Feature: `observability` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -52,7 +52,7 @@ skipped.
 ## Labels: bounded cardinality only
 
 Every series is labeled `operation`, `backend`, and `status`/`error_type` —
-never a key ID, common name, or tenant ID. Two choices enforce this:
+never a key ID, common name, or tenant ID. These choices enforce this:
 
 - **`error_type` is the Go type name of the returned error**
   (`errorTypeLabel`, e.g. `"*xkms.ErrKeyNotFound"`), not `err.Error()`. This
@@ -67,6 +67,7 @@ never a key ID, common name, or tenant ID. Two choices enforce this:
 - **A listing across every backend uses the fixed label `"all"`**
   (`metricsAllBackends`) rather than one series per backend visited, so a
   wildcard `ListKeys("")` does not fan out into N series on every call.
+- **FROST operations use the fixed label `"frost"`** (`frostMetricsBackend`).
 
 ## Which backend labels a multi-backend operation (go-xkms#825)
 
@@ -97,7 +98,9 @@ separate:
 
 - **On the request path**, a successful key create/import or certificate
   save calls `metrics.IncrementKeysTotal`/`IncrementCertsTotal`; a successful
-  delete calls the matching `Decrement*`. These are a direct
+  certificate delete calls `DecrementCertsTotal`. `DeleteKey` only schedules
+  the deletion, so `DecrementKeysTotal` is called later, by the purge that
+  removes the key (`PurgeDueKeys`). These are a direct
   `prometheus.Gauge.Inc()`/`.Dec()` — O(1), no backend call. An earlier
   version of this instrumentation recounted by calling `ListKeys`/`ListCerts`
   on every create/delete (`refreshKeysTotal`/`refreshCertsTotal`); that turns
@@ -152,41 +155,64 @@ would duplicate it for no gain. If a future backend genuinely cannot answer
 specifically — not a reason to invent a parallel interface method today for
 backends that don't have the problem.
 
+## Requests: recorded around the handlers go-xkms registers
+
+`xkms_http_requests_total`, `xkms_grpc_requests_total`, their duration
+histograms and the `http` and `grpc` values of `xkms_active_connections` are
+recorded per request by `metrics.HTTPMiddleware` and
+`metrics.GRPCUnaryServerInterceptor`/`GRPCStreamServerInterceptor`.
+
+The standalone REST server (`pkg/api/rest/server.go`) and the standalone gRPC
+server (`pkg/api/grpc/server.go`) install them on their own router and
+interceptor chain. The unified server cannot: go-qrdb constructs it and takes
+neither an HTTP middleware nor a gRPC interceptor from its host. There the two
+service modules (`pkg/apimodule`: `Module` and `AdminModule`) put them around
+the routes and the service methods they register
+(`pkg/apimodule/module_metrics.go`). The standalone servers do not register
+through the modules, so no request is counted twice.
+
+go-qrdb calls one gRPC method handler for four kinds of caller, and only the
+first is a network gRPC call:
+
+| Caller | Recognized by | Counted as gRPC |
+|---|---|---|
+| network gRPC listener | an interceptor chain is passed | yes |
+| unix socket listener | the peer address is a unix address | no |
+| MCP tool derived from the method | no interceptor is passed | no |
+| REST route derived from the method (`POST /<service>/<method>`) | no interceptor is passed | no |
+
+What follows from recording at the handler:
+
+- A gRPC call that go-qrdb's interceptors refuse (authentication,
+  authorization) is counted with the status it is answered with, because the
+  chain runs inside the method handler. A call to a method nobody registered
+  is not.
+- An HTTP request go-qrdb refuses before the handler (`401`, `403`, a rate
+  limit, no matching route) is not counted.
+- go-qrdb's own routes, such as `/health`, and its own gRPC services are not
+  counted.
+
+[`user.md`](user.md#requests-and-connections-by-transport) lists what this
+means per transport.
+
 ## Connections: `ConnectionTracker` only where xkms owns the listener
 
-`metrics.ConnectionTracker` (increment on connect, decrement on `Close`) is
-wired onto the **Unix domain socket** listener
-(`pkg/api/unix/grpc_server.go`'s `connMetricsHandler`, a `grpc.StatsHandler`)
-because xkms owns that listener directly — it calls `net.Listen("unix", ...)`
-itself.
+`metrics.ConnectionTracker` (increment on connect, decrement on `Close`)
+counts connections on the listener of the **standalone unix server**
+(`pkg/api/unix/grpc_server.go`'s `connMetricsHandler`, a `grpc.StatsHandler`),
+which xkms opens itself. The HTTP middleware and the gRPC interceptors use it
+per request, so the `http` and `grpc` values are requests in progress, not
+open sockets.
 
-**REST and network gRPC already have per-request instrumentation**
-(`metrics.HTTPMiddleware`, `metrics.GRPCUnaryServerInterceptor`/
-`GRPCStreamServerInterceptor`, wired in `pkg/api/rest/server.go` and
-`pkg/api/grpc/server.go` respectively) that increments/decrements
-`ActiveConnections` per request; `ConnectionTracker` is additive for
-transports that have no such middleware.
-
-**QUIC and MCP are not xkms listeners in the shipped topology.** Network
-serving runs through go-qrdb's embedded unified multi-protocol server: xkms
-registers its capability as a `qrdbsdk.ServiceModule`
-(`pkg/apimodule/module.go`), and `RegisterGRPC`/`RegisterHTTP`/`RegisterMCP`/
-`RegisterQUIC` attach method handlers to a server go-qrdb constructs, owns,
-and accepts connections on. `go-qrdb/pkg/apimodule.ServiceModule` (the
-interface xkms's `Module` implements) exposes no connection-lifecycle hook —
-only per-method registration — so there is no seam in the current SDK for a
-module to observe a QUIC or MCP connection opening or closing. Per this
-repository's rule that xkms never diverges from or invents around a
-lower-layer (go-qrdb) contract, this is filed as a gap for go-qrdb to close
-(a `ServiceModule`-level connection hook, or a metric go-qrdb publishes
-itself for its own listeners) rather than worked around locally — e.g. by
-xkms standing up a second, parallel QUIC or MCP listener purely to get an
-accept loop to instrument, which would duplicate go-qrdb's transport and
-contradict the "one unified server" design that transport exists for.
-`ProtocolQUIC` and `ProtocolMCP` remain defined in `pkg/metrics` — a future
-go-qrdb hook, or a legacy standalone listener path, would use them without a
-label rename — but nothing currently calls
-`NewConnectionTracker(ProtocolQUIC)` or `NewConnectionTracker(ProtocolMCP)`.
+**No connection of the unified server is counted**: not on its unix socket,
+and not on its QUIC and MCP listeners. go-qrdb constructs that server, owns
+its listeners and accepts the connections. It reports them to a module that
+implements its optional `ModuleConnObserver`, which go-xkms does not
+implement. A second QUIC or MCP listener in xkms, only to have an accept loop
+to count, would duplicate go-qrdb's transport and contradict the "one unified
+server" design. `ProtocolQUIC` and `ProtocolMCP` remain defined in
+`pkg/metrics`, but nothing calls `NewConnectionTracker(ProtocolQUIC)` or
+`NewConnectionTracker(ProtocolMCP)`.
 
 ## Rejected: keeping `MetricsAdapter`/`NoOpMetrics`/`WithMetrics`
 
@@ -198,4 +224,4 @@ alternate implementations is speculative generality this project's
 conventions forbid (YAGNI); it was deleted in the same change that gave the
 real Prometheus API its callers, along with the 54 `Metric*` string constants
 and 15 `Op*` constants (trimmed to the ones a real operation now uses) that
-existed only to feed it. See `.changelog/unreleased/` for the entry.
+existed only to feed it.

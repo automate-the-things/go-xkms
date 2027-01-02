@@ -1,6 +1,6 @@
 # Trust Bootstrap — CLI
 
-> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `trust-bootstrap` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`, group `bootstrap`. Sources: `cmd/xkmsctl/bootstrap.go`,
 `bootstrap_dane.go`, `bootstrap_noise.go`, `bootstrap_p256.go`,
@@ -29,11 +29,11 @@ Runs the configured modes in order and returns the first bundle that verifies.
 | `--noise-addr` | string | `""` | Noise bootstrap server address `host:port` |
 | `--spki-pin` | string | `""` | hex SHA-256 SPKI pin of the server certificate |
 | `--direct` | bool | `false` | enable direct HTTPS fallback using the system trust store |
-| `--bundle-path` | string | `""` | REST path for the bundle endpoint |
+| `--bundle-path` | string | `""` | REST path for the bundle endpoint; unset uses `/v1/ca/bootstrap` |
 | `--bundle-output` | string | `""` | write the bundle here (stdout when omitted) |
 
 `--config` takes the local flag when given, otherwise the root `--config`
-(`cmd/xkmsctl/bootstrap.go:62-95`). Only the file's `trust.scopes.default` scope
+(`cmd/xkmsctl/bootstrap.go:68-96`). Only the file's `trust.scopes.default` scope
 is read, and flags override what it supplies (`bootstrap_trust.go:38-67`). It
 supplies:
 
@@ -48,6 +48,15 @@ A file that cannot be loaded is `*ConfigLoadError`. The scope format is in
 A mode with no flags supplied is simply skipped. `--direct` is opt-in because
 it is the one mode that verifies nothing beyond the public web PKI.
 
+The server URL is always needed, also when Noise is the only mode: without
+`--server-url` or the scope's `server-url` the command fails with
+`--server-url is required for auto bootstrap`. With no mode configured it fails
+with `no bootstrap method configured`.
+
+With `--bundle-output` the file is written with mode 0600 and the command prints
+`CA bundle written to <path>`. Without it, the PEM goes to stdout after the line
+`# CA bundle obtained via bootstrap`.
+
 ```
 xkmsctl bootstrap auto \
     --server-url https://kms.example.com:8443 \
@@ -57,11 +66,11 @@ xkmsctl bootstrap auto \
 ```
 
 **Note on `--bundle-path`:** the flag's help text says the default is
-`/api/v1/ca/bundle`, while the library's `Config.BundlePath` documents empty as
-meaning the canonical unauthenticated route `/v1/ca/bootstrap`. Both routes
-exist; only the second answers before the client has credentials. If `bootstrap
-auto` returns 401, pass `--bundle-path /v1/ca/bootstrap` explicitly. Reconciling
-the two defaults is an open owner decision.
+`/api/v1/ca/bundle`, but the help text is wrong: the command passes an unset flag
+on as empty, and the library then uses the canonical unauthenticated route
+`/v1/ca/bootstrap`. Both routes exist; only the second answers before the client
+has credentials. If `bootstrap auto` returns 401, drop a `--bundle-path` that
+names the authenticated route.
 
 ## `xkmsctl bootstrap show-keys`
 
@@ -153,8 +162,7 @@ xkmsctl bootstrap dane show-tlsa --hostname kms.example.com --port 8443
 
 ## `xkmsctl bootstrap noise`
 
-The group holds the static-key verbs for **both** bootstrap suites. The name is
-historical: `generate-key` predates the second suite.
+The group holds the static-key verbs for **both** bootstrap suites.
 
 | Verb | Purpose |
 |---|---|
@@ -179,9 +187,13 @@ xkmsctl bootstrap noise generate-p256-key --output p256.key
 xkmsctl bootstrap noise show-p256-key --key-file p256.key
 ```
 
-Which one you need follows the build. A FIPS server cannot run Noise_NK, so
+These verbs make keys for a listener you build with the SDK. `xkmsd` has no
+config field for a key: it makes and keeps its own, and
+`xkmsctl bootstrap show-keys` prints the public half.
+
+Which one you need follows the build. A FIPS listener cannot run Noise_NK, so
 `generate-p256-key` is the only verb that produces a key it can serve; a
-non-FIPS server can serve both at once. See
+non-FIPS listener can serve both at once. See
 [`api.md`](api.md) §Two handshake suites on one port.
 
 `generate-key` writes the private key to the file named by `--output` and
@@ -229,11 +241,15 @@ different fixes.
 
 ## Parity coverage
 
-**Defect: no `bootstrap` verb has a `CommandDefinition` in
-`test/integration/api/commands/commands.go`.** The library and the CLI paths are
-covered by `pkg/trust/bootstrap/*_test.go`,
-`cmd/xkmsctl/bootstrap_*_run_test.go` and `test/integration/bootstrap`, but the
-verbs are absent from the table-driven multiprotocol parity runner. Bootstrap is
-arguably the least important group to run on six transports — it is a
-before-you-have-a-transport operation — but the absence should be a recorded
-decision rather than an oversight.
+The `bootstrap` verbs are in the table-driven parity runner: `BootstrapCommands`
+in `test/integration/api/commands/commands_platform.go`.
+
+- `show-keys` runs over every transport that reaches a server. The embedded cell
+  has no listener to report on.
+- `auto`, the `noise` verbs, `spki show-pin` and `dane generate-tlsa` need no
+  transport and run once, in the embedded cell.
+- `dane show-tlsa` and `dane verify-tlsa` are marked unsupported, because the
+  test stack has no DNS zone with TLSA records.
+
+The library and the CLI paths are also covered by `pkg/trust/bootstrap/*_test.go`,
+`cmd/xkmsctl/bootstrap_*_run_test.go` and `test/integration/bootstrap`.

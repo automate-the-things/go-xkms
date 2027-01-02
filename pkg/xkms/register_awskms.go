@@ -22,8 +22,8 @@
 package xkms
 
 import (
+	"github.com/jeremyhahn/go-xkms/internal/leaselock"
 	"github.com/jeremyhahn/go-xkms/pkg/backend/awskms"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -36,34 +36,74 @@ func init() {
 //
 // Supported configuration keys:
 //   - "region" (string): AWS region (required)
-//   - "access_key_id" (string): AWS access key ID (optional, uses IAM if empty)
-//   - "secret_access_key" (string): AWS secret access key (optional)
-//   - "session_token" (string): AWS session token (optional)
+//   - "access_key" (string): AWS access key ID (optional, uses IAM if empty)
+//   - "secret_key" (*types.SecretValue): AWS secret access key (optional)
+//   - "session_token" (*types.SecretValue): AWS session token (optional)
 //   - "endpoint" (string): Custom KMS endpoint (optional, for the Floci emulator)
 //   - "key_id" (string): Default KMS key ID or ARN (optional)
+//   - "mldsa_probe_keys" (list of string): one existing ML-DSA key for each
+//     parameter set to probe (optional)
+//   - "leases" (leaselock.Leases): the cluster's leases, which serialize key
+//     changes between nodes (optional, one process only if absent)
+//   - "credential_source" (cloudidentity.Source): supplies the credential; when it is
+//     there, no other credential is used and the secrets above are not opened
+//     (optional). The names an xkmsd block has here, "instance" and "preseal",
+//     are for its seal and change nothing.
+//   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
+//     checks that it is there; the keystore saves certificates elsewhere, see
+//     AutoConfig.BackendConfigs (optional, in memory if absent)
+//
+// A value of another type, or a nil object, fails with
+// ErrInvalidBackendConfigValue. A secret given as a plain string does too: the
+// host owns the secret value and may clear it once the factory has returned.
 func newAWSKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
+	cfg, err := awsKMSFactoryConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return keyProvider(awskms.NewBackend(cfg))
+}
+
+// awsKMSFactoryConfig builds the AWS KMS backend's configuration from the
+// settings map newAWSKMSKeyProvider receives.
+func awsKMSFactoryConfig(config map[string]interface{}) (*awskms.Config, error) {
+	keyStorage, err := cloudStorage(config, BackendAWSKMS, "key_storage")
+	if err != nil {
+		return nil, err
+	}
+	certStorage, err := cloudStorage(config, BackendAWSKMS, "cert_storage")
+	if err != nil {
+		return nil, err
+	}
+	source, err := cloudCredentialSource(withoutSealCredentialName(config), BackendAWSKMS)
+	if err != nil {
+		return nil, err
+	}
+	r := readSettings(config, BackendAWSKMS)
+	leases, _ := hostObject[leaselock.Leases](r, "leases")
 	awsConfig := &awskms.Config{
-		KeyStorage: storage.New(),
+		Region:         r.text("region"),
+		AccessKeyID:    r.text("access_key"),
+		Endpoint:       r.text("endpoint"),
+		KeyID:          r.text("key_id"),
+		MLDSAProbeKeys: r.texts("mldsa_probe_keys"),
+		KeyStorage:     keyStorage,
+		CertStorage:    certStorage,
+		Credentials:    source,
+		Leases:         leases,
 	}
-
-	if region, ok := config["region"].(string); ok {
-		awsConfig.Region = region
+	// A source is the only credential used, so the static secrets are checked
+	// but not opened: one that no longer resolves must not stop the backend.
+	if source != nil {
+		r.secret("secret_key")
+		r.secret("session_token")
+	} else {
+		awsConfig.SecretAccessKey = r.secretText("secret_key")
+		awsConfig.SessionToken = r.secretText("session_token")
 	}
-	if accessKey, ok := config["access_key_id"].(string); ok {
-		awsConfig.AccessKeyID = accessKey
+	if r.err != nil {
+		return nil, r.err
 	}
-	if secretKey, ok := config["secret_access_key"].(string); ok {
-		awsConfig.SecretAccessKey = secretKey
-	}
-	if token, ok := config["session_token"].(string); ok {
-		awsConfig.SessionToken = token
-	}
-	if endpoint, ok := config["endpoint"].(string); ok {
-		awsConfig.Endpoint = endpoint
-	}
-	if keyID, ok := config["key_id"].(string); ok {
-		awsConfig.KeyID = keyID
-	}
-
-	return keyProvider(awskms.NewBackend(awsConfig))
+	return awsConfig, nil
 }

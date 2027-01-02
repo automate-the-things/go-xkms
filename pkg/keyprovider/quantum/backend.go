@@ -183,9 +183,11 @@ func (b *QuantumBackend) Capabilities() types.Capabilities {
 		Decryption:          false,
 		KeyRotation:         true,
 		SymmetricEncryption: false,
-		Import:              true,
-		Export:              true,
-		KeyAgreement:        true,
+		QuantumSigning:      true,
+		KeyEncapsulation:    true,
+		Import:              false, // no backend.ImportBackend
+		Export:              false, // no backend.ExportBackend
+		KeyAgreement:        false, // ML-KEM encapsulates; it derives no Diffie-Hellman secret
 		ECIES:               false,
 		// ML-DSA and ML-KEM keys only: the parameter sets the generators
 		// dispatch to.
@@ -641,8 +643,10 @@ func (b *QuantumBackend) Signer(ctx context.Context, attrs *types.KeyAttributes)
 // ML-KEM keys use Key Encapsulation Mechanism, not direct decryption.
 // This method returns an error as ML-KEM doesn't fit the crypto.Decrypter interface.
 // Use the MLKEMPrivateKey directly for encapsulation/decapsulation operations.
+// The error is both ErrKeyNotDecrypter and backend.ErrOperationNotSupported,
+// the typed refusal of a denied capability.
 func (b *QuantumBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (crypto.Decrypter, error) {
-	return nil, ErrKeyNotDecrypter
+	return nil, &errs.Joined{Lead: ErrKeyNotDecrypter, Cause: backend.ErrOperationNotSupported}
 }
 
 // RotateKey rotates/updates a key identified by attrs.

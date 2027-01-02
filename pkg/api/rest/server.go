@@ -115,8 +115,6 @@ type Server struct {
 	listener net.Listener
 }
 
-// BackendRegistry is defined in handlers.go
-
 // Config holds the REST server configuration.
 type Config struct {
 	// Port is the HTTP port to listen on (default: 8443)
@@ -134,7 +132,8 @@ type Config struct {
 	// TLSConfig is the TLS configuration for HTTPS (optional)
 	TLSConfig *tls.Config
 
-	// Authenticator is the authentication adapter (optional, defaults to NoOp)
+	// Authenticator is the authentication adapter (required: NewServer returns
+	// ErrAuthenticatorRequired without one)
 	Authenticator auth.Authenticator
 
 	// Logger is the logging adapter (optional, uses stdlib if not provided)

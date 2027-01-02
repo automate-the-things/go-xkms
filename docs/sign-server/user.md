@@ -1,6 +1,6 @@
 # Sign Server — User Guide
 
-> **Status: NORMATIVE** · Feature: `sign-server` · Repo: `go-xkms` · Last verified: 2026-10-01
+> **Status: NORMATIVE** · Feature: `sign-server` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## When to use it
 
@@ -13,7 +13,8 @@ program's PKCS#11 module at the socket.
 
 See the example in [`engineering.md`](engineering.md#configuration-example).
 Name every key the consumer may use in its slot's `Keys`, and list only the
-consumer's uid in `AllowedUIDs`. `CreateKey` is idempotent: call it at every
+consumer's uid in `AllowedUIDs`. Set `KeyUseAudit` to your audit sink; `New`
+refuses a configuration without one. `CreateKey` is idempotent: call it at every
 start. A second call with the same label, id and curve returns the existing
 key with `Created` false. A different key under that label or id is refused.
 
@@ -45,6 +46,7 @@ be private to the daemon; `Serve` refuses a group- or world-writable one.
 | consumer's `C_Initialize` returns `CKR_DEVICE_ERROR` | its uid is not in `AllowedUIDs`/`AllowedGIDs`, or the socket path is wrong |
 | `C_FindObjects` finds nothing | wrong `XKMS_PKCS11_TOKEN_LABEL`, or the key was not created |
 | `C_Sign` fails | the key's label is not in the slot's `Keys` (the server refused `Sign`) |
+| `New` returns `xkms.ErrKeyUseAuditNotConfigured` | `KeyUseAudit` is not set |
 | `CreateKey` returns `ErrProvisionKeyConflict` | the token holds a different key under that label or id |
 | `CreateKey` returns `ErrProvisionSOPINRequired` | the token is new; pass the SO PIN once |
 

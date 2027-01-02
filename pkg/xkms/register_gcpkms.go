@@ -25,7 +25,6 @@ import (
 	"context"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend/gcpkms"
-	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -38,34 +37,61 @@ func init() {
 //
 // Supported configuration keys:
 //   - "project_id" (string): GCP project ID (required)
-//   - "location_id" (string): GCP location/region (required)
-//   - "key_ring_id" (string): Key ring identifier (required)
+//   - "location" (string): GCP location/region (required)
+//   - "key_ring" (string): Key ring identifier (required)
 //   - "credentials_file" (string): Path to service account JSON key file (optional)
+//   - "mldsa_probe_keys" (list of string): one existing ML-DSA key for each
+//     parameter set to probe (optional)
 //   - "endpoint" (string): Custom KMS API endpoint (optional)
 //   - "insecure" (bool): Plaintext, unauthenticated connection for local emulators (optional, requires "endpoint")
+//   - "credential_source" (cloudidentity.Source): supplies the credential; when it is
+//     there, no other credential is used (optional). The names an xkmsd block
+//     has here, "instance" and "preseal", are for its seal and change nothing.
+//   - "key_storage" (storage.Backend): where key metadata is kept (optional, in memory if absent)
+//   - "cert_storage" (storage.Backend): required by the backend's Validate, which only
+//     checks that it is there; the keystore saves certificates elsewhere, see
+//     AutoConfig.BackendConfigs (optional, in memory if absent)
+//
+// A value of another type, or a nil object, fails with
+// ErrInvalidBackendConfigValue.
 func newGCPKMSKeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
+	cfg, err := gcpKMSFactoryConfig(config)
+	if err != nil {
+		return nil, err
+	}
+	return keyProvider(gcpkms.NewBackend(context.Background(), cfg))
+}
+
+// gcpKMSFactoryConfig builds the GCP KMS backend's configuration from the
+// settings map newGCPKMSKeyProvider receives.
+func gcpKMSFactoryConfig(config map[string]interface{}) (*gcpkms.Config, error) {
+	keyStorage, err := cloudStorage(config, BackendGCPKMS, "key_storage")
+	if err != nil {
+		return nil, err
+	}
+	certStorage, err := cloudStorage(config, BackendGCPKMS, "cert_storage")
+	if err != nil {
+		return nil, err
+	}
+	source, err := cloudCredentialSource(withoutSealCredentialName(config), BackendGCPKMS)
+	if err != nil {
+		return nil, err
+	}
+	r := readSettings(config, BackendGCPKMS)
 	gcpConfig := &gcpkms.Config{
-		KeyStorage: storage.New(),
+		ProjectID:       r.text("project_id"),
+		LocationID:      r.text("location"),
+		KeyRingID:       r.text("key_ring"),
+		CredentialsFile: r.text("credentials_file"),
+		Endpoint:        r.text("endpoint"),
+		Insecure:        r.flag("insecure"),
+		MLDSAProbeKeys:  r.texts("mldsa_probe_keys"),
+		KeyStorage:      keyStorage,
+		CertStorage:     certStorage,
+		Credentials:     source,
 	}
-
-	if projectID, ok := config["project_id"].(string); ok {
-		gcpConfig.ProjectID = projectID
+	if r.err != nil {
+		return nil, r.err
 	}
-	if locationID, ok := config["location_id"].(string); ok {
-		gcpConfig.LocationID = locationID
-	}
-	if keyRingID, ok := config["key_ring_id"].(string); ok {
-		gcpConfig.KeyRingID = keyRingID
-	}
-	if credFile, ok := config["credentials_file"].(string); ok {
-		gcpConfig.CredentialsFile = credFile
-	}
-	if endpoint, ok := config["endpoint"].(string); ok {
-		gcpConfig.Endpoint = endpoint
-	}
-	if insecureConn, ok := config["insecure"].(bool); ok {
-		gcpConfig.Insecure = insecureConn
-	}
-
-	return keyProvider(gcpkms.NewBackend(context.Background(), gcpConfig))
+	return gcpConfig, nil
 }

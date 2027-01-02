@@ -316,6 +316,44 @@ func TestVault_RecoveryIsOneTime(t *testing.T) {
 	assert.Equal(t, 1, recoveries)
 }
 
+func TestParseRecoveryCode(t *testing.T) {
+	const issued = "AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-2347"
+	const secret = "AAAABBBBCCCCDDDDEEEEFFFFGGGG2347"
+	cases := []struct {
+		name, code, secret string
+		asIssued           bool
+	}{
+		{"as issued", issued, secret, true},
+		{"lower case", strings.ToLower(issued), secret, false},
+		{"spaces for dashes", strings.ReplaceAll(issued, "-", " "), secret, false},
+		{"no groups", secret, secret, false},
+		{"other groups", "AAAAB-BBB" + issued[9:], secret, false},
+		{"leading dash", "-" + issued, secret, false},
+		{"empty", "", "", false},
+		{"dashes only", "----", "", false},
+		{"a group short", issued[:34], secret[:28], false},
+		{"a group long", issued + "-AAAA", secret + "AAAA", false},
+		{"digits outside the alphabet", "0189" + issued[4:], "0189" + secret[4:], false},
+		{"padding", issued[:38] + "=", secret[:31] + "=", false},
+		{"line break after the code", issued + "\n", secret + "\n", false},
+		{"line break as a group of its own", issued + "-\n", secret + "\n", false},
+		{"line break for a character", issued[:38] + "\n", secret[:31] + "\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, asIssued := ParseRecoveryCode(tc.code)
+			assert.Equal(t, tc.secret, string(got))
+			assert.Equal(t, tc.asIssued, asIssued)
+		})
+	}
+
+	display, sealed, err := newRecoveryCode(context.Background())
+	require.NoError(t, err)
+	defer sealed.Destroy()
+	_, asIssued := ParseRecoveryCode(display)
+	assert.True(t, asIssued, "a code the vault issues has the issued form")
+}
+
 func TestVault_RecoverRefusals(t *testing.T) {
 	mgr, _ := vaultFixture(t)
 	ctx := context.Background()
@@ -351,9 +389,9 @@ func TestVault_InvalidCredentials(t *testing.T) {
 // user's keyring does not open there, even with the right secret.
 func TestVault_WrapsAreBoundToTheirUser(t *testing.T) {
 	daos := newMemoryDAOs()
-	alice, err := newVaultKeyring(daos, "tenant-a", "alice", cheapKDFParams)
+	alice, err := newVaultKeyring(daos, "tenant-a", "alice")
 	require.NoError(t, err)
-	bob, err := newVaultKeyring(daos, "tenant-a", "bob", cheapKDFParams)
+	bob, err := newVaultKeyring(daos, "tenant-a", "bob")
 	require.NoError(t, err)
 
 	dek := bytes.Repeat([]byte{7}, dekLength)

@@ -35,11 +35,11 @@ type CapabilitiesProvider func(name string) (types.Capabilities, error)
 // algorithm along with the backends that offer it.
 //
 // Each backend contributes the signing and key-encapsulation algorithms its
-// Capabilities.KeyAlgorithms declares, the same declaration
-// GetSupportedAlgorithms reads, so the two never disagree. The function
-// deduplicates algorithms by name: when multiple backends support the same
-// algorithm, their identifiers, curves and key sizes are merged into a single
-// AlgorithmInfo entry.
+// Capabilities.KeyAlgorithms declares. GetSupportedAlgorithms reads the same
+// declaration but lists no ML-DSA or ML-KEM set, so a backend's post-quantum
+// keys appear only here. The function deduplicates algorithms by name: when
+// multiple backends support the same algorithm, their identifiers, curves and
+// key sizes are merged into a single AlgorithmInfo entry.
 func BuildAlgorithmsResponse(
 	backends []BackendType,
 	getCapabilities CapabilitiesProvider,
@@ -165,6 +165,16 @@ func implementedOCICryptCiphers() []string {
 	return nil
 }
 
+// implementedChannelGroups is the supported set of the channel key-exchange
+// use: empty, as no server or client chooses its TLS group by that use yet,
+// so discovery reports neither a group nor a default for it. The use has a
+// set of its own because a group shares its name with a curve (P-256): the
+// curves of a discovery response are the ones backends hold keys on, not
+// the groups of a channel.
+func implementedChannelGroups() cryptoagility.Set {
+	return cryptoagility.NewSet()
+}
+
 // implementedSuites returns the key-encapsulation suites go-xkms
 // implements: the key release wrap's. Post-quantum and hybrid suites arrive
 // with the rows that add them (contract §2).
@@ -226,7 +236,11 @@ func allowedAlgorithmsUnder(resp *types.AlgorithmsResponse, keys []*cryptoagilit
 	supported := supportedSet(resp)
 	out := &types.AllowedAlgorithms{Tenant: tenant}
 	for _, use := range cryptoagility.Uses() {
-		allowed, err := cryptoagility.Allowed(use, supported, operator, tenantPolicy, nil)
+		useSupported := supported
+		if use == cryptoagility.UseChannelKeyExchange {
+			useSupported = implementedChannelGroups()
+		}
+		allowed, err := cryptoagility.Allowed(use, useSupported, operator, tenantPolicy, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -414,10 +428,21 @@ func withIssuerSignatures(allowed cryptoagility.Set, operator, tenantPolicy *cry
 
 // luks2CipherKeySizes are the volume key sizes go-luks2 formats each
 // LUKS2 cipher with (cryptoagility.LUKS2Identifiers): AES-XTS with a 256-
-// or 512-bit key, aes-cbc-essiv:sha256 with a 256-bit key.
+// or 512-bit key, aes-cbc-essiv:sha256 and aes-gcm-random with a 256-bit
+// key.
 var luks2CipherKeySizes = map[string][]string{
 	"aes-xts-plain64":      {"256", "512"},
 	"aes-cbc-essiv:sha256": {"256"},
+	"aes-gcm-random":       {"256"},
+}
+
+// luks2CipherIntegrity are the integrity modes go-luks2 formats each LUKS2
+// cipher with: AES-XTS with none or an HMAC, aes-cbc-essiv:sha256 with none
+// and aes-gcm-random only with "aead".
+var luks2CipherIntegrity = map[string][]string{
+	"aes-xts-plain64":      {"none", "hmac(sha256)", "hmac(sha512)"},
+	"aes-cbc-essiv:sha256": {"none"},
+	"aes-gcm-random":       {"aead"},
 }
 
 // luks2PairStrength rates a LUKS2 cipher formatted with a volume key
@@ -454,55 +479,81 @@ func luks2CipherMinimum(policies ...*cryptoagility.Policy) int {
 	return minimum
 }
 
-// compatibleLUKS2Defaults resolves the LUKS2 cipher and key size defaults
-// of out together, from the allowed cipher and key size pairs that can be
+// compatibleLUKS2Defaults resolves the LUKS2 cipher, key size and integrity
+// mode of out together. A cipher counts only with a mode go-luks2 formats it
+// with (luks2CipherIntegrity), and the cipher default goes with the
+// integrity default. That one is "none" or not reported: pkg/luks gives a
+// volume a mode only when the caller names it, so where the policies refuse
+// "none" no default is reported. The cipher and key size defaults come
+// from the allowed cipher and key size pairs that can be
 // formatted and meet the cipher's minimum strength as configured
 // (luks2PairStrength): a cipher default no allowed key size fits is
 // replaced by the choice among the allowed ciphers some allowed key size
 // fits, a key size default that does not fit the cipher is replaced by the
 // choice among the allowed key sizes that do, and with no such pair (none
 // when either parameter has no permitted value) neither default is
-// reported. Both lists keep only the values of some such pair, so a caller
+// reported. The lists keep only the values of some such choice, so a caller
 // choosing from the advertised lists can format a volume.
 func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolicy *cryptoagility.Policy) {
-	var cipher, size *types.AllowedUse
+	var cipher, size, integrity *types.AllowedUse
 	for i := range out.Uses {
 		switch cryptoagility.Use(out.Uses[i].Use) {
 		case cryptoagility.UseLUKS2Cipher:
 			cipher = &out.Uses[i]
 		case cryptoagility.UseLUKS2KeySize:
 			size = &out.Uses[i]
+		case cryptoagility.UseLUKS2Integrity:
+			integrity = &out.Uses[i]
 		}
 	}
-	if cipher == nil || size == nil {
+	if cipher == nil || size == nil || integrity == nil {
 		return
 	}
 	minimum := luks2CipherMinimum(operator, tenantPolicy)
 	fits := func(c, n string) bool {
 		return slices.Contains(luks2CipherKeySizes[c], n) && luks2PairStrength(c, n) >= minimum
 	}
-	// Only a value of some compatible pair is a choice a caller can format
-	// a volume with: both lists keep only those.
+	goesWith := func(c, mode string) bool { return slices.Contains(luks2CipherIntegrity[c], mode) }
+	// Only a value of some compatible choice is one a caller can format a
+	// volume with: the lists keep only those.
 	pairedCiphers := []string{}
 	for _, c := range cipher.Allowed {
-		if slices.ContainsFunc(size.Allowed, func(n string) bool { return fits(c, n) }) {
+		if slices.ContainsFunc(size.Allowed, func(n string) bool { return fits(c, n) }) &&
+			slices.ContainsFunc(integrity.Allowed, func(m string) bool { return goesWith(c, m) }) {
 			pairedCiphers = append(pairedCiphers, c)
 		}
 	}
 	pairedSizes := []string{}
 	for _, n := range size.Allowed {
-		if slices.ContainsFunc(cipher.Allowed, func(c string) bool { return fits(c, n) }) {
+		if slices.ContainsFunc(pairedCiphers, func(c string) bool { return fits(c, n) }) {
 			pairedSizes = append(pairedSizes, n)
 		}
 	}
-	cipher.Allowed, size.Allowed = pairedCiphers, pairedSizes
-	if cipher.Default == "" || size.Default == "" || len(pairedCiphers) == 0 {
+	pairedModes := []string{}
+	for _, m := range integrity.Allowed {
+		if slices.ContainsFunc(pairedCiphers, func(c string) bool { return goesWith(c, m) }) {
+			pairedModes = append(pairedModes, m)
+		}
+	}
+	cipher.Allowed, size.Allowed, integrity.Allowed = pairedCiphers, pairedSizes, pairedModes
+	integrity.Default = ""
+	if mode := cryptoagility.UseLUKS2Integrity.FormatDefault(); slices.Contains(pairedModes, mode) {
+		integrity.Default = mode
+	}
+	if cipher.Default == "" || size.Default == "" || integrity.Default == "" {
 		// One parameter has no permitted value, or no pair can be
 		// formatted: the other's default cannot format a volume on its own.
 		cipher.Default, size.Default = "", ""
 		return
 	}
-	if fits(cipher.Default, size.Default) {
+	// ciphers are those that go with the integrity default.
+	ciphers := make(cryptoagility.Set)
+	for _, c := range pairedCiphers {
+		if goesWith(c, integrity.Default) {
+			ciphers[cryptoagility.Name(c)] = struct{}{}
+		}
+	}
+	if ciphers.Contains(cryptoagility.Name(cipher.Default)) && fits(cipher.Default, size.Default) {
 		return
 	}
 	sizesFor := func(c string) cryptoagility.Set {
@@ -527,11 +578,7 @@ func compatibleLUKS2Defaults(out *types.AllowedAlgorithms, operator, tenantPolic
 		return ""
 	}
 	c := cipher.Default
-	if len(sizesFor(c)) == 0 {
-		ciphers := make(cryptoagility.Set)
-		for _, a := range cipher.Allowed {
-			ciphers[cryptoagility.Name(a)] = struct{}{}
-		}
+	if !ciphers.Contains(cryptoagility.Name(c)) {
 		c = choose(cryptoagility.UseLUKS2Cipher, ciphers)
 	}
 	n := size.Default
