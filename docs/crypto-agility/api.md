@@ -63,6 +63,12 @@ Use names: `key-release-wrap`, `evidence-binding-digest`,
 `image-signature`, `provenance-signature`, `package-signature`,
 `ipsec-key-exchange`, `ipsec-authentication`.
 
+**`channel-key-exchange` is stored but not enforced yet.** A policy for it is
+checked and kept like any other, but no TLS or QUIC handshake reads it: server
+and clients select key-exchange groups as they do without a policy. A peer that
+offers only classical groups still connects when the policy requires the
+`hybrid` class.
+
 ## Errors
 
 | Condition | Class |
@@ -90,6 +96,9 @@ used:
 | Sign, verify, and creating a signing key | `signed-document` |
 | Encrypt, decrypt, and creating a secret key | `stored-secret` |
 | Wrap and unwrap a key | `key-service-wrap` |
+
+A `channel-key-exchange` policy does not change a handshake yet; see
+[the policy document](#the-policy-document).
 
 A name outside a policy is refused as an invalid argument. A retired name still verifies, decrypts and
 unwraps until its `verify_until`, and is refused after it. A server keeps the
