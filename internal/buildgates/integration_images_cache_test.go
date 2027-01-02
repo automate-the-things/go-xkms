@@ -195,6 +195,65 @@ func TestIntegrationImagesPushOrder_CatchEachMismatch(t *testing.T) {
 	}
 }
 
+// publishRequiredSetProblems checks that each command of text that runs the
+// handoff publish gives it the images the run must hand over (#4828): without
+// them an image the daemon lost is left out and nothing says so. A count of
+// the listing cannot tell, since the listing lacks that image too.
+func publishRequiredSetProblems(where, text, required string) []string {
+	var problems []string
+	publishes := 0
+	for _, l := range strings.Split(uncommented(text), "\n") {
+		before, _, found := strings.Cut(l, "scripts/ci-registry.sh handoff publish")
+		if !found {
+			continue
+		}
+		publishes++
+		if !strings.HasSuffix(before, "INTEGRATION_IMAGE_NAMES="+required+" ") {
+			problems = append(problems, fmt.Sprintf("%s: handoff publish is not given INTEGRATION_IMAGE_NAMES=%s", where, required))
+		}
+	}
+	if publishes == 0 {
+		problems = append(problems, where+": no handoff publish")
+	}
+	return problems
+}
+
+// TestIntegrationImageHandoverNamesTheRequiredSet: both hand-overs, on the
+// job's builder and without one, give the publish the Makefile's one list.
+func TestIntegrationImageHandoverNamesTheRequiredSet(t *testing.T) {
+	const (
+		makeSet = "'$(INTEGRATION_IMAGE_NAMES)'"
+		ciSet   = `"$required"`
+		ciList  = "required=$(make -s integration-images-list IT_LIST_REQUIRED=1)"
+	)
+	mk := readMakefile(t)
+	recipe := strings.Join(pushRecipeLines(mk, "integration-images-push"), "\n")
+	for _, p := range publishRequiredSetProblems("Makefile", recipe, makeSet) {
+		t.Error(p)
+	}
+	ci := readCacheFile(t, ".github/workflows/ci.yml")
+	for _, p := range publishRequiredSetProblems("ci.yml", ci, ciSet) {
+		t.Error(p)
+	}
+	if !strings.Contains(ci, ciList) {
+		t.Errorf("ci.yml: the hand-over without a builder does not run %s", ciList)
+	}
+	list := strings.Join(pushRecipeLines(mk, "integration-images-list"), "\n")
+	if !strings.Contains(list, "$(if $(IT_LIST_REQUIRED),echo $(INTEGRATION_IMAGE_NAMES),") {
+		t.Errorf("Makefile: integration-images-list IT_LIST_REQUIRED=1 does not print INTEGRATION_IMAGE_NAMES: %s", list)
+	}
+
+	for name, bad := range map[string]string{
+		"no required set": "\tscripts/ci-registry.sh handoff publish $$images\n",
+		"another set":     "\tINTEGRATION_IMAGE_NAMES=\"$$images\" scripts/ci-registry.sh handoff publish $$images\n",
+		"no publish":      "\ttrue\n",
+	} {
+		if len(publishRequiredSetProblems("x", bad, makeSet)) == 0 {
+			t.Errorf("%s: not caught", name)
+		}
+	}
+}
+
 // TestIntegrationImageCacheFiles: the write side embeds the cache inline (the
 // final image's layers, pushed with the checked images) and reads no cache;
 // no cache file exports to a registry or exports every stage (mode=max).

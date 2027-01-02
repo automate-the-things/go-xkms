@@ -89,6 +89,8 @@ case "$1" in
     esac
     ;;
   image)
+    # FAKE_ABSENT: the images this daemon does not hold.
+    case " ${FAKE_ABSENT:-} " in *" ${*: -1} "*) echo "Error: No such image: ${*: -1}" >&2; exit 1 ;; esac
     # handoff use's look-up by digest (--format): FAKE_PRESENT lists the
     # digest references this host holds; any other is absent.
     # Once FAKE_TAG_GONE's marker exists, another job's release took every name
@@ -195,6 +197,7 @@ case "$1" in
   # "always" makes every tag find its source removed. FAKE_TAG_GONE_AT: only
   # the tag of this target finds it removed.
   tag)
+    case " ${FAKE_ABSENT:-} " in *" $2 "*) echo "Error response from daemon: No such image: $2" >&2; exit 1 ;; esac
     # FAKE_TAG_RACE: a target name a concurrent job tags first (the daemon
     # refuses this tag; the name then names the same image).
     if [ -n "${FAKE_TAG_RACE:-}" ] && [ "$3" = "$FAKE_TAG_RACE" ]; then
@@ -1901,6 +1904,56 @@ fi
 called "docker push $HANDOFF_REPO:mq-42-3-$TREE-swtpm"
 not_called "$HANDOFF_REPO:mq-42-3-$TREE-softhsm"
 
+# #4828: the set handed over is complete whatever the daemon still holds. The
+# arguments are what the daemon listed; INTEGRATION_IMAGE_NAMES is what the
+# run must hand over.
+LOST=("${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="$DEV_TAG $SOFTHSM_TAG $SWTPM_TAG" INTEGRATION_CONTENT_REFS="go-xkms-softhsm=$HANDOFF_REF" INTEGRATION_IMAGE_NAMES="go-xkms-server go-xkms-softhsm go-xkms-swtpm")
+
+start_case "handoff publish: a content-named image missing from the listing is handed over by its reference"
+run_script 0 handoff publish go-xkms-server:ci go-xkms-swtpm:ci -- "${LOST[@]}" FAKE_ABSENT="go-xkms-softhsm:ci"
+stdout_is "go-xkms-server=$HANDOFF_REPO@$HANDOFF_D1
+go-xkms-swtpm=$HANDOFF_REPO@$HANDOFF_D2
+go-xkms-softhsm=$HANDOFF_REF"
+stderr_has "go-xkms-softhsm:ci is no longer on this daemon; its content reference is handed over without it"
+not_called "docker tag go-xkms-softhsm:ci"
+
+start_case "handoff publish: a content-named image lost after the listing is handed over by its reference"
+run_script 0 handoff publish go-xkms-softhsm:ci go-xkms-server:ci go-xkms-swtpm:ci -- "${LOST[@]}" FAKE_ABSENT="go-xkms-softhsm:ci"
+stdout_is "go-xkms-softhsm=$HANDOFF_REF
+go-xkms-server=$HANDOFF_REPO@$HANDOFF_D1
+go-xkms-swtpm=$HANDOFF_REPO@$HANDOFF_D2"
+stderr_has "go-xkms-softhsm:ci is no longer on this daemon"
+
+start_case "handoff publish: a content-named image that is there and cannot be tagged fails"
+run_script 1 handoff publish go-xkms-softhsm:ci go-xkms-server:ci go-xkms-swtpm:ci -- "${LOST[@]}" FAKE_TAG_GONE=always FAKE_TAG_GONE_AT="$SOFTHSM_TAG" FAKE_IMAGE_IDS="go-xkms-softhsm:ci=$DIGEST"
+stderr_has "cannot tag go-xkms-softhsm:ci as $SOFTHSM_TAG"
+stdout_lines_are 0
+
+start_case "handoff publish: a built image missing from the listing fails by name before any push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-softhsm:ci -- "${LOST[@]}" FAKE_ABSENT="go-xkms-swtpm:ci"
+stderr_has "the daemon does not hold go-xkms-swtpm,"
+stdout_lines_are 0
+not_called "docker push"
+
+start_case "handoff publish: built images lost after the listing fail by name before any push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-softhsm:ci go-xkms-swtpm:ci -- "${LOST[@]}" FAKE_ABSENT="go-xkms-server:ci go-xkms-swtpm:ci"
+stderr_has "the daemon does not hold go-xkms-server go-xkms-swtpm,"
+stdout_lines_are 0
+not_called "docker push"
+
+start_case "handoff publish: an empty listing names every built image; an empty required set is refused"
+run_script 1 handoff publish -- "${LOST[@]}"
+stderr_has "the daemon does not hold go-xkms-server go-xkms-swtpm,"
+run_script 1 handoff publish go-xkms-server:ci -- "${LOST[@]}" INTEGRATION_IMAGE_NAMES=
+stderr_has "INTEGRATION_IMAGE_NAMES is set and names no image"
+not_called "docker push"
+
+start_case "handoff publish: a content reference outside the handoff repository fails before any push"
+run_script 1 handoff publish go-xkms-server:ci go-xkms-swtpm:ci -- "${LOST[@]}" INTEGRATION_CONTENT_REFS="go-xkms-softhsm=$FORGE/example-ci-images/other@$DIGEST"
+stderr_has "INTEGRATION_CONTENT_REFS gives go-xkms-softhsm"
+stdout_lines_are 0
+not_called "docker push"
+
 start_case "handoff publish: refuses a content tag of no known family"
 run_script 1 handoff publish go-xkms-softhsm:ci -- "${RELEASE[@]}" GITHUB_RUN_ID=42 GITHUB_RUN_ATTEMPT=3 "${HANDOFF_DIGESTS[@]}" INTEGRATION_CONTENT_TAGS="go-xkms-ci-server:0123456789abcdef"
 stderr_has "INTEGRATION_CONTENT_TAGS names 'go-xkms-ci-server:0123456789abcdef'"
@@ -2087,6 +2140,15 @@ for ev in merge_group pull_request; do
   not_called "docker push"
   not_called "docker login"
 done
+
+start_case "cache-save: an image the daemon lost is a warning; the others are saved"
+run_script 0 cache-save go-xkms-softhsm:ci go-xkms-server:ci -- "${RELEASE[@]}" "${MAIN_PUSH[@]}" DOCKER_CONFIG="$WORK_DIR/job-cfg" FAKE_ABSENT="go-xkms-softhsm:ci"
+if grep -qF "::warning::cache-save: no image go-xkms-softhsm:ci in the daemon" "$WORK_DIR/stdout"; then
+  pass "warns of the lost image"
+else
+  fail "no warning names the lost image"
+fi
+stderr_has "cache-save: 1 layer cache images saved"
 
 # --------------------------------------------------------------------------
 # buildcache: the xkms-server image's Go build cache, gocache-<key> in the
