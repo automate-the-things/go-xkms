@@ -46,6 +46,7 @@ type fakeSecrets struct {
 	value    string
 	record   *client.SecretsDescribeResponse
 	names    []string
+	dials    int // connections opened
 	calls    []string
 	stored   string
 	sent     []byte // the slice the command handed over
@@ -164,7 +165,10 @@ func (r secretRun) run(t *testing.T, f *fakeSecrets, args ...string) secretResul
 	defer func() {
 		openSecretsFn, secretStdin, isTerminalFn, readPasswordFn = oldOpen, oldStdin, oldTerminal, oldPassword
 	}()
-	openSecretsFn = func(context.Context, *client.BackendConfig) (secretsClient, error) { return f, nil }
+	openSecretsFn = func(context.Context, *client.BackendConfig) (secretsClient, error) {
+		f.dials++
+		return f, nil
+	}
 	secretStdin = strings.NewReader(r.stdin)
 	isTerminalFn = func(int) bool { return r.terminal }
 	readPasswordFn = func(int) ([]byte, error) { return []byte(r.prompt), nil }
@@ -255,6 +259,30 @@ func TestSecretPut_ValueUnusable(t *testing.T) {
 			assert.Contains(t, res.stderr, tt.want)
 			assert.Empty(t, f.calls)
 		})
+	}
+}
+
+// An empty path is what an unset shell variable leaves. It is not the same as
+// no flag, which would print the value or read it from somewhere else.
+func TestSecret_EmptyPathRefusedBeforeDial(t *testing.T) {
+	for _, args := range [][]string{
+		{"get", "db", "--out-file", ""},
+		{"get", "db", "--version", "1", "--out-file="},
+		{"put", "db", "--file", ""},
+		{"rotate", "db", "--file="},
+	} {
+		for _, terminal := range []bool{false, true} {
+			t.Run(strings.Join(args, " "), func(t *testing.T) {
+				f := &fakeSecrets{value: secretTestValue}
+				res := secretRun{stdin: secretTestValue, terminal: terminal, prompt: secretTestValue}.run(t, f, args...)
+				assert.Equal(t, 1, res.exit)
+				assert.Contains(t, res.stderr, errSecretPathEmpty.Error())
+				assert.Contains(t, res.stderr, "file")
+				assert.NotContains(t, res.stdout+res.stderr, "correct horse")
+				assert.Zero(t, f.dials, "no connection is opened")
+				assert.Empty(t, f.calls)
+			})
+		}
 	}
 }
 
