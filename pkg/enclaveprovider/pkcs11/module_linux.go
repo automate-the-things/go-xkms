@@ -5,11 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"unsafe"
 
 	"github.com/ebitengine/purego"
-
-	enclave "github.com/jeremyhahn/go-enclave"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 )
@@ -209,40 +206,3 @@ func (l *library) call(f function, args ...uintptr) ulong {
 	rv, _, _ := purego.SyscallN(entry, args...)
 	return ulong(rv)
 }
-
-// answered is nil for CKR_OK and a [TokenError] for any other value.
-func answered(f function, rv ulong) error {
-	if rv == ckrOK {
-		return nil
-	}
-	return &TokenError{Function: functionNames[f], Value: uint64(rv)}
-}
-
-// lockedAlign is the alignment of the memory of withLocked, that of the
-// strictest C type.
-const lockedAlign = 16
-
-// withLocked calls fn with a zeroed T in locked memory outside the Go heap,
-// and wipes and releases it when fn returns. The module may read and write it
-// during fn; fn keeps no reference to it. T holds no pointer into the Go heap.
-func withLocked[T any](fn func(*T) error) error {
-	allocator, err := enclave.ProcessAllocator()
-	if err != nil {
-		return &errs.Joined{Lead: ErrLockedMemory, Cause: err}
-	}
-	// The allocator may place the memory against its end, so its size is
-	// rounded up to keep its start aligned.
-	size := (unsafe.Sizeof(*new(T)) + lockedAlign - 1) &^ (lockedAlign - 1)
-	memory, err := allocator.NewSized(int(size))
-	if err != nil {
-		return &errs.Joined{Lead: ErrLockedMemory, Cause: err}
-	}
-	err = memory.WithBytes(func(view []byte) error {
-		return fn((*T)(unsafe.Pointer(unsafe.SliceData(view))))
-	})
-	return errors.Join(err, memory.Destroy())
-}
-
-// addressOf is the address of p, which lies in locked memory, as an argument
-// of a call.
-func addressOf[T any](p *T) uintptr { return uintptr(unsafe.Pointer(p)) }

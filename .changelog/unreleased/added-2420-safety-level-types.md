@@ -1,0 +1,1 @@
+- **The safety level callback can be named through the SDK.** `sdk/go` exports `SafetyKey` and `SafetyLevelFunc`, the types `XKMSService.SetOnSafetyLevel` takes, so a host can declare its callback without importing `pkg/xkms`. (#2420)

@@ -237,14 +237,14 @@ func TestProtocolParity_AttestationStages(t *testing.T) {
 			assertEqual(t, strings.Join(measured, "\n"), strings.Join(stageLinesOf(output), "\n"), "stages of the listed boot")
 
 			output, err := w.run(t, appraise(gapTable, unlisted)...)
-			assertError(t, err, "a boot with an unlisted event must exit non-zero")
+			requireRefused(t, err, "a boot with an unlisted event must exit non-zero")
 			assertContains(t, output, "Appraisal: NOT verified\n", "an unlisted event is no cryptographic failure")
 			gap := fmt.Sprintf("Boot event at PCR 4 event 1: unlisted (sha256 %x)", unlisted[3].digest())
 			assertEqual(t, strings.Join(append(append([]string{}, measured...), gap), "\n"),
 				strings.Join(stageLinesOf(output), "\n"), "stages of the boot with an unlisted event")
 
 			output, err = w.run(t, appraise(table, altered)...)
-			assertError(t, err, "a boot with an altered stage must exit non-zero")
+			requireRefused(t, err, "a boot with an altered stage must exit non-zero")
 			assertContains(t, output, "Appraisal: NOT verified (cryptographic failure)", "an altered stage is a cryptographic failure")
 			assertContains(t, output, "trusted-firmware", "the altered stage is named")
 			assertEqual(t, "", strings.Join(stageLinesOf(output), "\n"), "an altered boot makes no stage claim")
@@ -343,7 +343,7 @@ func TestProtocolParity_UEFIClaims(t *testing.T) {
 			assertEqual(t, strings.Join(unplaced, "\n"), strings.Join(stageLinesOf(output), "\n"), "claims beside an unclassified event")
 
 			output, err := w.run(t, w.appraiseArgs(t, finals, rewrittenLog, pcrs)...)
-			assertError(t, err, "a rewritten Secure Boot variable must exit non-zero")
+			requireRefused(t, err, "a rewritten Secure Boot variable must exit non-zero")
 			assertContains(t, output, "Appraisal: NOT verified (cryptographic failure)", "a rewritten variable is a cryptographic failure")
 			assertContains(t, output, "PCR 7 event 0", "the rewritten variable is named by its place")
 			assertEqual(t, "", strings.Join(stageLinesOf(output), "\n"), "a rewritten variable leaves no claim")

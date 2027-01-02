@@ -19,10 +19,8 @@
 package integration
 
 import (
-	"context"
 	"crypto/tls"
 	"crypto/x509"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -43,19 +41,18 @@ func enabledBuildTags(t testing.TB) []string {
 }
 
 // subcommandCompiled reports whether the CLI binary was built with the
-// optional subcommand (frost, fido2): its --help succeeds and does not say
-// "not compiled".
+// optional subcommand (frost, fido2), as commands.SubcommandCompiled decides
+// from its --help. A probe that gave no answer, or failed for another reason
+// than an absent command, fails the test: the family would be left out unseen.
 func subcommandCompiled(t testing.TB, subcommand string) bool {
 	t.Helper()
 	runner := commands.NewTestRunner()
-	if _, err := os.Stat(runner.CLIBinPath); os.IsNotExist(err) {
-		return false
-	}
 	stdout, stderr, err := runner.RunCommand(t, subcommand, "--help")
-	if errors.Is(err, context.DeadlineExceeded) {
-		t.Logf("probe of the %s commands: %v", subcommand, err)
+	compiled, err := commands.SubcommandCompiled(subcommand, stdout+stderr, err)
+	if err != nil {
+		t.Fatalf("probe of the %s commands: %v", subcommand, err)
 	}
-	return err == nil && !strings.Contains(stdout+stderr, "not compiled")
+	return compiled
 }
 
 // TestProtocolParity_Version tests the version command across all protocols
@@ -189,7 +186,8 @@ func TestProtocolParity_KeyLifecycle(t *testing.T) {
 				if protocol == commands.ProtocolEmbedded {
 					// commands.ReasonEmbeddedNoKeyPolicies: the embedded
 					// service refuses the delete it cannot schedule.
-					if err == nil || !strings.Contains(stdout+stderr, commands.EmbeddedNoKeyPoliciesError) {
+					requireRefused(t, err, fmt.Sprintf("[%s] key delete must be refused (%s)", protocol, commands.ReasonEmbeddedNoKeyPolicies))
+					if !strings.Contains(stdout+stderr, commands.EmbeddedNoKeyPoliciesError) {
 						t.Fatalf("[%s] key delete: want the refusal %q (%s), got err=%v\nstdout: %s\nstderr: %s",
 							protocol, commands.EmbeddedNoKeyPoliciesError, commands.ReasonEmbeddedNoKeyPolicies, err, stdout, stderr)
 					}

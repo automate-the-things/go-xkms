@@ -22,9 +22,15 @@ import (
 	"net/http"
 
 	"github.com/go-webauthn/webauthn/protocol"
+
+	"github.com/jeremyhahn/go-xkms/internal/passkeyreg"
 	"github.com/jeremyhahn/go-xkms/pkg/auth"
 	"github.com/jeremyhahn/go-xkms/pkg/webauthn"
 )
+
+// errorCodeRegistrationIncomplete is the code of a registration that a cluster
+// follower could not finish; the message names the step that is left.
+const errorCodeRegistrationIncomplete = "registration_incomplete"
 
 // Handler provides HTTP handlers for WebAuthn operations.
 // These handlers can be mounted on any HTTP router.
@@ -256,6 +262,12 @@ func (h *Handler) FinishRegistration(w http.ResponseWriter, r *http.Request) {
 	}
 	pair, user, err := svc.FinishRegistrationPair(r.Context(), sessionID, response)
 	if err != nil {
+		// The session is used up: this names no leader and no repeat.
+		if answer := passkeyreg.FollowerAnswer(err); answer != "" {
+			h.logger.Error("webauthn registration not finished", "error", err)
+			h.writeError(w, http.StatusConflict, errorCodeRegistrationIncomplete, answer)
+			return
+		}
 		h.handleServiceError(w, err)
 		return
 	}

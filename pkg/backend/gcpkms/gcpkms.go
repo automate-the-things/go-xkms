@@ -185,8 +185,8 @@ type Backend struct {
 	// pinned to the version whose public key they reported.
 	versionCache sync.Map
 
-	// mldsaVersions holds the resource names of the key versions known to be
-	// ML-DSA keys. Cloud KMS returns such a version's public key only in a
+	// mldsaVersions maps the resource names of the key versions known to be
+	// ML-DSA keys to their types.QuantumAlgorithm. Cloud KMS returns such a version's public key only in a
 	// format the request names, and signs its message rather than a digest,
 	// so both calls need to know the kind of key beforehand. A version's
 	// algorithm never changes.
@@ -1005,6 +1005,10 @@ func (b *Backend) Signer(ctx context.Context, attrs *types.KeyAttributes) (crypt
 }
 
 // Sign performs an asymmetric signing operation using GCP KMS.
+//
+// The version that signs is looked up in Cloud KMS when it is not known yet,
+// so metadata may be read before an ML-DSA key of a parameter set
+// Capabilities does not declare is refused. No signing request is sent for it.
 func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
@@ -1033,8 +1037,13 @@ func (b *Backend) Sign(attrs *types.KeyAttributes, digest []byte, opts crypto.Si
 // going through Sign, which always re-resolves the current primary version.
 //
 // An ML-DSA version signs a message, not a digest: digest is then the message.
+// It signs only under a parameter set Capabilities declares: for any other set
+// no AsymmetricSign request is sent.
 func (b *Backend) signWithVersion(ctx context.Context, keyName string, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
-	if b.isMLDSAVersion(keyName) {
+	if set, ok := b.mldsaVersions.Load(keyName); ok {
+		if !slices.Contains(b.mldsaOffered, set.(types.QuantumAlgorithm)) {
+			return nil, &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("%s signing: no key in mldsa_probe_keys has this parameter set", set)}
+		}
 		return b.signMLDSA(ctx, keyName, digest, opts)
 	}
 
@@ -1439,10 +1448,6 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 			}
 		}
 
-		if set, ok := mldsaSetOf(key.GetVersionTemplate().GetAlgorithm()); ok {
-			attrs.QuantumAttributes = &types.QuantumAttributes{Algorithm: set.name}
-		}
-
 		// The signature algorithm tells callers the padding scheme (PKCS#1
 		// v1.5 or PSS) and hash. It is the algorithm of the exact version
 		// Signer pins, read from that version's public key: the template
@@ -1466,6 +1471,13 @@ func (b *Backend) ListKeys(ctx context.Context) ([]*types.KeyAttributes, error) 
 				alg = types.UnsupportedSignatureAlgorithm
 			}
 			attrs.SignatureAlgorithm = alg
+			// The parameter set is that of the same version, for the same
+			// reason; a key whose version was not read is listed without one.
+			for _, set := range mldsaSets {
+				if signatureAlgorithm(set.algorithm) == alg {
+					attrs.QuantumAttributes = &types.QuantumAttributes{Algorithm: set.name}
+				}
+			}
 		} else if key.Primary != nil {
 			attrs.SignatureAlgorithm = signatureAlgorithm(key.Primary.Algorithm)
 		}
@@ -1568,6 +1580,12 @@ func (b *Backend) Decrypter(ctx context.Context, attrs *types.KeyAttributes) (cr
 
 // RotateKey rotates/updates a key identified by attrs.
 // For GCP KMS, this creates a new key version and sets it as primary.
+//
+// Cloud KMS gives the new version the algorithm of the key's version template,
+// which need not be that of the current version. An asymmetric key whose
+// template names an ML-DSA parameter set Capabilities does not declare is
+// refused with backend.ErrNotSupported before a version is created: the new
+// version could not sign.
 func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) error {
 	if attrs == nil {
 		return backend.ErrInvalidAttributes
@@ -1581,6 +1599,12 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	}
 
 	keyName := b.cryptoKeyName(attrs.CN)
+
+	if !attrs.IsSymmetric() {
+		if err := b.checkRotationTemplate(ctx, attrs.CN); err != nil {
+			return err
+		}
+	}
 
 	// Create a new crypto key version
 	createReq := &kmspb.CreateCryptoKeyVersionRequest{
@@ -1596,6 +1620,17 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 	}
 
 	b.noteVersionAlgorithm(newVersion)
+
+	// The template can change after it was read, so the version Cloud KMS
+	// created decides. It is not selected here, but it exists: a lookup of the
+	// newest enabled version finds it, so the error names it and says what to do.
+	if set, ok := mldsaSetOf(newVersion.GetAlgorithm()); ok && !slices.Contains(b.mldsaOffered, set.name) {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf(
+			"rotation created %s with parameter set %s, but no key in mldsa_probe_keys has this set; the rotation did not select it, "+
+				"but the next lookup of the newest enabled version does, at the latest after a restart, and signing is then refused: "+
+				"disable or destroy it, or name a key of its set in mldsa_probe_keys",
+			newVersion.GetName(), set.name)}
+	}
 
 	if !attrs.IsSymmetric() {
 		// Asymmetric keys have no primary version in Cloud KMS:
@@ -1641,6 +1676,25 @@ func (b *Backend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) err
 		}
 	}
 
+	return nil
+}
+
+// checkRotationTemplate reads the version template of the asymmetric key keyID
+// and refuses one that names an ML-DSA parameter set no probe key has.
+func (b *Backend) checkRotationTemplate(ctx context.Context, keyID string) error {
+	cryptoKey, err := b.client.GetCryptoKey(ctx, &kmspb.GetCryptoKeyRequest{
+		Name: b.cryptoKeyName(keyID),
+	})
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return &errs.Detail{Err: backend.ErrKeyNotFound, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+		}
+		return &errs.Detail{Err: ErrKeyRetrievalFailed, Detail: fmt.Sprintf("%s: %v", keyID, err)}
+	}
+	set, ok := mldsaSetOf(cryptoKey.GetVersionTemplate().GetAlgorithm())
+	if ok && !slices.Contains(b.mldsaOffered, set.name) {
+		return &errs.Detail{Err: backend.ErrNotSupported, Detail: fmt.Sprintf("rotation of %s to %s: no key in mldsa_probe_keys has this parameter set", keyID, set.name)}
+	}
 	return nil
 }
 
@@ -1846,10 +1900,11 @@ func mldsaSetOf(algorithm kmspb.CryptoKeyVersion_CryptoKeyVersionAlgorithm) (mld
 	return mldsaSet{}, false
 }
 
-// noteVersionAlgorithm remembers version if it is an ML-DSA key.
+// noteVersionAlgorithm remembers the parameter set of version if it is an
+// ML-DSA key.
 func (b *Backend) noteVersionAlgorithm(version *kmspb.CryptoKeyVersion) {
-	if _, ok := mldsaSetOf(version.GetAlgorithm()); ok {
-		b.mldsaVersions.Store(version.GetName(), struct{}{})
+	if set, ok := mldsaSetOf(version.GetAlgorithm()); ok {
+		b.mldsaVersions.Store(version.GetName(), set.name)
 	}
 }
 
@@ -1914,7 +1969,8 @@ func publicKeyPEM(pub *kmspb.PublicKey) ([]byte, error) {
 // signMLDSA signs message with the named ML-DSA key version, under the empty
 // FIPS 204 context. It refuses what Cloud KMS cannot sign as asked: a digest,
 // a context, and a message longer than mldsaMaxMessage, which is never hashed
-// instead.
+// instead. Whether the parameter set is offered is for signWithVersion to
+// check: the startup probe signs here before the offer is known.
 func (b *Backend) signMLDSA(ctx context.Context, versionName string, message []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if opts != nil && opts.HashFunc() != 0 {
 		return nil, &errs.Detail{Err: backend.ErrInvalidAlgorithm, Detail: fmt.Sprintf("ML-DSA signs the message, not a %s digest", opts.HashFunc())}
@@ -1981,7 +2037,7 @@ func (b *Backend) probeMLDSAKey(ctx context.Context, name string) (types.Quantum
 	if !ok {
 		return "", &errs.Detail{Err: ErrUnsupportedKeyType, Detail: fmt.Sprintf("%s is not an ML-DSA signing algorithm this backend uses", version.GetAlgorithm())}
 	}
-	b.mldsaVersions.Store(name, struct{}{})
+	b.mldsaVersions.Store(name, set.name)
 
 	pub, err := b.fetchPublicKey(ctx, name)
 	if err != nil {

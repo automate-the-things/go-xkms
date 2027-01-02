@@ -96,7 +96,8 @@ func (s *Server) initFrostBackend() error {
 // whitelisted backend (pkg/config/frost.go's frostSecretBackendNames) is
 // provisioned a key dedicated to FROST (frost.SecretSealKeyCN), distinct
 // from the barrier's own wrapping key (seal.SealKeyCN, go-xkms#757), so a
-// backend serving both roles never shares a single key between them:
+// backend serving both roles never shares a single key between them, and an
+// AWS KMS key_id the operator configured names the barrier's key only:
 // PKCS#11 and the cloud KMS backends get a symmetric AES-256-GCM key via
 // seal.EnsureSealKey; software and PKCS#8 -- which seal by deriving a key
 // from an existing private key, not a dedicated symmetric primitive -- get

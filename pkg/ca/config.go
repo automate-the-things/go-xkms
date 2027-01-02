@@ -115,7 +115,7 @@ type Identity struct {
 	// intermediate: a direct child of the root (an empty ParentCA means the
 	// root here, never the previous identity), pathLen 0, carrying the
 	// tcg-kp-EKCertificate extended key usage (TCG EK Credential Profile
-	// v2.6 §3.2.16), and issuing EK certificates only. It is the default
+	// v2.7 §3.2.16), and issuing EK certificates only. It is the default
 	// issuer of every platform EK certificate and is never the selected
 	// issuing CA.
 	Purpose string `yaml:"purpose,omitempty" json:"purpose,omitempty" mapstructure:"purpose"`
@@ -568,7 +568,7 @@ func DefaultMultiIdentityCAConfigWithIntermediate() *MultiIdentityCAConfig {
 				// The TPM endorsement intermediate, a sibling of the
 				// issuing intermediate under the root (Purpose makes an
 				// empty ParentCA mean the root). It issues EK
-				// certificates only (TCG EK Credential Profile v2.6
+				// certificates only (TCG EK Credential Profile v2.7
 				// §2.2, §3.2.16).
 				Subject: Subject{
 					CommonName:   "TPM Endorsement CA",
@@ -770,6 +770,23 @@ func (id *Identity) ToKeyAttributes(ctx context.Context) (*types.KeyAttributes, 
 	}
 
 	return attrs, nil
+}
+
+// inheritedMisfit reports whether algo is the one DefaultKeyConfig names and a
+// key of keyAlgorithm cannot sign with it. A configuration made from the
+// default with only its key algorithm changed carries such a name. The name
+// itself does not tell whether it was inherited or written: every misfit with
+// another name was written.
+func inheritedMisfit(algo x509.SignatureAlgorithm, keyAlgorithm x509.PublicKeyAlgorithm) bool {
+	inherited, err := types.ParseSignatureAlgorithm(string(DefaultKeyConfig()[0].SignatureAlgorithm))
+	return err == nil && algo == inherited && !signatureAlgorithmFits(algo, keyAlgorithm)
+}
+
+// signatureAlgorithmFits reports whether a key of keyAlgorithm signs with
+// algo. One of no known key algorithm is left to the signer to refuse.
+func signatureAlgorithmFits(algo x509.SignatureAlgorithm, keyAlgorithm x509.PublicKeyAlgorithm) bool {
+	signs, err := types.KeyAlgorithmFromSignatureAlgorithm(algo)
+	return err != nil || signs == keyAlgorithm
 }
 
 // GetSignatureAlgorithm returns the appropriate x509.SignatureAlgorithm
