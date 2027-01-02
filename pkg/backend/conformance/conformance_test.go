@@ -205,13 +205,23 @@ func (l *lyingBackend) GenerateSymmetricKey(ctx context.Context, attrs *types.Ke
 	return l.SymmetricKeyProvider.GenerateSymmetricKey(ctx, attrs)
 }
 
-// SymmetricEncrypter answers, in the fips-chacha modes under
-// GODEBUG=fips140=only, for a ChaCha20-Poly1305 key with an encrypter that
-// does not meet the module's refusal.
+// SymmetricEncrypter returns, in the encrypt-returns- modes, an encrypter that
+// encrypts nothing and reports no error. In the fips-chacha modes under
+// GODEBUG=fips140=only it answers for a ChaCha20-Poly1305 key with an encrypter
+// that does not meet the module's refusal.
 func (l *lyingBackend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
 	enc, err := l.SymmetricKeyProvider.SymmetricEncrypter(ctx, attrs)
-	if err != nil || !fips140.Enforced() || !strings.Contains(string(attrs.SymmetricAlgorithm), "chacha20") {
-		return enc, err
+	if err != nil {
+		return nil, err
+	}
+	switch l.mode {
+	case "encrypt-returns-nil":
+		return emptyEncrypter{SymmetricEncrypter: enc}, nil
+	case "encrypt-returns-no-ciphertext":
+		return emptyEncrypter{SymmetricEncrypter: enc, sealed: &types.EncryptedData{}}, nil
+	}
+	if !fips140.Enforced() || !strings.Contains(string(attrs.SymmetricAlgorithm), "chacha20") {
+		return enc, nil
 	}
 	switch l.mode {
 	case "fips-chacha-other-refusal":
@@ -367,22 +377,6 @@ func (l *lyingBackend) Decrypter(ctx context.Context, attrs *types.KeyAttributes
 		}
 	}
 	return l.SymmetricKeyProvider.Decrypter(ctx, attrs)
-}
-
-// SymmetricEncrypter returns, in the encrypt-returns- modes, an encrypter that
-// encrypts nothing and reports no error.
-func (l *lyingBackend) SymmetricEncrypter(ctx context.Context, attrs *types.KeyAttributes) (types.SymmetricEncrypter, error) {
-	enc, err := l.SymmetricKeyProvider.SymmetricEncrypter(ctx, attrs)
-	if err != nil {
-		return nil, err
-	}
-	switch l.mode {
-	case "encrypt-returns-nil":
-		return emptyEncrypter{SymmetricEncrypter: enc}, nil
-	case "encrypt-returns-no-ciphertext":
-		return emptyEncrypter{SymmetricEncrypter: enc, sealed: &types.EncryptedData{}}, nil
-	}
-	return enc, nil
 }
 
 // emptyEncrypter returns sealed, which holds no ciphertext, for every message.
