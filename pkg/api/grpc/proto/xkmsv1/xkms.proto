@@ -1179,6 +1179,35 @@ service KeystoreService {
     option (qrdb.v1.permission) = "attestation_verifier:verify";
   }
 
+  // ==================== Transparency Log ====================
+  // A tenant's transparency logs. Every call acts on the caller's own
+  // tenant; naming another one is refused as not found.
+
+  // TransparencyLogAppend appends an entry under the caller's SPIFFE ID. The
+  // declared permission admits the call; the service then requires the append
+  // or revoke permission of the entry's kind.
+  rpc TransparencyLogAppend(TransparencyLogAppendRequest) returns (TransparencyLogAppendResponse) {
+    option (qrdb.v1.permission) = "transparency_log:get";
+  }
+
+  // TransparencyLogHead returns a log's current head and its signed
+  // checkpoint.
+  rpc TransparencyLogHead(TransparencyLogHeadRequest) returns (TransparencyLogHeadResponse) {
+    option (qrdb.v1.permission) = "transparency_log:get";
+  }
+
+  // TransparencyLogInclusionProof returns the RFC 9162 proof that an entry is
+  // in a tree of the log.
+  rpc TransparencyLogInclusionProof(TransparencyLogInclusionProofRequest) returns (TransparencyLogInclusionProofResponse) {
+    option (qrdb.v1.permission) = "transparency_log:get";
+  }
+
+  // TransparencyLogConsistencyProof returns the RFC 9162 proof that one tree
+  // of the log is a prefix of another.
+  rpc TransparencyLogConsistencyProof(TransparencyLogConsistencyProofRequest) returns (TransparencyLogConsistencyProofResponse) {
+    option (qrdb.v1.permission) = "transparency_log:get";
+  }
+
   // ==================== PKCS#11 State Operations ====================
   // Durable token and object state for a PKCS#11 module running with
   // StorageType "remote". Values are opaque module-serialised records.
@@ -5719,6 +5748,81 @@ message CredentialStrategyResponse {
   // Resolved PKCS#11 backend PIN strategy (tpm2 or sealed); empty when no
   // PKCS#11 backend is enabled (#2262).
   string backend_pin_strategy = 3;
+}
+
+// ==================== Transparency Log ====================
+
+// TransparencyLogAppendRequest names the entry to append. The entry's SPIFFE
+// ID is the caller's and is no field of the request.
+message TransparencyLogAppendRequest {
+  // tenant_id may name the caller's own tenant or stay empty.
+  string tenant_id = 1;
+  // log may name the log the kind belongs to; empty selects it.
+  string log = 2;
+  // kind is external, manifest-head, manifest-head-revoked,
+  // manifest-declaration, manifest-declaration-revoked or
+  // validation-registry-revision.
+  string kind = 3;
+  // event names what an external entry records; no other kind has it.
+  string event = 4;
+  // sha256 is the lower-case hex SHA-256 of the document.
+  string sha256 = 5;
+  // reason is why a revocation kind revokes; no other kind has it.
+  string reason = 6;
+}
+
+// TransparencyLogAppendResponse locates the appended entry.
+message TransparencyLogAppendResponse {
+  string log = 1;
+  uint64 index = 2;
+}
+
+// TransparencyLogHeadRequest names the log to read.
+message TransparencyLogHeadRequest {
+  string tenant_id = 1;
+  string log = 2;
+}
+
+// TransparencyLogHeadResponse is the log's current tree and the C2SP signed
+// note over it.
+message TransparencyLogHeadResponse {
+  string log = 1;
+  uint64 size = 2;
+  bytes root = 3;
+  bytes checkpoint = 4;
+}
+
+// TransparencyLogInclusionProofRequest names the entry and the tree size to
+// prove it in.
+message TransparencyLogInclusionProofRequest {
+  string tenant_id = 1;
+  string log = 2;
+  uint64 index = 3;
+  uint64 size = 4;
+}
+
+// TransparencyLogInclusionProofResponse is an RFC 9162 inclusion proof.
+message TransparencyLogInclusionProofResponse {
+  string log = 1;
+  uint64 index = 2;
+  uint64 size = 3;
+  repeated bytes hashes = 4;
+}
+
+// TransparencyLogConsistencyProofRequest names the two tree sizes to compare.
+message TransparencyLogConsistencyProofRequest {
+  string tenant_id = 1;
+  string log = 2;
+  uint64 size1 = 3;
+  uint64 size2 = 4;
+}
+
+// TransparencyLogConsistencyProofResponse is an RFC 9162 consistency proof.
+message TransparencyLogConsistencyProofResponse {
+  string log = 1;
+  uint64 size1 = 2;
+  uint64 size2 = 3;
+  repeated bytes hashes = 4;
 }
 
 

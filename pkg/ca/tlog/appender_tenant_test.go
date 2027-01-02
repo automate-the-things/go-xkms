@@ -55,7 +55,7 @@ func (v *tenantVlog) VlogAppend(ctx context.Context, req *vlogwire.AppendRequest
 	for _, e := range req.Entries {
 		v.entries[k] = append(v.entries[k], string(e))
 	}
-	return &vlogwire.AppendResult{}, nil
+	return &vlogwire.AppendResult{Count: 1}, nil
 }
 
 type tenantClient struct{ v *tenantVlog }

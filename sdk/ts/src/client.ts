@@ -33,6 +33,7 @@ import { SealClient } from './clients/seal.js';
 import { SshClient } from './clients/ssh.js';
 import { TenantsClient } from './clients/tenants.js';
 import { TpmPolicyClient } from './clients/tpmPolicy.js';
+import { TransparencyLogClient } from './clients/transparencyLog.js';
 import { UsersClient } from './clients/users.js';
 
 /**
@@ -60,6 +61,7 @@ export class XkmsClient {
   readonly oidcCredentials: OidcCredentialClient;
   readonly signingKeys: SigningKeyClient;
   readonly attestation: AttestationAppraisalClient;
+  readonly transparencyLog: TransparencyLogClient;
   readonly platform: PlatformClient;
   readonly tpmPolicies: TpmPolicyClient;
   readonly credentials: CredentialsClient;
@@ -86,6 +88,7 @@ export class XkmsClient {
     this.oidcCredentials = new OidcCredentialClient(this.http);
     this.signingKeys = new SigningKeyClient(this.http);
     this.attestation = new AttestationAppraisalClient(this.http);
+    this.transparencyLog = new TransparencyLogClient(this.http);
     this.platform = new PlatformClient(this.http);
     this.tpmPolicies = new TpmPolicyClient(this.http);
     this.credentials = new CredentialsClient(this.http);

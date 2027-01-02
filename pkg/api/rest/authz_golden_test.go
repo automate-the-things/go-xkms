@@ -301,6 +301,12 @@ var goldenRESTPermissions = map[string]string{
 	"POST /api/v1/attestation/appraise":                 "attestation_verifier:verify",
 	"POST /api/v1/peer-attestation/challenge":           "peer_attestation:challenge",
 	"POST /api/v1/peer-attestation/evidence":            "peer_attestation:submit",
+
+	// Transparency log.
+	"POST /api/v1/transparency-log/{log}/entries":          "transparency_log:get",
+	"GET /api/v1/transparency-log/{log}/head":              "transparency_log:get",
+	"GET /api/v1/transparency-log/{log}/inclusion-proof":   "transparency_log:get",
+	"GET /api/v1/transparency-log/{log}/consistency-proof": "transparency_log:get",
 }
 
 // TestRESTPermissions_MatchWireContract pins the resource:action pair of

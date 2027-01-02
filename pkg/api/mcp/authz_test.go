@@ -824,6 +824,12 @@ var goldenMethodPermissions = map[string]string{
 	"attestation.reference_values.delete": "attestation_reference_values:delete",
 	"attestation.appraise":                "attestation_verifier:verify",
 
+	// Transparency log.
+	"transparency.log.append":            "transparency_log:get",
+	"transparency.log.head":              "transparency_log:get",
+	"transparency.log.inclusion_proof":   "transparency_log:get",
+	"transparency.log.consistency_proof": "transparency_log:get",
+
 	// Attested-caller evidence.
 	"peer.attestation.challenge": "peer_attestation:challenge",
 	"peer.attestation.submit":    "peer_attestation:submit",
@@ -936,6 +942,7 @@ func TestMethodPermissions_NoInventedVocabulary(t *testing.T) {
 		auth.ResourceTrustRoots:                 {},
 		auth.ResourceCryptoPolicy:               {},
 		auth.ResourcePeerAttestation:            {},
+		auth.ResourceTransparencyLog:            {},
 		"pin":                                   {}, auth.ResourceTenants: {}, auth.ResourceTenantBarrier: {},
 		"users":             {},
 		auth.ResourceBackup: {}, auth.ResourceDevice: {},

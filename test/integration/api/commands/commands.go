@@ -245,6 +245,7 @@ func AllCommands() []CommandDefinition {
 		PKCS11Commands(),
 		AttestationCommands(),
 		CryptoPolicyCommands(),
+		TransparencyLogCommands(),
 		ServerCommands(),
 		AlgorithmsCommands(),
 		PlatformCommands(),
