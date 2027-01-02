@@ -46,7 +46,7 @@ func TestVaultNodeSealConfig_MapsBackendsVaultAndTheToken(t *testing.T) {
 }
 
 func TestBuildVaultNodeSealBackend_RequiresBackendsVault(t *testing.T) {
-	provider, err := buildVaultNodeSealBackend(context.Background(), &config.Config{}, storage.NewMemory(), testLogger())
+	provider, err := buildVaultNodeSealBackend(context.Background(), &config.Config{}, storage.NewMemory(), testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr)
 	require.Nil(t, provider)
@@ -58,7 +58,7 @@ func TestBuildVaultNodeSealBackend_RequiresThePreBarrierStore(t *testing.T) {
 	cfg := cloudNodeSealConfig(t, seal.StrategyVault)
 	cfg.Backends.Vault = &config.VaultConfig{Address: "https://vault.example.com:8200"}
 
-	provider, err := buildVaultNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger())
+	provider, err := buildVaultNodeSealBackend(context.Background(), cfg, storage.NewMemory(), testLogger(), nil)
 	var nodeErr *NodeSealError
 	require.ErrorAs(t, err, &nodeErr, "without backends.tpm2 there is no store to release the token from")
 	require.Nil(t, provider)

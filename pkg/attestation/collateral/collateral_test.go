@@ -422,6 +422,8 @@ func TestAMDChainNeedsTheListOfEveryOtherIssuer(t *testing.T) {
 		{name: "VLEK, ASK", chain: []*x509.Certificate{vlek(ask, "SEV-VLEK"), ask, p.ark}, want: collateral.ErrCollateralUnavailable},
 		{name: "a VCEK's name without a hwID", chain: []*x509.Certificate{vlek(ask, "SEV-VCEK"), ask, p.ark}, want: collateral.ErrCollateralUnavailable},
 		{name: "a VLEK's name with a hwID", chain: []*x509.Certificate{vcek(asvk, "SEV-VLEK"), asvk, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "another name with a hwID, ASK", chain: []*x509.Certificate{vcek(ask, "SEV-Other"), ask, p.ark}, want: collateral.ErrCollateralUnavailable},
+		{name: "another name without a hwID, ASVK", chain: []*x509.Certificate{vlek(asvk, "SEV-Other"), asvk, p.ark}, want: collateral.ErrCollateralUnavailable},
 		{name: "VCEK, unknown issuer", chain: []*x509.Certificate{vcek(other, "SEV-VCEK"), other, p.ark}, want: collateral.ErrCollateralUnavailable},
 		{name: "VCEK, unknown issuer with a list", chain: []*x509.Certificate{vcek(other, "SEV-VCEK"), other, p.ark}, lists: [][]byte{ofOther}},
 		{name: "longer chain, only the leaf's list", chain: []*x509.Certificate{lowerLeaf, lower, other, p.ark}, lists: [][]byte{ofLower}, want: collateral.ErrCollateralUnavailable},
