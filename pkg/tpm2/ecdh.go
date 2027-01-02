@@ -166,16 +166,44 @@ func sharedSecretX(key *tpm2.TPMTPublic, point *tpm2.TPMSECCPoint) ([]byte, erro
 	if err != nil {
 		return nil, &errs.Joined{Lead: ErrECCPublicArea, Cause: err}
 	}
-	curve, err := detail.CurveID.Curve()
-	if err != nil {
-		return nil, &errs.Joined{Lead: ErrECCPublicArea, Cause: err}
+	size, ok := eccFieldSize(detail.CurveID)
+	if !ok {
+		return nil, &errs.Detail{Err: ErrECCPublicArea, Detail: fmt.Sprintf("unknown curve 0x%04x", uint16(detail.CurveID))}
 	}
-	size := ecpoint.CoordinateSize(curve)
 	x := point.X.Buffer
+	// Padding would turn a missing coordinate into a secret of zeros.
+	if len(x) == 0 {
+		return nil, &errs.Joined{Lead: ErrECCPublicArea, Detail: "shared secret", Cause: ecpoint.ErrInvalidPoint}
+	}
 	if len(x) > size {
 		return nil, &errs.Joined{Lead: ErrECCPublicArea, Detail: "shared secret", Cause: ecpoint.ErrCoordinateTooLong}
 	}
 	secret := make([]byte, size)
 	copy(secret[size-len(x):], x)
 	return secret, nil
+}
+
+// eccFieldSize returns the byte length of a coordinate on curve, and whether
+// the curve is known. It names the short Weierstrass curves of the TCG
+// Algorithm Registry (TPM_ECC_CURVE) and does not ask for an elliptic.Curve:
+// a TPM can agree on a curve Go does not implement.
+func eccFieldSize(curve tpm2.TPMECCCurve) (int, bool) {
+	switch curve {
+	case tpm2.TPMECCNistP192:
+		return 24, true
+	case tpm2.TPMECCNistP224:
+		return 28, true
+	case tpm2.TPMECCNistP256, tpm2.TPMECCBNP256, tpm2.TPMECCSM2P256, tpm2.TPMECCBrainpoolP256R1:
+		return 32, true
+	case tpm2.TPMECCNistP384, tpm2.TPMECCBrainpoolP384R1:
+		return 48, true
+	case tpm2.TPMECCBrainpoolP512R1:
+		return 64, true
+	case tpm2.TPMECCNistP521:
+		return 66, true
+	case tpm2.TPMECCBNP638:
+		return 80, true
+	default:
+		return 0, false
+	}
 }

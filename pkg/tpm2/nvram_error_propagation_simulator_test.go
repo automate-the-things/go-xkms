@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 	"github.com/google/go-tpm/tpm2/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 	"github.com/stretchr/testify/require"
 )
@@ -373,6 +374,200 @@ func TestNVWrite_RetryAfterWriteFailure(t *testing.T) {
 		require.ErrorIs(t, err, errNthCommandFault)
 		require.ErrorIs(t, err, errAlsoCommandFault)
 	})
+}
+
+// hookNthCommand answers the nth command with code cc through hook, which may
+// forward it itself, and forwards the rest.
+type hookNthCommand struct {
+	inner transport.TPM
+	cc    tpm2.TPMCC
+	n     int
+	hook  func(cmd []byte) ([]byte, error)
+}
+
+func (h *hookNthCommand) Send(cmd []byte) ([]byte, error) {
+	if tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])) == h.cc {
+		if h.n--; h.n == 0 {
+			return h.hook(cmd)
+		}
+	}
+	return h.inner.Send(cmd)
+}
+
+// TestNVWrite_RollbackDeletesOnlyItsOwnIndex: another client of the TPM can
+// undefine or replace the index while NVWrite runs. The rollback of a failed
+// write deletes no index but its own, and never hides the write's error. Each
+// case runs with an owner authorization and with an empty one.
+func TestNVWrite_RollbackDeletesOnlyItsOwnIndex(t *testing.T) {
+	const handle = tpm2.TPMHandle(nvramOwnerIndex)
+	foreign := []byte("another client's data")
+	// Two chunks: TPM_PT_NV_BUFFER_MAX of the simulator is 1024.
+	secret := bytes.Repeat([]byte{0x5a}, 1500)
+
+	type fixture struct {
+		h     *simHarness
+		sim   transport.TPM
+		attrs *types.KeyAttributes
+		owner tpm2.AuthHandle
+	}
+	undefine := func(t *testing.T, f *fixture) {
+		pub, err := tpm2.NVReadPublic{NVIndex: handle}.Execute(f.sim)
+		require.NoError(t, err)
+		_, err = tpm2.NVUndefineSpace{
+			AuthHandle: f.owner,
+			NVIndex:    tpm2.NamedHandle{Handle: handle, Name: pub.NVName},
+		}.Execute(f.sim)
+		require.NoError(t, err)
+	}
+	replace := func(t *testing.T, f *fixture) {
+		undefine(t, f)
+		_, err := tpm2.NVDefineSpace{
+			AuthHandle: f.owner,
+			PublicInfo: tpm2.New2B(tpm2.TPMSNVPublic{
+				NVIndex: handle,
+				NameAlg: tpm2.TPMAlgSHA256,
+				Attributes: tpm2.TPMANV{
+					NT: tpm2.TPMNTOrdinary, NoDA: true,
+					OwnerRead: true, OwnerWrite: true, AuthRead: true,
+				},
+				DataSize: uint16(len(foreign)),
+			}),
+		}.Execute(f.sim)
+		require.NoError(t, err)
+		pub, err := tpm2.NVReadPublic{NVIndex: handle}.Execute(f.sim)
+		require.NoError(t, err)
+		_, err = tpm2.NVWrite{
+			AuthHandle: f.owner,
+			NVIndex:    tpm2.NamedHandle{Handle: handle, Name: pub.NVName},
+			Data:       tpm2.TPM2BMaxNVBuffer{Buffer: foreign},
+		}.Execute(f.sim)
+		require.NoError(t, err)
+	}
+	requireForeign := func(t *testing.T, f *fixture) {
+		pub, err := tpm2.NVReadPublic{NVIndex: handle}.Execute(f.sim)
+		require.NoError(t, err, "the other client's index is gone")
+		got, err := tpm2.NVRead{
+			AuthHandle: tpm2.AuthHandle{Handle: handle, Name: pub.NVName, Auth: tpm2.PasswordAuth(nil)},
+			NVIndex:    tpm2.NamedHandle{Handle: handle, Name: pub.NVName},
+			Size:       uint16(len(foreign)),
+		}.Execute(f.sim)
+		require.NoError(t, err)
+		require.Equal(t, foreign, got.Data.Buffer)
+	}
+	// requireRetry: the index is gone, the write's error is the only one, and
+	// the same write then succeeds.
+	requireRetry := func(t *testing.T, f *fixture, err error) {
+		require.ErrorIs(t, err, errNthCommandFault)
+		var joined *errs.Joined
+		require.False(t, errors.As(err, &joined), "the rollback reports an error: %v", err)
+		_, err = tpm2.NVReadPublic{NVIndex: handle}.Execute(f.sim)
+		require.ErrorIs(t, err, tpm2.TPMRCHandle)
+
+		f.h.TPM.transport = f.sim
+		require.NoError(t, f.h.TPM.NVWrite(f.attrs))
+		got, err := f.h.TPM.NVRead(f.attrs, uint16(len(secret)))
+		require.NoError(t, err)
+		require.Equal(t, secret, got)
+	}
+	// failWrite fails the nth chunk after before has run.
+	failWrite := func(t *testing.T, f *fixture, n int, before func(*testing.T, *fixture)) transport.TPM {
+		return &hookNthCommand{inner: f.sim, cc: tpm2.TPMCCNVWrite, n: n, hook: func([]byte) ([]byte, error) {
+			before(t, f)
+			return nil, errNthCommandFault
+		}}
+	}
+	// beforeUndefine fails the first chunk and runs before between the
+	// rollback's check of the Name and its TPM2_NV_UndefineSpace.
+	beforeUndefine := func(t *testing.T, f *fixture, before func(*testing.T, *fixture)) transport.TPM {
+		return &hookNthCommand{
+			inner: &failNthCommand{inner: f.sim, cc: tpm2.TPMCCNVWrite, n: 1},
+			cc:    tpm2.TPMCCNVUndefineSpace,
+			n:     1,
+			hook: func(cmd []byte) ([]byte, error) {
+				before(t, f)
+				return f.sim.Send(cmd)
+			},
+		}
+	}
+	requireReplaced := func(t *testing.T, f *fixture, err error) {
+		require.ErrorIs(t, err, errNthCommandFault)
+		require.ErrorIs(t, err, errNVIndexReplaced)
+		requireForeign(t, f)
+	}
+
+	tests := map[string]struct {
+		transport func(*testing.T, *fixture) transport.TPM
+		check     func(*testing.T, *fixture, error)
+	}{
+		"replaced before the first chunk": {
+			func(t *testing.T, f *fixture) transport.TPM { return failWrite(t, f, 1, replace) }, requireReplaced,
+		},
+		"replaced after the first chunk": {
+			func(t *testing.T, f *fixture) transport.TPM { return failWrite(t, f, 2, replace) }, requireReplaced,
+		},
+		"replaced after the Name was checked": {
+			func(t *testing.T, f *fixture) transport.TPM { return beforeUndefine(t, f, replace) },
+			func(t *testing.T, f *fixture, err error) {
+				require.ErrorIs(t, err, errNthCommandFault)
+				var joined *errs.Joined
+				require.ErrorAs(t, err, &joined)
+				require.True(t, isTPMAuthError(joined.Cause), "the TPM did not refuse the Name: %v", joined.Cause)
+				requireForeign(t, f)
+			},
+		},
+		"gone before the rollback": {
+			func(t *testing.T, f *fixture) transport.TPM { return failWrite(t, f, 1, undefine) }, requireRetry,
+		},
+		"gone after the Name was checked": {
+			func(t *testing.T, f *fixture) transport.TPM { return beforeUndefine(t, f, undefine) }, requireRetry,
+		},
+		"first chunk written but reported as failed": {
+			func(t *testing.T, f *fixture) transport.TPM {
+				return &hookNthCommand{inner: f.sim, cc: tpm2.TPMCCNVWrite, n: 1, hook: func(cmd []byte) ([]byte, error) {
+					_, err := f.sim.Send(cmd)
+					require.NoError(t, err)
+					pub, err := tpm2.NVReadPublic{NVIndex: handle}.Execute(f.sim)
+					require.NoError(t, err)
+					contents, err := pub.NVPublic.Contents()
+					require.NoError(t, err)
+					require.True(t, contents.Attributes.Written, "the write was not carried out")
+					return nil, errNthCommandFault
+				}}
+			}, requireRetry,
+		},
+	}
+	for auth, ownerAuth := range map[string][]byte{"owner auth": []byte("so-pin-2875"), "empty auth": nil} {
+		for name, tt := range tests {
+			t.Run(auth+"/"+name, func(t *testing.T) {
+				parent := &types.TPMAttributes{}
+				var h *simHarness
+				if ownerAuth == nil {
+					h = newSimHarness(t, nil)
+				} else {
+					h = newOwnedSimHarness(t, nil, ownerAuth)
+					parent.HierarchyAuth = mustPassword(t, ownerAuth)
+				}
+				f := &fixture{
+					h:     h,
+					sim:   h.TPM.transport,
+					owner: tpm2.AuthHandle{Handle: tpm2.TPMRHOwner, Auth: tpm2.PasswordAuth(ownerAuth)},
+					attrs: &types.KeyAttributes{
+						Parent:   &types.KeyAttributes{TPMAttributes: parent},
+						SealData: types.NewSealData(secret),
+						TPMAttributes: &types.TPMAttributes{
+							Handle:    handle,
+							HashAlg:   tpm2.TPMAlgSHA256,
+							Hierarchy: tpm2.TPMRHOwner,
+						},
+					},
+				}
+				h.TPM.transport = tt.transport(t, f)
+				err := h.TPM.NVWrite(f.attrs)
+				h.TPM.transport = f.sim
+				tt.check(t, f, err)
+			})
+		}
+	}
 }
 
 // TestNVWrite_SecretExceedsUint16_ReturnsErrWithoutTouchingTheTPM proves the
