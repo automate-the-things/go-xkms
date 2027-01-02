@@ -306,6 +306,84 @@ func TestWithin_VerificationOnlyRSANameAtTheAchievableStrength(t *testing.T) {
 	assert.ErrorIs(t, Within(tenant, beyond), ErrWiderThanOperator, "no supported modulus reaches 192 bits")
 }
 
+// TestWithin_NameTheTenantRetires: a name the tenant policy lists and also
+// retires is not permitted by it for new use, so it is judged as a name to
+// verify only: the operator policy must permit its verification up to the
+// tenant's deadline, and a deadline that is over permits nothing. A name the
+// tenant policy does not retire is still judged for new use.
+func TestWithin_NameTheTenantRetires(t *testing.T) {
+	es256 := cryptoagility.Name(types.SigECDSAWithSHA256)
+	es384 := cryptoagility.Name(types.SigECDSAWithSHA384)
+	ps256 := cryptoagility.Name(types.SigSHA256WithRSAPSS)
+	now := time.Now()
+	past, ahead, later := now.Add(-time.Hour), now.Add(time.Hour), now.Add(2*time.Hour)
+	tokens := func(up cryptoagility.UsePolicy) *cryptoagility.Policy {
+		up.Use = cryptoagility.UseServiceAccountToken
+		return &cryptoagility.Policy{Uses: []cryptoagility.UsePolicy{up}}
+	}
+	// retire lists ES256 and name and retires name until the deadline; the
+	// zero time is a retirement with no grace period.
+	retire := func(name cryptoagility.Name, until time.Time) *cryptoagility.Policy {
+		return tokens(cryptoagility.UsePolicy{
+			Allowed: []cryptoagility.Name{es256, name},
+			Retired: []cryptoagility.Retirement{{Name: name, VerifyUntil: until}},
+		})
+	}
+	list := func(names ...cryptoagility.Name) *cryptoagility.Policy {
+		return tokens(cryptoagility.UsePolicy{Allowed: names})
+	}
+	// raised is a policy that raises its minimum hash output above ES256 and
+	// keeps ES256 for verification only.
+	raised := tokens(cryptoagility.UsePolicy{
+		Allowed:       []cryptoagility.Name{es256, es384},
+		MinHashOutput: 384,
+		Retired:       []cryptoagility.Retirement{{Name: es256, VerifyUntil: ahead}},
+	})
+	cases := map[string]struct {
+		tenant, operator *cryptoagility.Policy
+		wider            bool
+	}{
+		"matching, deadline ahead":               {tenant: retire(es384, ahead), operator: retire(es384, ahead)},
+		"matching, deadline past":                {tenant: retire(es384, past), operator: retire(es384, past)},
+		"matching, no grace period":              {tenant: retire(es384, time.Time{}), operator: retire(es384, time.Time{})},
+		"matching, a raised minimum":             {tenant: raised, operator: raised},
+		"matching, a name never signed with":     {tenant: retire(ps256, past), operator: retire(ps256, past)},
+		"tenant deadline before the operator's":  {tenant: retire(es384, ahead), operator: retire(es384, later)},
+		"tenant deadline after the operator's":   {tenant: retire(es384, later), operator: retire(es384, ahead), wider: true},
+		"operator permits new use":               {tenant: retire(es384, ahead), operator: list(es256, es384)},
+		"operator limits nothing":                {tenant: retire(es384, ahead), operator: nil},
+		"tenant grace over, operator without it": {tenant: retire(es384, past), operator: list(es256)},
+		"operator does not list the name":        {tenant: retire(es384, ahead), operator: list(es256), wider: true},
+		"operator grace over":                    {tenant: retire(es384, ahead), operator: retire(es384, past), wider: true},
+		"operator without a grace period":        {tenant: retire(es384, ahead), operator: retire(es384, time.Time{}), wider: true},
+		"operator minimum excludes the name": {tenant: retire(es384, ahead),
+			operator: tokens(cryptoagility.UsePolicy{MinHashOutput: 512}), wider: true},
+		"new use of a name in the operator's grace": {tenant: list(es256, es384), operator: retire(es384, ahead), wider: true},
+		"new use of a name past the operator's":     {tenant: list(es256, es384), operator: retire(es384, past), wider: true},
+		"new use of a name the operator leaves out": {tenant: list(es256, es384), operator: list(es256), wider: true},
+		"another name is retired": {tenant: tokens(cryptoagility.UsePolicy{
+			Allowed: []cryptoagility.Name{es256, es384},
+			Retired: []cryptoagility.Retirement{{Name: es256, VerifyUntil: ahead}},
+		}), operator: retire(es384, ahead), wider: true},
+		"retired twice, one deadline too late": {tenant: tokens(cryptoagility.UsePolicy{
+			Allowed: []cryptoagility.Name{es256, es384},
+			Retired: []cryptoagility.Retirement{{Name: es384, VerifyUntil: past}, {Name: es384, VerifyUntil: later}},
+		}), operator: retire(es384, ahead), wider: true},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, tc.tenant.Validate())
+			require.NoError(t, tc.operator.Validate())
+			err := Within(tc.tenant, tc.operator)
+			if tc.wider {
+				assert.ErrorIs(t, err, ErrWiderThanOperator)
+				return
+			}
+			assert.NoError(t, err)
+		})
+	}
+}
+
 func TestStore_PutTenantRefusesWider(t *testing.T) {
 	store := newStore(t)
 	ctx := context.Background()

@@ -295,11 +295,15 @@ func (s *Store) stage(ctx context.Context, name string, revision uint64, p *cryp
 }
 
 // Within reports whether a tenant policy stays inside an operator policy
-// (contract §4): every name the tenant policy allows for a use must be one
-// the operator policy allows for it. A use whose allow-list is empty names
-// nothing, and a minimum strength or a required class only narrows, so
-// neither can widen. A nil policy limits nothing: a nil tenant policy is
-// within any operator policy, and any tenant policy is within a nil one.
+// (contract §4): every name on the tenant policy's allow-list for a use must
+// be one the operator policy permits for what the tenant policy permits it
+// for. That is new use, which the operator policy must then allow, unless
+// the tenant policy itself retires the name: then it is verification up to
+// the retirement's deadline, which the operator policy must permit as long
+// (retiredWithin). A use whose allow-list is empty names nothing, and a
+// minimum strength or a required class only narrows, so neither can widen.
+// A nil policy limits nothing: a nil tenant policy is within any operator
+// policy, and any tenant policy is within a nil one.
 //
 // A name the use's own signer never produces for new use (Allowed drops
 // it with no policy at all: RSA-PSS for a service-account token) can sit
@@ -316,6 +320,12 @@ func Within(tenant, operator *cryptoagility.Policy) error {
 	}
 	for _, up := range tenant.Uses {
 		for _, name := range up.Allowed {
+			if retired, within := retiredWithin(operator, up, name); retired {
+				if !within {
+					return fmt.Errorf("%w: use %s: %s", ErrWiderThanOperator, up.Use, name)
+				}
+				continue
+			}
 			one := cryptoagility.NewSet(name)
 			allowed, err := cryptoagility.Allowed(up.Use, one, operator, nil, nil)
 			if err != nil {
@@ -334,6 +344,28 @@ func Within(tenant, operator *cryptoagility.Policy) error {
 		}
 	}
 	return nil
+}
+
+// retiredWithin reports whether the tenant use policy up retires name, and if
+// so whether what up still permits of it is within the operator policy. A
+// retired name is out of new use, so only its verification is compared: up
+// permits it until the retirement's VerifyUntil, and the operator policy
+// must permit it at that time too (cryptoagility.PermitVerify), so a
+// deadline later than the operator's is wider. A retirement whose grace
+// period is over, or that has none, permits nothing and is within any
+// operator policy. Each retirement of a name retired twice is judged.
+func retiredWithin(operator *cryptoagility.Policy, up cryptoagility.UsePolicy, name cryptoagility.Name) (retired, within bool) {
+	now := time.Now()
+	for _, r := range up.Retired {
+		if r.Name != name {
+			continue
+		}
+		retired = true
+		if now.Before(r.VerifyUntil) && cryptoagility.PermitVerify(up.Use, name, operator, nil, r.VerifyUntil) != nil {
+			return true, false
+		}
+	}
+	return retired, true
 }
 
 // verifiableWithin reports whether the operator policy leaves name, which
