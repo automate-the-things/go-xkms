@@ -119,6 +119,8 @@ func TestVerifyGCP_SignedTokenYieldsZone(t *testing.T) {
 	}{
 		{name: "as documented", mutate: func(map[string]any) {}, zone: "us-west1-a"},
 		{name: "issuer's clock ahead", mutate: func(p map[string]any) { p["iat"] = testNow.Add(30 * time.Second).Unix() }, zone: "us-west1-a"},
+		{name: "not-before time in the past", mutate: func(p map[string]any) { p["nbf"] = testNow.Add(-time.Minute).Unix() }, zone: "us-west1-a"},
+		{name: "not-before time at the skew limit", mutate: func(p map[string]any) { p["nbf"] = testNow.Add(gcpClockSkew).Unix() }, zone: "us-west1-a"},
 		{name: "no zone stated", mutate: func(p map[string]any) {
 			p["google"] = map[string]any{"compute_engine": map[string]any{"instance_id": "1"}}
 		}},
@@ -192,6 +194,8 @@ func TestVerifyGCP_Refusals(t *testing.T) {
 		{name: "no audience", doc: without("aud"), want: ErrNonceMismatch},
 		{name: "expired", doc: set("exp", testNow.Unix()), want: ErrExpired, text: "expired at"},
 		{name: "issued in the future", doc: set("iat", testNow.Add(2*time.Minute).Unix()), want: ErrExpired, text: "issued at"},
+		{name: "not valid yet", doc: set("nbf", testNow.Add(10*time.Minute).Unix()), want: ErrExpired, text: "not valid before"},
+		{name: "not valid one second past the skew limit", doc: set("nbf", testNow.Add(gcpClockSkew+time.Second).Unix()), want: ErrExpired, text: "not valid before"},
 		{name: "no expiry", doc: without("exp"), want: ErrMalformed, text: "no expiry"},
 		{name: "no issue time", doc: without("iat"), want: ErrMalformed, text: "no issue time"},
 		{name: "no google member", doc: without("google"), want: ErrMalformed, text: "google.compute_engine"},
