@@ -942,6 +942,11 @@ test:
 	@$(MAKE) --no-print-directory test-web
 	@echo "$(GREEN)$(BOLD)✓ All unit tests passed (shell + Go + web)!$(RESET)"
 
+.PHONY: test-release-assets
+## test-release-assets: Test release asset and image completeness checks
+test-release-assets:
+	@bash test/scripts/release-assets.test.sh
+
 .PHONY: test-release-module-sbom
 ## test-release-module-sbom: Test CycloneDX generation from a resolved Go module graph
 test-release-module-sbom:
@@ -951,6 +956,16 @@ test-release-module-sbom:
 ## test-release-image-sbom: Test CycloneDX collection for published image manifests
 test-release-image-sbom:
 	@PYTHONDONTWRITEBYTECODE=1 python3 test/scripts/release-image-sbom.test.py
+
+.PHONY: test-release-sbom-sign
+## test-release-sbom-sign: Test detached release SBOM signing and verification
+test-release-sbom-sign:
+	@PYTHONDONTWRITEBYTECODE=1 python3 test/scripts/release-sbom-sign.test.py
+
+.PHONY: test-release-sbom-workflow
+## test-release-sbom-workflow: Exercise release SBOM generation and signature steps
+test-release-sbom-workflow:
+	@PYTHONDONTWRITEBYTECODE=1 python3 test/scripts/release-sbom-workflow.test.py
 
 .PHONY: test-scripts
 ## test-scripts: Run the shell-level tests for test/scripts helpers
@@ -965,9 +980,11 @@ test-scripts:
 	@bash test/scripts/release-alpha.test.sh
 	@bash test/scripts/release-tag.test.sh
 	@bash test/scripts/release-on-push.test.sh
-	@bash test/scripts/release-assets.test.sh
+	@$(MAKE) test-release-assets
 	@$(MAKE) test-release-module-sbom
 	@$(MAKE) test-release-image-sbom
+	@$(MAKE) test-release-sbom-sign
+	@$(MAKE) test-release-sbom-workflow
 	@bash test/scripts/changelog-assemble.test.sh
 	@bash test/scripts/retry.test.sh
 	@bash test/scripts/in-toolchain-image.test.sh

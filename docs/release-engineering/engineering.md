@@ -28,7 +28,8 @@ workflow's view of a GitHub or Gitea release's assets: `list`, `expected VERSION
 asset names the build matrix produces, for `xkmsctl`, `xkmsd` and
 `xkms-kubernetes-kms` — the one statement of the matrix
 outside the workflow), `sdk VERSION` (the names of the TypeScript SDK tarball
-and its checksum file), `hashed VERSION` (the names `verify-hashes` checks),
+and its checksum file), `sboms VERSION modules|all` (the names of the SBOMs and
+their signatures: the two modules' only, or the four image ones too), `hashed VERSION` (the names `verify-hashes` checks),
 `verify VERSION` (exit 1 naming what the release
 lacks), `verify-complete VERSION` (go-xkms#1026: `verify` plus a required
 `checksums.txt` and a check for any asset the matrix does NOT expect —
@@ -40,7 +41,8 @@ IMAGE...` (go-xkms#3601: exit 1 naming each container image, or platform of
 linux/amd64 and linux/arm64, the registry lacks at that version; see
 [user.md](user.md)), `download DIR [GLOB]`,
 and `upload FILE...`. `verify` and `verify-complete` take more asset names after
-the version; the workflow passes the SDK pair. `upload` is
+the version; the workflow passes the SDK pair and, on GitHub, the `sboms` names
+(`modules` to `verify`, `all` to `verify-complete`). `upload` is
 idempotent: an asset present with the same
 SHA-256 is left alone, one with a different digest is replaced, one that is
 absent is added. It reads `RELEASE_API`, `RELEASE_REPO`, `RELEASE_TAG` and
@@ -52,6 +54,29 @@ No other setting exists: the forge and
 the upload root are derived from `RELEASE_API` (the root
 `https://api.github.com` is GitHub, uploading to `https://uploads.github.com`;
 any other root is a Gitea, uploading under `RELEASE_API`).
+
+Three scripts make the SBOMs of a GitHub release (go-xkms#3608):
+
+- `scripts/release-module-sbom.py MODULE RELEASE_TAG` turns a `go list -m -json
+  all` stream into a CycloneDX document. It carries no licence data.
+- `scripts/release-image-sbom.py IMAGE INDEX_DIGEST TRIVY_DIGEST PREFIX` scans
+  both platform manifests of a pushed image, by digest, and records the
+  platform and the index digest in `metadata.component`.
+- `scripts/release-sbom-sign.py sign|verify FILE...` writes or checks the
+  detached OpenSSH signatures. It reads `RELEASE_SIGNING_KEY` (sign only) and
+  `RELEASE_SIGNING_PUBLIC_KEY`, and every signature it makes is verified under
+  the public key before it is written. `verify --release VERSION
+  --image-digest IMAGE=DIGEST FILE...` also refuses a document that does not
+  describe what its file name says.
+
+In the workflow, `check-signing-key` signs a constant document and
+`create-release` needs it. `build-binaries` (standard amd64 leg),
+`build-docker` and `build-docker-cli` generate the unsigned documents and
+upload them as the workflow artifacts `sboms-modules`, `sboms-server` and
+`sboms-cli`; the module ones are ready before that leg uploads any binary.
+`sign-sboms` checks out the release tooling only, signs all six and uploads
+them; `create-checksums`, `announce-release` and `verify-release-assets` need
+it. Only `check-signing-key` and `sign-sboms` are given the private key.
 
 `scripts/check-public-literals.sh` (go-xkms#1030) is the public-release
 readiness gate: it fails with `file:line` output if any file in the tree
@@ -414,10 +439,18 @@ architecture.md.
 `make test-scripts` (also reached by `make test`) runs
 `test/scripts/release-alpha.test.sh`, `test/scripts/release-tag.test.sh`,
 `test/scripts/release-on-push.test.sh`,
-`test/scripts/release-assets.test.sh`, `test/scripts/changelog-assemble.test.sh`,
+`test/scripts/changelog-assemble.test.sh`,
 `test/scripts/retry.test.sh` and `test/scripts/check-public-literals.test.sh`,
-the targets `test-release-module-sbom` and `test-release-image-sbom`, and the
-script suites that have nothing to do with a release (`Makefile:951`).
+the targets `test-release-assets`, `test-release-module-sbom`,
+`test-release-image-sbom`, `test-release-sbom-sign` and
+`test-release-sbom-workflow`, and the script suites that have nothing to do with
+a release (`Makefile:966`).
+
+`release-sbom-workflow.test.py` parses `release.yml`, checks the steps,
+settings and order of the SBOM jobs, and runs their shell steps with only the
+settings each step declares. It converts the YAML with `go run` and the
+module's own YAML library, so it needs Go but no Python package. It and
+`release-sbom-sign.test.py` make their keys at run time.
 
 `check-public-literals.test.sh` runs the gate against synthetic scratch trees
 under `mktemp -d` only — never against this repository's own tree, so it
