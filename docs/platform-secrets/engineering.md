@@ -230,6 +230,23 @@ second case worth remembering: `Reseal` cannot recover a secret whose `Get`
 already fails — it reads the current plaintext first, so it fails identically
 once the old seal is broken (see the architecture doc's Trust boundaries).
 
+## Tests of the secrets client
+
+- **Client** — `sdk/go/secrets_client_test.go` runs `OpenSecrets` against
+  servers that record what arrives: every method on each protocol, the token on
+  each call, and every refusal that must come before the dial.
+- **Every transport** — `pkg/server/secrets_transports_e2e_test.go` starts the
+  node as xkmsd does. `TestSecretsOnEveryTransport` is one table, `secretsVerbs`,
+  over REST, gRPC, Unix, MCP and in process. A new verb is one line there, with
+  its permission, and then runs on each transport and in the refusal test.
+- **Session token over REST and MCP** — the Go clients cannot carry a token
+  there. `TestSecretsOnEveryTransport_SessionToken` puts a proxy that adds it in
+  front of the listener, so the test covers xkmsd's side.
+
+The test makes its certificates at run time. A certificate for these calls must
+come from the node's own authority and carry the workload identity; one without
+it is answered with `401`.
+
 ## Observability
 
 `NewPlatformStore` takes an `*slog.Logger`. Put, get and delete are logged at

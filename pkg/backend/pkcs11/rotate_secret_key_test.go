@@ -18,10 +18,13 @@ package pkcs11
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/x509"
 	"encoding/asn1"
 	"errors"
+	"math/big"
 	"testing"
 
 	"github.com/miekg/pkcs11"
@@ -275,12 +278,16 @@ func TestQuantumPublicValue_ReadsTheObject(t *testing.T) {
 
 // standInMLDSA has the token treat P-256 key pairs as ML-DSA-65 ones, which
 // SoftHSM does not have: it generates them, reports them as ML-DSA keys and
-// gives them the public value read returns.
+// gives them the public value read returns. A signature is checked as an ECDSA
+// one.
 func standInMLDSA(t *testing.T, b *Backend, read func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]byte, error)) *types.KeyAttributes {
 	t.Helper()
 	prevGenerate, prevRead := ctxGenerateQuantumKeyPair, ctxReadPublicValue
 	prevType, prevFactory := quantumFamilyMLDSA.keyType, signerFactories[pkcs11.CKK_EC]
+	prevVerifier := quantumVerifier
+	quantumVerifier = p256Verifier
 	t.Cleanup(func() {
+		quantumVerifier = prevVerifier
 		ctxGenerateQuantumKeyPair, ctxReadPublicValue = prevGenerate, prevRead
 		quantumFamilyMLDSA.keyType, signerFactories[pkcs11.CKK_EC] = prevType, prevFactory
 	})
@@ -293,18 +300,23 @@ func standInMLDSA(t *testing.T, b *Backend, read func(ctx *pkcs11.Ctx, session p
 		KeyType:           types.KeyTypeSigning,
 		QuantumAttributes: &types.QuantumAttributes{Algorithm: types.QuantumAlgorithmMLDSA65},
 	}
-	ctxGenerateQuantumKeyPair = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, _ []*pkcs11.Mechanism, _, _ []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {
-		id := []byte(createQuantumKeyID(attrs))
+	ctxGenerateQuantumKeyPair = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, _ []*pkcs11.Mechanism, public, _ []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {
+		id, stored := []byte(createQuantumKeyID(attrs)), true
+		for _, attribute := range public {
+			if attribute.Type == pkcs11.CKA_TOKEN {
+				stored = attribute.Value[0] != 0
+			}
+		}
 		p256, err := asn1.Marshal(asn1.ObjectIdentifier{1, 2, 840, 10045, 3, 1, 7})
 		require.NoError(t, err)
 		return ctx.GenerateKeyPair(session, []*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_EC_KEY_PAIR_GEN, nil)},
 			[]*pkcs11.Attribute{
-				pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+				pkcs11.NewAttribute(pkcs11.CKA_TOKEN, stored),
 				pkcs11.NewAttribute(pkcs11.CKA_ID, id),
 				pkcs11.NewAttribute(pkcs11.CKA_EC_PARAMS, p256),
 			},
 			[]*pkcs11.Attribute{
-				pkcs11.NewAttribute(pkcs11.CKA_TOKEN, true),
+				pkcs11.NewAttribute(pkcs11.CKA_TOKEN, stored),
 				pkcs11.NewAttribute(pkcs11.CKA_ID, id),
 				pkcs11.NewAttribute(pkcs11.CKA_SIGN, true),
 			})
@@ -319,15 +331,46 @@ func standInMLDSA(t *testing.T, b *Backend, read func(ctx *pkcs11.Ctx, session p
 	return attrs
 }
 
+// p256Verifier is quantumVerifier for the value of a stand-in key: readPoint's
+// EC point, and the token's r and s side by side.
+func p256Verifier(value []byte) (func(message, signature []byte) error, error) {
+	var point []byte
+	if _, err := asn1.Unmarshal(value, &point); err != nil {
+		return nil, err
+	}
+	public, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	if err != nil {
+		return nil, err
+	}
+	return func(message, signature []byte) error {
+		half := len(signature) / 2
+		if !ecdsa.Verify(public, message, new(big.Int).SetBytes(signature[:half]), new(big.Int).SetBytes(signature[half:])) {
+			return errToken
+		}
+		return nil
+	}, nil
+}
+
+// signWithECDSA has the token sign with a stand-in key for real.
+func signWithECDSA(t *testing.T) {
+	t.Helper()
+	prev := ctxSignInit
+	ctxSignInit = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, _ []*pkcs11.Mechanism, key pkcs11.ObjectHandle) error {
+		return ctx.SignInit(session, []*pkcs11.Mechanism{pkcs11.NewMechanism(pkcs11.CKM_ECDSA, nil)}, key)
+	}
+	t.Cleanup(func() { ctxSignInit = prev })
+}
+
 // valueIsPoint has the token give the EC point of a public key as its value.
 func valueIsPoint(t *testing.T) {
 	t.Helper()
-	prev := ctxReadPublicValue
+	prev, prevVerifier := ctxReadPublicValue, quantumVerifier
+	quantumVerifier = p256Verifier
 	ctxReadPublicValue = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, public pkcs11.ObjectHandle) ([]*pkcs11.Attribute, error) {
 		value, err := readPoint(ctx, session, public)
 		return []*pkcs11.Attribute{{Type: pkcs11.CKA_VALUE, Value: value}}, err
 	}
-	t.Cleanup(func() { ctxReadPublicValue = prev })
+	t.Cleanup(func() { ctxReadPublicValue, quantumVerifier = prev, prevVerifier })
 }
 
 // pointOf returns the value valueIsPoint gives the public key with the CKA_ID
@@ -461,37 +504,112 @@ func TestQuantumSigner_NoPublicValueDoesNotSign(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
-			b := newProvisionedBackend(t, "quantum-novalue-"+name)
+			b := loginTo(t, provisionMLDSATokens(t, "mldsa-1952-1952")[0])
+			assertDeclaredSets(t, b, types.QuantumAlgorithmMLDSA65)
 			attrs := standInMLDSA(t, b, read)
 			used := recordSignInit(t)
 
 			_, err := b.GenerateKey(ctx, attrs)
-			require.NoError(t, err)
+			requireUndeclaredSet(t, err, types.QuantumAlgorithmMLDSA65)
+			assert.Empty(t, pairObjects(t, b, attrs), "the pair that cannot sign must not stay")
+			assertDeclaredSets(t, b)
+
+			addPair(t, b)
 			retained, err := b.Signer(ctx, attrs)
 			require.NoError(t, err)
 			require.NoError(t, b.DeleteKey(ctx, attrs))
-			_, err = b.GenerateKey(ctx, attrs)
-			require.NoError(t, err)
+			addPair(t, b)
 			current, err := b.Signer(ctx, attrs)
 			require.NoError(t, err)
 
 			for _, signer := range []crypto.Signer{retained, current} {
 				_, err = signer.Sign(nil, []byte("message"), crypto.Hash(0))
 				require.ErrorIs(t, err, backend.ErrKeyNotFound)
+				require.ErrorIs(t, err, backend.ErrNotSupported)
 			}
 			assert.Empty(t, *used)
 		})
 	}
 }
 
-// addSecondPair puts another pair with the CKA_ID of attrs on the token, and
-// returns its public and its private half.
-func addSecondPair(t *testing.T, b *Backend, attrs *types.KeyAttributes) (public, private pkcs11.ObjectHandle) {
+// TestProbe_PublicKeyDecides logs in to a token that lists ML-DSA-65. The set
+// is declared unless a key shows that the token does not give public keys. The
+// key is one the token holds or a session pair, which does not stay.
+func TestProbe_PublicKeyDecides(t *testing.T) {
+	const set = types.QuantumAlgorithmMLDSA65
+	omitted := func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error) {
+		return nil, pkcs11.Error(pkcs11.CKR_ATTRIBUTE_TYPE_INVALID)
+	}
+	noKey := func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error) {
+		return []byte("not a key"), nil
+	}
+	tests := map[string]struct {
+		read               func(*pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) ([]byte, error)
+		held               bool // the token has a pair already
+		refuses, undeleted bool // C_GenerateKeyPair or C_DestroyObject fails
+		asked              int  // the session pairs asked for
+		want               []types.QuantumAlgorithm
+	}{
+		"a new key gives it":                 {read: readPoint, asked: 1, want: []types.QuantumAlgorithm{set}},
+		"a new key omits it":                 {read: omitted, asked: 1},
+		"a new key gives no key":             {read: noKey, asked: 1},
+		"a new key is not destroyed":         {read: readPoint, undeleted: true, asked: 1},
+		"a held key gives it":                {read: readPoint, held: true, want: []types.QuantumAlgorithm{set}},
+		"a held key omits it, no new key":    {read: omitted, held: true, refuses: true, asked: 1},
+		"no key at all, the list is trusted": {read: omitted, refuses: true, asked: 1, want: []types.QuantumAlgorithm{set}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			b := loginTo(t, provisionMLDSATokens(t, "mldsa-1952-1952")[0])
+			attrs := standInMLDSA(t, b, tt.read)
+			if tt.held {
+				addPair(t, b)
+			}
+			before := pairObjects(t, b, attrs)
+			generate, asked := ctxGenerateQuantumKeyPair, 0
+			ctxGenerateQuantumKeyPair = func(ctx *pkcs11.Ctx, session pkcs11.SessionHandle, mech []*pkcs11.Mechanism, public, private []*pkcs11.Attribute) (pkcs11.ObjectHandle, pkcs11.ObjectHandle, error) {
+				asked++
+				assert.Contains(t, public, pkcs11.NewAttribute(ckaParameterSet, uint(2)))
+				assert.Contains(t, public, pkcs11.NewAttribute(pkcs11.CKA_TOKEN, false))
+				assert.Contains(t, private, pkcs11.NewAttribute(pkcs11.CKA_TOKEN, false))
+				if tt.refuses {
+					return 0, 0, pkcs11.Error(pkcs11.CKR_SESSION_READ_ONLY)
+				}
+				return generate(ctx, session, mech, public, private)
+			}
+			if tt.undeleted {
+				onDestroy(t, func(int, *pkcs11.Ctx, pkcs11.SessionHandle, pkcs11.ObjectHandle) error { return errToken })
+			}
+
+			b.mu.Lock()
+			b.probeQuantumMechanisms()
+			b.mu.Unlock()
+
+			assertDeclaredSets(t, b, tt.want...)
+			assert.Equal(t, len(tt.want) > 0, b.supportsMLDSA)
+			assert.Equal(t, tt.asked, asked)
+			if !tt.undeleted {
+				assert.ElementsMatch(t, before, pairObjects(t, b, attrs))
+			}
+		})
+	}
+}
+
+// addPair puts a stand-in pair on the token, as another program would.
+func addPair(t *testing.T, b *Backend) (public, private pkcs11.ObjectHandle) {
 	t.Helper()
 	require.NoError(t, b.pool.WithSession(func(session pkcs11.SessionHandle) (err error) {
 		public, private, err = ctxGenerateQuantumKeyPair(b.p11ctx, session, nil, nil, nil)
 		return err
 	}))
+	return public, private
+}
+
+// addSecondPair puts another pair with the CKA_ID of attrs on the token, and
+// returns its public and its private half.
+func addSecondPair(t *testing.T, b *Backend, attrs *types.KeyAttributes) (public, private pkcs11.ObjectHandle) {
+	t.Helper()
+	public, private = addPair(t, b)
 	require.Len(t, pairObjects(t, b, attrs), 4)
 	return public, private
 }
@@ -535,6 +653,71 @@ func TestQuantumSigner_TwoPairsWithOneID(t *testing.T) {
 	_, private = addSecondPair(t, b, attrs)
 	destroyObject(t, b, private)
 	refused("two public keys")
+}
+
+// TestQuantumSigner_HalvesOfTwoPairs leaves one public and one private key
+// under the CKA_ID, each from another pair. Both searches find one object and
+// the public value is the one the signer shows, so only the signature tells
+// that the private key is another.
+func TestQuantumSigner_HalvesOfTwoPairs(t *testing.T) {
+	ctx := context.Background()
+	b := newProvisionedBackend(t, "quantum-halves")
+	attrs := standInMLDSA(t, b, readPoint)
+	signWithECDSA(t)
+	message := []byte("message")
+	sign := func(signer crypto.Signer) ([]byte, error) { return signer.Sign(nil, message, crypto.Hash(0)) }
+
+	generated, err := b.GenerateKey(ctx, attrs)
+	require.NoError(t, err)
+	first, ok := generated.(*pkcs11MLDSASigner)
+	require.True(t, ok)
+	signature, err := sign(first)
+	require.NoError(t, err)
+	verify, err := p256Verifier(first.publicValue)
+	require.NoError(t, err)
+	require.NoError(t, verify(message, signature))
+
+	public, _ := addSecondPair(t, b, attrs)
+	destroyObject(t, b, public)
+	destroyObject(t, b, first.privateHandle)
+	require.Len(t, pairObjects(t, b, attrs), 2)
+	found, err := b.Signer(ctx, attrs)
+	require.NoError(t, err)
+	for name, signer := range map[string]crypto.Signer{"retained": first, "found": found} {
+		signature, err = sign(signer)
+		require.ErrorIs(t, err, backend.ErrKeyNotFound, name)
+		assert.Nil(t, signature, name)
+	}
+}
+
+// TestMLDSAVerifier checks a signature under its own key of each parameter
+// set, and refuses another key, another message and a value that is no key.
+func TestMLDSAVerifier(t *testing.T) {
+	message := []byte("message")
+	for _, set := range mldsaParameterSets {
+		t.Run(string(set.algorithm), func(t *testing.T) {
+			key, err := mldsa.GenerateKey(set.parameters())
+			require.NoError(t, err)
+			other, err := mldsa.GenerateKey(set.parameters())
+			require.NoError(t, err)
+			signature, err := key.Sign(nil, message, crypto.Hash(0))
+			require.NoError(t, err)
+			value := key.PublicKey().Bytes()
+			require.Len(t, value, int(set.publicKeySize))
+
+			verify, err := quantumVerifier(value)
+			require.NoError(t, err)
+			require.NoError(t, verify(message, signature))
+			require.Error(t, verify([]byte("another"), signature))
+			verify, err = quantumVerifier(other.PublicKey().Bytes())
+			require.NoError(t, err)
+			require.Error(t, verify(message, signature))
+			_, err = quantumVerifier(value[1:])
+			require.Error(t, err)
+		})
+	}
+	_, err := quantumVerifier(nil)
+	require.Error(t, err)
 }
 
 // TestVerifyQuantum_VerifiesWithTheKeyItShows verifies through a public key

@@ -2562,25 +2562,36 @@ the key is there and stays empty for now. The spec's name is the natural key.
   hook and records the deployment. Otherwise it orders a replacement, also when
   the key file is open to group or others, and always on Windows, where the
   access to the key file is not checked. Files that could not be inspected are
-  an error, and nothing is ordered.
+  an error, and nothing is ordered. The same holds for a path that is not safe
+  to deploy to: a symbolic link or anything else but a regular file at either
+  path, and a certificate file that group or others can write.
 - One process at a time changes the record of a spec or deploys its certificate.
   It holds a claim, a record under `acme:deployment-claims` or
   `acme/tenants/<tenant>/deployment-claims`: `Request` from before the order
   until the deployment has ended, `Deploy` and `Revoke` from the read of the
-  record to its last change. Each write of the record or of a file, and the post
-  hook, first checks that the claim is still held. `CheckAndRenew` reads the certificate's record again
-  once it holds the claim, and leaves a spec that is claimed elsewhere alone.
+  record to its last change. Each write of the record or of a file, the post
+  hook and the order first check that the claim is still held. `CheckAndRenew`
+  reads the certificate's record again once it holds the claim, and leaves a spec
+  that is claimed elsewhere alone.
   Each holder writes a claim of its own and then looks for others, since the
-  store's guarded writes do not exclude another process. The holder renews its
-  claim every 15 seconds. A claim that was not renewed for 60 seconds belongs to
-  a process that died, and the next one deletes it. A holder that cannot renew
-  its claim cancels its own work after 40 seconds. The clocks of hosts that share
-  a store must therefore agree within 20 seconds.
+  store's guarded writes do not exclude another process.
+- On a store in a local directory, a lock on that directory (`internal/dirlock`)
+  makes a check of the claim and the write after it one step for other processes,
+  and so the taking and the renewal of a claim. A process waits for the lock for
+  20 seconds at most. The lock is not held while the post hook runs or a server
+  works. A store in a cloud has no such lock: a write there starts only while 20
+  seconds of the lease are left, and one that takes longer can follow a takeover.
+- The holder renews its claim every 15 seconds. A claim that was not renewed for
+  60 seconds belongs to a process that died, and the next one deletes it. A
+  holder that cannot renew its claim cancels its own work after 40 seconds. The
+  clocks of hosts that share a store must therefore agree within 20 seconds.
 - `Revoke` notes in the record that a revocation is pending before it asks the
-  server. Only the server's refusal of that request takes the note back. A
-  certificate with a pending revocation is not deployed. The next `Revoke`,
-  `Deploy` or order asks the server again, and an order fails while the server
-  gives no answer.
+  server. Only the server's refusal of that request takes the note back: an answer
+  with the problem type `unauthorized` or `badRevocationReason`. Any other error,
+  also a 403 or 404 without a problem document, leaves the note. A certificate
+  with a pending revocation is not deployed: `Deploy` fails and sends the server
+  nothing. The next `Revoke` or order asks the server again, with the reason in
+  the note, and an order fails while the server does not decide.
 - `Revoke` deletes the record after the server has revoked the certificate. A
   failed deletion is an error that says the certificate is revoked, and the
   record is marked with the time of the revocation. `CheckAndRenew` orders a

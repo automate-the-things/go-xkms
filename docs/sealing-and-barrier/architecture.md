@@ -265,7 +265,8 @@ Rules that shape it:
   also returns it for an AES-GCM tag mismatch, and nothing in the failed
   operation tells the two apart. The PKCS#11 backend therefore classifies
   only the codes that name the ciphertext (`CKR_ENCRYPTED_DATA_INVALID`,
-  `_LEN_RANGE`, `CKR_AEAD_DECRYPT_FAILED`): on those SoftHSM versions a
+  `_LEN_RANGE`, `CKR_AEAD_DECRYPT_FAILED`, and `CKR_SIGNATURE_INVALID` from
+  `C_Decrypt`): on those SoftHSM versions a
   tampered ciphertext fails with the token's own code and without the
   sentinel, and SoftHSM 2.7.0, which answers `CKR_ENCRYPTED_DATA_INVALID`, is
   classified. The sentinel's presence is conclusive; its absence is not. Repeating the decrypt or
