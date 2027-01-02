@@ -5769,6 +5769,21 @@ jobs:
           go test -timeout 20m -run "^\$" -tags "gui production webkit2_41" ./cmd/acme-client
           go test -timeout 20m -tags "gui codec_json" ./cmd/acme-client/... ./pkg/acme/gui/...
 
+      # #3515: when the live AWS and GCP KMS tests refuse to run, and that they
+      # create no key. No credentials and no cloud call; the target fails when a
+      # test it names does not run. A pool runner has no Docker and runs it natively.
+      - name: Opt-in of the live cloud KMS tests
+        env:
+          GOTOOLCHAIN: local
+          XKMS_NATIVE_BUILD: '1'
+        run: |
+          scripts/ci-go-integrity.sh
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            scripts/in-toolchain-image.sh "$TOOLCHAIN_IMAGE" 'make test-cloud-opt-in'
+          else
+            make test-cloud-opt-in
+          fi
+
       - name: Tear down
         if: always() && runner.environment == 'github-hosted'
         run: rm -f "$RUNNER_TEMP/gomodauth.env"

@@ -4073,12 +4073,18 @@ integration-test-utils: integration-test-signing integration-test-opaque integra
 # ==============================================================================
 # Cloud Integration Tests (Real Cloud Services)
 # ==============================================================================
-# These tests connect to REAL cloud provider services and will create resources
-# that cost money. Requires valid credentials and environment variables.
+# These tests connect to REAL cloud provider services, which may charge for the
+# requests. The AWS and GCP tests sign with existing ML-DSA keys the operator
+# names and create none; they fail, and name the variable to set, until every
+# variable is set. The Azure tests create resources that cost money.
 #
-# Prerequisites:
-#   AWS:   AWS CLI configured, AWS_REGION set (optional)
-#   GCP:   gcloud CLI configured, GCP_PROJECT_ID, GCP_LOCATION, GCP_KEYRING set
+# Prerequisites (test/integration/README.md describes the variables):
+#   AWS:   credentials and region, XKMS_CLOUD_TEST_FREE_TIER,
+#          XKMS_CLOUD_TEST_SPENDING_CEILING_USD, XKMS_CLOUD_TEST_AWS_ACCOUNT_ID,
+#          XKMS_CLOUD_TEST_AWS_MLDSA_KEYS
+#   GCP:   credentials, GCP_PROJECT_ID, XKMS_CLOUD_TEST_FREE_TIER,
+#          XKMS_CLOUD_TEST_SPENDING_CEILING_USD, XKMS_CLOUD_TEST_GCP_PROJECT_ID,
+#          XKMS_CLOUD_TEST_GCP_MLDSA_KEYS
 #   Azure: Azure CLI configured, AZURE_KEYVAULT_URI set
 #
 # Warning: These tests will incur cloud provider costs!
@@ -4097,13 +4103,38 @@ integration-test-cloud-aws:
 integration-test-cloud-gcp:
 	@echo "$(YELLOW)$(BOLD)⚠ WARNING: Testing against REAL GCP KMS - will incur costs!$(RESET)"
 	@echo "$(CYAN)$(BOLD)→ Running GCP KMS cloud integration tests...$(RESET)"
-	@if [ -z "$$GCP_PROJECT_ID" ]; then \
-		echo "$(RED)ERROR: GCP_PROJECT_ID not set$(RESET)"; \
-		echo "Run: export GCP_PROJECT_ID=your-project-id"; \
-		exit 1; \
-	fi
 	@$(GO) test -tags="$(call go_tags,cloud_integration gcpkms)" -v ./test/integration/gcpkms/...
 	@echo "$(GREEN)✓ GCP KMS cloud integration tests complete$(RESET)"
+
+# The tests beside the live AWS and GCP tests that need no credentials and reach
+# no cloud service: they prove when those refuse to run and that they create no key.
+CLOUD_OPT_IN_TESTS_awskms := TestCloudRunRefusal TestCloudAccountRefusal TestCloudKeyRefusal \
+	TestAWSKMSCloudIntegration_RefusesWithoutOptIn \
+	TestAWSKMSCloudIntegration_RefusesAnotherAccount \
+	TestAWSKMSCloudIntegration_UsesNamedKeysOnly
+CLOUD_OPT_IN_TESTS_gcpkms := TestCloudRunRefusal TestCloudAccountRefusal \
+	TestGCPKMSCloudIntegration_RefusesWithoutOptIn \
+	TestGCPKMSCloudIntegration_UsesNamedKeysOnly \
+	TestCloudTargetLeavesRefusalToTest TestCloudOptInTargetNeedsMatch
+
+.PHONY: test-cloud-opt-in
+## test-cloud-opt-in: Test when the live AWS and GCP KMS tests refuse to run (no credentials, no cloud calls)
+# go test succeeds when -run matches nothing, so each named test must report PASS.
+test-cloud-opt-in:
+	@set -e; for suite in $(foreach b,awskms gcpkms,"$(b) $(strip $(CLOUD_OPT_IN_TESTS_$(b)))"); do \
+		set -- $$suite; backend=$$1; shift; \
+		run=$$(IFS='|'; echo "$$*"); \
+		rc=0; out=$$($(GO) test -race -count=1 -v -tags="$(call go_tags,cloud_integration $$backend)" \
+			-run "^($$run)\$$" ./test/integration/$$backend/ 2>&1) || rc=$$?; \
+		printf '%s\n' "$$out"; \
+		[ "$$rc" -eq 0 ] || exit "$$rc"; \
+		for name in "$$@"; do \
+			case "$$out" in \
+				*"--- PASS: $$name ("*) ;; \
+				*) echo "$(RED)ERROR: $$name did not run under the $$backend tag$(RESET)" >&2; exit 1 ;; \
+			esac; \
+		done; \
+	done
 
 .PHONY: integration-test-cloud-azure
 ## integration-test-cloud-azure: Run Azure Key Vault integration tests against REAL Azure service (costs money!)

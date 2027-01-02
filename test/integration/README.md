@@ -109,6 +109,32 @@ The compose files also pass the tags `codec_cbor codec_json codec_msgpack gms_pu
 - **Tags**: `integration gcpkms`
 - **Port**: 4588
 
+### Live AWS KMS and GCP Cloud KMS
+- **Service**: The real AWS KMS or Cloud KMS, which may charge for the requests
+- **Purpose**: Sign and verify with existing ML-DSA keys; the tests create, rotate, change and delete no key
+- **Targets**: `make integration-test-cloud-aws`, `make integration-test-cloud-gcp`
+- **Tags**: `cloud_integration awskms`, `cloud_integration gcpkms`
+- **Without the variables below**: the live test fails and names the one that is missing
+
+| Variable | Suite | Value |
+|---|---|---|
+| `XKMS_CLOUD_TEST_FREE_TIER` | both | `true`: the account is a free-tier account |
+| `XKMS_CLOUD_TEST_SPENDING_CEILING_USD` | both | The spending ceiling configured on the account, a positive amount |
+| `XKMS_CLOUD_TEST_AWS_ACCOUNT_ID` | AWS | The account both statements are about |
+| `XKMS_CLOUD_TEST_AWS_MLDSA_KEYS` | AWS | Comma-separated ML-DSA signing keys: key ID, key ARN, alias name or alias ARN |
+| `XKMS_CLOUD_TEST_GCP_PROJECT_ID` | GCP | The project both statements are about |
+| `XKMS_CLOUD_TEST_GCP_MLDSA_KEYS` | GCP | Comma-separated ML-DSA key versions, each the newest enabled version of its key: `projects/P/locations/L/keyRings/R/cryptoKeys/K/cryptoKeyVersions/N` |
+| `GCP_PROJECT_ID` | GCP | The project the run uses |
+
+The AWS test fails before it loads a credential when a key ARN is of another
+account. It then asks AWS STS which account the credentials belong to, and fails
+before the first AWS KMS call when it is not the named one. The GCP test compares
+`GCP_PROJECT_ID` and the project of each key with the named project, and fails
+before it loads a credential when one differs. The credentials and the AWS region come from the
+provider's usual configuration.
+
+`make test-cloud-opt-in` tests these rules with no credentials and no cloud call.
+
 ### Azure Key Vault (Mock Client)
 - **Service**: None (the tests use a mock client)
 - **Purpose**: Test Azure Key Vault integration
