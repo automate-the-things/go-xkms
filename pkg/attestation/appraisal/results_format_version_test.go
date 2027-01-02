@@ -236,6 +236,108 @@ func TestResults_RecordReplacesAnUnreadableClock(t *testing.T) {
 	}
 }
 
+// A stored record of the current version whose result does not decode still
+// orders by its clock: an older quote leaves its bytes as they are, and a
+// quote that is not older replaces it.
+func TestResults_RecordOrdersAnUndecodableResultByItsClock(t *testing.T) {
+	ctx := context.Background()
+	record := fmt.Sprintf(`{"subject":"s","result":{"format_version":%d,"id":7},"quote_clock":{"clock":200}}`, appraisal.ResultFormatVersion)
+	for _, atomic := range []bool{true, false} {
+		t.Run(fmt.Sprintf("atomic %v", atomic), func(t *testing.T) {
+			memory := appraisaltest.NewMemoryStore()
+			var store appraisal.ResultStore = memory
+			if !atomic {
+				store = plainStore{memory}
+			}
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{Clock: 200}); err != nil {
+				t.Fatal(err)
+			}
+			overwriteOnly(t, memory, record)
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err == nil || found || got != nil {
+				t.Fatalf("Latest = %+v, %v, %v; want an error and no record", got, found, err)
+			}
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 100}); err != nil {
+				t.Fatal(err)
+			}
+			if _, after := onlyRecord(t, memory); string(after) != record {
+				t.Fatalf("an older quote changed the stored record to %s, want %s", after, record)
+			}
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{Clock: 200}); err != nil {
+				t.Fatal(err)
+			}
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found || got.Result.ID != "new" {
+				t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+			}
+		})
+	}
+}
+
+// nullClocks are quote clocks with an explicit null where the clock or a
+// counter of it belongs. A null read as zero would order the record.
+func nullClocks() map[string]string {
+	return map[string]string{
+		"clock":         `{"reset_count":8,"clock":null}`,
+		"restart count": `{"reset_count":8,"restart_count":null,"clock":200}`,
+		"reset count":   `{"reset_count":null,"restart_count":3,"clock":200}`,
+		"every counter": `{"reset_count":null,"restart_count":null,"clock":null}`,
+		"quote clock":   `null`,
+	}
+}
+
+// A null counter is no zero: a record that has one orders nothing, so the
+// appraisal of a quote with a lower reset count replaces it.
+func TestResults_RecordReplacesANullCounter(t *testing.T) {
+	ctx := context.Background()
+	for name, stored := range nullClocks() {
+		for _, version := range []int{appraisal.ResultFormatVersion, appraisal.ResultFormatVersion + 1} {
+			t.Run(fmt.Sprintf("%s, version %d", name, version), func(t *testing.T) {
+				store := appraisaltest.NewMemoryStore()
+				results := newResults(t, store)
+				if err := results.Record(ctx, formatTenant, akPEM, currentResult("old"), appraisal.QuoteClock{ResetCount: 8}); err != nil {
+					t.Fatal(err)
+				}
+				overwriteOnly(t, store, fmt.Sprintf(`{"subject":"s","result":{"format_version":%d,"id":"old"},"quote_clock":%s}`, version, stored))
+				if err := results.Record(ctx, formatTenant, akPEM, currentResult("new"), appraisal.QuoteClock{ResetCount: 7}); err != nil {
+					t.Fatal(err)
+				}
+				if got, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found || got.Result.ID != "new" {
+					t.Fatalf("Latest = %+v, %v, %v; want the new record", got, found, err)
+				}
+			})
+		}
+	}
+}
+
+// A record of the current version whose clock has a null is refused by
+// Latest and left out by List: its clock is not read as zero. A counter that
+// is left out is zero.
+func TestResults_RefusesANullCounter(t *testing.T) {
+	ctx := context.Background()
+	for name, stored := range nullClocks() {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			if err := results.Record(ctx, formatTenant, akPEM, currentResult("r1"), appraisal.QuoteClock{ResetCount: 8}); err != nil {
+				t.Fatal(err)
+			}
+			record := fmt.Sprintf(`{"subject":"s","result":{"format_version":%d,"id":"r1"},"quote_clock":`, appraisal.ResultFormatVersion)
+			overwriteOnly(t, store, record+`{"reset_count":8}}`)
+			want := appraisal.QuoteClock{ResetCount: 8}
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err != nil || !found || got.QuoteClock != want {
+				t.Fatalf("Latest without the other counters = %+v, %v, %v; want them zero", got, found, err)
+			}
+			overwriteOnly(t, store, record+stored+`}`)
+			if got, found, err := results.Latest(ctx, formatTenant, akPEM); err == nil || found || got != nil {
+				t.Fatalf("Latest = %+v, %v, %v; want an error and no record", got, found, err)
+			}
+			if list, err := results.List(ctx, formatTenant); err != nil || len(list) != 0 {
+				t.Fatalf("List = %+v, %v; want no record", list, err)
+			}
+		})
+	}
+}
+
 // A stored record that does not decode is an error to Latest and Get, never a
 // result; List leaves it out and a new result replaces it.
 func TestResults_RefusesARecordThatDoesNotDecode(t *testing.T) {
@@ -382,7 +484,11 @@ func overwriteOnly(t *testing.T, store *appraisaltest.MemoryStore, data string) 
 // signedLayerToken is a compact JWS whose payload carries jti and layer;
 // GetLayer reads it without verifying, so the signature is a placeholder.
 func signedLayerToken(jti, layer string) string {
-	payload := `{"jti":"` + jti + `","layer":"` + layer + `"}`
+	return signedPayloadToken(`{"jti":"` + jti + `","layer":"` + layer + `"}`)
+}
+
+// signedPayloadToken is a compact JWS of payload with a placeholder signature.
+func signedPayloadToken(payload string) string {
 	return "eyJhbGciOiJFUzI1NiJ9." + base64.RawURLEncoding.EncodeToString([]byte(payload)) + ".c2ln"
 }
 
@@ -471,6 +577,47 @@ func TestResults_GetLayerChecksTheTokenUnderTheLayerKey(t *testing.T) {
 			}
 			if err != nil || !found || got.ID != tc.wantID || len(got.Results) != 1 || got.Results[0] != vm {
 				t.Fatalf("GetLayer = %+v, %v, %v; want the one vm token of record %s", got, found, err, tc.wantID)
+			}
+		})
+	}
+}
+
+// The identifier of a layer's token counts under the exact member name jti
+// only: a payload with another spelling of it names no layer, whatever the
+// order of the two and whatever each holds, so the layer is read from the
+// record of the whole appraisal or not found.
+func TestResults_GetLayerRefusesAnotherSpellingOfTheID(t *testing.T) {
+	ctx := context.Background()
+	const id = "0102030405060708090a0b0c0d0e0f10"
+	layerID := appraisal.LayerResultID(id, "vm")
+	otherID := appraisal.LayerResultID("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "vm")
+	vm := signedLayerToken(layerID, "vm")
+	for name, payload := range map[string]string{
+		"only another spelling":                `{"JTI":"` + layerID + `","layer":"vm"}`,
+		"the layer, then another in JTI":       `{"jti":"` + layerID + `","JTI":"` + otherID + `","layer":"vm"}`,
+		"another in JTI, then the layer":       `{"JTI":"` + otherID + `","jti":"` + layerID + `","layer":"vm"}`,
+		"another, then the layer in JTI":       `{"jti":"` + otherID + `","JTI":"` + layerID + `","layer":"vm"}`,
+		"the layer in JTI, then another":       `{"JTI":"` + layerID + `","jti":"` + otherID + `","layer":"vm"}`,
+		"the layer, then the layer in Jti too": `{"jti":"` + layerID + `","Jti":"` + layerID + `","layer":"vm"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			results := newResults(t, appraisaltest.NewMemoryStore())
+			kept := currentResult(layerID)
+			kept.Results = []string{signedPayloadToken(payload)}
+			if err := results.Keep(ctx, formatTenant, kept); err != nil {
+				t.Fatalf("Keep the layer: %v", err)
+			}
+			if got, found, err := results.GetLayer(ctx, formatTenant, id, "vm"); err != nil || found || got != nil {
+				t.Errorf("GetLayer = %+v, %v, %v; want none", got, found, err)
+			}
+			whole := currentResult(id)
+			whole.Results = []string{signedPayloadToken(payload), vm}
+			if err := results.Keep(ctx, formatTenant, whole); err != nil {
+				t.Fatalf("Keep the appraisal: %v", err)
+			}
+			got, found, err := results.GetLayer(ctx, formatTenant, id, "vm")
+			if err != nil || !found || got.ID != id || len(got.Results) != 1 || got.Results[0] != vm {
+				t.Errorf("GetLayer = %+v, %v, %v; want the one sound vm token of the whole record", got, found, err)
 			}
 		})
 	}

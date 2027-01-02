@@ -81,6 +81,27 @@ func (k *selfComparingPublicKey) Equal(x crypto.PublicKey) bool {
 	return ok && k.name == other.name
 }
 
+// encodedPublicKey is a public key type that is its encoding and compares it.
+type encodedPublicKey []byte
+
+func (k encodedPublicKey) Equal(x crypto.PublicKey) bool {
+	switch other := x.(type) {
+	case encodedPublicKey:
+		return bytes.Equal(k, other)
+	case *encodedPublicKey:
+		return other != nil && bytes.Equal(k, *other)
+	}
+	return false
+}
+
+// textPublicKey is a public key type that is its encoding as text.
+type textPublicKey string
+
+func (k textPublicKey) Equal(x crypto.PublicKey) bool {
+	other, ok := x.(textPublicKey)
+	return ok && k == other
+}
+
 // recordingSigner counts the signatures asked of it.
 type recordingSigner struct {
 	pub    crypto.PublicKey
@@ -153,6 +174,9 @@ func TestOpaqueKey_SignsOnlyWithTheKeyItShows(t *testing.T) {
 		{"type with Equal", &selfComparingPublicKey{"a", []byte{1}}, &selfComparingPublicKey{"a", []byte{2}}, true},
 		{"type with Equal and an empty optional field", &selfComparingPublicKey{"a", []byte{}}, &selfComparingPublicKey{name: "a"}, true},
 		{"another key of a type with Equal", &selfComparingPublicKey{name: "a"}, &selfComparingPublicKey{name: "b"}, false},
+		{"encoding with Equal", encodedPublicKey{1, 2}, encodedPublicKey{1, 2}, true},
+		{"another encoding with Equal", encodedPublicKey{1, 2}, encodedPublicKey{1, 3}, false},
+		{"text with Equal", textPublicKey("a"), textPublicKey("a"), true},
 		{"signer without a public key", rsaKey, nil, false},
 		{"ML-DSA", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: mldsaKey.Algorithm, Key: bytes.Clone(mldsaKey.Key)}, true},
 		{"another ML-DSA key", mldsaKey, newMLDSA(t), false},
@@ -225,6 +249,10 @@ func TestOpaqueKey_DoesNotSignWithoutACompletePublicKey(t *testing.T) {
 		{"provider key by value without bytes", providerPublicKey{"alg", []byte{1}}, providerPublicKey{Algorithm: "alg"}},
 		{"pointer to no bytes", &[]byte{1}, new([]byte)},
 		{"pointer to an empty slice", &[]byte{1}, &[]byte{}},
+		{"nil encoding with Equal", encodedPublicKey{1}, encodedPublicKey(nil)},
+		{"empty encoding with Equal", encodedPublicKey{1}, encodedPublicKey{}},
+		{"pointer to an empty encoding with Equal", &encodedPublicKey{1}, &encodedPublicKey{}},
+		{"empty text with Equal", textPublicKey("a"), textPublicKey("")},
 		{"nil ML-DSA key", mldsaKey, (*quantum.MLDSAPublicKey)(nil)},
 		{"ML-DSA key without bytes", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: mldsaKey.Algorithm}},
 		{"short ML-DSA key", mldsaKey, &quantum.MLDSAPublicKey{Algorithm: mldsaKey.Algorithm, Key: mldsaKey.Key[1:]}},
