@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage/hardware"
 
@@ -227,8 +228,26 @@ func (b *Backend) DeriveKeyECDH(
 	return derivedKey, nil
 }
 
-// ensureP11Context initializes the low-level PKCS#11 context if not already done.
-// Must be called with b.mu held.
+// openedModule is the module a backend opened itself: its own context, and its
+// hold on the module that the other users in the process share.
+type openedModule struct {
+	ctx  *pkcs11.Ctx
+	hold *pkcs11module.Hold
+}
+
+// close gives the hold back, which finalizes the module if this was its last
+// user, and unloads the context.
+func (m *openedModule) close() error {
+	defer m.ctx.Destroy()
+	return m.hold.Release()
+}
+
+// ensureP11Context opens the configured module if the backend has no context
+// yet. It joins a module that another counted user initialized, and Close gives
+// back what it took. It refuses one that a part of the program initialized
+// which does not share it: the module may want its calls one at a time, and
+// the users of the session pool call it directly. Must be called with b.mu
+// held.
 func (b *Backend) ensureP11Context() error {
 	if b.p11ctx != nil {
 		return nil
@@ -238,15 +257,30 @@ func (b *Backend) ensureP11Context() error {
 	if p == nil {
 		return &errs.Message{Msg: fmt.Sprintf("failed to load PKCS#11 library: %s", b.config.Library)}
 	}
-
-	if err := p.Initialize(); err != nil {
-		if !isCKR(err, pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED) {
-			return &errs.Wrapped{Msg: "failed to initialize PKCS#11", Err: err}
-		}
+	hold, err := pkcs11module.AcquireOwned(b.config.Library, initializeModule(p), pkcs11module.Finalizer[pkcs11.Error](p.Finalize))
+	if err != nil {
+		p.Destroy()
+		return err
 	}
 
 	b.p11ctx = p
+	b.module = &openedModule{ctx: p, hold: hold}
 	return nil
+}
+
+// initializeModule returns the function that initializes p's module and
+// reports whether it did, or found the module initialized.
+func initializeModule(p *pkcs11.Ctx) func() (bool, error) {
+	return func() (bool, error) {
+		err := p.Initialize()
+		if isCKR(err, pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED) {
+			return false, nil
+		}
+		if err != nil {
+			return false, &errs.Wrapped{Msg: "failed to initialize PKCS#11", Err: err}
+		}
+		return true, nil
+	}
 }
 
 // findPrivateKeyHandle finds a private key object by its attributes.

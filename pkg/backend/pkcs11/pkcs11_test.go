@@ -326,8 +326,7 @@ func TestBackend_Close(t *testing.T) {
 
 		b := &Backend{
 			config: config,
-			// Simulate having a context
-			ownsP11ctx: true,
+			pool:   &SessionPool{}, // Simulate having a context
 		}
 
 		if err := b.Close(); err != nil {
@@ -350,8 +349,7 @@ func TestBackend_Close(t *testing.T) {
 		b := &Backend{
 			config: config,
 
-			p11ctx:     nil, // Would be actual context in real scenario
-			ownsP11ctx: true,
+			p11ctx: nil, // Would be actual context in real scenario
 		}
 
 		if err := b.Close(); err != nil {
@@ -1166,8 +1164,9 @@ func TestBackend_EdgeCases(t *testing.T) {
 	})
 }
 
-// TestBackend_OwnsCtxFlag verifies the ownsP11ctx flag behavior.
-func TestBackend_OwnsCtxFlag(t *testing.T) {
+// TestBackend_OwnsNoModuleItCouldNotOpen verifies that a backend records a
+// module of its own only once it opened one, and closes either way.
+func TestBackend_OwnsNoModuleItCouldNotOpen(t *testing.T) {
 	tempDir := t.TempDir()
 	tempLib := filepath.Join(tempDir, "libtest.so")
 	if err := os.WriteFile(tempLib, []byte("test"), 0644); err != nil {
@@ -1181,16 +1180,19 @@ func TestBackend_OwnsCtxFlag(t *testing.T) {
 		t.Fatalf("NewBackend() failed: %v", err)
 	}
 
-	// Initially ownsP11ctx should be false
-	if b.ownsP11ctx {
-		t.Error("NewBackend() should set ownsP11ctx to false")
+	if b.module != nil {
+		t.Error("NewBackend() should open no module")
 	}
 
-	// Set ownsP11ctx to true to test Close behavior
-	b.ownsP11ctx = true
+	if err := b.ensureP11Context(); err == nil {
+		t.Error("ensureP11Context() should fail for a file that is no library")
+	}
+	if b.module != nil || b.p11ctx != nil {
+		t.Error("a module that did not load should not be recorded")
+	}
 
 	if err := b.Close(); err != nil {
-		t.Errorf("Close() with ownsP11ctx=true error = %v", err)
+		t.Errorf("Close() error = %v", err)
 	}
 }
 
@@ -1775,8 +1777,7 @@ func TestBackend_Close_WithPanic(t *testing.T) {
 		config: config,
 		// Setting ctx to non-nil but invalid will cause Close to potentially panic
 		// The defer recover should handle it
-		pool:       &SessionPool{},
-		ownsP11ctx: true,
+		pool: &SessionPool{},
 	}
 
 	// Close should not panic even if internal operations fail

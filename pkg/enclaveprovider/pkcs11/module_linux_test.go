@@ -1,3 +1,5 @@
+//go:build !android
+
 package pkcs11
 
 import (
@@ -5,13 +7,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"unsafe"
 
+	enclave "github.com/jeremyhahn/go-enclave"
 	"github.com/stretchr/testify/require"
+
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 )
 
 // buildModule builds testdata/layout_module.c with the C compiler of the
@@ -325,6 +331,37 @@ func TestModule_NoFunctionListRefused(t *testing.T) {
 	}
 }
 
+// TestModule_UnknownFunctionListRefused: a list of a version this package does
+// not know is refused by its version. The module has nothing but the version,
+// at the end of a page before one that cannot be read, so reading on would end
+// the test program.
+func TestModule_UnknownFunctionListRefused(t *testing.T) {
+	for _, v := range []string{"1.0", "2.0", "4.0"} {
+		t.Run(v, func(t *testing.T) {
+			major, minor, _ := strings.Cut(v, ".")
+			path := filepath.Join(t.TempDir(), "version_module.so")
+			compileModule(t, path, filepath.Join("testdata", "version_module.c"), "-DMAJOR="+major, "-DMINOR="+minor)
+			for range 2 {
+				m, err := openModule(path)
+				require.Nil(t, m)
+				requireRefused(t, err, path, ErrNoFunctionList)
+				require.Contains(t, err.Error(), "version "+v+",")
+			}
+		})
+	}
+}
+
+// TestModule_KnownFunctionListVersions: a list of another version that has the
+// functions of 2.40 in their places is accepted.
+func TestModule_KnownFunctionListVersions(t *testing.T) {
+	for _, v := range []string{"2,1", "2,20", "3,0", "3,2"} {
+		t.Run(v, func(t *testing.T) {
+			m := open(t, buildModule(t, "-DLIST_VERSION="+v))
+			require.Equal(t, ckrOK, m.call(fnCloseSession, 1))
+		})
+	}
+}
+
 // requireTokenError asserts that err carries what f answered.
 func requireTokenError(t *testing.T, err error, f function, value uint64) {
 	t.Helper()
@@ -414,8 +451,128 @@ func TestModule_ConcurrentUsers(t *testing.T) {
 	require.Equal(t, ckrCryptokiNotInitialized, lib.call(fnFinalize, 0))
 }
 
+// holdBeside takes a hold on the module at path as another part of the program
+// does that calls the module by a binding of its own, and takes no part in the
+// loader's.
+func holdBeside(t *testing.T, path string) (*library, *pkcs11module.Hold) {
+	t.Helper()
+	lib, err := loadLibrary(path)
+	require.NoError(t, err)
+	hold, err := pkcs11module.Acquire(path, func() (bool, error) {
+		rv := lib.call(fnInitialize, 0)
+		if rv == ckrCryptokiAlreadyInitialized {
+			return false, nil
+		}
+		return rv == ckrOK, answered(fnInitialize, rv)
+	}, func() error { return answered(fnFinalize, lib.call(fnFinalize, 0)) })
+	require.NoError(t, err)
+	return lib, hold
+}
+
+// TestModule_SharedWithAnotherPart: whoever of the loader and another counted
+// part of the program opens the module first and closes it first, the other
+// one still calls it, and the last one finalizes it.
+func TestModule_SharedWithAnotherPart(t *testing.T) {
+	t.Run("the loader first", func(t *testing.T) {
+		path := buildModule(t)
+		m, err := openModule(path)
+		require.NoError(t, err)
+		another, hold := holdBeside(t, path)
+		require.NoError(t, m.close())
+		require.Equal(t, ckrOK, another.call(fnCloseSession, 1), "the loader finalized the module under another user")
+		require.NoError(t, hold.Release())
+		require.Equal(t, 1, count(t, another, fnInitialize))
+		require.Equal(t, 1, count(t, another, fnFinalize))
+	})
+
+	t.Run("the other part first", func(t *testing.T) {
+		path := buildModule(t)
+		another, hold := holdBeside(t, path)
+		m, err := openModule(path)
+		require.NoError(t, err)
+		require.NoError(t, hold.Release())
+		require.Equal(t, ckrOK, m.call(fnCloseSession, 1), "another user finalized the module under the loader")
+		require.NoError(t, m.close())
+		require.Equal(t, 1, count(t, another, fnInitialize))
+		require.Equal(t, 1, count(t, another, fnFinalize))
+	})
+}
+
+// TestModule_CallsOfAForeignModuleDoNotOverlap: a null argument lets a module
+// assume that calls come one at a time. When another part of the program
+// initialized it so, the calls of all counted users do.
+func TestModule_CallsOfAForeignModuleDoNotOverlap(t *testing.T) {
+	// callFromThreeUsers makes calls that each wait in the module for another
+	// one, and returns what the last one noted. The third user has a binding of
+	// its own.
+	callFromThreeUsers := func(t *testing.T, path string, milliseconds uintptr) string {
+		users := [2]*module{open(t, path), open(t, path)}
+		lib, hold := holdBeside(t, path)
+		defer func() { require.NoError(t, hold.Release()) }()
+		calling := [3]func(function, ...uintptr) ulong{users[0].call, users[1].call, func(f function, args ...uintptr) ulong {
+			return pkcs11module.Call(hold, func() ulong { return lib.call(f, args...) })
+		}}
+		var calls sync.WaitGroup
+		for i := range 9 {
+			calls.Go(func() {
+				if rv := calling[i%3](fnGenerateRandom, 1, 0, milliseconds); rv != ckrOK {
+					t.Errorf("C_GenerateRandom answered %#x", rv)
+				}
+			})
+		}
+		calls.Wait()
+		return lastCall(t, users[0].lib)
+	}
+
+	t.Run("initialized by another part", func(t *testing.T) {
+		path := buildModule(t)
+		another, err := loadLibrary(path)
+		require.NoError(t, err)
+		require.Equal(t, ckrOK, another.call(fnInitialize, 0))
+		require.Equal(t, "C_GenerateRandom returned overlapped=0", callFromThreeUsers(t, path, 20))
+	})
+
+	t.Run("control: initialized by the loader", func(t *testing.T) {
+		require.Equal(t, "C_GenerateRandom returned overlapped=1", callFromThreeUsers(t, buildModule(t), 60_000))
+	})
+}
+
 // TestModule_NoOSLockingRefused: a module that cannot use the operating
 // system's locks is refused, and holds no user.
+// TestModule_CloseWaitsForCalls: close finalizes the module only after a call
+// that is inside it has returned.
+func TestModule_CloseWaitsForCalls(t *testing.T) {
+	m, err := openModule(buildModule(t))
+	require.NoError(t, err)
+
+	called := make(chan ulong, 1)
+	go func() { called <- m.call(fnWaitForSlotEvent, 0, 0, 0) }()
+	require.Equal(t, ckrOK, m.call(fnGetFunctionStatus, 1), "no call is held in the module")
+
+	closed := make(chan error, 1)
+	go func() { closed <- m.close() }()
+	// A reader is refused as soon as close asks for the lock, which the held
+	// call still has.
+	for m.mu.TryRLock() {
+		m.mu.RUnlock()
+		select {
+		case err := <-closed:
+			t.Fatalf("close returned while a call was inside the module: %v", err)
+		default:
+			runtime.Gosched()
+		}
+	}
+	require.Zero(t, count(t, m.lib, fnFinalize), "the module was finalized under a call")
+
+	require.Equal(t, ckrOK, m.lib.call(fnCancelFunction, 1))
+	require.Equal(t, ckrOK, <-called)
+	require.NoError(t, <-closed)
+	calls := record(t, m.lib)
+	require.Equal(t, []string{"C_WaitForSlotEvent returned", "C_Finalize pReserved=0x0"}, calls[len(calls)-2:])
+
+	require.Equal(t, ckrCryptokiNotInitialized, m.lib.call(fnCloseSession, 1), "the C module answers after C_Finalize")
+}
+
 func TestModule_NoOSLockingRefused(t *testing.T) {
 	path := buildModule(t, "-DINITIALIZE_ANSWERS=CKR_CANT_LOCK")
 	for attempt := range 2 {
@@ -447,6 +604,85 @@ func TestModule_FinalizeFailureReported(t *testing.T) {
 	require.NoError(t, err)
 	requireTokenError(t, m.close(), fnFinalize, 0x30)
 	require.NoError(t, m.close())
+}
+
+// TestModule_FinalizedByAnotherPart: a module that another part of the program
+// finalized and initialized again is that part's.
+func TestModule_FinalizedByAnotherPart(t *testing.T) {
+	path := buildModule(t)
+	m, err := openModule(path)
+	require.NoError(t, err)
+	require.Equal(t, ckrOK, m.lib.call(fnFinalize, 0))
+	err = m.close()
+	require.ErrorIs(t, err, pkcs11module.ErrNotInitialized)
+	requireTokenError(t, err, fnFinalize, uint64(ckrCryptokiNotInitialized))
+
+	require.Equal(t, ckrOK, m.lib.call(fnInitialize, 0))
+	again, err := openModule(path)
+	require.NoError(t, err)
+	require.True(t, again.hold.Foreign())
+	require.NoError(t, again.close())
+	require.Equal(t, ckrOK, m.lib.call(fnFinalize, 0), "the loader finalized a module that is not its own")
+}
+
+// TestModule_FailedFinalizeRepeated: a module that could not be finalized is
+// still this package's to finalize. The next user uses it and finalizes it.
+func TestModule_FailedFinalizeRepeated(t *testing.T) {
+	path := buildModule(t, "-DFINALIZE_ANSWERS=CKR_DEVICE_ERROR", "-DFINALIZE_FAILURES=1")
+	m, err := openModule(path)
+	require.NoError(t, err)
+	requireTokenError(t, m.close(), fnFinalize, 0x30)
+
+	again, err := openModule(path)
+	require.NoError(t, err)
+	require.Equal(t, ckrOK, again.call(fnCloseSession, 1))
+	require.NoError(t, again.close())
+	require.Equal(t, 2, count(t, m.lib, fnFinalize))
+	require.Equal(t, ckrCryptokiNotInitialized, m.lib.call(fnCloseSession, 1), "the module was left initialized")
+}
+
+// TestModule_CleanupFailureAfterInitialize: when the memory of the arguments
+// cannot be released, the module is refused, and what C_Initialize answered
+// decides alone whether it is to be finalized. The module spoils the memory
+// itself, by a write to the byte before it.
+func TestModule_CleanupFailureAfterInitialize(t *testing.T) {
+	t.Run("initialized", func(t *testing.T) {
+		path := buildModule(t, "-DINITIALIZE_UNDERRUNS=1")
+		m, err := openModule(path)
+		require.Nil(t, m)
+		require.ErrorIs(t, err, enclave.ErrEnclaveCorrupted)
+
+		lib, err := loadLibrary(path)
+		require.NoError(t, err)
+		require.Equal(t, 1, count(t, lib, fnFinalize))
+		require.Equal(t, ckrCryptokiNotInitialized, lib.call(fnCloseSession, 1), "the module was left initialized")
+		require.Equal(t, ckrOK, open(t, path).call(fnCloseSession, 1))
+	})
+
+	t.Run("initialized, and not finalized", func(t *testing.T) {
+		path := buildModule(t, "-DINITIALIZE_UNDERRUNS=1", "-DFINALIZE_ANSWERS=CKR_DEVICE_ERROR", "-DFINALIZE_FAILURES=1")
+		m, err := openModule(path)
+		require.Nil(t, m)
+		require.ErrorIs(t, err, enclave.ErrEnclaveCorrupted)
+		requireTokenError(t, err, fnFinalize, 0x30)
+
+		again, err := openModule(path)
+		require.NoError(t, err)
+		require.NoError(t, again.close())
+		require.Equal(t, ckrCryptokiNotInitialized, again.lib.call(fnCloseSession, 1), "the module was left initialized")
+	})
+
+	t.Run("refused", func(t *testing.T) {
+		path := buildModule(t, "-DINITIALIZE_UNDERRUNS=1", "-DINITIALIZE_ANSWERS=CKR_CANT_LOCK")
+		m, err := openModule(path)
+		require.Nil(t, m)
+		requireRefused(t, err, path, ErrNoOSLocking)
+		require.ErrorIs(t, err, enclave.ErrEnclaveCorrupted)
+
+		lib, err := loadLibrary(path)
+		require.NoError(t, err)
+		require.Zero(t, count(t, lib, fnFinalize))
+	})
 }
 
 // TestModule_MissingFunctionNotCalled: a function that is null in the list is
