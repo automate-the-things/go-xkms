@@ -338,7 +338,9 @@ delivered chain (`adoptEnrollment`), and caches and presents its leaf with the
 ones on a path that verified for both TLS client and TLS server authentication
 (`verifyLeafAgainstAnchor`). An expired or one-sided intermediate in the anchor
 bundle therefore does not hide its renewal in the delivered chain. A start from the cache and the first node's own certificate
-follow the same rule. The roots of the bootstrapped anchor stay the only trust
+follow the same rule. A first node with `cluster_ca_cn` set takes its
+intermediates from the CA bundle and from the certificates the CA stores
+(`issuerCertificates`). It fails before it signs when they give no such path. The roots of the bootstrapped anchor stay the only trust
 anchors: a chain that ends at another root fails with
 `*clusterca.ErrAnchorMismatch`, whatever root was delivered with it.
 
