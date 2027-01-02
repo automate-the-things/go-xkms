@@ -34,6 +34,11 @@ type sessions struct {
 
 	closing   chan struct{}
 	closeOnce sync.Once
+
+	// unclosed holds the sessions no call uses any more and the token has not
+	// confirmed closed. Each is tried again until it has.
+	mu       sync.Mutex
+	unclosed []ulong
 }
 
 // openSessions opens size sessions, or as many as the token still allows when
@@ -47,10 +52,7 @@ func openSessions(module cryptoki, slot ulong, size int) (*sessions, error) {
 			if len(opened) > 0 && failedWith(err, ckrSessionCount) {
 				break
 			}
-			for _, session := range opened {
-				err = errors.Join(err, s.end(session))
-			}
-			return nil, err
+			return nil, errors.Join(err, s.end(opened...))
 		}
 		opened = append(opened, session)
 	}
@@ -112,7 +114,8 @@ func (s *sessions) take(ctx context.Context) (ulong, error) {
 // replace closes session and gives the one that takes its place. The new one
 // is opened first: closing the process's last session with a token ends the
 // login. If the token opens none now, the place stays empty, and the next
-// call to take it opens its session or reports why it cannot.
+// call to take it opens its session or reports why it cannot. A session that
+// does not close is kept apart, and tried again at the next replace or close.
 func (s *sessions) replace(session ulong) (ulong, error) {
 	if session == ckInvalidHandle {
 		return ckInvalidHandle, nil
@@ -138,27 +141,44 @@ func (s *sessions) open() (ulong, error) {
 	return session, err
 }
 
-// end closes session. One the token has already closed is no failure.
-func (s *sessions) end(session ulong) error {
-	err := answered(fnCloseSession, s.module.call(fnCloseSession, uintptr(session)))
-	if failedWith(err, ckrSessionHandleInvalid) || failedWith(err, ckrSessionClosed) {
-		return nil
+// end closes the sessions given and those that did not close before. One the
+// token does not know, or has closed already, is no failure. It keeps each of
+// the others for the next end, and answers why it did not close.
+func (s *sessions) end(ended ...ulong) (err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var unclosed []ulong
+	for _, session := range append(s.unclosed, ended...) {
+		failure := answered(fnCloseSession, s.module.call(fnCloseSession, uintptr(session)))
+		if failure == nil || failedWith(failure, ckrSessionHandleInvalid) || failedWith(failure, ckrSessionClosed) {
+			continue
+		}
+		unclosed = append(unclosed, session)
+		err = errors.Join(err, failure)
 	}
+	s.unclosed = unclosed
 	return err
 }
 
 // close turns waiting and later calls away with [ErrClosed], waits for those
-// that hold a session, and closes every session. A second close does nothing.
-func (s *sessions) close() (err error) {
+// that hold a session, and closes every session. After an error it can be
+// called again, and tries those that did not close. Where all did, it does
+// nothing.
+func (s *sessions) close() error {
+	// Another close waits here until this one has every session.
 	s.closeOnce.Do(func() {
 		close(s.closing)
+		var ended []ulong
 		for range cap(s.free) {
 			if session := <-s.free; session != ckInvalidHandle {
-				err = errors.Join(err, s.end(session))
+				ended = append(ended, session)
 			}
 		}
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.unclosed = append(s.unclosed, ended...)
 	})
-	return err
+	return s.end()
 }
 
 // answered is nil for CKR_OK and a [TokenError] for any other value.

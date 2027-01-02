@@ -123,6 +123,9 @@ func NewBackendWithTPM(config *ExternalTPMConfig) (*Backend, error) {
 // NewBackend creates a new TPM2 backend instance.
 // The backend is initialized and ready for use upon return.
 func NewBackend(config *Config) (*Backend, error) {
+	if config == nil {
+		return nil, &errs.Detail{Err: ErrInvalidConfig, Detail: "config is nil"}
+	}
 	if err := config.Validate(); err != nil {
 		return nil, &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf("%v", err)}
 	}

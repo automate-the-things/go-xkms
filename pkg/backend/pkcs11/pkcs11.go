@@ -37,6 +37,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/internal/keyslot"
 	"github.com/jeremyhahn/go-xkms/internal/kmsprovenance"
 	"github.com/jeremyhahn/go-xkms/internal/loginca"
+	"github.com/jeremyhahn/go-xkms/internal/pkcs11module"
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
 
 	"github.com/jeremyhahn/go-xkms/pkg/backend"
@@ -108,8 +109,7 @@ type Backend struct {
 	config        *Config
 	p11ctx        *pkcs11.Ctx
 	pool          *SessionPool
-	ownsP11ctx    bool // tracks if this backend owns the *pkcs11.Ctx object (should Destroy)
-	ownsP11Init   bool // tracks if this backend's own C_Initialize call succeeded (should Finalize)
+	module        *openedModule // the module this backend opened itself; nil when it opened none
 	tracker       types.AEADSafetyTracker
 	supportsMLDSA bool // the token generates and signs with an ML-DSA set
 	supportsMLKEM bool // dynamically detected ML-KEM mechanism support
@@ -1131,14 +1131,12 @@ func (b *Backend) Close() error {
 		b.pool = nil
 	}
 
-	if b.p11ctx != nil && b.ownsP11ctx {
-		if b.ownsP11Init {
-			if finalizeErr := b.p11ctx.Finalize(); finalizeErr != nil {
-				err = errors.Join(err, finalizeErr)
-			}
+	if b.module != nil {
+		if b.p11ctx == b.module.ctx {
+			b.p11ctx = nil
 		}
-		b.p11ctx.Destroy()
-		b.p11ctx = nil
+		err = errors.Join(err, b.module.close())
+		b.module = nil
 	}
 
 	return err
@@ -1220,32 +1218,8 @@ func (b *Backend) Login() error {
 // Must be called with mutex held.
 func (b *Backend) loginUser(pin string) error {
 	// Initialize raw PKCS#11 context if not already done
-	if b.p11ctx == nil {
-		p := pkcs11.New(b.config.Library)
-		if p == nil {
-			return &errs.Message{Msg: fmt.Sprintf("failed to load PKCS#11 library: %s", b.config.Library)}
-		}
-		// C_Initialize/C_Finalize are process-global, not per-Ctx: only the
-		// backend whose call actually performed the initialization may
-		// Finalize it later. A backend that attaches to a library another
-		// backend already initialized (CKR_CRYPTOKI_ALREADY_INITIALIZED) must
-		// leave ownsP11Init false, or Close on both backends calls C_Finalize
-		// on the one shared module and the second call fails with
-		// CKR_CRYPTOKI_NOT_INITIALIZED (see errors.Join on Close's return).
-		// Destroying this backend's own *pkcs11.Ctx (unloading its private
-		// dlopen handle) is independent of that and always safe, so
-		// ownsP11ctx stays true regardless.
-		ownsInit := true
-		if err := p.Initialize(); err != nil {
-			if !isCKR(err, pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED) {
-				p.Destroy()
-				return &errs.Wrapped{Msg: "failed to initialize PKCS#11", Err: err}
-			}
-			ownsInit = false
-		}
-		b.p11ctx = p
-		b.ownsP11ctx = true
-		b.ownsP11Init = ownsInit
+	if err := b.ensureP11Context(); err != nil {
+		return err
 	}
 
 	// Resolve slot by token label or configured slot number
@@ -1310,30 +1284,29 @@ func (b *Backend) resolveSlot() (uint, error) {
 
 // initializeToken initializes a PKCS#11 token with SO and user PINs.
 // Must be called with mutex held.
-func (b *Backend) initializeToken(soPIN, userPIN string) (err error) {
+func (b *Backend) initializeToken(soPIN, userPIN string) error {
 	// Initialize low-level PKCS#11 context
 	p := pkcs11.New(b.config.Library)
 	if p == nil {
 		return &errs.Message{Msg: fmt.Sprintf("failed to load PKCS#11 library: %s", b.config.Library)}
 	}
 
-	if err := p.Initialize(); err != nil {
-		// Check if already initialized
-		if isCKR(err, pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED) {
-			p.Destroy()
-			return ErrAlreadyInitialized
-		}
-		p.Destroy()
-		return &errs.Wrapped{Msg: "failed to initialize PKCS#11", Err: err}
-	}
-
 	defer p.Destroy()
-	defer func() {
-		if finalizeErr := p.Finalize(); finalizeErr != nil {
-			err = errors.Join(err, finalizeErr)
-		}
-	}()
 
+	// C_InitToken fails while the token has a session, and another user of
+	// the module may have one open.
+	err := pkcs11module.Alone(b.config.Library, initializeModule(p), p.Finalize, func() error {
+		return b.setUpToken(p, soPIN, userPIN)
+	})
+	if errors.Is(err, pkcs11module.ErrInUse) {
+		return ErrAlreadyInitialized
+	}
+	return err
+}
+
+// setUpToken initializes the token and its user PIN in the initialized module.
+// It returns ErrAlreadyInitialized if the token is initialized.
+func (b *Backend) setUpToken(p *pkcs11.Ctx, soPIN, userPIN string) (err error) {
 	// Get token slot
 	slots, slotErr := p.GetSlotList(true)
 	if slotErr != nil {
@@ -2256,14 +2229,13 @@ func (b *Backend) Pool() *SessionPool {
 // PKCS#11 module manager can create a pool and share it with the backend.
 // The pool's slot is then the token of every key operation: KeyCustody,
 // DeriveKeyECDH and DeleteKey all run on its sessions, whatever slot the
-// configuration names.
+// configuration names. A module the backend opened before stays open until
+// Close, since the pool may run on it.
 func (b *Backend) SetSessionPool(pool *SessionPool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.pool = pool
 	b.p11ctx = pool.Ctx()
-	b.ownsP11ctx = false
-	b.ownsP11Init = false
 	b.probeQuantumMechanisms()
 }
 

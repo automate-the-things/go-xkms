@@ -109,14 +109,22 @@ type Cache struct {
 	maxSize    int
 	name       string
 	mu         sync.Mutex // Held by every writer; Get and Size read without it
+
+	// writes counts the calls of Set, and lastWrite holds the count at which
+	// each key was last written. Eviction goes by this order and not by the
+	// entry, whose times can be equal and whose fields a caller of Get can
+	// change. Both are guarded by mu.
+	writes    uint64
+	lastWrite map[string]uint64
 }
 
 // NewCache creates a new cache with the given name and max size. A max size
 // below one is taken as one.
 func NewCache(name string, maxSize int) *Cache {
 	return &Cache{
-		maxSize: max(maxSize, 1),
-		name:    name,
+		maxSize:   max(maxSize, 1),
+		name:      name,
+		lastWrite: make(map[string]uint64),
 	}
 }
 
@@ -133,7 +141,8 @@ func (c *Cache) Get(key string) (*CacheEntry, error) {
 	return entry, nil
 }
 
-// Set stores a value in the cache. Overwriting a key evicts nothing.
+// Set stores a value in the cache. Overwriting a key evicts nothing and makes
+// it the newest.
 func (c *Cache) Set(key string, value []byte, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -150,6 +159,8 @@ func (c *Cache) Set(key string, value []byte, ttl time.Duration) {
 		CreatedAt: now,
 		ExpiresAt: now.Add(ttl),
 	})
+	c.writes++
+	c.lastWrite[key] = c.writes
 	if !exists {
 		c.entryCount.Add(1)
 	}
@@ -162,42 +173,48 @@ func (c *Cache) Delete(key string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if _, loaded := c.entries.LoadAndDelete(key); loaded {
-		c.entryCount.Add(-1)
+	if _, loaded := c.entries.Load(key); loaded {
+		c.remove(key)
 		metrics.SetCacheSize(c.name, float64(c.entryCount.Load()))
 	}
 }
 
+// remove takes the entry stored under key out of the cache. The caller holds
+// c.mu and knows that the key is there.
+func (c *Cache) remove(key string) {
+	c.entries.Delete(key)
+	delete(c.lastWrite, key)
+	c.entryCount.Add(-1)
+}
+
 // makeRoom leaves space for one more entry in a full cache: it removes the
-// expired entries, then the oldest ones while the cache is still full. The
-// caller holds c.mu.
+// expired entries, then those written longest ago while the cache is still
+// full. The caller holds c.mu.
 func (c *Cache) makeRoom() {
 	if c.entryCount.Load() < int64(c.maxSize) {
 		return
 	}
 
 	now := time.Now()
-	var live []*CacheEntry
-	c.entries.Range(func(key, value any) bool {
-		entry := value.(*CacheEntry)
-		if now.After(entry.ExpiresAt) {
-			c.entries.Delete(key)
-			c.entryCount.Add(-1)
+	var live []string
+	c.entries.Range(func(k, value any) bool {
+		key := k.(string)
+		if now.After(value.(*CacheEntry).ExpiresAt) {
+			c.remove(key)
 		} else {
-			live = append(live, entry)
+			live = append(live, key)
 		}
 		return true
 	})
 
 	for c.entryCount.Load() >= int64(c.maxSize) && len(live) > 0 {
 		oldest := 0
-		for i, entry := range live {
-			if entry.CreatedAt.Before(live[oldest].CreatedAt) {
+		for i, key := range live {
+			if c.lastWrite[key] < c.lastWrite[live[oldest]] {
 				oldest = i
 			}
 		}
-		c.entries.Delete(live[oldest].Key)
-		c.entryCount.Add(-1)
+		c.remove(live[oldest])
 		live = append(live[:oldest], live[oldest+1:]...)
 	}
 }
@@ -216,6 +233,7 @@ func (c *Cache) Clear() {
 		c.entries.Delete(key)
 		return true
 	})
+	clear(c.lastWrite)
 	c.entryCount.Store(0)
 	metrics.SetCacheSize(c.name, 0)
 }

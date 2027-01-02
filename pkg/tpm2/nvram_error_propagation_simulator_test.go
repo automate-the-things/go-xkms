@@ -4,6 +4,9 @@
 package tpm2
 
 import (
+	"bytes"
+	"encoding/binary"
+	"errors"
 	"testing"
 
 	"github.com/google/go-tpm/tpm2"
@@ -288,6 +291,87 @@ func TestDeleteCertFromNVRAM_EveryCommandFailurePropagates(t *testing.T) {
 			h.TPM.transport = tr
 			return h.TPM.deleteCertFromNVRAM(tpm2.TPMHandle(nvramOwnerIndex), nil)
 		}
+	})
+}
+
+// failNthCommand fails the nth command with code cc and every command with
+// code alsoCC, and forwards the rest.
+type failNthCommand struct {
+	inner  transport.TPM
+	cc     tpm2.TPMCC
+	n      int
+	alsoCC tpm2.TPMCC
+}
+
+var (
+	errNthCommandFault  = errors.New("injected fault")
+	errAlsoCommandFault = errors.New("second injected fault")
+)
+
+func (f *failNthCommand) Send(cmd []byte) ([]byte, error) {
+	switch tpm2.TPMCC(binary.BigEndian.Uint32(cmd[6:10])) {
+	case f.cc:
+		if f.n--; f.n == 0 {
+			return nil, errNthCommandFault
+		}
+	case f.alsoCC:
+		return nil, errAlsoCommandFault
+	}
+	return f.inner.Send(cmd)
+}
+
+// TestNVWrite_RetryAfterWriteFailure: a failed write takes the index it had
+// just defined away again, whether or not an earlier chunk already changed
+// the index's Name, so the same write then succeeds.
+func TestNVWrite_RetryAfterWriteFailure(t *testing.T) {
+	newAttrs := func(t *testing.T, h *simHarness, secret []byte) *types.KeyAttributes {
+		ekAttrs, err := h.TPM.EKAttributes()
+		require.NoError(t, err)
+		return &types.KeyAttributes{
+			Parent:   ekAttrs,
+			Password: mustPassword(t, []byte("test")),
+			SealData: types.NewSealData(secret),
+			TPMAttributes: &types.TPMAttributes{
+				Handle:    tpm2.TPMHandle(nvramOwnerIndex),
+				HashAlg:   tpm2.TPMAlgSHA256,
+				Hierarchy: tpm2.TPMRHOwner,
+			},
+		}
+	}
+
+	// Two chunks: TPM_PT_NV_BUFFER_MAX of the simulator is 1024.
+	secret := bytes.Repeat([]byte{0x5a}, 1500)
+	for name, n := range map[string]int{"first chunk": 1, "second chunk": 2} {
+		t.Run(name, func(t *testing.T) {
+			h := newSimHarness(t, nil)
+			attrs := newAttrs(t, h, secret)
+			sim := h.TPM.transport
+
+			h.TPM.transport = &failNthCommand{inner: sim, cc: tpm2.TPMCCNVWrite, n: n}
+			require.ErrorIs(t, h.TPM.NVWrite(attrs), errNthCommandFault)
+			h.TPM.transport = sim
+
+			_, err := tpm2.NVReadPublic{NVIndex: tpm2.TPMHandle(nvramOwnerIndex)}.Execute(sim)
+			require.ErrorIs(t, err, tpm2.TPMRCHandle, "the index is still defined")
+
+			require.NoError(t, h.TPM.NVWrite(attrs))
+			got, err := h.TPM.NVRead(attrs, uint16(len(secret)))
+			require.NoError(t, err)
+			require.Equal(t, secret, got)
+		})
+	}
+
+	t.Run("undefine fails too", func(t *testing.T) {
+		h := newSimHarness(t, nil)
+		attrs := newAttrs(t, h, secret)
+		sim := h.TPM.transport
+		h.TPM.transport = &failNthCommand{
+			inner: sim, cc: tpm2.TPMCCNVWrite, n: 1, alsoCC: tpm2.TPMCCNVUndefineSpace,
+		}
+		err := h.TPM.NVWrite(attrs)
+		h.TPM.transport = sim
+		require.ErrorIs(t, err, errNthCommandFault)
+		require.ErrorIs(t, err, errAlsoCommandFault)
 	})
 }
 

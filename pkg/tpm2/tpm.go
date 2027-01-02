@@ -12,6 +12,7 @@ import (
 
 	// #nosec G505 -- SHA-1 required for TPM 2.0 specification compatibility
 	"crypto/sha256"
+	"crypto/sha3"
 	"crypto/sha512"
 	"crypto/x509"
 	"encoding/asn1"
@@ -2801,8 +2802,12 @@ func CalculateName(algID tpm2.TPMAlgID, publicArea []byte) ([]byte, error) {
 		h := sha256.New()
 		h.Write(publicArea)
 		hash = h.Sum(nil)
-	case tpm2.TPMAlgSHA3384:
+	case tpm2.TPMAlgSHA384:
 		h := sha512.New384()
+		h.Write(publicArea)
+		hash = h.Sum(nil)
+	case tpm2.TPMAlgSHA3384:
+		h := sha3.New384()
 		h.Write(publicArea)
 		hash = h.Sum(nil)
 	case tpm2.TPMAlgSHA512:

@@ -20,3 +20,7 @@ import "errors"
 // sentinel, because pkg/xkms imports the backend packages; xkms.RequireBackend
 // reports the same condition as *xkms.FeatureNotCompiledError.
 var ErrNotCompiledIn = errors.New(`imxedgelock: i.MX EdgeLock backend not compiled into this binary; build with WITH_IMX_EDGELOCK=1 (build tag "imx_edgelock")`)
+
+// ErrDeviceUnsupported is returned by New in a binary built with the
+// imx_edgelock build tag that has no driver for the EdgeLock Enclave.
+var ErrDeviceUnsupported = errors.New("imxedgelock: this binary has no driver for the i.MX EdgeLock Enclave")

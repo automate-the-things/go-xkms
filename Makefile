@@ -31,9 +31,9 @@ export GO_IMAGE
 # GO_BUILD_TAGS: the extra tag set ci-template passes to every stage (#1603).
 include scripts/go-build-tags.mk
 
-# Optional features (handbook conventions/build-tags.md). Every feature is
-# compiled in by default; opt out with WITH_X=0 to drop it, and its SDKs, from
-# the build. A binary built without a feature fails closed when a
+# Optional features (handbook conventions/build-tags.md). Every feature but
+# WITH_IMX_EDGELOCK is compiled in by default; opt out with WITH_X=0 to drop
+# it, and its SDKs, from the build. A binary built without a feature fails closed when a
 # configuration names it (xkms.FeatureNotCompiledError).
 WITH_PKCS8 ?= 1
 WITH_TPM2 ?= 1
@@ -42,6 +42,9 @@ WITH_GCP_KMS ?= 1
 WITH_AZURE_KV ?= 1
 WITH_VAULT ?= 1
 WITH_PKCS11 ?= 1
+# Off by default and not in FEATURE_TOGGLES: no driver for the i.MX EdgeLock
+# Enclave is in the binary yet (docs/plans/2227.md).
+WITH_IMX_EDGELOCK ?= 0
 
 # Object-storage (go-objstore) backends used by the embedded qrdb datastore for
 # object-store KV and backup/restore targets. The tag names match go-objstore
@@ -124,6 +127,9 @@ ifeq ($(WITH_VAULT),1)
 endif
 ifeq ($(WITH_PKCS11),1)
 	BUILD_TAGS += pkcs11
+endif
+ifeq ($(WITH_IMX_EDGELOCK),1)
+	BUILD_TAGS += imx_edgelock
 endif
 ifeq ($(WITH_FROST),1)
 	BUILD_TAGS += frost
@@ -1968,8 +1974,7 @@ test-enclaveprovider-swtpm:
 # against C on each architecture: amd64 as it is, arm64 with the cross compiler
 # and under qemu's user-mode emulation. A missing compiler or emulator fails the
 # target. The CI job `hsm-device`, which has both, calls it.
-# `ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES=amd64` runs the one half.
-ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES ?= amd64 arm64
+# `make test-enclaveprovider-pkcs11-layout-amd64` runs the one half.
 ENCLAVEPROVIDER_PKCS11_LAYOUT_TIMEOUT ?= 10m
 ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_amd64 ?= gcc
 ENCLAVEPROVIDER_PKCS11_LAYOUT_CC_arm64 ?= $(HSM_DEVICE_CC)
@@ -1978,8 +1983,8 @@ ENCLAVEPROVIDER_PKCS11_LAYOUT_EXEC_arm64 ?= qemu-aarch64 -L /usr/aarch64-linux-g
 
 .PHONY: test-enclaveprovider-pkcs11-layout
 ## test-enclaveprovider-pkcs11-layout: Prove the PKCS#11 loader's layout against C without cgo (amd64, and arm64 under qemu)
-test-enclaveprovider-pkcs11-layout: $(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES:%=test-enclaveprovider-pkcs11-layout-%)
-	@echo "$(GREEN)✓ enclaveprovider/pkcs11 layout tests passed ($(ENCLAVEPROVIDER_PKCS11_LAYOUT_ARCHES))$(RESET)"
+test-enclaveprovider-pkcs11-layout: test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64
+	@echo "$(GREEN)✓ enclaveprovider/pkcs11 layout tests passed (amd64 arm64)$(RESET)"
 
 .PHONY: test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64
 test-enclaveprovider-pkcs11-layout-amd64 test-enclaveprovider-pkcs11-layout-arm64: test-enclaveprovider-pkcs11-layout-%:
@@ -2186,6 +2191,13 @@ test-xkmsctl:
 	@echo "$(CYAN)→ Testing xkmsctl CLI...$(RESET)"
 	@$(GOTEST) $(TEST_FLAGS) ./cmd/xkmsctl/...
 	@echo "$(GREEN)✓ Xkmsctl CLI tests complete$(RESET)"
+
+.PHONY: test-xkms-kubernetes-signer
+## test-xkms-kubernetes-signer: Run the Kubernetes token signer's unit tests
+test-xkms-kubernetes-signer:
+	@echo "$(CYAN)→ Testing xkms-kubernetes-signer...$(RESET)"
+	@$(GO) test $(TEST_FLAGS) ./cmd/xkms-kubernetes-signer/...
+	@echo "$(GREEN)✓ Kubernetes token signer tests complete$(RESET)"
 
 .PHONY: test-seal
 ## test-seal: Run seal package unit tests
@@ -5673,10 +5685,11 @@ help:
 		sed 's/^## //'
 	@echo ""
 	@echo "$(BOLD)Feature Build Variables:$(RESET)"
-	@echo "  Every feature is compiled in by default; opt out with WITH_X=0:"
+	@echo "  Every feature but WITH_IMX_EDGELOCK is compiled in by default; opt out with WITH_X=0:"
 	@echo "  $(GREEN)WITH_PKCS8=1/0$(RESET)          PKCS#8 software keys (default: $(WITH_PKCS8))"
 	@echo "  $(GREEN)WITH_TPM2=1/0$(RESET)           TPM 2.0 hardware keys (default: $(WITH_TPM2))"
 	@echo "  $(GREEN)WITH_PKCS11=1/0$(RESET)         PKCS#11 HSM keys (default: $(WITH_PKCS11))"
+	@echo "  $(GREEN)WITH_IMX_EDGELOCK=1/0$(RESET)   i.MX EdgeLock Enclave keys, no driver yet (default: $(WITH_IMX_EDGELOCK))"
 	@echo "  $(GREEN)WITH_AWS_KMS=1/0$(RESET)        AWS KMS cloud keys (default: $(WITH_AWS_KMS))"
 	@echo "  $(GREEN)WITH_GCP_KMS=1/0$(RESET)        GCP KMS cloud keys (default: $(WITH_GCP_KMS))"
 	@echo "  $(GREEN)WITH_AZURE_KV=1/0$(RESET)       Azure Key Vault keys (default: $(WITH_AZURE_KV))"
@@ -6134,6 +6147,7 @@ show-backends:
 	@echo "  $(BOLD)Hardware Backends:$(RESET)"
 	@if [ "$(WITH_PKCS11)" = "1" ]; then echo "    ✓ PKCS11 (HSM)"; else echo "    ✗ PKCS11"; fi
 	@if [ "$(WITH_TPM2)" = "1" ]; then echo "    ✓ TPM2 (Trusted Platform Module)"; else echo "    ✗ TPM2"; fi
+	@if [ "$(WITH_IMX_EDGELOCK)" = "1" ]; then echo "    ✓ i.MX EdgeLock"; else echo "    ✗ i.MX EdgeLock"; fi
 	@echo ""
 	@echo "  $(BOLD)Cloud Backends:$(RESET)"
 	@if [ "$(WITH_AWS_KMS)" = "1" ]; then echo "    ✓ AWS KMS"; else echo "    ✗ AWS KMS"; fi
