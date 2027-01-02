@@ -28,6 +28,7 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
 
 	pb "github.com/jeremyhahn/go-xkms/pkg/api/grpc/proto/xkmsv1"
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
@@ -394,10 +395,14 @@ func (s *Service) IsRevoked(ctx context.Context, req *pb.IsRevokedRequest) (*pb.
 		return nil, status.Errorf(codes.Internal, "failed to check revocation status: %v", err)
 	}
 
-	return &pb.IsRevokedResponse{
+	pbResp := &pb.IsRevokedResponse{
 		Revoked: resp.Revoked,
 		Message: resp.Message,
-	}, nil
+	}
+	if resp.RevokedAt != nil {
+		pbResp.RevokedAt = timestamppb.New(*resp.RevokedAt)
+	}
+	return pbResp, nil
 }
 
 // parseCASerialHex parses a hex serial number string, stripping optional 0x/0X prefix.

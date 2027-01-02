@@ -22,6 +22,8 @@ import (
 	"crypto"
 	"errors"
 	"fmt"
+	"log"
+	"log/slog"
 	"math"
 	"strings"
 	"testing"
@@ -631,6 +633,91 @@ func TestRunKeyRotation_NoPolicyStoreIsQuiet(t *testing.T) {
 	<-done
 	_, err := svc.RotateAllDueKeys(systemCtx(), time.Now())
 	require.ErrorIs(t, err, ErrKeyPoliciesNotConfigured)
+}
+
+// Without a key-policy store a tick too far ahead of the process clock is
+// refused as such by both entry points, before the missing store is
+// reported; an ordinary tick still reports the missing store (#3266).
+func TestRotateDueKeys_TickAheadRefusedWithoutPolicyStore(t *testing.T) {
+	svc := setupDeriveService(t)
+	svc.SetKeyPolicyStore(nil)
+	now := time.Now()
+	setClock(svc, now)
+
+	for name, rotate := range map[string]func(time.Time) error{
+		"RotateDueKeys": func(tick time.Time) error {
+			_, err := svc.RotateDueKeys(context.Background(), "", tick)
+			return err
+		},
+		"RotateAllDueKeys": func(tick time.Time) error {
+			_, err := svc.RotateAllDueKeys(context.Background(), tick)
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tick := now.Add(time.Minute + time.Second)
+			var ahead *RotationTickAheadError
+			require.ErrorAs(t, rotate(tick), &ahead)
+			assert.True(t, ahead.Tick.Equal(tick), "the error names the tick")
+			assert.True(t, ahead.Clock.Equal(now), "the error names the clock")
+
+			require.ErrorIs(t, rotate(now), ErrKeyPoliciesNotConfigured)
+		})
+	}
+}
+
+// rotationFailures is a log handler that keeps the errors RunKeyRotation
+// warns about and drops every other record.
+type rotationFailures struct {
+	slog.Handler
+	errs chan error
+}
+
+func (h rotationFailures) Enabled(context.Context, slog.Level) bool { return true }
+
+func (h rotationFailures) Handle(_ context.Context, rec slog.Record) error {
+	if rec.Level != slog.LevelWarn || rec.Message != "scheduled key rotation failed" {
+		return nil
+	}
+	rec.Attrs(func(a slog.Attr) bool {
+		if err, ok := a.Value.Any().(error); ok {
+			h.errs <- err
+		}
+		return true
+	})
+	return nil
+}
+
+// RunKeyRotation without a key-policy store warns about a tick too far ahead
+// of the process clock, once, and stays quiet on the ordinary ticks around
+// it (#3266).
+func TestRunKeyRotation_TickAheadWithoutPolicyStoreIsReported(t *testing.T) {
+	svc := setupDeriveService(t)
+	svc.SetKeyPolicyStore(nil)
+	now := time.Now()
+	setClock(svc, now)
+
+	// Setting a default slog logger redirects package log too: restore both.
+	logger, writer, flags := slog.Default(), log.Writer(), log.Flags()
+	t.Cleanup(func() {
+		slog.SetDefault(logger)
+		log.SetOutput(writer)
+		log.SetFlags(flags)
+	})
+	warned := rotationFailures{Handler: slog.DiscardHandler, errs: make(chan error, 3)} // one per tick
+	slog.SetDefault(slog.New(warned))
+
+	ticks := make(chan time.Time, 3)
+	ticks <- now
+	ticks <- now.AddDate(5, 0, 0)
+	ticks <- now
+	close(ticks)
+	svc.RunKeyRotation(context.Background(), ticks)
+
+	require.Len(t, warned.errs, 1, "only the refused tick is reported")
+	var ahead *RotationTickAheadError
+	require.ErrorAs(t, <-warned.errs, &ahead)
+	assert.True(t, ahead.Tick.Equal(now.AddDate(5, 0, 0)), "the warning names the tick")
 }
 
 // RunKeyRotation returns when the host closes its tick channel, though its

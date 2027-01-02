@@ -61,10 +61,11 @@ func TestCreateTenant_RemovesACMEDataLeftUnderItsID(t *testing.T) {
 	assert.Zero(t, countAll(t, orders), "an order left under the tenant ID passed to the new tenant")
 }
 
-// TestCreateTenantRecord_RemovesACMEDataLeftUnderItsID: the core tenant
-// route, which saves the tenant's record through CreateTenantRecord, leaves
-// no account or order a failed cleanup left under the ID to the new tenant.
-func TestCreateTenantRecord_RemovesACMEDataLeftUnderItsID(t *testing.T) {
+// TestPrepareTenantCreation_RemovesACMEDataLeftUnderItsID: the core tenant
+// route, which prepares the ID and then saves the tenant's record through
+// CreateTenantRecord, leaves no account or order a failed cleanup left under
+// the ID to the new tenant.
+func TestPrepareTenantCreation_RemovesACMEDataLeftUnderItsID(t *testing.T) {
 	ctx := platformCtx()
 	f := newTenantCARestartFixture(t)
 	const reused = "tenant-leftover-core"
@@ -82,6 +83,8 @@ func TestCreateTenantRecord_RemovesACMEDataLeftUnderItsID(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, scopedAccounts.Save(ctx, &entities.ACMEAccount{ID: 212, TenantID: reused, Key: "k2"}))
 
+	svc.SetTenantService(newFakeTenantServicer())
+	require.NoError(t, svc.PrepareTenantCreation(ctx, reused))
 	require.NoError(t, svc.CreateTenantRecord(ctx, reused, "again", nil))
 
 	assert.Zero(t, countAll(t, shared), "an account left under the tenant ID passed to the new tenant")

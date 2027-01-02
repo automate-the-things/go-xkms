@@ -205,19 +205,21 @@ func (a *Authenticator) HandleMakeCredential(data []byte) ([]byte, error) {
 		return nil, err
 	}
 
-	// Before the first point that can ask the user anything, the zero-length
-	// pinUvAuthParam below included.
-	if err := a.refuseNonResidentCredential(req); err != nil {
-		return nil, err
-	}
-
 	// CTAP 2.1 §6.1.2 step 1: a zero-length pinUvAuthParam is the CTAP 2.0
 	// selection idiom. It waits for user presence and only then answers
 	// PIN_INVALID or PIN_NOT_SET, never success and never a PIN error
 	// before the touch (#2345). The pinUvAuthProtocol field and PIN support
-	// play no part in recognising it.
-	if req.PINUVAuthParam != nil && len(req.PINUVAuthParam) == 0 {
+	// play no part in recognising it. It creates no credential, so it is
+	// answered before the resident-key requirement is applied: a client that
+	// selects a device this way must still reach the credentials it holds.
+	if isSelectionProbe(req) {
 		return nil, a.handleEmptyPinUvAuthParam(req.RP.ID, req.RP.Name, req.User.Name)
+	}
+
+	// Before the first point that can ask the user anything about a
+	// registration.
+	if err := a.refuseNonResidentCredential(req); err != nil {
+		return nil, err
 	}
 
 	// The excludeList is deliberately NOT consulted here. CTAP 2.1 §6.1.2
@@ -932,32 +934,71 @@ func (a *Authenticator) checkCredentialLimits(options map[string]bool) error {
 	return nil
 }
 
+// isSelectionProbe reports whether req is the CTAP 2.0 device selection idiom,
+// a registration with a zero-length pinUvAuthParam. It never creates a
+// credential.
+func isSelectionProbe(req *MakeCredentialRequest) bool {
+	return req.PINUVAuthParam != nil && len(req.PINUVAuthParam) == 0
+}
+
+// violatesResidentKeyRequirement reports whether req asks for a credential
+// that is not resident while Config.RequireResidentKey is set.
+func (a *Authenticator) violatesResidentKeyRequirement(req *MakeCredentialRequest) bool {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.config.RequireResidentKey && !req.Options["rk"]
+}
+
+// refusesNonResidentCredential reports whether HandleMakeCredential will refuse
+// the CBOR-encoded request because of Config.RequireResidentKey. The HID layer
+// asks before it dispatches the request, so that it does not announce a touch
+// nobody will be asked for. It records nothing; the refusal itself does.
+func (a *Authenticator) refusesNonResidentCredential(data []byte) bool {
+	req, err := DecodeMakeCredentialRequest(data)
+	if err != nil {
+		return false
+	}
+	return !isSelectionProbe(req) && a.violatesResidentKeyRequirement(req)
+}
+
 // refuseNonResidentCredential returns ErrOperationDenied for a request without
 // "rk" true while Config.RequireResidentKey is set, and records the refusal.
 // The request is refused as it is, never changed into a resident one: the
 // relying party would not know it holds a discoverable credential.
+//
+// A refusal always leaves a record. With no Config.Logger, and no audit logger
+// that recorded it, the warning goes to the process-wide slog logger.
 func (a *Authenticator) refuseNonResidentCredential(req *MakeCredentialRequest) error {
-	a.mu.RLock()
-	required := a.config.RequireResidentKey
-	auditLog := a.auditLog
-	a.mu.RUnlock()
-
-	if !required || req.Options["rk"] {
+	if !a.violatesResidentKeyRequirement(req) {
 		return nil
 	}
 
+	a.mu.RLock()
+	auditLog := a.auditLog
+	a.mu.RUnlock()
+
 	const setting = "require-resident-key"
-	if a.logger != nil {
-		a.logger.Warn("MakeCredential refused: the credential is not resident",
-			slog.String("rp", req.RP.ID),
-			slog.String("setting", setting))
-	}
+	audited := false
+	var auditErr error
 	if auditor, ok := auditLog.(credentialRefusalAuditor); ok {
-		if err := auditor.LogCredentialRefused(req.RP.ID, setting); err != nil && a.logger != nil {
-			a.logger.Error("MakeCredential refusal could not be audited",
-				slog.String("rp", req.RP.ID),
-				slog.String("error", err.Error()))
+		auditErr = auditor.LogCredentialRefused(req.RP.ID, setting)
+		audited = auditErr == nil
+	}
+
+	logger := a.logger
+	if logger == nil {
+		if audited {
+			return ErrOperationDenied
 		}
+		logger = slog.Default()
+	}
+	logger.Warn("MakeCredential refused: the credential is not resident",
+		slog.String("rp", req.RP.ID),
+		slog.String("setting", setting))
+	if auditErr != nil {
+		logger.Error("MakeCredential refusal could not be audited",
+			slog.String("rp", req.RP.ID),
+			slog.String("error", auditErr.Error()))
 	}
 	return ErrOperationDenied
 }
