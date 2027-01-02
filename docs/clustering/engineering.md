@@ -324,9 +324,9 @@ identity it compares and records stays the full `host:port`.
 
 The joiner takes intermediates from the bootstrapped anchor and from the
 delivered chain (`adoptEnrollment`), and caches and presents its leaf with the
-ones on a path that verified (`verifyLeafAgainstAnchor`). An expired
-intermediate in the anchor bundle therefore does not hide its renewal in the
-delivered chain. A start from the cache and the first node's own certificate
+ones on a path that verified for both TLS client and TLS server authentication
+(`verifyLeafAgainstAnchor`). An expired or one-sided intermediate in the anchor
+bundle therefore does not hide its renewal in the delivered chain. A start from the cache and the first node's own certificate
 follow the same rule. The roots of the bootstrapped anchor stay the only trust
 anchors: a chain that ends at another root fails with
 `*clusterca.ErrAnchorMismatch`, whatever root was delivered with it.

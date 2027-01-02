@@ -4,8 +4,10 @@
 > Index of the public specifications kept in `docs/references/` or linked from it, and the code that implements each.
 
 Public specification documents this project implements against. Nothing here
-is proprietary; each entry is a publicly published standard, kept locally so
-implementation work does not depend on the publisher's site staying up. An
+is proprietary; each entry is a publicly published standard. An entry is kept
+locally, so implementation work does not depend on the publisher's site
+staying up, unless its licence does not allow a copy: such an entry has the
+publisher's address and the SHA-256 of the file, and says so. An
 entry that says no copy is kept links its text instead and gives the SHA-256.
 That is so for a text with example private keys that a secret scan reports,
 among others: a text is kept unchanged or not at all.
