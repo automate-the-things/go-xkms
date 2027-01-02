@@ -335,7 +335,7 @@ func (p *Provisioner) issueNodeLeaf(ctx context.Context, issuer CAIssuer, anchor
 		}
 		opts.Signer = clusterSigner
 		opts.IssuerCert = clusterCert
-		issuers, err = issuerCertificates(ctx, issuer, clusterCert, anchorPEM)
+		issuers, err = issuerCertificates(ctx, issuer, clusterCert, anchorPEM, uri)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -369,10 +369,11 @@ type certificateStorer interface {
 // so it can lack a sibling of that issuer and the sibling's own parents, or
 // hold only an expired certificate of a renewed parent; the CA's stored
 // certificates are candidates as well. It fails when no path through them
-// reaches a root of anchorPEM for both sides of mutual TLS, before a leaf is
-// signed that this node could not present. The error then names each parent the
-// store did not supply; with a usable path, such a parent is not needed.
-func issuerCertificates(ctx context.Context, issuer CAIssuer, cert *x509.Certificate, anchorPEM []byte) ([]*x509.Certificate, error) {
+// reaches a root of anchorPEM for both sides of mutual TLS and for a node named
+// nodeURI, before a leaf is signed that this node could not present. The error
+// then names each parent the store did not supply; with a usable path, such a
+// parent is not needed.
+func issuerCertificates(ctx context.Context, issuer CAIssuer, cert *x509.Certificate, anchorPEM []byte, nodeURI *url.URL) ([]*x509.Certificate, error) {
 	bundled, err := ca.ParsePEMCertificateChain(anchorPEM)
 	if err != nil {
 		return nil, &errs.Wrapped{Msg: "clusterca: trust anchor bundle", Err: err}
@@ -383,7 +384,6 @@ func issuerCertificates(ctx context.Context, issuer CAIssuer, cert *x509.Certifi
 			known = append(known, other)
 		}
 	}
-	signers := len(known) // each of these can stand directly above the leaf
 
 	var failures []error
 	for i := 0; i < len(known); i++ {
@@ -402,20 +402,60 @@ func issuerCertificates(ctx context.Context, issuer CAIssuer, cert *x509.Certifi
 		}
 	}
 
-	opts := x509.VerifyOptions{Roots: x509.NewCertPool(), Intermediates: x509.NewCertPool(), CurrentTime: time.Now()}
-	opts.Roots.AppendCertsFromPEM(anchorRootsPEM(anchorPEM))
-	for _, c := range known {
-		opts.Intermediates.AddCert(c)
+	if err := verifyNodePath(cert, known, bundled, nodeURI); err != nil {
+		return nil, &errs.Wrapped{Msg: fmt.Sprintf("clusterca: cluster CA %q has no usable path to its root", cert.Subject.CommonName),
+			Err: errors.Join(append(failures, err)...)}
 	}
-	for _, c := range known[:signers] {
-		if _, err := mutualTLSPaths(c, opts); err != nil {
-			failures = append(failures, err)
-			continue
+	return known, nil
+}
+
+// verifyNodePath checks that a node certificate for nodeURI signed by the key of
+// cert has a path through known to a root of bundled for both sides of mutual
+// TLS. Certificate verification applies name constraints to the names of a leaf,
+// so it runs on a stand-in for the node certificate. A temporary key signs the
+// stand-in and takes the place of the key of cert in copies of its certificates:
+// the CA key signs nothing. The copies keep their signed bytes, so their own
+// signatures verify as before.
+func verifyNodePath(cert *x509.Certificate, known, bundled []*x509.Certificate, nodeURI *url.URL) error {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return err
+	}
+	rekeyed := func(c *x509.Certificate) *x509.Certificate {
+		if !bytes.Equal(c.RawSubject, cert.RawSubject) || !publicKeysEqual(c.PublicKey, cert.PublicKey) {
+			return c
 		}
-		return known, nil
+		standIn := *c
+		standIn.PublicKeyAlgorithm, standIn.PublicKey = x509.ECDSA, key.Public()
+		return &standIn
 	}
-	return nil, &errs.Wrapped{Msg: fmt.Sprintf("clusterca: cluster CA %q has no usable path to its root", cert.Subject.CommonName),
-		Err: errors.Join(failures...)}
+
+	now := time.Now()
+	der, err := x509.CreateCertificate(rand.Reader, &x509.Certificate{
+		URIs:      []*url.URL{nodeURI},
+		NotBefore: now.Add(-time.Minute), NotAfter: now.Add(time.Minute),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+	}, rekeyed(cert), key.Public(), key)
+	if err != nil {
+		return err
+	}
+	leaf, err := x509.ParseCertificate(der)
+	if err != nil {
+		return err
+	}
+
+	opts := x509.VerifyOptions{Roots: x509.NewCertPool(), Intermediates: x509.NewCertPool(), CurrentTime: now}
+	for _, c := range bundled {
+		if selfSigned(c) {
+			opts.Roots.AddCert(rekeyed(c))
+		}
+	}
+	for _, c := range known {
+		opts.Intermediates.AddCert(rekeyed(c))
+	}
+	_, err = mutualTLSPaths(leaf, opts)
+	return err
 }
 
 // parentCertificates returns the certificates whose key signed cert: all of

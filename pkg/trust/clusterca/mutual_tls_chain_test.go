@@ -168,13 +168,19 @@ type testCA struct {
 // or by itself when parent is nil. A negative validFor gives an expired one.
 func newTestCA(t *testing.T, subject pkix.Name, key *ecdsa.PrivateKey, parent *testCA, validFor time.Duration, usages ...x509.ExtKeyUsage) *testCA {
 	t.Helper()
+	return newTestCAFrom(t, &x509.Certificate{
+		Subject: subject, NotAfter: time.Now().Add(validFor), ExtKeyUsage: usages,
+	}, key, parent)
+}
+
+// newTestCAFrom is newTestCA for a template that holds the subject, the end of
+// validity and any restriction of the certificate.
+func newTestCAFrom(t *testing.T, template *x509.Certificate, key *ecdsa.PrivateKey, parent *testCA) *testCA {
+	t.Helper()
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	require.NoError(t, err)
-	template := &x509.Certificate{
-		SerialNumber: serial, Subject: subject,
-		NotBefore: time.Now().Add(-2 * time.Hour), NotAfter: time.Now().Add(validFor),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign, ExtKeyUsage: usages,
-	}
+	template.SerialNumber, template.NotBefore = serial, time.Now().Add(-2*time.Hour)
+	template.IsCA, template.BasicConstraintsValid, template.KeyUsage = true, true, x509.KeyUsageCertSign
 	if parent == nil {
 		parent = &testCA{cert: template, key: key}
 	}
