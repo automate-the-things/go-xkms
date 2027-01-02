@@ -1,7 +1,9 @@
 package e2e
 
 import (
+	"bytes"
 	"crypto/ecdsa"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
@@ -31,8 +33,18 @@ const standInEnv = "E2E_STAND_IN_DIR"
 // standInTPM is the TPM the stand-in program holds the keys of.
 const standInTPM = "127.0.0.1:2321"
 
-// standInRequest is the endorsement request of standInTPM.
-const standInRequest = "XKE1:stand-in-request"
+// standInRequest starts each endorsement request of standInTPM; a nonce
+// follows, so no two are the same.
+const standInRequest = "XKE1:stand-in-request-"
+
+// The files of the stand-in directory that hold what the board knows: the
+// request it approved and has not issued for yet, the account key the binding
+// was used with, and, while there, that the next endorse-01 order fails.
+const (
+	standInApproved = "approved-request"
+	standInAccount  = "account"
+	standInOutage   = "outage"
+)
 
 func TestMain(m *testing.M) {
 	if dir := os.Getenv(standInEnv); dir != "" {
@@ -66,8 +78,8 @@ func standIn(dir string, args []string) int {
 }
 
 // standInEnrol takes the flags of test/e2e/attestedenrol and, for each step,
-// copies the files of dir/STEP into the work directory. The board writes
-// those of endorse when it approves the request, so endorse fails before.
+// copies the files of dir/STEP into the work directory. Its endorse step is
+// refused as the board refuses it: see standInEndorse.
 func standInEnrol(dir string, args []string) error {
 	fs := flag.NewFlagSet("attestedenrol", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
@@ -88,7 +100,7 @@ func standInEnrol(dir string, args []string) error {
 		return fmt.Errorf("no TPM at %q", *tpm)
 	}
 	if !strings.HasPrefix(*directory, "https://") || *identifier != "e2e.example" ||
-		*kid != "kid-1" || *keyFile != "eab.key" {
+		!strings.HasSuffix(*kid, "kid-1") || *keyFile != "eab.key" {
 		return fmt.Errorf("unexpected arguments: %q", args)
 	}
 	if _, err := os.Stat(*ca); err != nil {
@@ -101,9 +113,14 @@ func standInEnrol(dir string, args []string) error {
 				return fmt.Errorf("enroll: no endorsement key certificate: %w", err)
 			}
 		}
+		if step == "endorse" {
+			if err := standInEndorse(dir, *work); err != nil {
+				return fmt.Errorf("endorse: %w", err)
+			}
+		}
 		files, err := os.ReadDir(filepath.Join(dir, step))
 		if err != nil {
-			return fmt.Errorf("%s: the board refused: %w", step, err)
+			return err
 		}
 		for _, f := range files {
 			data, err := os.ReadFile(filepath.Join(dir, step, f.Name()))
@@ -114,8 +131,52 @@ func standInEnrol(dir string, args []string) error {
 				return err
 			}
 		}
+		if step == "request" {
+			request := standInRequest + rand.Text() + "\n"
+			if err := os.WriteFile(filepath.Join(*work, "endorsement-request.txt"), []byte(request), 0o600); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+// standInEndorse is the board's answer to an endorse-01 order: the binding
+// belongs to the account key that used it first, and the approval is of one
+// request and good for one certificate.
+func standInEndorse(dir, work string) error {
+	keyFile := filepath.Join(work, "account.key")
+	key, err := os.ReadFile(keyFile)
+	if errors.Is(err, os.ErrNotExist) {
+		key = []byte(rand.Text())
+		err = os.WriteFile(keyFile, key, 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	account, err := os.ReadFile(filepath.Join(dir, standInAccount))
+	if errors.Is(err, os.ErrNotExist) {
+		account = key
+		err = os.WriteFile(filepath.Join(dir, standInAccount), key, 0o600)
+	}
+	if err != nil {
+		return err
+	}
+	if !bytes.Equal(account, key) {
+		return errors.New("the binding was used by another account")
+	}
+	if err := os.Remove(filepath.Join(dir, standInOutage)); err == nil {
+		return errors.New("the board went away")
+	}
+	request, err := os.ReadFile(filepath.Join(work, "endorsement-request.txt"))
+	if err != nil {
+		return err
+	}
+	approved, err := os.ReadFile(filepath.Join(dir, standInApproved))
+	if err != nil || string(approved) != strings.TrimSpace(string(request)) {
+		return errors.New("no admin has approved this endorsement request")
+	}
+	return os.Remove(filepath.Join(dir, standInApproved))
 }
 
 // attestedFault is what the fake board of the attested steps does wrong.
@@ -127,6 +188,11 @@ type attestedFault struct {
 	// other CA is OpenSSL's default trust, and its certificate is in the
 	// chain the board sends.
 	otherCA, otherKey string
+	// outage fails the first endorse-01 order, after its approval.
+	outage bool
+	// kid is the key ID of the external account binding, and tenant the one
+	// the board has it in (default: kid-1 in system).
+	kid, tenant string
 }
 
 // attestedBoard is a fake board for the attested steps.
@@ -135,8 +201,9 @@ type attestedBoard struct {
 	// env runs the script with every path configured: the stand-ins, the
 	// admin certificate and the board CA.
 	env []string
-	// approvals counts the requests the admin's approval route got.
-	approvals *atomic.Int32
+	// approvals counts the requests the admin's approval route got, and
+	// stored the approvals the board stored for them.
+	approvals, stored *atomic.Int32
 }
 
 // fakeAttestedBoard serves a board that takes the admin's approval of the
@@ -145,6 +212,9 @@ type attestedBoard struct {
 func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
 	t.Helper()
 	requireJQ(t)
+	if fault.kid == "" {
+		fault.kid, fault.tenant = "kid-1", "system"
+	}
 	boardCA := newTestCA(t, "xkms Root CA (fake imx95)")
 	otherCA := newTestCA(t, "other CA")
 	dir := t.TempDir()
@@ -185,18 +255,14 @@ func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
 		certs[name] = pemCert(issuer.issue(t, &x509.Certificate{Subject: pkix.Name{CommonName: name}}, &certified.PublicKey))
 	}
 	chain := append(pemCert(boardCA.cert.Raw), pemCert(otherCA.cert.Raw)...)
-	write("request/endorsement-request.txt", []byte(standInRequest+"\n"))
+	write("endorse/ek.crt", certs["ek"])
+	write("endorse/ek-chain.pem", chain)
+	if fault.outage {
+		write(standInOutage, nil)
+	}
 	write("enroll/iak.crt", certs["iak"])
 	write("enroll/idevid.crt", certs["idevid"])
 	write("enroll/enroll-chain.pem", chain)
-	approve := func() error {
-		if err := os.MkdirAll(filepath.Join(dir, "endorse"), 0o700); err != nil {
-			return err
-		}
-		return errors.Join(
-			os.WriteFile(filepath.Join(dir, "endorse", "ek.crt"), certs["ek"], 0o600),
-			os.WriteFile(filepath.Join(dir, "endorse", "ek-chain.pem"), chain, 0o600))
-	}
 
 	adminPriv, orderKey, leafKey := newKey(t), newKey(t), newKey(t)
 	adminCert := write("admin.pem", pemCert(boardCA.issue(t, &x509.Certificate{
@@ -214,7 +280,7 @@ func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}, &leafKey.PublicKey)
 
-	approvals := new(atomic.Int32)
+	approvals, stored := new(atomic.Int32), new(atomic.Int32)
 	mux := http.NewServeMux()
 	var srv *httptest.Server
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
@@ -227,7 +293,7 @@ func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
 	mux.HandleFunc("/acme/new-nonce", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Replay-Nonce", "n1")
 	})
-	mux.HandleFunc("POST /api/v1/tenants/system/endorsements", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/v1/tenants/"+fault.tenant+"/endorsements", func(w http.ResponseWriter, r *http.Request) {
 		approvals.Add(1)
 		var req struct {
 			Request string `json:"request"`
@@ -237,13 +303,19 @@ func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
 			http.Error(w, `{"error":"no client certificate provided"}`, http.StatusUnauthorized)
 		case fault.refuse:
 			http.Error(w, `{"error":"endorsement refused"}`, http.StatusForbidden)
-		case err != nil || req.Request != standInRequest:
+		case err != nil || !strings.HasPrefix(req.Request, standInRequest):
 			http.Error(w, `{"error":"invalid request"}`, http.StatusBadRequest)
 		default:
-			if err := approve(); err != nil {
+			approved := filepath.Join(dir, standInApproved)
+			if _, err := os.Stat(approved); err == nil {
+				http.Error(w, `{"error":"this EK already has an approval"}`, http.StatusConflict)
+				return
+			}
+			if err := os.WriteFile(approved, []byte(req.Request), 0o600); err != nil {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			stored.Add(1)
 			w.WriteHeader(http.StatusCreated)
 		}
 	})
@@ -301,6 +373,7 @@ func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
 	return attestedBoard{
 		addr:      strings.TrimPrefix(srv.URL, "https://"),
 		approvals: approvals,
+		stored:    stored,
 		env: append(defaultCAEnv(t, otherCA),
 			standInEnv+"="+dir,
 			"BOARD_CA="+writeCA(t, boardCA), "ADMIN_CERT="+adminCert, "ADMIN_KEY="+write("admin.key", keyPEM(adminPriv)),
@@ -308,7 +381,7 @@ func fakeAttestedBoard(t *testing.T, fault attestedFault) attestedBoard {
 			"STUB_IDENT=e2e.example", "STUB_PORT=18080", "STUB_FAIL=",
 			"STUB_CERT="+orderCert, "STUB_KEY="+write("order.key", keyPEM(orderKey)),
 			"ATTESTED_ENROL="+self, "ATTESTED_TPM="+standInTPM, "ATTESTED_IDENTIFIER=",
-			"ENDORSE01_EAB_KID=kid-1", "ENDORSE01_EAB_KEY_FILE=eab.key"),
+			"ENDORSE01_EAB_KID="+fault.kid, "ENDORSE01_EAB_KEY_FILE=eab.key"),
 	}
 }
 
@@ -382,6 +455,102 @@ func TestEnrolmentScript_AttestedPathEndorsesThenEnrols(t *testing.T) {
 			}
 			checkAttestedOutput(t, out, tc.want, tc.bad)
 		})
+	}
+}
+
+// The admin approves the endorsement in the tenant that issued the binding of
+// the attested account, which its key ID names. A name that would make another
+// route of it is refused before anything is approved.
+func TestEnrolmentScript_AttestedPathApprovesInTheBindingsTenant(t *testing.T) {
+	board := fakeAttestedBoard(t, attestedFault{kid: "lab:kid-1", tenant: "lab"})
+	out, code := runScript(t, board.addr, append(board.env, "STRICT=1")...)
+	if code != 0 {
+		t.Errorf("exit %d, want 0\n%s", code, out)
+	}
+	checkAttestedOutput(t, out,
+		[]string{"POST /api/v1/tenants/lab/endorsements with", "OK step endorse", "OK step enroll"},
+		[]string{"tenants/system/endorsements", "FAIL "})
+
+	for _, kid := range []string{":kid-1", "..:kid-1", "lab/../system:kid-1"} {
+		board := fakeAttestedBoard(t, attestedFault{kid: kid, tenant: "system"})
+		out, _ := runScript(t, board.addr, board.env...)
+		checkAttestedOutput(t, out,
+			[]string{"STOP step endorse: ENDORSE01_EAB_KID names no usable tenant", "NOT REACHED step enroll"},
+			[]string{"OK step endorse"})
+		if n := board.approvals.Load(); n != 0 {
+			t.Errorf("kid %q: the board got %d approvals, want none", kid, n)
+		}
+	}
+}
+
+// A run that fails after the approval is repeated with the same WORK: the
+// board holds one approval, of the first run's request, and has the binding
+// with the first run's account, so the repeat works with both. The next run
+// needs an approval of its own, as the certificate used the first one up.
+func TestEnrolmentScript_AttestedPathRepeatsAfterApproval(t *testing.T) {
+	board := fakeAttestedBoard(t, attestedFault{outage: true})
+	work := t.TempDir()
+	env := append(board.env, "STRICT=1", "WORK="+work)
+	out, code := runScript(t, board.addr, env...)
+	if code != 1 {
+		t.Errorf("exit %d, want 1\n%s", code, out)
+	}
+	checkAttestedOutput(t, out,
+		[]string{"HTTP 201", "repeat the run with WORK=" + work, "FAIL step endorse: endorse-01 -> attestedenrol: endorse: the board went away"},
+		[]string{"OK step endorse"})
+
+	for _, tc := range []struct {
+		run       string
+		want, bad string
+		stored    int32
+	}{
+		{"the repeat", "HTTP 409", "HTTP 201", 1},
+		{"a new run", "HTTP 201", "request of an earlier run", 2},
+	} {
+		out, code = runScript(t, board.addr, env...)
+		if code != 0 {
+			t.Errorf("%s: exit %d, want 0\n%s", tc.run, code, out)
+		}
+		checkAttestedOutput(t, out, []string{tc.want, "OK step endorse", "OK step enroll"}, []string{"FAIL ", tc.bad})
+		if n := board.stored.Load(); n != tc.stored {
+			t.Errorf("%s: the board stored %d approvals, want %d", tc.run, n, tc.stored)
+		}
+	}
+}
+
+// An approval of another request waits at the board: the run stops there,
+// again when it is repeated, and does not take it for its own.
+func TestEnrolmentScript_AttestedPathStopsAtAnotherApproval(t *testing.T) {
+	board := fakeAttestedBoard(t, attestedFault{outage: true})
+	if out, code := runScript(t, board.addr, board.env...); code != 0 || board.stored.Load() != 1 {
+		t.Fatalf("exit %d, %d approvals stored, want 0 and 1\n%s", code, board.stored.Load(), out)
+	}
+	env := append(board.env, "WORK="+t.TempDir())
+	for range 2 {
+		out, _ := runScript(t, board.addr, env...)
+		checkAttestedOutput(t, out,
+			[]string{"STOP step endorse: POST /api/v1/tenants/system/endorsements -> HTTP 409", "NOT REACHED step enroll"},
+			[]string{"OK step endorse"})
+	}
+}
+
+// The account key goes into no directory others can reach.
+func TestEnrolmentScript_AttestedPathRefusesSharedState(t *testing.T) {
+	board := fakeAttestedBoard(t, attestedFault{})
+	work := t.TempDir()
+	state := filepath.Join(work, "attested-state")
+	if err := os.Mkdir(state, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(state, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runScript(t, board.addr, append(board.env, "WORK="+work)...)
+	checkAttestedOutput(t, out,
+		[]string{"STOP step endorse: " + state + " is not a private directory", "NOT REACHED step enroll"},
+		[]string{"OK step endorse"})
+	if n := board.approvals.Load(); n != 0 {
+		t.Errorf("the board got %d approvals, want none", n)
 	}
 }
 
