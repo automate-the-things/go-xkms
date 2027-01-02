@@ -15,6 +15,7 @@ package appraisal
 
 import (
 	"context"
+	"crypto"
 	"crypto/sha256"
 	"errors"
 	"reflect"
@@ -77,7 +78,8 @@ func TestResult_ProvenFieldsIgnoreUnmeasuredMetadata(t *testing.T) {
 	}
 	appraise := func(t *testing.T, entries ...MeasurementLogEntry) *AttestationResult {
 		t.Helper()
-		w := newLaunchWorld(t)
+		w := newHostWorld(t)
+		WithLaunchRegisters(16, 17)(w.app)
 		pcrs := map[uint32][]byte{}
 		for _, e := range entries {
 			if e.Kind == MeasurementLogLaunch {
@@ -289,6 +291,208 @@ func TestResult_ExceptionsReported(t *testing.T) {
 	})
 }
 
+// A result says in a field how much launch history its log proves: an
+// empty exception list is a clean history since boot only on registers
+// nothing but a platform reset clears, from a log that starts at their
+// reset value, and a log that proves nothing says so.
+func TestResult_LaunchCoverage(t *testing.T) {
+	// launchOn is an allow-unsigned launch on pcr, its log from reset and
+	// the register value it leaves.
+	launchOn := func(t *testing.T, pcr int) ([]MeasurementLogEntry, []byte) {
+		e := workloadLaunch("05", "unsigned")
+		policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: pcr, MeasurementBank: "sha256", AllowUnsigned: "grant-dev"}
+		e.PCR, e.AllowUnsigned, e.PolicyDigest = pcr, "grant-dev", policy.Digest()
+		e.Measurement = LaunchMeasurementRecord(e.ImageDigest, e.ConfigDigest, e.PolicyDigest, e.TrustLabel)
+		h := sha256.Sum256(e.Measurement)
+		log := chainedLog(t, []MeasurementLogEntry{{Kind: MeasurementLogAnchor, Base: make([]byte, sha256.Size), PCR: pcr, Bank: "sha256"}, e})
+		return log, appraisaltest.ExtendSHA256(make([]byte, sha256.Size), h[:])
+	}
+	appraise := func(t *testing.T, pcr uint32, configured []uint32, withLog bool) *AttestationResult {
+		t.Helper()
+		w := newHostWorld(t)
+		if configured != nil {
+			WithLaunchRegisters(configured...)(w.app)
+		}
+		log, quoted := launchOn(t, int(pcr))
+		pcrs := map[uint32][]byte{pcr: quoted}
+		w.putReferenceValues(t, "launched", pcrs)
+		ev := w.hostEvidence(t, pcrs, "launched")
+		req := launchQuoteRequest(ev, log)
+		if !withLog {
+			req.LaunchLog = nil
+		}
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		return result
+	}
+
+	cases := []struct {
+		name           string
+		pcr            uint32
+		configured     []uint32
+		withLog        bool
+		wantCoverage   string
+		wantExceptions bool
+	}{
+		{"NonResettableRegisterCoversSinceBoot", 15, []uint32{15}, true, LaunchCoverageSinceBoot, true},
+		{"ResettableRegisterCoversSinceReset", 16, []uint32{16}, true, LaunchCoverageSinceReset, true},
+		{"FirstDynamicLaunchRegisterCoversSinceReset", 17, []uint32{17}, true, LaunchCoverageSinceReset, true},
+		{"LastDynamicLaunchRegisterCoversSinceReset", 22, []uint32{22}, true, LaunchCoverageSinceReset, true},
+		{"ApplicationRegisterCoversSinceReset", 23, []uint32{23}, true, LaunchCoverageSinceReset, true},
+		{"UnconfiguredAppraiserIsUnproven", 15, nil, true, LaunchCoverageUnproven, false},
+		{"NoLaunchLogStatesNoCoverage", 15, []uint32{15}, false, "", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			result := appraise(t, tc.pcr, tc.configured, tc.withLog)
+			if result.LaunchCoverage != tc.wantCoverage {
+				t.Fatalf("launch coverage %q, want %q: %+v", result.LaunchCoverage, tc.wantCoverage, result.Checks)
+			}
+			if got := len(result.PolicyExceptions) == 1; got != tc.wantExceptions {
+				t.Fatalf("policy exceptions %+v, want reported=%v", result.PolicyExceptions, tc.wantExceptions)
+			}
+		})
+	}
+
+	t.Run("AlteredLogIsUnproven", func(t *testing.T) {
+		w := newHostWorld(t)
+		WithLaunchRegisters(15)(w.app)
+		_, quoted := launchOn(t, 15)
+		other, _ := launchOn(t, 15)
+		other[1].TrustLabel = "changed"
+		pcrs := map[uint32][]byte{15: quoted}
+		w.putReferenceValues(t, "launched", pcrs)
+		ev := w.hostEvidence(t, pcrs, "launched")
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(ev, chainedLog(t, other)))
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if result.LaunchCoverage != LaunchCoverageUnproven || result.PolicyExceptions != nil {
+			t.Fatalf("coverage %q, exceptions %+v: an altered log proves no history", result.LaunchCoverage, result.PolicyExceptions)
+		}
+	})
+
+	// A log that starts after an allow-unsigned launch, its anchor holding
+	// the value that launch left, chains to the quoted value but hides the
+	// exception: it is refused, so it never reads as a clean history.
+	t.Run("AnchorNotAtResetIsUnproven", func(t *testing.T) {
+		w := newHostWorld(t)
+		WithLaunchRegisters(15)(w.app)
+		_, afterUnsigned := launchOn(t, 15)
+		clean := workloadLaunch("01", "signed")
+		policy := LaunchPolicy{TrustLevel: TrustLevelMeasured, MeasurementPCR: 15, MeasurementBank: "sha256"}
+		clean.PCR, clean.PolicyDigest = 15, policy.Digest()
+		clean.Measurement = LaunchMeasurementRecord(clean.ImageDigest, clean.ConfigDigest, clean.PolicyDigest, clean.TrustLabel)
+		h := sha256.Sum256(clean.Measurement)
+		// The same launch from the register's reset value is accepted, so
+		// the anchor is all the refused log has wrong.
+		for _, tc := range []struct {
+			name, wantCoverage string
+			base               []byte
+			wantOutcome        AppraisalOutcome
+			wantEntries        int
+		}{
+			{"Reset", LaunchCoverageSinceBoot, make([]byte, sha256.Size), AppraisalPass, 1},
+			{"AfterAnUnsignedLaunch", LaunchCoverageUnproven, afterUnsigned, AppraisalForged, 0},
+		} {
+			log := chainedLog(t, []MeasurementLogEntry{{Kind: MeasurementLogAnchor, Base: tc.base, PCR: 15, Bank: "sha256"}, clean})
+			pcrs := map[uint32][]byte{15: appraisaltest.ExtendSHA256(tc.base, h[:])}
+			w.putReferenceValues(t, tc.name, pcrs)
+			result, err := w.app.AppraiseQuote(w.ctx, w.tenant, launchQuoteRequest(w.hostEvidence(t, pcrs, tc.name), log))
+			if err != nil {
+				t.Fatalf("%s: AppraiseQuote: %v", tc.name, err)
+			}
+			if got := launchLogCheck(t, result.Checks); got.Outcome != tc.wantOutcome {
+				t.Fatalf("%s: launch-log check %+v, want %s", tc.name, got, tc.wantOutcome)
+			}
+			if result.LaunchCoverage != tc.wantCoverage || len(result.LaunchEntries) != tc.wantEntries || result.PolicyExceptions != nil {
+				t.Fatalf("%s: coverage %q, entries %+v, exceptions %+v", tc.name, result.LaunchCoverage, result.LaunchEntries, result.PolicyExceptions)
+			}
+		}
+	})
+
+	// A quote with a malformed PCR set is forged before any replay: a
+	// submitted launch log is reported not evaluated and proves nothing.
+	t.Run("MalformedPCRSetIsUnproven", func(t *testing.T) {
+		w := newLaunchWorld(t)
+		log, quoted := launchOn(t, 16)
+		pcrs := map[uint32][]byte{16: quoted}
+		w.putReferenceValues(t, "launched", pcrs)
+		ev := w.hostEvidence(t, pcrs, "launched")
+		req := launchQuoteRequest(ev, log)
+		req.PCRs = map[uint32][]byte{99: make([]byte, sha256.Size)}
+		result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+		if err != nil {
+			t.Fatalf("AppraiseQuote: %v", err)
+		}
+		if !result.CryptographicFailure || result.LaunchCoverage != LaunchCoverageUnproven {
+			t.Fatalf("forged %v, coverage %q, want a forged quote with coverage unproven", result.CryptographicFailure, result.LaunchCoverage)
+		}
+		if got := launchLogCheck(t, result.Checks); got.Outcome != AppraisalAbsent {
+			t.Fatalf("launch-log check %+v, want absent", got)
+		}
+	})
+
+	// A PC boot log holds the firmware's and boot loader's events and no
+	// launch: it makes its own claims, and the coverage comes from the
+	// launch log alone. Without configured launch registers the boot log
+	// must explain the register the launch log names, so it is forged and
+	// makes no claim.
+	t.Run("PCBootLog", func(t *testing.T) {
+		for _, tc := range []struct {
+			name         string
+			pcr          int
+			configured   []uint32
+			withLog      bool
+			wantCoverage string
+			wantBootLog  AppraisalOutcome
+		}{
+			{"NoLaunchLogStatesNoCoverage", 15, []uint32{15}, false, "", AppraisalPass},
+			{"NonResettableRegisterCoversSinceBoot", 15, []uint32{15}, true, LaunchCoverageSinceBoot, AppraisalPass},
+			{"ResettableRegisterCoversSinceReset", 16, []uint32{16}, true, LaunchCoverageSinceReset, AppraisalPass},
+			{"UnconfiguredAppraiserIsUnproven", 15, nil, true, LaunchCoverageUnproven, AppraisalForged},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newHostWorld(t)
+				if tc.configured != nil {
+					WithLaunchRegisters(tc.configured...)(w.app)
+				}
+				log, quoted := launchOn(t, tc.pcr)
+				eventLog, pcrs := appraisaltest.BootEventLogBank(crypto.SHA256, appraisaltest.PCBoot(crypto.SHA256))
+				if tc.withLog {
+					pcrs[uint32(tc.pcr)] = quoted
+				} else {
+					log = nil
+				}
+				w.putReferenceValues(t, "pc", pcrs)
+				req := launchQuoteRequest(w.hostEvidence(t, pcrs, "pc"), log)
+				req.EventLog = eventLog
+				result, err := w.app.AppraiseQuote(w.ctx, w.tenant, req)
+				if err != nil {
+					t.Fatalf("AppraiseQuote: %v", err)
+				}
+				if result.LaunchCoverage != tc.wantCoverage {
+					t.Fatalf("launch coverage %q, want %q: %+v", result.LaunchCoverage, tc.wantCoverage, result.Checks)
+				}
+				if got := checkOf(t, result, AppraisalCheckEventLog); got.Outcome != tc.wantBootLog {
+					t.Fatalf("event-log check %+v, want %s", got, tc.wantBootLog)
+				}
+				if tc.wantBootLog != AppraisalPass {
+					if result.Verified || len(result.UEFIFirmware) != 0 || len(result.UEFIBoot) != 0 {
+						t.Fatalf("verified %v, UEFI claims = %+v %+v from a boot log that does not replay", result.Verified, result.UEFIFirmware, result.UEFIBoot)
+					}
+					return
+				}
+				if len(result.UEFIFirmware) == 0 || len(result.UEFIBoot) == 0 {
+					t.Fatalf("UEFI claims = %+v %+v, want both layers beside the coverage: %+v", result.UEFIFirmware, result.UEFIBoot, result.Checks)
+				}
+			})
+		}
+	})
+}
+
 // Every appraisal is kept under its own identifier, exactly as returned:
 // the latest-per-key record is not the only copy.
 func TestResults_ByIdentifier(t *testing.T) {
@@ -316,11 +520,11 @@ func TestResults_ByIdentifier(t *testing.T) {
 		if _, found, err := results.Get(ctx, "acme", "missing"); err != nil || found {
 			t.Fatalf("an unknown identifier: found=%v err=%v", found, err)
 		}
-		if err := results.Keep(ctx, "acme", &AttestationResult{ID: "r1"}); !errors.Is(err, ErrResultExists) {
+		if err := results.Keep(ctx, "acme", &AttestationResult{ID: "r1", FormatVersion: ResultFormatVersion}); !errors.Is(err, ErrResultExists) {
 			t.Fatalf("Keep of a taken identifier = %v, want ErrResultExists", err)
 		}
 		for _, bad := range []string{"", "a/b", ".."} {
-			if err := results.Keep(ctx, "acme", &AttestationResult{ID: bad}); err == nil {
+			if err := results.Keep(ctx, "acme", &AttestationResult{ID: bad, FormatVersion: ResultFormatVersion}); err == nil {
 				t.Fatalf("Keep accepted identifier %q", bad)
 			}
 			if _, _, err := results.Get(ctx, "acme", bad); err == nil {

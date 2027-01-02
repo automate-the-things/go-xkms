@@ -19,12 +19,12 @@
 | `(*DAOStore).CertificatesByPurpose` | `dao_store.go:927` | `truststore.PurposeLister` (`import.go:111`), the interface every reader takes; classifies only, so an anchoring reader refuses `synced` itself |
 | `(*DAOStore).Get`, `GetByPurpose`, `List`, `Delete`, `Page`, `Close` | `dao_store.go:671-1563` | read, filter, list, remove (a tombstone), cursor-page, close |
 | `ClassifyCertificate` | `classify.go:62` | purpose from the certificate's contents |
-| `ParsePurpose`, `IsValidPurpose`, `IsAnchorPurpose` | `types.go:82-96` | the taxonomy checks |
+| `ParsePurpose`, `IsValidPurpose`, `IsAnchorPurpose` | `types.go:88-102` | the taxonomy checks |
 | `Fingerprint` | `truststore.go:116` | lowercase hex SHA-256 of the DER certificate |
 | `(*DAOStore).ApplyRootList(ctx, RootListAuthority, signed)` | `rootlist_dao.go:93` | verifies a signed list and replaces the roots of its purpose; see [architecture.md](architecture.md#signed-trust-root-lists) |
 | `(*DAOStore).RootListPosition`, `RootListPositions` | `rootlist_dao.go:244`, `:257` | the position of the held list of one purpose, or of every held list |
 | `(*DAOStore).RemovedFingerprints` | `dao_store.go:1023` | the fingerprints of withdrawn roots |
-| `RootListAuthority`, `RootList`, `RootListEnvelope`, `RootListPosition` | `rootlist.go:68-103` | the authority, the payload, the DSSE envelope and the held position |
+| `RootListAuthority`, `RootList`, `RootListEnvelope`, `RootListPosition` | `rootlist.go:75-113` | the authority with the crypto policies its signature must satisfy, the payload, the DSSE envelope and the held position |
 | `RootListPAE`, `RootListPayloadType` | `rootlist.go:124`, `:35` | the bytes an authority signs, and the payload type |
 | `ErrRootListUnsigned`, `ErrRootListAuthority`, `ErrRootListStale`, `ErrRootListInvalid` | `rootlist.go:43-57` | no signature; another key or purpose than the authority's; not newer than the held list; malformed |
 

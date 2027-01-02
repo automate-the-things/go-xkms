@@ -31,7 +31,7 @@ expired) and, when trust anchors are configured, against those anchors.
 `VerifyChainAnchored` is the fail-closed form: called with zero anchors it
 returns `ErrNoTrustAnchors` rather than falling back to structural-only
 validation, because a self-consistent chain the caller minted must never
-satisfy an attestation gate (`verifier.go:350`). `Verify` additionally checks
+satisfy an attestation gate (`verifier.go:354`). `Verify` additionally checks
 a cryptographic signature over attestation data and, optionally, freshness
 (timestamp/nonce) and TPM PCR values — the full flow for a self-contained
 `AttestationStatement` produced by `AttestKey`.
@@ -55,7 +55,7 @@ must be the extraData of the `TPM2_Certify` structure. The TCG-CSR-IDEVID
 carrier supplies none, because that certification is produced when the IDevID is
 created, long before a CA picks one — freshness for *that* ceremony comes
 from credential activation and the quote, both bound to values chosen
-in-session (`pkg/ca/tcg.go:575-578`).
+in-session (`pkg/ca/tcg.go:584-587`).
 
 **One gate, several carriers.** `VerifyInvariants` is called from more than one
 place because the evidence formats it checks are externally defined standards
@@ -195,7 +195,7 @@ fingerprint and the transcript signature. Those stay in xkey because
 | Format-agnostic key-binding gate | `pkg/attestation/invariants.go` | this feature |
 | Per-format trust-anchor config | `pkg/config/attestation.go` (`AttestationConfig`) | this feature |
 | CSR-attestation gate (consumer, generic `SignCSR`) | `pkg/xkms/servicer_ca.go`, `servicer_ca_attestpolicy.go` | `pkg/xkms` |
-| CSR-attestation gate (consumer, TCG-CSR-IDEVID device enrollment) | `pkg/ca/tcg.go:579-590` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
+| CSR-attestation gate (consumer, TCG-CSR-IDEVID device enrollment) | `pkg/ca/tcg.go:588-599` | `pkg/ca`, see [`certificate-authority`](../certificate-authority/) |
 | Server startup wiring (consumer) | `pkg/server/server.go:1326-1354` | `pkg/server` |
 | Attestation *generation* (`AttestKey`) | `pkg/backend/tpm2/attestation.go`, `pkg/backend/pkcs11/attestation.go`, `types.AttestingKeyProvider` | [`key-management`](../key-management/), [`tpm2`](../tpm2/), [`pkcs11-backend`](../pkcs11-backend/) |
 | Attested-peer (quote → verdict, TLS binding) | `pkg/attestation/peer` | [`attested-peer`](../attested-peer/) |
@@ -277,7 +277,7 @@ TCG-CSR-IDEVID arrives (packed TPM public areas + TPM2_Certify structure)
 - **A structurally valid chain is not, by itself, provenance.** `VerifyChain`
   says so explicitly in its own doc comment: with no anchors it validates
   structure only, "which proves nothing about hardware provenance because
-  the whole chain is caller-supplied" (`verifier.go:283-287`).
+  the whole chain is caller-supplied" (`verifier.go:287-291`).
   `VerifyChainAnchored` is the form that fails closed.
 - **Binding is the check that matters most.** Anchoring establishes that
   *some* configured-vendor hardware exists; binding establishes that *this*
@@ -370,14 +370,14 @@ written here for the move (`e0953c105`).
   (`pkg/attestation/format`), read on each store, so a format registered at
   start brings its own root kind; a root kind needs a CA certificate. They
   are managed with `PutEndorsement`, `ListEndorsements` and
-  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:676`, `:796`,
-  `:875`).
-- **Reference values.** `PutReferenceValues` (`verifier.go:886`) stores a
+  `DeleteEndorsement` (`pkg/attestation/appraisal/verifier.go:733`, `:853`,
+  `:932`).
+- **Reference values.** `PutReferenceValues` (`verifier.go:943`) stores a
   signed CoRIM only if a stored reference-signer verifies it; otherwise it
   returns `ErrReferenceValuesRejected`. `GetReferenceValues`,
-  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1044`,
-  `:1053`, `:1066`) read and remove them.
-- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1078`) runs four checks:
+  `ListReferenceValues` and `DeleteReferenceValues` (`verifier.go:1101`,
+  `:1110`, `:1123`) read and remove them.
+- **Quote appraisal.** `AppraiseQuote` (`verifier.go:1135`) runs four checks:
   the AK certificate, the quote, the event log and the baseline. Each check
   reports `pass`, `forged`, `absent` or `skipped`. The result is verified only
   if every check that ran passed and none was absent. A request that carries
@@ -388,23 +388,47 @@ written here for the move (`e0953c105`).
   is tied to this boot. Only when that check judged the list is register 10
   left out of the fixed baseline comparison; whenever a list is supplied,
   judged or not, register 10 is left out of the firmware event log's
-  replay, which never records the kernel's runtime extensions; a baseline left with no register to compare is `absent`, never a
-  pass. A signed folder that excuses unlisted files must be clean and is
-  never `/`. The gRPC client refuses a request that carries the list,
-  because that transport does not carry it; REST and QUIC do. Every result has its own
+  replay, which never records the kernel's runtime extensions, unless the
+  quote holds register 10 at its reset value; a baseline left with no
+  register to compare is `absent`, never a pass. A signed folder that
+  excuses unlisted files must be clean and is never `/`. A signed text key
+  with no leading `/` names a measured buffer (such as `kexec-cmdline`) by
+  its recorded name, which has `_` for each space: it is compared with
+  measured buffers only, a path with file entries only, and no folder excuses
+  a buffer. Reference values that name buffers and no file or folder keep
+  register 10 in the fixed comparison; their buffers are still compared, and
+  one that differs is forged. The quote does not cover an entry's template
+  name, so whether it measures a file or a buffer is read from its data; an
+  entry whose data fits both is `unknown` and never affirms. A proven list is
+  forged when an entry's data fits neither, or shows that its template name
+  was written over; an unanchored list stays `absent` and the check names the
+  entry. A file with no signature recorded under `ima-buf` is judged as a
+  file, because a measurement rule may name its template. Every transport
+  carries the list except USB, which has no appraisal, and each but the
+  embedded one limits the size of the request: see [`api.md`](api.md)
+  §"The IMA list". A client
+  refuses a verdict that did not judge the list it sent. Every result has its own
   identifier, a format version and the platform class the Verifier judged.
   It names the launch entries of the launch log, and those a policy exception
   (an allow-unsigned grant) admitted, only when the log replays to every
   launch register a verified quote vouches for: an altered log yields none.
+  Its launch coverage says how much launch history the log proves:
+  `since-boot`, `since-reset` when a launch register is one of PCRs 16 to
+  23 (a process can reset 16 and 23 during a boot, a dynamic launch 17 to
+  22), or `unproven`; it is unset without a launch log. A log that names a
+  register or bank outside the verified replay, if only by an anchor, is
+  `unproven`. A log whose anchor on a replayed register is not the
+  register's reset value is `forged`, so it proves nothing.
   An Appraiser with a results store keeps every result under its identifier
   (`Results.Get`), besides the latest result of each attestation key.
-- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:189`)
+- **Hosts and containers.** `AppraiseHost` (`pkg/attestation/appraisal/host.go:204`)
   refuses a host whose quoted PCRs diverge from the reference values, with a
   `*HostAppraisalError` that unwraps to `ErrHostNotVerified`, and also to
   `ErrPCRMismatch` when PCRs diverged. It also refuses PCR reads that do not
   reproduce the quoted digest (`ErrQuoteNotBound`). `AppraiseContainer`
   (`pkg/attestation/appraisal/container.go:74`) applies the same checks to a
-  container launch's evidence. go-xkms has no container runtime; the embedder
+  container launch's evidence. Neither accepts the attestation key of a
+  virtual TPM: the `ak-certificate` check is then `absent`. go-xkms has no container runtime; the embedder
   that launches the container calls these with the tenant directly.
   Planned (`docs/plans/2625.md`): the host appraisal, the registers a set
   covers and whether a set admits a value on a register (`ReferenceAdmits`)
@@ -441,7 +465,7 @@ written here for the move (`e0953c105`).
   `transport.AttestationAppraisalService`
   (`pkg/api/transport/types_attestation_appraisal.go:27`), part of the
   transport `Client` (`pkg/api/transport/client.go:748`). The server routes
-  are REST (`pkg/api/rest/routes.go:529`), gRPC
+  are REST (`pkg/api/rest/routes.go:530`), gRPC
   (`pkg/api/grpc/service_attestation_appraisal.go:84`) and MCP
   (`pkg/api/mcp/server.go:571`). Each gates on the verb's permission and maps
   the Verifier's errors through `apierrors.AttestationAppraisalClassOf`
@@ -479,9 +503,9 @@ certificate chains to.
 - **CoRIM.** A reference-values record that names a `Repository`
   (`pkg/attestation/appraisal/verifier.go:171`, `:190`) verifies under that
   repository's signing key alone (`verifyRepositoryCoRIM`,
-  `signing_keys.go:269`), on store (`verifier.go:901`), again on
-  appraisal (`verifier.go:1931`, `host.go:162`) and on launch approval
-  (`ApproveLaunch`, `verifier.go:2179`). A CoRIM signed by any other
+  `signing_keys.go:269`), on store (`verifier.go:958`), again on
+  appraisal (`verifier.go:2004`, `host.go:166`) and on launch approval
+  (`ApproveLaunch`, `verifier.go:2252`). A CoRIM signed by any other
   key is refused with a `*SignerRefusedError` (`ErrSigningKeyRefused`)
   inside a `*ReferenceValuesRejectedError`. Records with no repository still
   verify against the tenant's `reference-signer` endorsements.
@@ -532,7 +556,7 @@ is a library call.
 - **On demand.** `Engine.Reattest` (pkg/attestation/continuous/engine.go:198)
   draws a fresh 32-byte nonce, asks the `EvidenceSource` for a quote over it,
   sets the request's nonce to the one it issued, and appraises the evidence
-  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1078).
+  with `Appraiser.AppraiseQuote` (pkg/attestation/appraisal/verifier.go:1135).
 - **Bound to the enrolled key.** Before appraisal, `bindDevice`
   (pkg/attestation/continuous/engine.go:288) compares the public key of the
   evidence's AK certificate with the key `EnrolledKeys`
@@ -766,6 +790,23 @@ hash of the register bank the quote selects. The bank is read from the
 quote before its signature is checked, and the signature covers it.
 `ErrBindingHash` is a binding hash name the digest does not compute.
 
+**The generation record.** `GenerationRecords`
+(`pkg/attestation/vtpmappraisal/generations.go`) is the `GenerationSource`
+over the Verifier's database (`appraisal.DatabaseName`, entity type
+`vtpm_generations`), so an appraisal on any member reads what the vTPM's
+host wrote. A record is keyed by the whole `VMRef`.
+
+| Method | Rule |
+|---|---|
+| `Record` | Writes by compare-and-swap and judges a write that lost again until its context ends, so of concurrent writers the highest generation stays. A context that ends first is `ErrGenerationStore` with the context's error, and nothing was written. The recorded generation is accepted again; a lower one is `ErrGenerationRollback` |
+| `Generation` | No record is "not found". A record of another format version, or with no generation, is `ErrGenerationRecordFormat`, and a failed read is `ErrGenerationStore`; step 5 refuses each with `ErrGenerationUnknown` |
+| `Forget` | Removes the record it read, whatever its format version, for whatever deletes the vTPM's state: a VM made again under the same ID starts at generation 1, which `Record` would otherwise refuse. A record that another call removed first is no error; one that changed since the read stays, and the error is `ErrGenerationStore` |
+
+Generation zero, and a `VMRef` without a tenant, a host EK digest or a VM
+ID, or with a tenant or VM ID that is not UTF-8, is `ErrGenerationInvalid`. The records do not authenticate their
+caller: the `VMRef` must come from the host's own TPM and tenant, never
+from a request. Nothing in `xkmsd` writes the records yet.
+
 ### The `vm` layer result
 
 `results.Issuer.IssueVM(tenant, appraisalID, r)` signs the result. Beside
@@ -864,8 +905,27 @@ disclosure levels and whether it is mandatory.
   `validationregistry.Check` (`pkg/attestation/validationregistry`) refuses a
   claim without a certificate number or a tie, and one whose record is absent,
   not `active` or past its sunset date. The record counts as active through
-  its sunset day, in UTC. Nothing produces the claim yet, and the signed
-  registry that holds the records is not built (#3499).
+  its sunset day, in UTC. `MeasuredTie` makes the `measured` tie: it refuses an
+  endorsement-key certificate whose root class is not `hardware-rooted`, one
+  that does not state the model and the firmware version once each in a single
+  `directoryName` of its subject alternative name, one whose subject
+  alternative name is malformed (an element that is no general name, a
+  general name that is constructed where its kind is primitive or the reverse,
+  or a `directoryName` that is not encoded correctly), and a model and firmware
+  version that are not, exactly as the certificate writes them, one of the
+  record's tested versions. `Check` compares a `measured` tie again with the
+  record it looks up, so a tie to a version that the record no longer lists is
+  refused. `EndorsedTie` makes the `endorsed` tie and refuses a blank provider;
+  an `endorsed` tie is not compared with the tested versions. Nothing produces the claim yet, and the
+  signed registry that holds the records is not built (#3499).
+- **Placement claims.** `infrastructure_provider`, `region`, `zone` and
+  `instance_family` say where a cloud instance runs. They are `node`-layer
+  claims and `endorsed` only: the provider that signed the instance's
+  identity document vouches for them, no hardware evidence measures them,
+  and an instance's own word for them is refused. They are `customer` by
+  default, and policy may open them to `member`. The names are registered
+  ahead of their producer: no appraisal emits them yet (SPEC row
+  `provider-placement-claims`, [plan 3497](../plans/3497.md)).
 
 The loaded registry is not exported: `Lookup`, `ByLayer` and `Check` read
 it and hand out copies, so a caller cannot change what `Check` allows.

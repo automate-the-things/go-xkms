@@ -24,20 +24,21 @@
 //     [NewHybridManifestKey] for a backend ML-KEM key paired with one,
 //     [NewPostQuantumManifestKey] for a lone backend ML-KEM key). A backend
 //     key is refused when its attributes mark it exportable, its backend
-//     does not report itself hardware-backed, or the backend does not report
-//     the key object its ECDH and deletion use as explicitly non-exportable
-//     ([types.KeyCustodyReporter]; a backend that reports no custody, or an
-//     extractability attribute it does not disclose, is no such record and
-//     the key is refused, so a backend without a custody report, such as
-//     TPM, cannot hold a manifest key); custody is checked once, when the
-//     manifest key is built; an ML-KEM key is refused
-//     when it does not report itself hardware-backed. The provider refuses
+//     does not report itself hardware-backed, the backend does not report
+//     the key object its ECDH and deletion use as non-exportable and held
+//     outside software ([types.KeyCustodyReporter]; a backend that reports no
+//     custody, or an extractability attribute it does not disclose, is
+//     refused), or no verification measured the key non-exportable and in
+//     local hardware ([CustodyClaims], which a caller cannot fill in).
+//     Nothing in go-xkms computes those claims yet, so every backend ECDH
+//     key is refused, and with it every hybrid key. Custody is checked once, when the manifest key is built. An
+//     ML-KEM key is refused when it does not report itself hardware-backed;
+//     that report is its own and no claim proves it. The provider refuses
 //     a key whose private half is in process memory and any manifest key
 //     that is not one of these types, so every manifest key passed these
-//     checks. Those reports are the backend's: a backend that misreports its
-//     keys is outside this check. A manifest key keeps its own copy of the
-//     attributes naming its backend key, and decapsulates only inside a
-//     provider's wrap and unwrap accounting: it exports no private key.
+//     checks. A manifest key keeps its own copy of the attributes naming its
+//     backend key, and decapsulates only inside a provider's wrap and unwrap
+//     accounting: it exports no private key.
 //   - The manifest key's public half is proven to be the backend key's: the
 //     backend key's shared secret with an ephemeral key must match the one
 //     computed from the public half, and [New] wraps a random secret and
