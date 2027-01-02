@@ -47,8 +47,9 @@ func handsImagesOver(run string) bool {
 
 // wantShards is the integration matrix, balanced by measured suite time
 // (#2525); nine groups since #3012, none over 10 min with its setup; group
-// 10 runs the Kubernetes API server acceptance alone (#3488).
-var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}
+// 10 runs the Kubernetes API server acceptance alone (#3488); group 11 holds
+// three suites no gate ran before #3987.
+var wantShards = []string{"1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"}
 
 // gatedSuites pins the integration-test shard of each suite a SPEC row names
 // as its gate: the generic checks hold every suite of integration-test in a
@@ -989,7 +990,7 @@ var (
 // composeEvents returns the compose runs and full teardowns recipe performs,
 // in order. A trap's body runs at exit, not where it stands, so it is dropped;
 // a $(call <define>) is read in place.
-func composeEvents(mk, recipe string) []composeEvent {
+func composeEvents(mk, target, recipe string) []composeEvent {
 	recipe = composeTrap.ReplaceAllString(recipe, "")
 	recipe = composeDefCall.ReplaceAllStringFunc(recipe, func(m string) string {
 		if body, ok := makeDefine(mk, composeDefCall.FindStringSubmatch(m)[1]); ok {
@@ -1002,11 +1003,12 @@ func composeEvents(mk, recipe string) []composeEvent {
 		out = append(out, composeEvent{pos: m[0], project: recipe[m[2]:m[3]], down: recipe[m[4]:m[5]] != "run"})
 	}
 	for _, m := range composeVarUse.FindAllStringSubmatchIndex(recipe, -1) {
-		def := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(recipe[m[2]:m[3]]) + `[ \t]*:?=(.*)$`).FindStringSubmatch(mk)
-		if def == nil {
-			continue
+		name := recipe[m[2]:m[3]]
+		def, ok := makeDefs(mk)[target][name]
+		if !ok {
+			def = makeDefs(mk)[""][name]
 		}
-		p := composeCallDef.FindStringSubmatch(def[1])
+		p := composeCallDef.FindStringSubmatch(def)
 		if p == nil {
 			continue
 		}
@@ -1032,7 +1034,7 @@ func composeSuiteProblems(mk string, shards []string) []string {
 			if !ok {
 				continue
 			}
-			for _, e := range composeEvents(mk, recipe) {
+			for _, e := range composeEvents(mk, suite, recipe) {
 				if e.down {
 					delete(up, e.project)
 					continue
@@ -1050,6 +1052,326 @@ func composeSuiteProblems(mk string, shards []string) []string {
 func TestIntegrationShardSuitesStartOwnComposeProject(t *testing.T) {
 	for _, p := range composeSuiteProblems(readMakefile(t), wantShards) {
 		t.Error(p)
+	}
+}
+
+// makeEdges are the prerequisites of one target in make's own database.
+type makeEdges struct{ needs, orderOnly []string }
+
+var makeDatabaseRule = regexp.MustCompile(`(?m)^([A-Za-z0-9][A-Za-z0-9_.-]*):((?:[ \t]+[A-Za-z0-9_.|/-]+)*)[ \t]*$`)
+
+// makeDatabase reads the rules `make -p` prints.
+func makeDatabase(out string) map[string]makeEdges {
+	db := map[string]makeEdges{}
+	for _, m := range makeDatabaseRule.FindAllStringSubmatch(out, -1) {
+		needs, orderOnly, _ := strings.Cut(m[2], "|")
+		db[m[1]] = makeEdges{strings.Fields(needs), strings.Fields(orderOnly)}
+	}
+	return db
+}
+
+// before returns every target make finishes before it starts target.
+func before(db map[string]makeEdges, target string) map[string]bool {
+	done := map[string]bool{}
+	var walk func(t string)
+	walk = func(t string) {
+		for _, p := range slices.Concat(db[t].needs, db[t].orderOnly) {
+			if !done[p] {
+				done[p] = true
+				walk(p)
+			}
+		}
+	}
+	walk(target)
+	return done
+}
+
+// startOrderProblems reports each target of goal that make -j may start before
+// the cleanup is done or before images is, and each that waits for a suite it
+// does not need. The cleanup takes down the stack of a running suite.
+func startOrderProblems(db map[string]makeEdges, goal, images string) []string {
+	const cleanup = "clean-test-containers"
+	all := before(db, goal)
+	var problems []string
+	for _, t := range append([]string{cleanup, images}, db[goal].needs...) {
+		if !all[t] {
+			problems = append(problems, fmt.Sprintf("%s: does not run %s", goal, t))
+		}
+	}
+	for _, t := range slices.Sorted(maps.Keys(all)) {
+		if t == cleanup {
+			continue
+		}
+		first := before(db, t)
+		if !first[cleanup] {
+			problems = append(problems, fmt.Sprintf("%s: %s may start before %s is done", goal, t, cleanup))
+		}
+		if t != images && !first[images] {
+			problems = append(problems, fmt.Sprintf("%s: %s may start before %s is done", goal, t, images))
+		}
+		for _, p := range db[t].orderOnly {
+			if p != cleanup && p != images {
+				problems = append(problems, fmt.Sprintf("%s: %s waits for %s", goal, t, p))
+			}
+		}
+	}
+	return problems
+}
+
+// readMakeDatabase returns the rules make has when it is asked for goal. It
+// runs no recipe: -q stops at the first target that is out of date.
+func readMakeDatabase(t *testing.T, goal string) map[string]makeEdges {
+	t.Helper()
+	env := append(os.Environ(), "MAKEFLAGS=", "MFLAGS=", "MAKELEVEL=")
+	out, err := runMakeReal(t, env, "-p", "-q", goal)
+	db := makeDatabase(out)
+	if _, ok := db[goal]; !ok {
+		t.Fatalf("make -pq %s printed no rule for it: %v", goal, err)
+	}
+	return db
+}
+
+func TestIntegrationSuitesStartAfterTheCleanup(t *testing.T) {
+	goals := map[string]string{"integration-test": "integration-images"}
+	for _, n := range wantShards {
+		goals["integration-test-shard-"+n] = "integration-images-pull"
+	}
+	for goal, images := range goals {
+		t.Run(goal, func(t *testing.T) {
+			t.Parallel()
+			for _, p := range startOrderProblems(readMakeDatabase(t, goal), goal, images) {
+				t.Error(p)
+			}
+		})
+	}
+	// A suite asked for alone neither cleans up nor waits for the images.
+	t.Run("suite alone", func(t *testing.T) {
+		t.Parallel()
+		db := readMakeDatabase(t, "integration-test-cli")
+		full := before(db, "integration-test")
+		if !full["integration-test-storage-file"] {
+			t.Fatalf("integration-test runs %q, want integration-test-storage-file among them", slices.Sorted(maps.Keys(full)))
+		}
+		for suite := range full {
+			if first := before(db, suite); first["clean-test-containers"] || first["integration-images"] || first["integration-images-pull"] {
+				t.Errorf("%s alone runs %q first", suite, slices.Sorted(maps.Keys(first)))
+			}
+		}
+	})
+}
+
+func TestStartOrderProblems_CanFail(t *testing.T) {
+	const goal = "g: clean-test-containers images a b\n"
+	for name, c := range map[string]struct {
+		rules string
+		want  []string
+	}{
+		"ordered": {"images: | clean-test-containers\na: c | images\nb: | clean-test-containers images\nc: | images\n", nil},
+		"siblings": {"images:\na:\nb: | clean-test-containers images\n", []string{
+			"g: a may start before clean-test-containers is done", "g: a may start before images is done",
+			"g: images may start before clean-test-containers is done"}},
+		"part of a suite": {"images: | clean-test-containers\na: c | images\nb: | images\nc:\n", []string{
+			"g: c may start before clean-test-containers is done", "g: c may start before images is done"}},
+		"suites in a row": {"images: | clean-test-containers\na: | images\nb: | images a\n", []string{"g: b waits for a"}},
+	} {
+		if got := startOrderProblems(makeDatabase(goal+"clean-test-containers:\n"+c.rules), "g", "images"); !slices.Equal(got, c.want) {
+			t.Errorf("%s: problems %q, want %q", name, got, c.want)
+		}
+	}
+	if got := startOrderProblems(makeDatabase("g: a\na:\n"), "g", "images"); !slices.Contains(got, "g: does not run clean-test-containers") {
+		t.Errorf("no cleanup: problems %q", got)
+	}
+}
+
+// sharedProject is the one compose project suites may share: they exec in its
+// running devcontainer, and none of them takes it down.
+const sharedProject = "devcontainer"
+
+var (
+	composeSubcommand = regexp.MustCompile(`\$\((?:call compose,([A-Za-z0-9_-]+)|([A-Za-z0-9_]+))\)[ \t]+(?:[^;&|\n]*?[ \t])?(up|exec|run|build|ps|logs|cp|down|stop|rm|kill)\b([^;&|\n]*)`)
+	composeService    = regexp.MustCompile(`^[a-z][a-z0-9_-]*$`)
+	dockerRemove      = regexp.MustCompile(`\bdocker[ \t]+(?:container[ \t]+)?(?:rm|stop|kill)\b[^;&|\n]*-` + sharedProject + `\b`)
+	subMakeLine       = regexp.MustCompile(`\$\(MAKE\)([^;&|\n]*)`)
+)
+
+// stopsSharedProject returns the command by which target takes down, stops or
+// removes the shared devcontainer, "" for none: in its recipe, in what the
+// recipe uses, or in a target it needs or makes; known keeps the answers. A suite it needs answers for
+// itself. Stopping another service of the project by name leaves the
+// devcontainer up.
+func stopsSharedProject(mk, target string, known map[string]string) (by string) {
+	if by, ok := known[target]; ok {
+		return by
+	}
+	known[target] = ""
+	defer func() { known[target] = by }()
+	text := strings.ReplaceAll(recipeText(mk, target), "\\\n", " ")
+	defs := makeDefs(mk)
+	var shared func(name string, depth int) bool
+	shared = func(name string, depth int) bool {
+		def, ok := defs[target][name]
+		if !ok {
+			def = defs[""][name]
+		}
+		if m := composeCallDef.FindStringSubmatch(def); m != nil {
+			return m[1] == sharedProject
+		}
+		return depth < 8 && slices.ContainsFunc(makeVarUse.FindAllStringSubmatch(def, -1), func(m []string) bool { return shared(m[1], depth+1) })
+	}
+	for _, m := range composeSubcommand.FindAllStringSubmatch(text, -1) {
+		if m[1] != sharedProject && (m[2] == "" || !shared(m[2], 0)) {
+			continue
+		}
+		services := slices.DeleteFunc(strings.Fields(m[4]), func(w string) bool { return !composeService.MatchString(w) })
+		switch m[3] {
+		case "down":
+			return strings.TrimSpace(m[0])
+		case "stop", "rm", "kill":
+			if len(services) == 0 || slices.Contains(services, sharedProject) {
+				return strings.TrimSpace(m[0])
+			}
+		}
+	}
+	if m := dockerRemove.FindString(text); m != "" {
+		return m
+	}
+	next, _ := makePrerequisites(mk, target)
+	next = slices.DeleteFunc(next, func(p string) bool { return strings.HasPrefix(p, "integration-test-") })
+	for _, m := range subMakeLine.FindAllStringSubmatch(text, -1) {
+		next = append(next, strings.Fields(m[1])...)
+	}
+	for _, t := range next {
+		if by := stopsSharedProject(mk, t, known); by != "" {
+			return by
+		}
+	}
+	return ""
+}
+
+// parallelProjectProblems reports each compose project that two suites of
+// aggregate use. make -j runs them side by side, and one takes the other's
+// stack down. A suite counts with the suites it has as prerequisites: this
+// compares one suite of aggregate with another, not the parts of one. The
+// shared devcontainer is exempt as long as no suite stops it: one that does is
+// reported.
+func parallelProjectProblems(mk, aggregate string) []string {
+	after := map[string]map[string]bool{} // suite -> the suites make runs before it
+	var walk func(s string) map[string]bool
+	walk = func(s string) map[string]bool {
+		if before, ok := after[s]; ok {
+			return before
+		}
+		before := map[string]bool{}
+		after[s] = before
+		sub, _ := integrationSuites(mk, s)
+		for _, x := range sub {
+			before[x] = true
+			maps.Copy(before, walk(x))
+		}
+		return before
+	}
+	suites := slices.Sorted(maps.Keys(walk(aggregate)))
+	top, _ := integrationSuites(mk, aggregate)
+	oneSuite := func(a, b string) bool {
+		return slices.ContainsFunc(top, func(s string) bool {
+			return (s == a || after[s][a]) && (s == b || after[s][b])
+		})
+	}
+	users := map[string][]string{}
+	var problems []string
+	stops := map[string]string{}
+	for _, suite := range suites {
+		if by := stopsSharedProject(mk, suite, stops); by != "" {
+			problems = append(problems, fmt.Sprintf("%s: %s stops the shared devcontainer other suites run in: %s", aggregate, suite, by))
+		}
+		projects := map[string]bool{}
+		for _, m := range composeCallDef.FindAllStringSubmatch(recipeText(mk, suite), -1) {
+			projects[m[1]] = true
+		}
+		for _, p := range slices.Sorted(maps.Keys(projects)) {
+			for _, other := range users[p] {
+				if p != sharedProject && !oneSuite(suite, other) {
+					problems = append(problems, fmt.Sprintf("%s: %s and %s share compose project %q; give one its own", aggregate, other, suite, p))
+				}
+			}
+			users[p] = append(users[p], suite)
+		}
+	}
+	return problems
+}
+
+func TestIntegrationSuitesShareNoComposeProject(t *testing.T) {
+	for _, p := range parallelProjectProblems(readMakefile(t), "integration-test") {
+		t.Error(p)
+	}
+}
+
+func TestParallelProjectProblems_CanFail(t *testing.T) {
+	const mk = "API_COMPOSE := cd x && $(call compose,api)\n" +
+		"DEV := $(call compose,devcontainer)\n" +
+		"TEARDOWN = $(API_COMPOSE) down -v\n" +
+		"define kill_api\n\t@$(API_COMPOSE) down -v || true\nendef\n" +
+		"integration-test: integration-test-a integration-test-b\n" +
+		"integration-test-a:\n\t$(call kill_api)\n\t@trap '$(TEARDOWN)' EXIT; $(API_COMPOSE) run --rm t\n"
+	const shared = `integration-test: integration-test-a and integration-test-b share compose project "api"; give one its own`
+	const stops = "integration-test: integration-test-b stops the shared devcontainer other suites run in: "
+	for name, c := range map[string]struct {
+		rules string
+		want  []string
+	}{
+		"same variable":                         {"integration-test-b:\n\t@$(API_COMPOSE) run --rm t\n", []string{shared}},
+		"teardown alone":                        {"integration-test-b:\n\t@trap '$(TEARDOWN)' EXIT; $(call compose,b) run --rm t\n", []string{shared}},
+		"define alone":                          {"integration-test-b:\n\t$(call kill_api)\n\t@$(call compose,b) run --rm t\n", []string{shared}},
+		"nested suite":                          {"integration-test-b: integration-test-c\nintegration-test-c:\n\t@$(API_COMPOSE) run --rm t\n", []string{strings.ReplaceAll(shared, "test-b", "test-c")}},
+		"own project":                           {"integration-test-b: API_COMPOSE := cd x && $(call compose,b)\nintegration-test-b:\n\t$(call kill_api)\n\t@trap '$(TEARDOWN)' EXIT; $(API_COMPOSE) run --rm t\n", nil},
+		"parts of one suite":                    {"integration-test-a: integration-test-c\nintegration-test-c:\n\t@$(API_COMPOSE) run --rm t\nintegration-test-b:\n\t@$(call compose,b) run --rm t\n", nil},
+		"runs after the other":                  {"integration-test-b: integration-test-a\n\t@$(API_COMPOSE) run --rm t\n", nil},
+		"devcontainer":                          {"integration-test-a:\nintegration-test-b:\n\t@$(DEV) exec t\n", nil},
+		"devcontainer, another service stopped": {"integration-test-b:\n\t@$(DEV) up -d t || $(DEV) stop t >/dev/null 2>&1 || true\n", nil},
+		"devcontainer down":                     {"integration-test-b:\n\t@$(DEV) down >/dev/null 2>&1 || true\n", []string{stops + "$(DEV) down >/dev/null 2>"}},
+		"devcontainer stopped":                  {"integration-test-b:\n\t@$(call compose,devcontainer) --profile p stop -t 1\n", []string{stops + "$(call compose,devcontainer) --profile p stop -t 1"}},
+		"devcontainer removed by name":          {"integration-test-b:\n\t@$(DEV) \\\n\t\trm -sf t devcontainer; true\n", []string{stops + "$(DEV)  \t\trm -sf t devcontainer"}},
+		"devcontainer removed by docker":        {"integration-test-b:\n\t@docker rm -f $(COMPOSE_NS)-devcontainer-1\n", []string{stops + "docker rm -f $(COMPOSE_NS)-devcontainer"}},
+		"devcontainer down in a trap variable":  {"DOWN = $(MORE) down -v\nMORE = $(DEV) -f x\nintegration-test-b:\n\t@trap '$(DOWN)' EXIT; true\n", []string{stops + "$(MORE) down -v"}},
+		"devcontainer down in a sub-make":       {"dev-down:\n\t@$(DEV) down\nintegration-test-b:\n\t@$(MAKE) --no-print-directory dev-down\n", []string{stops + "$(DEV) down"}},
+		"devcontainer down in a prerequisite":   {"dev-down:\n\t@$(DEV) down\nintegration-test-b: dev-down\n", []string{stops + "$(DEV) down"}},
+	} {
+		if got := parallelProjectProblems(mk+c.rules, "integration-test"); !slices.Equal(got, c.want) {
+			t.Errorf("%s: problems %q, want %q", name, got, c.want)
+		}
+	}
+}
+
+// TestCleanTestContainersFailsOnTheRemoteSDKProject holds that the target
+// fails, and prints what docker said, when the project of
+// integration-test-sdk-go-remote cannot be removed: that project has no compose
+// file directory of its own, so the cleanup script never reaches it.
+func TestCleanTestContainersFailsOnTheRemoteSDKProject(t *testing.T) {
+	const said = "cannot remove the remote SDK stack"
+	for _, tt := range []struct {
+		name, exit string
+		fails      bool
+	}{
+		{"removed", "0", false},
+		{"not removed", "1", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			env, log := harnessFakeDockerPS(t, "true ;; compose) case \"$*\" in *-sdk-go-remote\\ down\\ -v*) echo '"+said+"' >&2; exit "+tt.exit+" ;; esac")
+			out, err := runMakeReal(t, env, "clean-test-containers", "IT_PROJECT="+harnessCleanupProject, "BUILD_DIR="+t.TempDir())
+			calls, readErr := os.ReadFile(log)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if !strings.Contains(string(calls), "-p "+harnessCleanupProject+"-sdk-go-remote down -v") {
+				t.Fatalf("the remote SDK project was not taken down:\n%s", calls)
+			}
+			if (err != nil) != tt.fails {
+				t.Errorf("clean-test-containers error = %v, want one: %v\n%s", err, tt.fails, out)
+			}
+			if strings.Contains(out, said) != tt.fails {
+				t.Errorf("docker's own message printed = %v, want %v:\n%s", !tt.fails, tt.fails, out)
+			}
+		})
 	}
 }
 

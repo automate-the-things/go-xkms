@@ -26,14 +26,17 @@ const xkmsServerUpBuildVar = "XKMS_SERVER_UP_BUILD"
 // rule (not a target-specific variable assignment).
 func makeRuleRecipe(makefile, target string) (prereqs, recipe []string, ok bool) {
 	lines := strings.Split(strings.ReplaceAll(makefile, "\\\n", " "), "\n")
-	head := regexp.MustCompile(`^` + regexp.QuoteMeta(target) + `[ \t]*:([^=]*)$`)
+	head := regexp.MustCompile(`^` + regexp.QuoteMeta(target) + `[ \t]*:([^=;]*(?:;.*)?)$`)
 	for i, line := range lines {
 		m := head.FindStringSubmatch(line)
-		if m == nil || strings.Contains(m[1], "=") {
+		if m == nil {
 			continue
 		}
-		list, _, _ := strings.Cut(m[1], "#")
+		list, inline := cutRecipe(m[1])
 		prereqs = strings.Fields(strings.ReplaceAll(list, "|", " "))
+		if inline = strings.TrimSpace(inline); inline != "" {
+			recipe = append(recipe, inline)
+		}
 		for _, r := range lines[i+1:] {
 			if !strings.HasPrefix(r, "\t") {
 				break

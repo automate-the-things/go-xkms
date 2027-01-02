@@ -128,17 +128,19 @@ func (s *signer) write(t *testing.T, path, content string) {
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 }
 
-// environ is the environment without the module's own settings. The
-// devcontainer sets some for the other module suites, XKMS_PKCS11_AUTO_INIT_TOKEN
-// and its PINs among them, and this suite makes its token itself.
-func environ() []string {
-	return slices.DeleteFunc(os.Environ(), func(kv string) bool {
+// withoutModuleSettings returns a copy of env without the module's own settings.
+// The devcontainer sets some for the other module suites,
+// XKMS_PKCS11_AUTO_INIT_TOKEN and its PINs among them, and this suite makes its
+// token itself.
+func withoutModuleSettings(env []string) []string {
+	return slices.DeleteFunc(slices.Clone(env), func(kv string) bool {
 		return strings.HasPrefix(kv, "XKMS_PKCS11_")
 	})
 }
 
 // run runs a tool with the module's remote-mode settings and the PINs in its
-// environment. No PIN may appear in its arguments.
+// environment, and none of the caller's module settings. No PIN may appear in
+// its arguments.
 func (s *signer) run(t *testing.T, pin, name string, args ...string) (string, error) {
 	t.Helper()
 	for _, arg := range args {
@@ -151,7 +153,7 @@ func (s *signer) run(t *testing.T, pin, name string, args ...string) (string, er
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = s.dir
-	cmd.Env = append(environ(),
+	cmd.Env = append(withoutModuleSettings(os.Environ()),
 		"XKMS_PKCS11_MODE=remote",
 		"XKMS_PKCS11_TARGET="+strings.TrimPrefix(s.server.URLs["grpc"], "grpcs://"),
 		"XKMS_PKCS11_TLS_ENABLED=true",

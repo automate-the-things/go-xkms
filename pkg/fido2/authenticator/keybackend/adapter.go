@@ -23,6 +23,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -142,6 +143,11 @@ func (a *BackendAdapter) GenerateCredentialKey(algorithm int, credentialID []byt
 	}
 	if len(credentialID) == 0 {
 		return nil, nil, ErrInvalidCredentialID
+	}
+	// Capabilities is the contract: a provider that could make a key of another
+	// algorithm (a TPM with P-384) does not widen it.
+	if !slices.Contains(algorithmsForBackend(a.backendType), algorithm) {
+		return nil, nil, ErrUnsupportedAlgorithm
 	}
 
 	attrs, err := a.generateCredentialAttrs(credentialID, algorithm)
