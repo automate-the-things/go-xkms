@@ -45,7 +45,15 @@
 // measurement under the named register snp-measurement, then in that same
 // triple its instance, its HOST_DATA and its TCB floor (the signed minimum
 // that each of its launch measurements must state, raised by any policy
-// floor for the product whose ARK anchors the chain). Appraising TDX quotes (RTMR and
-// CCEL replay) and SVSM vTPM service attestation is the rest of the
-// confidential-vm-appraisal row's work (#2892).
+// floor for the product whose ARK anchors the chain).
+//
+// AppraiseTDX appraises a TD quote after verifying it: the TD's
+// TDATTRIBUTES must not allow debugging, its TEE_TCB_SVN must be at or above
+// the reference floor in every component and its Quoting Enclave's ISVSVN at
+// or above the QE floor, its MRTD must be a reference one, every RTMR the
+// reference names must hold that value, and its MRCONFIGID must be the
+// reference's when that is named. It reads Intel's collateral only as Verify
+// does, on a Verifier built WithCollateral. CCEL replay into the RTMRs and
+// SVSM vTPM service attestation are the rest of the
+// confidential-vm-appraisal row's work (#2892, #3062).
 package vmevidence
