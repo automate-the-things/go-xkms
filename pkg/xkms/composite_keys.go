@@ -118,9 +118,10 @@ func (c *compositeBackend) GenerateECDSA(ctx context.Context, attrs *types.KeyAt
 }
 
 // generatedPublicKey returns the public half of a key the provider has just
-// generated or returned from GetKey. The AWS KMS, Azure Key Vault and GCP KMS providers create the
-// remote key and return none, so the public key is read back through the
-// provider's signer for that key.
+// generated or returned from GetKey. The Vault provider returns the public key
+// itself (see publicKey). The AWS KMS, Azure Key Vault and GCP KMS providers
+// create the remote key and return none, so the public key is read back
+// through the provider's signer for that key.
 func (c *compositeBackend) generatedPublicKey(ctx context.Context, attrs *types.KeyAttributes, key crypto.PrivateKey) crypto.PublicKey {
 	if pub := publicKey(key); pub != nil {
 		return pub
@@ -272,7 +273,8 @@ func (c *compositeBackend) ListKeys(ctx context.Context) ([]*types.KeyAttributes
 // that follows it.
 //
 // Returns the newly generated key wrapped in an OpaqueKey, or the provider's
-// types.SymmetricKey for a symmetric key.
+// types.SymmetricKey for a symmetric key. An OpaqueKey taken before the
+// rotation still shows the old public key and no longer signs.
 func (c *compositeBackend) RotateKey(ctx context.Context, attrs *types.KeyAttributes) (crypto.PrivateKey, error) {
 	if attrs == nil {
 		return nil, ErrInvalidKeyAttributes
@@ -315,8 +317,9 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 		if _, ok := c.backend.(types.SymmetricKeyProvider); !ok {
 			return ErrSymmetricNotSupported
 		}
-		// DeleteKey on a PKCS#11 token removes key pairs, not secret keys,
-		// so neither the old key nor a temporary one could be removed.
+		// Processes can share a PKCS#11 token, and nothing locks it between
+		// them. The token cannot hold a rotation together against another
+		// process, which could lose the key it has just put into service.
 		if c.backend.Type() == types.BackendTypePKCS11 {
 			return &ErrKeyOperation{Operation: "rotate symmetric key", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
 		}
@@ -329,7 +332,8 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 	}
 
 	// On a PIV token a key's place is its slot, whatever its name. A key
-	// under a temporary name would land on the old key.
+	// under a temporary name would land on the old key. Such a token has a
+	// slot model even when its slots could not be read.
 	if token, ok := c.backend.(interface{ SlotModel() pivcert.SlotModel }); ok && token.SlotModel() != nil {
 		return &ErrKeyOperation{Operation: "rotate key in a PIV slot", KeyID: attrs.CN, Err: backend.ErrOperationNotSupported}
 	}
@@ -340,8 +344,10 @@ func (c *compositeBackend) checkRotation(attrs *types.KeyAttributes) error {
 // version of the key under its name and leaves the old one alone when it
 // fails. The other providers delete the old key first, or do not rotate.
 //
-// AWS KMS rotates only symmetric keys. For a symmetric key in Azure Key Vault
-// see generatesNewVersion.
+// AWS KMS rotates only symmetric keys. An asymmetric one is generated under a
+// temporary name first, and that KMS key exists until the deletion AWS KMS
+// schedules for it is due. For a symmetric key in Azure Key Vault see
+// generatesNewVersion.
 func rotatesInPlace(provider types.BackendType, symmetric bool) bool {
 	switch provider {
 	case types.BackendTypeGCPKMS, types.BackendTypeVault:
@@ -464,24 +470,26 @@ func (c *compositeBackend) generateForRotation(ctx context.Context, attrs *types
 // Helper Functions
 // ========================================================================
 
-// publicKey extracts the public key from a private key. A provider that keeps
-// the private key to itself may return the bare public key in its place, as
-// Vault does; that is its own public half.
-func publicKey(priv crypto.PrivateKey) crypto.PublicKey {
-	switch pub := priv.(type) {
-	case nil:
-		return nil
-	case *rsa.PublicKey, *ecdsa.PublicKey, ed25519.PublicKey:
-		return pub
+// publicKey returns the public half of what a provider returned for a key: a
+// key with a Public method, or the bare public key itself, which the Vault
+// provider returns because the private half never leaves Vault. Any other
+// value, a nil or empty public key included, has none.
+func publicKey(key crypto.PrivateKey) crypto.PublicKey {
+	switch k := key.(type) {
+	case interface{ Public() crypto.PublicKey }:
+		return k.Public()
+	case *rsa.PublicKey:
+		if k != nil {
+			return k
+		}
+	case *ecdsa.PublicKey:
+		if k != nil {
+			return k
+		}
+	case ed25519.PublicKey:
+		if len(k) == ed25519.PublicKeySize {
+			return k
+		}
 	}
-
-	type publicKeyer interface {
-		Public() crypto.PublicKey
-	}
-
-	if pk, ok := priv.(publicKeyer); ok {
-		return pk.Public()
-	}
-
 	return nil
 }

@@ -60,11 +60,11 @@ func TestAutoInitialize_GCPKMSSigns(t *testing.T) {
 		DefaultBackend: string(xkms.BackendGCPKMS),
 		BackendConfigs: map[xkms.BackendType]map[string]interface{}{
 			xkms.BackendGCPKMS: {
-				"project_id":  projectID,
-				"location_id": location,
-				"key_ring_id": keyRing,
-				"endpoint":    endpoint,
-				"insecure":    true,
+				"project_id": projectID,
+				"location":   location,
+				"key_ring":   keyRing,
+				"endpoint":   endpoint,
+				"insecure":   true,
 			},
 		},
 	}))

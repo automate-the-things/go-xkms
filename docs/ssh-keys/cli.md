@@ -1,6 +1,6 @@
 # SSH Keys, Known Hosts & Authorized Keys — CLI
 
-> **Status: NORMATIVE** · Feature: `ssh-keys` · Repo: `go-xkms` · Last verified: 2026-10-12
+> **Status: NORMATIVE** · Feature: `ssh-keys` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 `xkmsctl ssh` (`cmd/xkmsctl/ssh.go`) needs no build tag. It honors the global
 `--server` / `--transport` / `--tls-ca` flags every command group shares
@@ -10,13 +10,14 @@ set it to a `http(s)://`, `grpc(s)://`, `unix://`, `quic://`, or `mcp(s)://`
 URL to reach a remote `xkmsd`.
 
 Every subcommand takes `--scope` (default `user`) and `--owner` (default
-`default`) (`cmd/xkmsctl/ssh.go:219-220`) except `authorized-keys emit`,
+`default`) (`cmd/xkmsctl/ssh.go:221-222`) except `authorized-keys emit`,
 which is a pure local formatting helper with no identity coordinates.
 
 Against `xkmsd`, every caller — a system-tenant caller included — may name
-only an owner it owns: its tenant ID for `--scope tenant`, its own subject for
-`--scope user` and `--scope service`
-(`pkg/ssh/tenancy/client.go:199-205,275-285`). Any other owner answers as a
+only an owner it may address: its tenant ID for `--scope tenant`, its own
+subject for `--scope user`, and a workload ID of its own tenant for
+`--scope service`, which needs the `ssh:service` permission
+(`pkg/ssh/tenancy/client.go:199-224,278-315`). Any other owner answers as a
 missing asset and creates nothing, so a caller passes its own `--owner` rather
 than the default. Over the local unix socket your subject is
 `uid:<your uid>` (go-xkms#1406). See [`architecture.md`](architecture.md) §"Owner binding and tenant
@@ -113,7 +114,7 @@ xkmsctl ssh known-hosts add --host git.example.com --key "ssh-ed25519 AAAA..."
 xkmsctl ssh known-hosts verify --host git.example.com --file host.pub
 ```
 
-A pin can no longer be created or matched from a bare fingerprint — both
+A pin cannot be created or matched from a bare fingerprint — both
 `add` and `verify` require the full public key, as an `authorized_keys`
 line or a file containing one.
 

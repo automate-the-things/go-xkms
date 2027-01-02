@@ -1,0 +1,1 @@
+- **The PKCS#11 token closes after the node on every path.** When xkmsd's start failed after its backends were up, and on a normal shutdown, the token that holds the Raft key was closed while the node still ran, so a Raft handshake in flight could fail to sign. The node now stops first, and the token is closed once after it.

@@ -78,7 +78,9 @@ type LocalGenerateKeyResult struct {
 	SecurityLevel string `json:"securityLevel"` // "tee" or "strongbox"
 }
 
-// LocalSignParams contains parameters for local.sign.
+// LocalSignParams contains parameters for local.sign. Data is the whole
+// message: the phone hashes it with the hash of the key's algorithm, so a
+// digest sent here would be hashed twice.
 type LocalSignParams struct {
 	KeyID                    string `json:"keyId"`
 	Data                     []byte `json:"data"`

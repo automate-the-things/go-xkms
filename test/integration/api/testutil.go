@@ -23,7 +23,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -32,6 +31,7 @@ import (
 	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/errs"
+	"github.com/jeremyhahn/go-xkms/test/integration/api/commands"
 )
 
 // TestConfig holds configuration for integration tests
@@ -136,22 +136,21 @@ func loadCACertPool() *x509.CertPool {
 	return pool
 }
 
+// runCLIBinary runs the CLI binary with args under the command runner's
+// default deadline and returns stdout, stderr and the error.
+func runCLIBinary(t testing.TB, cfg *TestConfig, args ...string) (string, string, error) {
+	t.Helper()
+
+	runner := &commands.TestRunner{CLIBinPath: cfg.CLIBinPath}
+	return runner.RunCommand(t, args...)
+}
+
 // isCLIAvailable checks if the CLI binary is available
 func isCLIAvailable(t *testing.T, cfg *TestConfig) bool {
 	t.Helper()
 
-	// Check if binary exists
-	if _, err := os.Stat(cfg.CLIBinPath); os.IsNotExist(err) {
-		return false
-	}
-
-	// Try to execute version command
-	cmd := exec.Command(cfg.CLIBinPath, "version")
-	if err := cmd.Run(); err != nil {
-		return false
-	}
-
-	return true
+	runner := &commands.TestRunner{CLIBinPath: cfg.CLIBinPath}
+	return runner.IsCLIAvailable(t)
 }
 
 // requireCLI checks if CLI is available and fails the test if not.
@@ -279,6 +278,17 @@ func assertError(t *testing.T, err error, msg string) {
 	t.Helper()
 	if err == nil {
 		t.Fatal(msg)
+	}
+}
+
+// requireRefused fails the test unless err, the error of a CLI command, is an
+// exit with a failure code (commands.Refusal). A command that succeeded, was
+// ended at its deadline or by a signal, or left its output open refused
+// nothing.
+func requireRefused(t testing.TB, err error, msg string) {
+	t.Helper()
+	if other := commands.Refusal(err); other != nil {
+		t.Fatalf("%s: %v", msg, other)
 	}
 }
 

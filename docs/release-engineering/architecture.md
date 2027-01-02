@@ -1,6 +1,6 @@
 # Release engineering — architecture
 
-> **Status: NORMATIVE** · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Last verified: 2026-12-27
 > Conflicts with this document are defects. Fix them here first.
 
 ## What a release is
@@ -10,11 +10,11 @@ One version, published simultaneously in **three lockstep tag namespaces**:
 ```
 v<X.Y.Z>-alpha            the root module
 sdk/go/v<X.Y.Z>-alpha     github.com/jeremyhahn/go-xkms/sdk/go
-xkey/v<X.Y.Z>-alpha       github.com/jeremyhahn/go-xkms/xkey
+xkey/v<X.Y.Z>-alpha       a tag only: this repository holds no xkey module
 ```
 
 All three point at the same commit, and that commit carries the version in
-`VERSION` plus **four reciprocal `go.mod` pins** moved to it. The console's desktop module
+`VERSION` plus **two reciprocal `go.mod` pins** moved to it. The console's desktop module
 (formerly this repository's fourth) lives in
 [automate-the-things/xkms-console](https://github.com/automate-the-things/xkms-console)
 and pins these modules from there.
@@ -58,6 +58,8 @@ The one other thing that creates a release tag is
 `scripts/release-on-push.sh`, run by `.github/workflows/release-on-push.yml`
 when CI passes for a push to `main`. It tags that commit with the highest
 `v*` version, PATCH bumped, `-alpha` appended, and dispatches `release.yml`.
+It makes two annotated tags, `v<X.Y.Z>-alpha` and `sdk/go/v<X.Y.Z>-alpha`,
+and no `xkey/` tag.
 
 It publishes nothing for a commit that a `v*` tag already points at, or that a
 `v*` tag on `main` already contains. CI runs finish out of order, so a newer
@@ -199,7 +201,7 @@ lists those limits.
 
 ## Pin edges are declared, not counted
 
-The nine `(file, module)` edges are listed in the script. The rejected
+The two `(file, module)` edges are listed in the script. The rejected
 alternative — count pins at the current version, count again at the new one,
 compare — fails open twice: a **stale** edge is counted in neither total, and a
 **deleted** edge is absent from both, so the totals match while the release
