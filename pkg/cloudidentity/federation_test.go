@@ -36,6 +36,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -696,6 +698,186 @@ func TestFederation_CertificateRefusedInHandshake_AuthError(t *testing.T) {
 	}
 }
 
+// alertFirst is a transport whose read side has seen the peer's alert and
+// closed the connection before the request is written. net/http leaves that
+// order to its goroutines. With an answer set, that is what came before the
+// alert.
+type alertFirst struct {
+	t      *testing.T
+	base   *http.Transport
+	answer *http.Response
+}
+
+func (a *alertFirst) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer func() { _ = req.Body.Close() }()
+	raw, err := a.base.DialContext(req.Context(), "tcp", req.URL.Host)
+	if err != nil {
+		return nil, err
+	}
+	cfg := a.base.TLSClientConfig.Clone()
+	cfg.ServerName = req.URL.Hostname()
+	conn := tls.Client(raw, cfg)
+	defer func() { _ = conn.Close() }()
+	if err := conn.HandshakeContext(req.Context()); err != nil {
+		return nil, err
+	}
+	if trace := httptrace.ContextClientTrace(req.Context()); trace != nil && trace.GotConn != nil {
+		trace.GotConn(httptrace.GotConnInfo{Conn: conn})
+	}
+	if _, err := conn.Read(make([]byte, 1)); !certificateRefused(err) {
+		a.t.Errorf("read before the request: %v, want the peer's refusal", err)
+	}
+	if a.answer != nil {
+		return a.answer, nil
+	}
+	_ = conn.Close()
+	err = req.Write(conn)
+	if err == nil || certificateRefused(err) {
+		a.t.Errorf("write after the refusal: %v, want an error that does not tell of it", err)
+	}
+	return nil, err
+}
+
+// closedError is a transport that fails with the error of a closed connection
+// where base fails with the peer's alert.
+type closedError struct{ base http.RoundTripper }
+
+func (c closedError) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := c.base.RoundTrip(req)
+	if err != nil {
+		return nil, net.ErrClosed
+	}
+	return resp, nil
+}
+
+// startProxy runs an HTTP proxy that takes CONNECT, and counts its tunnels.
+func startProxy(t *testing.T, tunnels *atomic.Int32) *url.URL {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodConnect {
+			t.Errorf("the proxy got %s", r.Method)
+			return
+		}
+		up, err := new(net.Dialer).DialContext(r.Context(), "tcp", r.Host)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = up.Close() }()
+		w.WriteHeader(http.StatusOK)
+		down, _, err := http.NewResponseController(w).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = down.Close() }()
+		tunnels.Add(1)
+		go func() { _, _ = io.Copy(up, down) }()
+		_, _ = io.Copy(down, up)
+	}))
+	t.Cleanup(srv.Close)
+	proxy, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return proxy
+}
+
+func TestFederation_CertificateRefusedBeforeTheRequest(t *testing.T) {
+	ca, other := newTenantCA(t), newTenantCA(t)
+	cert := ca.issue(t, rsaKey(t), time.Now().Add(time.Hour), accountID(t, "acme", testAccount))
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+		t.Error("the request was served")
+	}))
+	srv.TLS = &tls.Config{
+		MinVersion: tls.VersionTLS13, ClientAuth: tls.RequireAndVerifyClientCert, ClientCAs: other.roots,
+	}
+	srv.Config.ErrorLog = log.New(io.Discard, "", 0)
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	credential := func(t *testing.T, p Provider, replace func(*http.Transport) http.RoundTripper) (*Credential, error) {
+		t.Helper()
+		src, err := newFederationSource(federationConfig(t, p, srv, cert))
+		if err != nil {
+			t.Fatal(err)
+		}
+		exchange := src.exchange
+		src.exchange = func(ctx context.Context, client *http.Client, cert *tls.Certificate, scope string) (*Credential, error) {
+			transport, ok := client.Transport.(*alertTransport)
+			if !ok {
+				t.Fatalf("transport is a %T", client.Transport)
+			}
+			base, ok := transport.base.(*http.Transport)
+			if !ok {
+				t.Fatalf("base transport is a %T", transport.base)
+			}
+			transport.base = replace(base)
+			return exchange(ctx, client, cert, scope)
+		}
+		return src.Credential(t.Context(), testScope)
+	}
+	alertThen := func(resp *http.Response) func(*http.Transport) http.RoundTripper {
+		return func(base *http.Transport) http.RoundTripper { return &alertFirst{t: t, base: base, answer: resp} }
+	}
+
+	for _, p := range federated {
+		t.Run(string(p), func(t *testing.T) {
+			_, err := credential(t, p, alertThen(nil))
+			var auth *AuthError
+			if !errors.Is(err, ErrAuthentication) || !errors.As(err, &auth) {
+				t.Fatalf("error = %v, want an AuthError", err)
+			}
+			if auth.Provider != p || auth.Account != testAccount {
+				t.Errorf("AuthError = %+v", auth)
+			}
+			if !errors.Is(err, net.ErrClosed) {
+				t.Errorf("error = %v, want it to keep the transport's own error", err)
+			}
+		})
+	}
+
+	// The connection of net/http itself holds the alert, through a proxy too.
+	t.Run("direct", func(t *testing.T) {
+		_, err := credential(t, ProviderGCP, func(base *http.Transport) http.RoundTripper { return closedError{base} })
+		if !errors.Is(err, ErrAuthentication) {
+			t.Errorf("error = %v, want an AuthError", err)
+		}
+	})
+	t.Run("through a proxy", func(t *testing.T) {
+		var tunnels atomic.Int32
+		proxy := startProxy(t, &tunnels)
+		_, err := credential(t, ProviderGCP, func(base *http.Transport) http.RoundTripper {
+			base.Proxy = http.ProxyURL(proxy)
+			return closedError{base}
+		})
+		if !errors.Is(err, ErrAuthentication) {
+			t.Errorf("error = %v, want an AuthError", err)
+		}
+		if tunnels.Load() != 1 {
+			t.Errorf("%d tunnels through the proxy, want 1", tunnels.Load())
+		}
+	})
+
+	// An answer that came before the alert stays the answer.
+	respond := func(status int, body string) *http.Response {
+		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}
+	}
+	t.Run("after a credential", func(t *testing.T) {
+		cred, err := credential(t, ProviderGCP, alertThen(respond(http.StatusOK, bearerOK)))
+		if err != nil || string(cred.Token) != "bearer-token" {
+			t.Errorf("credential = %v, %v; want the one of the answer", cred, err)
+		}
+	})
+	t.Run("after a failure of the provider", func(t *testing.T) {
+		_, err := credential(t, ProviderGCP, alertThen(respond(http.StatusServiceUnavailable, "{}")))
+		var status *statusError
+		if !errors.As(err, &status) || errors.Is(err, ErrAuthentication) {
+			t.Errorf("error = %v, want the status and no AuthError", err)
+		}
+	})
+}
+
 // A connection that ends without a word about the certificate is no refusal.
 func TestFederation_ConnectionFails_NoAuthError(t *testing.T) {
 	ca := newTenantCA(t)
@@ -760,43 +942,61 @@ func TestCertificateRefused(t *testing.T) {
 	}
 }
 
+// scriptedConn is a connection whose writes and reads end as told, on every
+// operating system. Its writes return writeErrs in turn, its reads return
+// reads in turn and then readErr.
+type scriptedConn struct {
+	net.Conn
+	writeErrs []error
+	reads     []string
+	readErr   error
+}
+
+func (c *scriptedConn) Write(b []byte) (int, error) {
+	err := c.writeErrs[0]
+	c.writeErrs = c.writeErrs[1:]
+	if err != nil {
+		return 0, err
+	}
+	return len(b), nil
+}
+
+func (c *scriptedConn) Read(b []byte) (int, error) {
+	if len(c.reads) == 0 {
+		return 0, c.readErr
+	}
+	n := copy(b, c.reads[0])
+	c.reads = c.reads[1:]
+	return n, nil
+}
+
 // What the peer sent before it reset the connection is read, although a write
 // has failed since. The write's error is not lost.
 func TestReadFirstConn_FailedWriteLeavesThePeersLastWords(t *testing.T) {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	raw, err := new(net.Dialer).DialContext(t.Context(), "tcp", ln.Addr().String())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = raw.Close() }()
-	peer, err := ln.Accept()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := peer.Write([]byte("alert")); err != nil {
-		t.Fatal(err)
-	}
-	if err := peer.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	conn := &readFirstConn{Conn: raw}
-	// The first writes draw the reset, a later one fails on it.
-	for deadline := time.Now().Add(10 * time.Second); conn.writeErr.Load() == nil; time.Sleep(time.Millisecond) {
+	errWrite, errRead := errors.New("write failed"), errors.New("read failed")
+	conn := &readFirstConn{Conn: &scriptedConn{
+		writeErrs: []error{nil, errWrite, errors.New("a later write failed")},
+		reads:     []string{"al", "ert"},
+		readErr:   errRead,
+	}}
+	for i := range 3 {
 		if n, err := conn.Write([]byte("request")); n != len("request") || err != nil {
-			t.Fatalf("Write = %d, %v", n, err)
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("no write failed")
+			t.Fatalf("Write %d = %d, %v; want it to pass for a good one", i, n, err)
 		}
 	}
 	got, err := io.ReadAll(conn)
-	if string(got) != "alert" || !errors.Is(err, *conn.writeErr.Load()) {
-		t.Errorf("read %q, %v; want the peer's bytes, then the write's error", got, err)
+	if string(got) != "alert" || !errors.Is(err, errWrite) {
+		t.Errorf("read %q, %v; want the peer's bytes, then the first failed write's error", got, err)
+	}
+
+	// Without a failed write the error of the read is its own.
+	conn = &readFirstConn{Conn: &scriptedConn{writeErrs: []error{nil}, reads: []string{"alert"}, readErr: errRead}}
+	if _, err := conn.Write([]byte("request")); err != nil {
+		t.Fatal(err)
+	}
+	got, err = io.ReadAll(conn)
+	if string(got) != "alert" || !errors.Is(err, errRead) {
+		t.Errorf("read %q, %v; want the peer's bytes, then the read's error", got, err)
 	}
 }
 
