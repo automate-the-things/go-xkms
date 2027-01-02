@@ -647,8 +647,11 @@ func (m *Module) initialize(config *Config, refusal *refusedInit) CK_RV {
 	m.quantumCrypto = getQuantumCryptoManager()
 
 	// Perform auto-initialization if configured
+	var newTokenSlot SlotID
+	var newToken bool
 	if m.config.AutoInitToken && m.config.SOPIN != "" {
-		if rv := m.autoInitializeToken(); rv != CKR_OK {
+		var rv CK_RV
+		if newTokenSlot, newToken, rv = m.autoInitializeToken(); rv != CKR_OK {
 			// Don't fail initialization -- the token can still be initialized
 			// manually -- but record the failure rather than discard it.
 			m.logInitWarning("auto-initialize token", NewPKCS11Error(rv))
@@ -669,6 +672,17 @@ func (m *Module) initialize(config *Config, refusal *refusedInit) CK_RV {
 				m.logInitWarning("load PIV objects for backend "+backend, err)
 			}
 		}
+	}
+
+	// Persist the token auto-initialization just set up, after every step that
+	// can still end this call: a record written earlier would keep the PINs of a
+	// refused start, and the retry would find an initialized token.
+	//
+	// Unlike C_InitToken, a failure here is kept behind LastStorageError, not
+	// returned: the token is rebuilt from the configuration next time, so refusing
+	// to initialize would deny service for a condition that repairs itself.
+	if newToken {
+		m.logStorageError("persist token state during auto-initialization", m.saveTokenState(newTokenSlot))
 	}
 
 	// Last, so that a panic in any step above is rolled back like a refusal.
@@ -706,28 +720,30 @@ func (m *Module) releaseRefusedInit(ownClient, ownStorage bool) {
 // initialization is impractical (e.g., when pkcs11-tool restarts the library).
 // NOTE: This only initializes if the token is not already initialized.
 // It will NOT overwrite PINs that were set via C_InitPIN or C_SetPIN.
-func (m *Module) autoInitializeToken() CK_RV {
+// created reports that it set up the token of slotID, whose record Initialize
+// writes once nothing can refuse the start any more.
+func (m *Module) autoInitializeToken() (slotID SlotID, created bool, rv CK_RV) {
 	// Get default slot
 	slotIDs := m.slotManager.GetSlotList(true)
 	if len(slotIDs) == 0 {
-		return CKR_SLOT_ID_INVALID
+		return 0, false, CKR_SLOT_ID_INVALID
 	}
-	slotID := slotIDs[0]
+	slotID = slotIDs[0]
 
 	// Initialize the token directly (we already hold the lock from Initialize)
 	slot, err := m.slotManager.GetSlot(slotID)
 	if err != nil {
-		return CKR_SLOT_ID_INVALID
+		return slotID, false, CKR_SLOT_ID_INVALID
 	}
 
 	if slot.Token == nil {
-		return CKR_TOKEN_NOT_PRESENT
+		return slotID, false, CKR_TOKEN_NOT_PRESENT
 	}
 
 	// Skip if token is already initialized (e.g., from persistence)
 	// This prevents overwriting PINs that were changed via C_SetPIN
 	if slot.Token.Initialized {
-		return CKR_OK
+		return slotID, false, CKR_OK
 	}
 
 	// Initialize token with SO PIN
@@ -739,7 +755,7 @@ func (m *Module) autoInitializeToken() CK_RV {
 	// Initialize the token
 	if err := slot.Token.SetSOPin(m.config.SOPIN); err != nil {
 		m.logStorageError("hash SO PIN during auto-init", err)
-		return CKR_DEVICE_ERROR
+		return slotID, false, CKR_DEVICE_ERROR
 	}
 	slot.Token.Info.SetLabel(label)
 	// A token identifies itself by serial in every PKCS#11 URI, so auto-init
@@ -751,7 +767,7 @@ func (m *Module) autoInitializeToken() CK_RV {
 		serial, err := generateSerialNumber()
 		if err != nil {
 			m.logStorageError("mint token serial during auto-init", err)
-			return CKR_DEVICE_ERROR
+			return slotID, false, CKR_DEVICE_ERROR
 		}
 		slot.Token.Info.SetSerialNumber(serial)
 	}
@@ -763,7 +779,7 @@ func (m *Module) autoInitializeToken() CK_RV {
 		soHash, err := hashPin(m.config.SOPIN)
 		if err != nil {
 			m.logStorageError("hash SO PIN during auto-init", err)
-			return CKR_DEVICE_ERROR
+			return slotID, false, CKR_DEVICE_ERROR
 		}
 		sm.SetSOPIN(soHash)
 	}
@@ -773,7 +789,7 @@ func (m *Module) autoInitializeToken() CK_RV {
 		// Set user PIN directly on token
 		if err := slot.Token.SetUserPin(m.config.UserPIN); err != nil {
 			m.logStorageError("hash user PIN during auto-init", err)
-			return CKR_DEVICE_ERROR
+			return slotID, false, CKR_DEVICE_ERROR
 		}
 		slot.Token.Info.Flags |= CKF_USER_PIN_INITIALIZED
 
@@ -782,29 +798,13 @@ func (m *Module) autoInitializeToken() CK_RV {
 			userHash, err := hashPin(m.config.UserPIN)
 			if err != nil {
 				m.logStorageError("hash user PIN during auto-init", err)
-				return CKR_DEVICE_ERROR
+				return slotID, false, CKR_DEVICE_ERROR
 			}
 			sm.SetUserPIN(userHash)
 		}
 	}
 
-	// Persist the token state this function just established.
-	//
-	// Unlike C_InitToken, a failure here is recorded rather than returned.
-	// Auto-initialization is driven by the module configuration, which is read
-	// again on every C_Initialize, so a token whose state did not reach the
-	// store is rebuilt from the same source next time; refusing to initialize
-	// would deny service for a condition that repairs itself.
-	//
-	// It is still not nothing. Discarding the error left no trace of a store
-	// that had stopped accepting writes, and the counters that drive
-	// CKR_PIN_LOCKED travel this same path once the token is in use -- a silent
-	// failure there is a lockout that does not survive a restart. Recording it
-	// puts the failure behind LastStorageError, where every other best-effort
-	// persistence failure in this module reports.
-	m.logStorageError("persist token state during auto-initialization", m.saveTokenState(slotID))
-
-	return CKR_OK
+	return slotID, true, CKR_OK
 }
 
 // openFileStore opens the store of StorageTypeFile. Tests replace it to see what
