@@ -525,7 +525,8 @@ func signatureAlgorithmToName(algo x509.SignatureAlgorithm) types.SignatureAlgor
 // checkSignatureAlgorithmNames refuses a configured signature algorithm that no
 // parser knows, at any key of the identities. Key attributes cannot carry the
 // name: a misspelled one would become an unset algorithm there, and the CA
-// would sign with the one that fits the key.
+// would sign with the one that fits the key. It then refuses one that does not
+// fit its key (checkSignatureAlgorithmsFit).
 func checkSignatureAlgorithmNames(identities []Identity) error {
 	for i := range identities {
 		for _, key := range identities[i].Keys {
@@ -535,6 +536,35 @@ func checkSignatureAlgorithmNames(identities []Identity) error {
 			if _, err := types.ParseSignatureAlgorithm(string(key.SignatureAlgorithm)); err != nil {
 				return &errs.Wrapped{Msg: fmt.Sprintf(
 					"signature algorithm %q of CA identity %q", key.SignatureAlgorithm, identities[i].Subject.CommonName), Err: err}
+			}
+		}
+	}
+	return checkSignatureAlgorithmsFit(identities)
+}
+
+// checkSignatureAlgorithmsFit refuses with ErrInvalidConfig a signature
+// algorithm named for a key that cannot sign with it, at any key of the
+// identities. The one DefaultKeyConfig names passes: a configuration made from
+// the default carries it beside a key of another algorithm, and its issuer
+// signs with the one that fits (issuerSignatureAlgorithm). A name no parser
+// knows passes too; checkSignatureAlgorithmNames and Init refuse it.
+func checkSignatureAlgorithmsFit(identities []Identity) error {
+	for i := range identities {
+		for _, key := range identities[i].Keys {
+			if key == nil || key.SignatureAlgorithm == "" {
+				continue
+			}
+			algo, err := types.ParseSignatureAlgorithm(string(key.SignatureAlgorithm))
+			if err != nil {
+				continue
+			}
+			keyAlgorithm, err := types.ParseKeyAlgorithm(string(key.KeyAlgorithm))
+			if err != nil {
+				continue
+			}
+			if !signatureAlgorithmFits(algo, keyAlgorithm) && !inheritedMisfit(algo, keyAlgorithm) {
+				return &errs.Detail{Err: ErrInvalidConfig, Detail: fmt.Sprintf(
+					"signature algorithm %s does not fit the %s key of CA identity %q", algo, keyAlgorithm, identities[i].Subject.CommonName)}
 			}
 		}
 	}
@@ -694,6 +724,9 @@ func New(params *Params) (TrustedCA, error) {
 
 	// Convert the flat CAConfig to a MultiIdentityCAConfig for internal use
 	multiConfig := caConfigToMultiIdentity(params.Config, params.KeyAttributes)
+	if err := checkSignatureAlgorithmsFit(multiConfig.Identity); err != nil {
+		return nil, err
+	}
 	if err := carryKeyPassword(context.Background(), multiConfig.IssuingIdentity(), params.KeyAttributes); err != nil {
 		return nil, err
 	}
@@ -2832,8 +2865,9 @@ func (ca *CA) createSingleIntermediateCertificate(
 
 // issuerSignatureAlgorithm returns the algorithm the issuer of sc signs with:
 // the one configured for the identity whose key signs, or the default of the
-// key when none is configured. A key bound to one scheme, such as a TPM or
-// KMS key restricted to RSA-PSS, signs with no other.
+// key when none is configured or the configured one is DefaultKeyConfig's and
+// the key cannot sign with it. A key bound to one scheme, such as a TPM or KMS
+// key restricted to RSA-PSS, signs with no other.
 //
 // ownKey is true when the CA's own key signs. A signer the caller supplies
 // belongs to the configured identity of the issuer certificate's name when
@@ -2862,7 +2896,15 @@ func (ca *CA) issuerSignatureAlgorithm(sc *signContext, ownKey bool) (x509.Signa
 	if identity == nil || len(identity.Keys) == 0 || identity.Keys[0].SignatureAlgorithm == "" {
 		return determineSignatureAlgorithm(sc.signer.Public()), nil
 	}
-	return identity.GetSignatureAlgorithm()
+	configured, err := identity.GetSignatureAlgorithm()
+	if err != nil {
+		return x509.UnknownSignatureAlgorithm, err
+	}
+	derived := determineSignatureAlgorithm(sc.signer.Public())
+	if signs, err := types.KeyAlgorithmFromSignatureAlgorithm(derived); err == nil && inheritedMisfit(configured, signs) {
+		return derived, nil
+	}
+	return configured, nil
 }
 
 // determineSignatureAlgorithm returns the appropriate signature algorithm for the given public key.
@@ -2986,8 +3028,9 @@ func parseSignedCSR(csrPEM []byte) (*x509.CertificateRequest, error) {
 // serial number (Revoke, RevokeCert).
 //
 // Returns:
-//   - ErrPublisherKeyResidency if opts names no bound key, or its backend
-//     does not state that a KMS store holds it
+//   - ErrPublisherKeyResidency if opts names no bound key, its backend does
+//     not state that a KMS store holds it, or the key listed under its name
+//     for opts.TenantID is another key
 //   - ErrBoundKeyNotFound if the keystore holds no such key, or its listing
 //     does not name opts.TenantID as the key's owner: the key is another
 //     tenant's, or the backend keeps no owner
@@ -3009,7 +3052,7 @@ func (ca *CA) SignPublisherCSR(ctx context.Context, csrPEM []byte, opts *SignOpt
 	publisherOpts.resolvedProfile = NewPublisherProfile()
 
 	// Another tenant's key gets the answer a missing key gets. Both names are
-	// the caller's: checkKeyOwner asks the backend whose key it is.
+	// the caller's: keysOfOwner asks the backend whose key it is.
 	if scope.TenantName(boundKey.TenantID) != scope.TenantName(opts.TenantID) {
 		return nil, &errs.Detail{Err: ErrBoundKeyNotFound, Detail: boundKey.CN}
 	}
@@ -3040,8 +3083,11 @@ type kmsKeySigner interface {
 
 // checkKMSResidency refuses csr unless its public key is the key attrs names
 // and that key's backend states that a KMS store holds it for the tenant attrs
-// names. The statement is compared with the request's key itself, so a key
-// replaced under the same name after this check is refused by checkBoundKey.
+// names. The key is opened by the caller's attributes, which may name it by a
+// PIV slot or a persistent handle, so the key the owner lists is opened on its
+// own and must be the same one (checkListedKey). The statement is compared with
+// the request's key itself, so a key replaced under the same name after this
+// check is refused by checkBoundKey.
 func (ca *CA) checkKMSResidency(ctx context.Context, csr *x509.CertificateRequest, attrs types.KeyAttributes) error {
 	if ca.keyStore == nil {
 		return ErrKeyStoreRequired
@@ -3064,22 +3110,27 @@ func (ca *CA) checkKMSResidency(ctx context.Context, csr *x509.CertificateReques
 	if key.Signer() == nil {
 		return &errs.Detail{Err: ErrPublisherKeyResidency, Detail: "the backend names no signer for bound key " + attrs.CN}
 	}
-	if err := ca.checkKeyOwner(ctx, &attrs, key.Store(), csr.PublicKeyAlgorithm); err != nil {
+	listed, err := ca.keysOfOwner(ctx, &attrs, key.Store(), csr.PublicKeyAlgorithm)
+	if err != nil {
 		return err
 	}
-	return matchBoundKey(csr, key.Signer().Public(), attrs.CN)
+	if err := matchBoundKey(csr, key.Signer().Public(), attrs.CN); err != nil {
+		return err
+	}
+	return ca.checkListedKey(ctx, csr, listed, attrs.CN)
 }
 
-// checkKeyOwner refuses the key attrs names, held in store, unless the
-// keystore's own listing records it as a key of the tenant attrs names. The
+// keysOfOwner returns the entries of the keystore's own listing that record a
+// key of attrs' name, held in store, as a key of the tenant attrs names. The
 // tenant in attrs is only the caller's word, and a backend without tenant
 // scopes opens the same key whatever tenant it is given; such a backend lists
 // its keys without a tenant, which makes them the system tenant's. The answer
-// is the one a missing key gets, ErrBoundKeyNotFound.
-func (ca *CA) checkKeyOwner(ctx context.Context, attrs *types.KeyAttributes, store types.StoreType, algorithm x509.PublicKeyAlgorithm) error {
+// without such an entry is the one a missing key gets, ErrBoundKeyNotFound.
+func (ca *CA) keysOfOwner(ctx context.Context, attrs *types.KeyAttributes, store types.StoreType, algorithm x509.PublicKeyAlgorithm) ([]*types.KeyAttributes, error) {
 	// A listing may return the keys it could read beside an error: an entry
 	// that names the owner stands, but a missing one proves nothing then.
 	keys, err := ca.keyStore.ListKeys(ctx)
+	var listed []*types.KeyAttributes
 	for _, key := range keys {
 		if key == nil || key.CN != attrs.CN || key.StoreType != store {
 			continue
@@ -3088,13 +3139,44 @@ func (ca *CA) checkKeyOwner(ctx context.Context, attrs *types.KeyAttributes, sto
 			continue
 		}
 		if scope.TenantName(key.TenantID) == scope.TenantName(attrs.TenantID) {
+			listed = append(listed, key)
+		}
+	}
+	if len(listed) > 0 {
+		return listed, nil
+	}
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "ca: find the owner of bound key " + attrs.CN, Err: err}
+	}
+	return nil, &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
+}
+
+// checkListedKey refuses csr unless one of listed, the entries that record the
+// bound key named cn for its owner, opens the key csr requests. Each entry is
+// opened by its own attributes. Several may share the name, as keys in two PIV
+// slots do. Without a match the answer is ErrPublisherKeyResidency, or the
+// error of an entry that could not be opened.
+func (ca *CA) checkListedKey(ctx context.Context, csr *x509.CertificateRequest, listed []*types.KeyAttributes, cn string) error {
+	var openErr error
+	for _, entry := range listed {
+		signer, err := ca.keyStore.Signer(ctx, entry)
+		switch {
+		case errors.Is(err, backendpkg.ErrKeyNotFound):
+			continue
+		case err != nil:
+			openErr = errors.Join(openErr, err)
+			continue
+		case signer == nil:
+			continue
+		}
+		if matchBoundKey(csr, signer.Public(), cn) == nil {
 			return nil
 		}
 	}
-	if err != nil {
-		return &errs.Wrapped{Msg: "ca: find the owner of bound key " + attrs.CN, Err: err}
+	if openErr != nil {
+		return &errs.Wrapped{Msg: "ca: open the listed key " + cn, Err: openErr}
 	}
-	return &errs.Detail{Err: ErrBoundKeyNotFound, Detail: attrs.CN}
+	return &errs.Detail{Err: ErrPublisherKeyResidency, Detail: "bound key " + cn + " is not the key its owner lists under that name"}
 }
 
 // resolveIssuanceProfile looks name up once and refuses it with
@@ -3645,6 +3727,16 @@ func (ca *CA) issueSignedSpec(
 	cert, err := issuer.Issue(rand.Reader, spec)
 	if err != nil {
 		return nil, err
+	}
+
+	// The bound key was compared with the request's before the signature. A
+	// key deleted or replaced since, by a caller that does not hold its
+	// issuance lock, leaves a certificate for a key that is gone: it is
+	// dropped here, before any log, record or store names it.
+	if opts != nil && opts.BoundKey != nil {
+		if err := ca.checkBoundKey(ctx, csr, opts.BoundKey); err != nil {
+			return nil, err
+		}
 	}
 
 	// The cert-issued entry is written before the certificate is stored or
