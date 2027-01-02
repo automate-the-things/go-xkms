@@ -1153,6 +1153,97 @@ func TestDNSSolver_DirectCleanupDuringAResolverCall(t *testing.T) {
 	}
 }
 
+// TestDNSSolver_DetachedCleanupEndsWithTheResolver: a Cleanup that got only the
+// challenge from its wrapping solver ends when the resolver's call does, while
+// it waits for the DNS name and while the provider deletes the record.
+func TestDNSSolver_DetachedCleanupEndsWithTheResolver(t *testing.T) {
+	const limit = 5 * time.Second
+	for _, tc := range []struct {
+		name string
+		// inDeletion has the provider hold the deletion up, instead of another
+		// caller the lock of the name.
+		inDeletion bool
+		// cancel ends the resolver's call by canceling it at limit.
+		cancel  bool
+		wantErr error
+	}{
+		{name: "deadline while waiting for the name", wantErr: context.DeadlineExceeded},
+		{name: "canceled while waiting for the name", cancel: true, wantErr: context.Canceled},
+		{name: "deadline during the deletion", inDeletion: true, wantErr: context.DeadlineExceeded},
+		{name: "canceled during the deletion", inDeletion: true, cancel: true, wantErr: context.Canceled},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				provider := newZoneProvider()
+				solver := newTestDNSSolver(t, provider.mockDNSProvider)
+				resolver, setups := solveSetups(t, detachingSolver{DNSSolver: solver, alsoCleanup: true}, "keyAuth1")
+				challenge := setups[0].challenge
+
+				release := make(chan struct{})
+				releaseOnce := sync.OnceFunc(func() { close(release) })
+				defer releaseOnce()
+				deleteRecord := provider.cleanupFunc
+				var ended error
+				if tc.inDeletion {
+					provider.cleanupFunc = func(ctx context.Context, _, _, _ string) error {
+						select {
+						case <-ctx.Done():
+							ended = ctx.Err()
+							return ended
+						case <-release:
+							return errors.New("the deletion was not ended")
+						}
+					}
+				} else {
+					unlock, err := solver.lockName(t.Context(), buildACMEChallengeFQDN("example.com"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					releaseOnce = sync.OnceFunc(unlock)
+				}
+
+				var ctx context.Context
+				var cancel context.CancelFunc
+				if tc.cancel {
+					ctx, cancel = context.WithCancel(context.Background())
+					time.AfterFunc(limit, cancel)
+				} else {
+					ctx, cancel = context.WithTimeout(context.Background(), limit)
+				}
+				defer cancel()
+				start := time.Now()
+				done := goCall(func() error { return resolver.Cleanup(ctx, "example.com", challenge) })
+				select {
+				case err := <-done:
+					if !tc.inDeletion {
+						ended = err
+					}
+					if err == nil || !errors.Is(ended, tc.wantErr) {
+						t.Errorf("err = %v, ended by %v, want %v", err, ended, tc.wantErr)
+					}
+					if took := time.Since(start); took != limit {
+						t.Errorf("the cleanup ended after %v, want %v", took, limit)
+					}
+				case <-time.After(time.Minute):
+					t.Error("the cleanup outlives the resolver's call")
+					releaseOnce()
+					<-done
+					return
+				}
+				provider.check(t, "after the cleanup that ended", "keyAuth")
+
+				// The setup is still there for another try.
+				releaseOnce()
+				provider.cleanupFunc = deleteRecord
+				if err := resolver.Cleanup(context.Background(), "example.com", challenge); err != nil {
+					t.Error(err)
+				}
+				provider.check(t, "after the second cleanup")
+			})
+		})
+	}
+}
+
 // recordSetProvider keeps the values of one name in a record set that it reads
 // and replaces as a whole, as Azure DNS and Cloud DNS do. A write fails when
 // the set has changed since it was read.

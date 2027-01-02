@@ -132,11 +132,19 @@ type solvedChallenge struct {
 // setupContextKey is the context key of the *solvedChallenge worked on.
 type setupContextKey struct{}
 
-// setupsByChallenge maps the *acme.Challenge a resolver hands to a solver to
-// its *solvedChallenge, for as long as the solver call runs. Each such call
-// has a challenge of its own, so the address names the setup also when a
-// wrapping solver drops the context.
-var setupsByChallenge sync.Map
+// solverCall is one running call of a resolver to a solver.
+type solverCall struct {
+	// ctx is the context of the resolver's call. It bounds the call also when a
+	// wrapping solver passed on another context.
+	ctx   context.Context
+	setup *solvedChallenge
+}
+
+// callsByChallenge maps the *acme.Challenge a resolver hands to a solver to its
+// *solverCall, for as long as the solver call runs. Each such call has a
+// challenge of its own, so the address names the setup also when a wrapping
+// solver drops the context.
+var callsByChallenge sync.Map
 
 // callSolver runs call for solved, with a context and a copy of challenge that
 // setupFrom finds solved by. It returns the copy as call left it.
@@ -147,8 +155,8 @@ func callSolver(
 	call func(context.Context, *acme.Challenge) error,
 ) (*acme.Challenge, error) {
 	own := cloneChallenge(challenge)
-	setupsByChallenge.Store(own, solved)
-	defer setupsByChallenge.Delete(own)
+	callsByChallenge.Store(own, &solverCall{ctx: ctx, setup: solved})
+	defer callsByChallenge.Delete(own)
 	err := call(context.WithValue(ctx, setupContextKey{}, solved), own)
 	return own, err
 }
@@ -159,11 +167,45 @@ func setupFrom(ctx context.Context, challenge *acme.Challenge) *solvedChallenge 
 	if solved, ok := ctx.Value(setupContextKey{}).(*solvedChallenge); ok {
 		return solved
 	}
-	if value, ok := setupsByChallenge.Load(challenge); ok {
-		solved, _ := value.(*solvedChallenge)
-		return solved
+	if call := callFrom(challenge); call != nil {
+		return call.setup
 	}
 	return nil
+}
+
+// callFrom returns the running resolver's call that handed out challenge, or
+// nil when there is none.
+func callFrom(challenge *acme.Challenge) *solverCall {
+	value, _ := callsByChallenge.Load(challenge)
+	call, _ := value.(*solverCall)
+	return call
+}
+
+// withinCall returns ctx for a solver call with ctx and challenge. When only
+// challenge names the setup, ctx is one a wrapping solver made: the context
+// returned then also ends when that of the resolver's call does.
+func withinCall(ctx context.Context, challenge *acme.Challenge) (context.Context, context.CancelFunc) {
+	call := callFrom(challenge)
+	if call == nil || ctx.Value(setupContextKey{}) != nil {
+		return ctx, func() {}
+	}
+	deadline, bounded := call.ctx.Deadline()
+	var cancel context.CancelFunc
+	if bounded {
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
+	stop := context.AfterFunc(call.ctx, func() {
+		// ctx has the same deadline, and reports it as such by itself.
+		if !bounded || !errors.Is(call.ctx.Err(), context.DeadlineExceeded) {
+			cancel()
+		}
+	})
+	return ctx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // cloneChallenge returns a copy of challenge that shares no payload with it.
