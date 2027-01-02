@@ -1796,11 +1796,16 @@ func (t *Transport) IsRevoked(ctx context.Context, req *transport.IsRevokedReque
 		return nil, err
 	}
 
-	return &transport.IsRevokedResponse{
+	status := &transport.IsRevokedResponse{
 		Revoked: resp.GetRevoked(),
 		Reason:  int(resp.GetReason()),
 		Message: resp.GetMessage(),
-	}, nil
+	}
+	if resp.GetRevokedAt() != nil {
+		revokedAt := resp.GetRevokedAt().AsTime()
+		status.RevokedAt = &revokedAt
+	}
+	return status, nil
 }
 
 // TCG CA Operations

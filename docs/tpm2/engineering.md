@@ -21,7 +21,7 @@ The package is large; the map in [`architecture.md`](architecture.md)
 | provision the platform | `platform.go`, `platform_keystore.go`, `platform_types.go`, `provision.go` |
 | classify provisioning state, clear for reprovisioning | `provisioning_state.go` (`ProvisioningState`, `(*TPM2).State`), `provision.go` (`(*TPM2).ClearForReprovision`, `(*TPM2).ForceClear`) |
 | build/answer an EK credential challenge without a provisioned identity key | `credential_challenge.go` (`NewCredentialChallenge`, `ActivationKeyName`), `activation_key.go` (`(*TPM2).CreateActivationKey`, `(*TPM2).AnswerCredentialChallenge`) |
-| ask what this TPM can do | `capabilities.go`, `capability_device.go`, `version.go` |
+| ask what this TPM can do | `capabilities.go`, `capability_device.go`, `signature_profile.go` (`(*TPM2).SignatureProfile`), `version.go` |
 | lockout state | `lockout.go` |
 | randomness | `random.go` |
 
@@ -108,6 +108,38 @@ before this layout must be regenerated.
   around with retries.
 - **Concurrency.** TPM access is serialised — the device has a single command
   channel. Do not expect parallel throughput.
+- **What the TPM offers is read once per transport.** `Capabilities`,
+  `SupportedAlgorithms` and `SupportedECCCurves` answer from one read of the
+  algorithm list and the curve list (asked only of a TPM that lists ECC),
+  `IsFIPS140_2` from one read of the FIPS mode, and `SupportedRSAKeyBits` from
+  one round of `TPM2_TestParms`. The answers are cached until the transport is
+  replaced or closed; a closed TPM gives none. Callers that find no answer wait
+  for the one that reads it (`TPM2.fillMu`, taken after the transport is
+  pinned). A read the device failed is returned as an error by the functions
+  that have one and is not cached: it is not a "no".
+- **RSA-PSS is measured, not read from the algorithm list.** TLS 1.3 needs a
+  PSS salt as long as the digest (RFC 9846 §4.3.3), and a TPM that lists
+  RSA-PSS may make the longest salt that fits instead. `SignatureProfile`
+  (`signature_profile.go`) states the hashes, curves, RSA sizes and TLS 1.3
+  signature schemes of the TPM. On a TPM that accepts RSA-PSS with a TLS 1.3
+  hash and an RSA key of 2048 bits or more it signs once with a throwaway key
+  and verifies the salt length. The key is a transient primary of the NULL
+  hierarchy with no auth value, flushed on every path; no persistent handle is
+  touched.
+  - The hashes are the algorithms the TPM gives the hash attribute and no
+    other, including those Go cannot compute (SM3-256).
+  - Each TLS 1.3 scheme is offered to `TPM2_TestParms`: an ECDSA curve with its
+    hash, an RSA-PSS hash with each key size until one is accepted. A TPM can
+    have two algorithms and refuse them together.
+  - The key is flushed once. The transport resends a command the TPM declined
+    without running it; after any other error the handle may already belong to
+    another object.
+  - Another salt, or `TPM_RC_SCHEME` from `TPM2_Sign`, is recorded as "no
+    RSA-PSS". Any other error, a signature that verifies under no salt length
+    and a key that could not be flushed are returned and not cached.
+  - All TPM commands of the test signature are sent by `testRSAPSS`.
+  - The profile does not replace the check of each signature: a PSS signature
+    with a salt TLS 1.3 does not allow is still refused where it is made.
 - **`(*TPM2).State` never fails on a property read.** `FixedProperties`
   degrades every individual `TPM2_GetCapability` failure to a zero value
   rather than returning an error, so `State`'s only real failure surface is
