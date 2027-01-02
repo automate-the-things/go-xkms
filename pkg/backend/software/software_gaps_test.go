@@ -429,6 +429,14 @@ func TestImportKey_SymmetricStorageError(t *testing.T) {
 	err = sb.ImportKey(context.Background(), importAttrs, wrapped)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to store symmetric key")
+
+	// The failed import took the token; the repeat, refused for want of it,
+	// took nothing.
+	var spent *importtoken.SpentError
+	require.ErrorAs(t, err, &spent)
+	err = sb.ImportKey(context.Background(), importAttrs, wrapped)
+	require.ErrorIs(t, err, backend.ErrKeyNotFound)
+	assert.NotErrorAs(t, err, &spent)
 }
 
 // TestImportKey_KeyTypeMismatch verifies importAsymmetricKey rejects
