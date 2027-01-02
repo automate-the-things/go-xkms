@@ -710,7 +710,11 @@ The Go jobs of `ci.yml` run in the toolchain image built from
   `make integration-images` once per run on the integration job's runners
   and condition. `scripts/ci-registry.sh handoff publish` pushes each image
   under a tag that carries the run id and attempt and outputs the digest
-  references; each shard pulls them (`make integration-images-pull`). Where
+  references; each shard pulls them (`make integration-images-pull`). An image
+  the run found by its content is handed over by that reference even when the
+  Docker daemon no longer holds it. Any other image of
+  `INTEGRATION_IMAGE_NAMES` the daemon does not hold fails the hand-over
+  before its first push, by name. Where
   the run's token cannot push (a fork pull request, or off github.com) the
   references are empty and each shard builds the images itself.
 
