@@ -219,7 +219,8 @@ sealed (see [Init Ceremony](../init-ceremony/user.md)).
 make docker-build-rest
 docker compose -f docker-compose.production.yml up -d xkms-rest
 
-# Published at https://localhost:8445; answers 503 until the node is unsealed
+# Published at https://localhost:8445; answers 503 until the node is unsealed.
+# With client_auth: require_and_verify add --cert and --key
 curl -k https://localhost:8445/health
 ```
 
@@ -256,9 +257,8 @@ docker compose -f docker-compose.production.yml up -d xkms-server
 # MCP:   localhost:9444 (protocols.mcp: true)
 ```
 
-HTTP/3 runs on the REST port over UDP. The compose file publishes 8443 for TCP
-only, so clients outside the container do not reach it. Add `"8443:8443/udp"`
-to the service's `ports` to use it. The published `8444/udp` has no listener.
+HTTP/3 runs on the REST port over UDP, and the compose file publishes 8443 for
+TCP and for UDP.
 
 ### CLI Tool
 
@@ -317,17 +317,27 @@ docker run -it --rm \
 
 ### Health Check Fails
 
-The image's own `HEALTHCHECK` probes `curl -fsSk https://localhost:8443/health`
-(`Dockerfile.server:137`). A sealed node answers 503, so Docker reports the
-container `unhealthy` until the node is unsealed.
+The image's own `HEALTHCHECK` opens a TCP connection to port 8443
+(`Dockerfile.server:135`). It proves that the REST port is open, not that the
+node is unsealed: a sealed container is `healthy`. An `unhealthy` one has no REST
+listener: `xkmsd` ended, or `protocols.rest` is false.
 
 ```bash
 # Health status as Docker sees it
 docker inspect --format='{{.State.Health.Status}}' xkms
 
-# Run the same probe inside the container
-docker exec xkms curl -fsSk https://localhost:8443/health
+# Run the same check inside the container
+docker exec xkms bash -c '</dev/tcp/localhost/8443'
+
+# Readiness: succeeds only when the node is unsealed
+docker exec xkms curl -fsS \
+  --cacert /var/lib/xkms/unified-tls/ca-bundle.pem \
+  --cert /var/lib/xkms/admin-cert.pem --key /var/lib/xkms/admin-key.pem \
+  https://localhost:8443/health
 ```
+
+The client certificate is needed with `client_auth: require_and_verify`; the
+configuration above, with `verify`, answers without one too.
 
 ## Configuration File
 

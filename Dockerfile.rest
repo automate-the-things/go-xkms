@@ -120,16 +120,15 @@ USER appuser
 # Set working directory
 WORKDIR /app
 
-# Expose REST API port
-EXPOSE 8443
+# Expose REST API port, and the same port over UDP for HTTP/3
+EXPOSE 8443 8443/udp
 
-# Health check - check if REST API is responding
-# curl -k, not wget: the listener presents the CA-issued certificate this
-# daemon mints for itself, which no image trust store knows about. Alpine's
-# busybox wget did not verify it; Debian's GNU wget does, so an unmodified
-# wget probe would report every default deployment unhealthy.
+# Health check - the REST port accepts a TCP connection. It needs no credential,
+# so it works when tls.client_auth demands a client certificate. It proves that
+# the port is open, not that the barrier is: a sealed node passes it too.
+# /dev/tcp is a redirection of bash, which every Debian image has.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -fsSk https://localhost:8443/health || exit 1
+    CMD ["bash", "-c", "</dev/tcp/localhost/8443"]
 
 # Volume for persistent data
 VOLUME ["/var/lib/xkms", "/etc/xkms"]
