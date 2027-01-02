@@ -957,6 +957,67 @@ func TestResolverCleanup_SolvedAgainBySameSolver(t *testing.T) {
 	}
 }
 
+// TestResolverCleanup_IdentifierSpelling: another spelling of a DNS name names
+// the same setup. Any other identifier counts exactly as it is written, so that
+// a cleanup under another spelling leaves its setup in place.
+func TestResolverCleanup_IdentifierSpelling(t *testing.T) {
+	for _, tc := range []struct {
+		name, identifierType, solved, other string
+		same                                bool
+	}{
+		{"DNS name, letter case", "dns", "Example.com", "example.COM", true},
+		{"DNS name, trailing dot", "dns", "example.com", "example.com.", true},
+		{"device, letter case", "permanent-identifier", "DeviceA", "devicea", false},
+		{"device, trailing dot", "permanent-identifier", "DeviceA.", "DeviceA", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			solver := newMockSolver("device-attest-01")
+			var cleaned []string
+			solver.cleanupFunc = func(_ context.Context, domain string, _ *acme.Challenge) error {
+				cleaned = append(cleaned, domain)
+				return nil
+			}
+			resolver := NewChallengeResolver()
+			if err := resolver.RegisterSolver(solver); err != nil {
+				t.Fatal(err)
+			}
+			challenge := &acme.Challenge{Type: "device-attest-01", Status: acme.StatusPending, Token: "test-token"}
+			authz := &acme.Authorization{
+				Identifier: acme.AuthzID{Type: tc.identifierType, Value: tc.solved},
+				Challenges: []*acme.Challenge{challenge},
+			}
+			if _, err := resolver.Solve(ctx, authz, "keyAuth"); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := resolver.Cleanup(ctx, tc.other, challenge); err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(cleaned, tc.solved); got != tc.same {
+				t.Errorf("a cleanup for %q reached the setup of %q: %v, want %v", tc.other, tc.solved, got, tc.same)
+			}
+			want := 1
+			if tc.same {
+				want = 0
+			}
+			if n := len(resolver.outstanding); n != want {
+				t.Errorf("%d challenges outstanding, want %d", n, want)
+			}
+
+			if err := resolver.Cleanup(ctx, tc.solved, challenge); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(cleaned, tc.solved) {
+				t.Errorf("cleaned up %q, want %q among them", cleaned, tc.solved)
+			}
+			if n := len(resolver.outstanding); n != 0 {
+				t.Errorf("%d challenges outstanding, want 0", n)
+			}
+		})
+	}
+}
+
 // TestResolverCleanup_SolverChangesPayload: a solver that changes the payload
 // and fails gets the original bytes at the next attempt.
 func TestResolverCleanup_SolverChangesPayload(t *testing.T) {
@@ -992,6 +1053,65 @@ func TestResolverCleanup_SolverChangesPayload(t *testing.T) {
 	}
 	if want := []string{payload, payload}; !slices.Equal(got, want) {
 		t.Errorf("payloads = %q, want %q", got, want)
+	}
+}
+
+// TestResolverCleanup_WithoutASetupKeepsPayload: a solver that changes the
+// payload leaves the caller's challenge alone also when no setup is
+// outstanding, so a retry passes the original bytes.
+func TestResolverCleanup_WithoutASetupKeepsPayload(t *testing.T) {
+	const payload = `{"key":"value"}`
+	solver := newMockSolver("dns-01")
+	var got []string
+	solver.cleanupFunc = func(_ context.Context, _ string, challenge *acme.Challenge) error {
+		got = append(got, string(challenge.Payload))
+		clear(challenge.Payload)
+		challenge.Token = "changed"
+		if len(got) == 1 {
+			return errors.New("provider unavailable")
+		}
+		return nil
+	}
+	resolver := NewChallengeResolver()
+	if err := resolver.RegisterSolver(solver); err != nil {
+		t.Fatal(err)
+	}
+	challenge := cleanupTestAuthz().Challenges[0]
+	token := challenge.Token
+	challenge.Payload = []byte(payload)
+	if err := resolver.Cleanup(context.Background(), "example.com", challenge); err == nil {
+		t.Error("the failed cleanup was not reported")
+	}
+	if err := resolver.Cleanup(context.Background(), "example.com", challenge); err != nil {
+		t.Errorf("second Cleanup: %v", err)
+	}
+	if want := []string{payload, payload}; !slices.Equal(got, want) {
+		t.Errorf("payloads = %q, want %q", got, want)
+	}
+	if challenge.Token != token || string(challenge.Payload) != payload {
+		t.Errorf("the caller's challenge was changed: %+v", challenge)
+	}
+}
+
+// TestResolverSolve_SolverSetsPayload: what a solver changes in the challenge
+// during Solve reaches the caller, who accepts the challenge with it.
+func TestResolverSolve_SolverSetsPayload(t *testing.T) {
+	solver := newMockSolver("dns-01")
+	solver.solveFunc = func(_ context.Context, _ string, challenge *acme.Challenge, _ string) error {
+		challenge.Payload = []byte("from the solver")
+		return nil
+	}
+	resolver := NewChallengeResolver()
+	if err := resolver.RegisterSolver(solver); err != nil {
+		t.Fatal(err)
+	}
+	authz := cleanupTestAuthz()
+	challenge, err := resolver.Solve(context.Background(), authz, "keyAuth")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if challenge != authz.Challenges[0] || string(challenge.Payload) != "from the solver" {
+		t.Errorf("challenge = %+v, want the caller's with the solver's payload", challenge)
 	}
 }
 

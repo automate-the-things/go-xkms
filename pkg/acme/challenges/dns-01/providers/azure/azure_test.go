@@ -562,6 +562,52 @@ func TestTrimFQDNWithoutConfiguredZone(t *testing.T) {
 	}
 }
 
+// TestMixedCaseZone: a zone that Azure holds in mixed case is taken off the
+// lower-case name, so that the client gets the relative name for every call.
+func TestMixedCaseZone(t *testing.T) {
+	const fqdn = "_acme-challenge.www.example.com."
+	for _, zone := range []string{"Example.COM", "example.com"} {
+		t.Run(zone, func(t *testing.T) {
+			var calls []string
+			var stored *armdns.RecordSet
+			records := &mockRecordsClient{
+				getFunc: func(_ context.Context, _, zoneName, name string, _ armdns.RecordType, _ *armdns.RecordSetsClientGetOptions) (armdns.RecordSetsClientGetResponse, error) {
+					calls = append(calls, "get "+zoneName+" "+name)
+					if stored == nil {
+						return armdns.RecordSetsClientGetResponse{}, &azcore.ResponseError{StatusCode: http.StatusNotFound}
+					}
+					return armdns.RecordSetsClientGetResponse{RecordSet: *stored}, nil
+				},
+				createOrUpdateFunc: func(_ context.Context, _, zoneName, name string, _ armdns.RecordType, set armdns.RecordSet, _ *armdns.RecordSetsClientCreateOrUpdateOptions) (armdns.RecordSetsClientCreateOrUpdateResponse, error) {
+					calls = append(calls, "create "+zoneName+" "+name)
+					etag := "1"
+					set.Etag = &etag
+					stored = &set
+					return armdns.RecordSetsClientCreateOrUpdateResponse{RecordSet: set}, nil
+				},
+				deleteFunc: func(_ context.Context, _, zoneName, name string, _ armdns.RecordType, _ *armdns.RecordSetsClientDeleteOptions) (armdns.RecordSetsClientDeleteResponse, error) {
+					calls = append(calls, "delete "+zoneName+" "+name)
+					return armdns.RecordSetsClientDeleteResponse{}, nil
+				},
+			}
+			provider := NewWithClients(records, &mockZonesClient{}, "rg", zone, nil)
+
+			require.NoError(t, provider.Present(context.Background(), "www.example.com", fqdn, "value"))
+			require.NoError(t, provider.CleanUp(context.Background(), "www.example.com", fqdn, "value"))
+			want := zone + " _acme-challenge.www"
+			assert.Equal(t, []string{"get " + want, "create " + want, "get " + want, "delete " + want}, calls)
+		})
+	}
+}
+
+// TestTrimFQDNKeepsOtherNames: a name that is not below the zone stays whole.
+func TestTrimFQDNKeepsOtherNames(t *testing.T) {
+	provider := NewWithClients(nil, nil, "rg", "", nil)
+	for _, name := range []string{"com", "example.com", "www.notexample.com", "www.example.net"} {
+		assert.Equal(t, name, provider.trimFQDN(name+".", "Example.com"))
+	}
+}
+
 func TestRegistration(t *testing.T) {
 	// Verify provider is registered
 	assert.True(t, providers.Registered(providers.ProviderAzure))

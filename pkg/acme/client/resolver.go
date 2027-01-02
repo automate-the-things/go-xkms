@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -103,23 +104,28 @@ type ChallengeResolver struct {
 }
 
 // challengeKey identifies a challenge. The type is part of it because a server
-// may offer one token under several types.
+// may offer one token under several types. The domain is the canonical one for
+// a DNS name, and the exact text for every other identifier.
 type challengeKey struct {
 	challengeType, domain, token string
+	// dnsName keeps a DNS name apart from another identifier of the same text.
+	dnsName bool
 }
 
 // solvedChallenge is one setup: what one Solve of the resolver had its solver
-// create. Its address is its identity. The solver finds it in the context of
-// Solve and of Cleanup, so that it can tell two setups of one challenge apart,
+// create. Its address is its identity. The solver finds it with setupFrom in
+// Solve and in Cleanup, so that it can tell two setups of one challenge apart,
 // also when another solver wraps it.
 type solvedChallenge struct {
 	solver ChallengeSolver
 	key    challengeKey
+	// domain is the domain as the authorization spelled it.
+	domain string
 	// challenge is a copy made before solving, so that nobody else can change
 	// what is cleaned up.
 	challenge *acme.Challenge
 	// tracked is set by a solver that remembers which setup its state belongs
-	// to. Such a solver leaves the state of other setups alone.
+	// to, once Solve reached it for this setup.
 	tracked atomic.Bool
 	// rollBackEnds is the deadline of the rollback a solver made during a
 	// failing Solve. The cleanup that follows ends by then too.
@@ -129,16 +135,87 @@ type solvedChallenge struct {
 // setupContextKey is the context key of the *solvedChallenge worked on.
 type setupContextKey struct{}
 
-// withSetup returns ctx for a solver call that is about solved.
-func withSetup(ctx context.Context, solved *solvedChallenge) context.Context {
-	return context.WithValue(ctx, setupContextKey{}, solved)
+// solverCall is one running call of a resolver to a solver.
+type solverCall struct {
+	// ctx is the context of the resolver's call. It bounds the call also when a
+	// wrapping solver passed on another context.
+	ctx   context.Context
+	setup *solvedChallenge
 }
 
-// setupFrom returns the setup a solver call is about, or nil when the solver
-// was not called by a resolver.
-func setupFrom(ctx context.Context) *solvedChallenge {
-	solved, _ := ctx.Value(setupContextKey{}).(*solvedChallenge)
-	return solved
+// callsByChallenge maps the *acme.Challenge a resolver hands to a solver to its
+// *solverCall, for as long as the solver call runs. Each such call has a
+// challenge of its own, so the address names the setup also when a wrapping
+// solver drops the context.
+var callsByChallenge sync.Map
+
+// callSolver runs call for solved, with a context and a copy of challenge that
+// setupFrom finds solved by. It returns the copy as call left it.
+func callSolver(
+	ctx context.Context,
+	solved *solvedChallenge,
+	challenge *acme.Challenge,
+	call func(context.Context, *acme.Challenge) error,
+) (*acme.Challenge, error) {
+	own := cloneChallenge(challenge)
+	callsByChallenge.Store(own, &solverCall{ctx: ctx, setup: solved})
+	defer callsByChallenge.Delete(own)
+	err := call(context.WithValue(ctx, setupContextKey{}, solved), own)
+	return own, err
+}
+
+// setupFrom returns the setup a solver call with ctx and challenge is about,
+// or nil when neither comes from a resolver.
+func setupFrom(ctx context.Context, challenge *acme.Challenge) *solvedChallenge {
+	if solved, ok := ctx.Value(setupContextKey{}).(*solvedChallenge); ok {
+		return solved
+	}
+	if call := callFrom(challenge); call != nil {
+		return call.setup
+	}
+	return nil
+}
+
+// callFrom returns the running resolver's call that handed out challenge, or
+// nil when there is none.
+func callFrom(challenge *acme.Challenge) *solverCall {
+	value, _ := callsByChallenge.Load(challenge)
+	call, _ := value.(*solverCall)
+	return call
+}
+
+// withinCall returns ctx for a solver call with ctx and challenge. When only
+// challenge names the setup, ctx is one a wrapping solver made: the context
+// returned then also ends when that of the resolver's call does.
+func withinCall(ctx context.Context, challenge *acme.Challenge) (context.Context, context.CancelFunc) {
+	call := callFrom(challenge)
+	if call == nil || ctx.Value(setupContextKey{}) != nil {
+		return ctx, func() {}
+	}
+	deadline, bounded := call.ctx.Deadline()
+	var cancel context.CancelFunc
+	if bounded {
+		ctx, cancel = context.WithDeadline(ctx, deadline)
+	} else {
+		ctx, cancel = context.WithCancel(ctx)
+	}
+	stop := context.AfterFunc(call.ctx, func() {
+		// ctx has the same deadline, and reports it as such by itself.
+		if !bounded || !errors.Is(call.ctx.Err(), context.DeadlineExceeded) {
+			cancel()
+		}
+	})
+	return ctx, func() {
+		stop()
+		cancel()
+	}
+}
+
+// cloneChallenge returns a copy of challenge that shares no payload with it.
+func cloneChallenge(challenge *acme.Challenge) *acme.Challenge {
+	clone := *challenge
+	clone.Payload = slices.Clone(challenge.Payload)
+	return &clone
 }
 
 // NewChallengeResolver creates a new ChallengeResolver with default preferences.
@@ -361,16 +438,23 @@ func (r *ChallengeResolver) solve(ctx context.Context, authz *acme.Authorization
 	if err != nil {
 		return nil, nil, err
 	}
-	snapshot := *challenge
-	snapshot.Payload = slices.Clone(challenge.Payload)
 	solved := &solvedChallenge{
 		solver:    solver,
-		key:       keyOf(domain, challenge),
-		challenge: &snapshot,
+		key:       keyOf(domain, challenge, authz.Identifier.Type == string(AuthzTypeDNS)),
+		domain:    domain,
+		challenge: cloneChallenge(challenge),
 	}
 
 	// Solve the challenge
-	if err := solver.Solve(withSetup(ctx, solved), domain, challenge, keyAuth); err != nil {
+	own, err := callSolver(ctx, solved, challenge, func(ctx context.Context, own *acme.Challenge) error {
+		return solver.Solve(ctx, domain, own, keyAuth)
+	})
+	// What the solver changed in its copy, such as the payload to accept the
+	// challenge with, is for the caller.
+	if !reflect.DeepEqual(own, solved.challenge) {
+		*challenge = *own
+	}
+	if err != nil {
 		r.keep(solved)
 		if cleanupErr := r.cleanUpSolved(ctx, solved); cleanupErr != nil {
 			err = errors.Join(err, cleanupErr)
@@ -385,9 +469,27 @@ func (r *ChallengeResolver) solve(ctx context.Context, authz *acme.Authorization
 	return challenge, solved, nil
 }
 
-// keyOf returns the key of challenge for domain.
-func keyOf(domain string, challenge *acme.Challenge) challengeKey {
-	return challengeKey{challengeType: challenge.Type, domain: domain, token: challenge.Token}
+// keyOf returns the key of challenge for domain. A DNS name has the same key
+// however it is spelled. Letter case and a trailing dot can tell two other
+// identifiers apart, such as those of devices, so their text is kept.
+func keyOf(domain string, challenge *acme.Challenge, dnsName bool) challengeKey {
+	if dnsName {
+		domain = canonicalDomain(domain)
+	}
+	return challengeKey{challengeType: challenge.Type, domain: domain, token: challenge.Token, dnsName: dnsName}
+}
+
+// setupsOf returns the outstanding setups of challenge for domain. The caller
+// does not say what kind of identifier domain is, so one with exactly this text
+// that is not a DNS name goes first.
+func (r *ChallengeResolver) setupsOf(domain string, challenge *acme.Challenge) []*solvedChallenge {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	setups := r.outstanding[keyOf(domain, challenge, false)]
+	if len(setups) == 0 {
+		setups = r.outstanding[keyOf(domain, challenge, true)]
+	}
+	return slices.Clone(setups)
 }
 
 // keep records solved as outstanding, beside the earlier setups of the
@@ -432,7 +534,7 @@ func (r *ChallengeResolver) cleanUpSolved(ctx context.Context, solved *solvedCha
 	if err := r.cleanUpSetup(cleanupCtx, solved); err != nil {
 		return &ChallengeCleanupError{
 			ChallengeType: solved.key.challengeType,
-			Domain:        solved.key.domain,
+			Domain:        solved.domain,
 			Err:           err,
 		}
 	}
@@ -443,9 +545,10 @@ func (r *ChallengeResolver) cleanUpSolved(ctx context.Context, solved *solvedCha
 // forgets the setup once the solver reports success.
 func (r *ChallengeResolver) cleanUpSetup(ctx context.Context, solved *solvedChallenge) error {
 	// The solver gets a copy, so that a retry starts from the same challenge.
-	challenge := *solved.challenge
-	challenge.Payload = slices.Clone(solved.challenge.Payload)
-	if err := solved.solver.Cleanup(withSetup(ctx, solved), solved.key.domain, &challenge); err != nil {
+	_, err := callSolver(ctx, solved, solved.challenge, func(ctx context.Context, own *acme.Challenge) error {
+		return solved.solver.Cleanup(ctx, solved.domain, own)
+	})
+	if err != nil {
 		return err
 	}
 	r.forget(solved)
@@ -499,8 +602,11 @@ func (r *ChallengeResolver) SolveWithCleanup(
 // challenge was solved several times, each setup is cleaned up by the solver
 // that made it, the last one first, so one solver can be called more than
 // once. A failed Cleanup can be called again and then goes to the setups that
-// failed. A challenge this resolver did not solve, or has cleaned up already,
-// goes to the solver registered for its type.
+// failed. A DNS name finds its setups in any letter case and with or without a
+// trailing dot, every other identifier only by its exact text. A challenge this
+// resolver did not solve, or has cleaned up already, goes to the solver
+// registered for its type. The solver always gets a copy, so challenge is not
+// changed.
 func (r *ChallengeResolver) Cleanup(ctx context.Context, domain string, challenge *acme.Challenge) error {
 	if challenge == nil {
 		return ErrNilChallenge
@@ -510,10 +616,7 @@ func (r *ChallengeResolver) Cleanup(ctx context.Context, domain string, challeng
 		return ErrEmptyDomain
 	}
 
-	r.mu.RLock()
-	setups := slices.Clone(r.outstanding[keyOf(domain, challenge)])
-	r.mu.RUnlock()
-	if len(setups) > 0 {
+	if setups := r.setupsOf(domain, challenge); len(setups) > 0 {
 		var errs []error
 		for _, solved := range slices.Backward(setups) {
 			errs = append(errs, r.cleanUpSetup(ctx, solved))
@@ -526,7 +629,7 @@ func (r *ChallengeResolver) Cleanup(ctx context.Context, domain string, challeng
 		return ErrNoSolverRegistered
 	}
 
-	return solver.Cleanup(ctx, domain, challenge)
+	return solver.Cleanup(ctx, domain, cloneChallenge(challenge))
 }
 
 // Close marks the resolver as closed and prevents further operations.

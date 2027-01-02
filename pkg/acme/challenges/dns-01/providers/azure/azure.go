@@ -504,13 +504,19 @@ func (p *Provider) getHostedZoneName(ctx context.Context, fqdn string) (string, 
 	return zoneName, nil
 }
 
-// trimFQDN removes the zone suffix from the FQDN to get the relative record name.
+// trimFQDN removes the zone suffix from the FQDN to get the relative record
+// name. Letter case does not count: Azure keeps a zone as it was spelled when it
+// was created.
 func (p *Provider) trimFQDN(fqdn, zone string) string {
 	z := zone
 	if p.zoneName != "" {
 		z = p.zoneName
 	}
-	return strings.TrimSuffix(strings.TrimSuffix(fqdn, "."), "."+z)
+	name, suffix := strings.TrimSuffix(fqdn, "."), "."+z
+	if cut := len(name) - len(suffix); cut >= 0 && strings.EqualFold(name[cut:], suffix) {
+		return name[:cut]
+	}
+	return name
 }
 
 // getTXTRecords extracts TXT records from a record set.

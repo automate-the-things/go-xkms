@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -145,6 +146,15 @@ type Responder struct {
 	// allows both at once.
 	stopped atomic.Bool
 
+	// closeOnce starts the one call of the server's Close, which every Close
+	// of the responder waits for. closing records that it was started: its
+	// result then counts for every later Close, also once a Shutdown has set
+	// stopped. closed is closed when it has returned, and closeErr is its result.
+	closeOnce sync.Once
+	closing   atomic.Bool
+	closed    chan struct{}
+	closeErr  error
+
 	// serve is the terminal error of the serve goroutine, published when
 	// done closes.
 	serve atomic.Pointer[serveResult]
@@ -244,7 +254,7 @@ func (r *Responder) Err() error {
 // If ctx carries no deadline the configured ShutdownTimeout is applied. Once
 // the responder has stopped, further calls to Shutdown or Close are no-ops
 // returning nil, so `defer responder.Close()` is correct after an explicit
-// Shutdown.
+// Shutdown. Only a Close that failed before keeps returning its error.
 //
 // A Shutdown that misses its deadline returns ResponderShutdownError and
 // leaves the responder running; Close then forces the teardown. A Close that
@@ -271,36 +281,65 @@ func (r *Responder) Shutdown(ctx context.Context) error {
 // requests. It is the remedy for a Shutdown that missed its deadline, and
 // interrupts one that is still running.
 //
-// When Close returns nil, the address is free to be bound again. If the serve
-// loop has not ended within the configured ShutdownTimeout, counted from the
-// call, Close returns a ResponderShutdownError and can be called again.
+// When Close returns nil, the address is free to be bound again. If the server
+// is not torn down and its serve loop ended within the configured
+// ShutdownTimeout, counted from the call, Close returns a
+// ResponderShutdownError. The teardown goes on, and Close can be called again
+// to wait for it. There is only one teardown: every call gets its result.
 //
-// Once the responder has stopped, further calls to Close or Shutdown are
-// no-ops returning nil.
+// After a Shutdown or a Close that stopped the responder, further calls to Close
+// or Shutdown are no-ops returning nil. A Shutdown that succeeds after a Close
+// that failed does not change what Close returns.
 func (r *Responder) Close() error {
-	timeout := time.NewTimer(r.shutdownTimeout)
-	defer timeout.Stop()
+	ctx, cancel := context.WithTimeout(context.Background(), r.shutdownTimeout)
+	defer cancel()
 
-	if !r.stopped.Load() {
-		if err := r.server.Close(); err != nil {
+	if r.closing.Load() || !r.stopped.Load() {
+		if err := waitFor(ctx, r.closeServer()); err != nil {
 			return ResponderShutdownError{Addr: r.server.Addr, Err: err}
+		}
+		if r.closeErr != nil {
+			return ResponderShutdownError{Addr: r.server.Addr, Err: r.closeErr}
 		}
 	}
 
 	// The server closes only a listener that Serve has registered. Before
 	// that, it is Serve that closes the listener as it returns.
-	select {
-	case <-r.done:
-	case <-timeout.C:
-		// Both may be ready. A serve loop that has ended is what counts.
-		select {
-		case <-r.done:
-		default:
-			return ResponderShutdownError{Addr: r.server.Addr, Err: context.DeadlineExceeded}
-		}
+	if err := waitFor(ctx, r.done); err != nil {
+		return ResponderShutdownError{Addr: r.server.Addr, Err: err}
 	}
 	r.stopped.Store(true)
 	return nil
+}
+
+// closeServer closes the server in the background, once, and returns the
+// channel that is closed when that is done and closeErr is set. The server's
+// Close takes no context, so only a goroutine lets the caller stop waiting.
+func (r *Responder) closeServer() <-chan struct{} {
+	r.closing.Store(true)
+	r.closeOnce.Do(func() {
+		r.closed = make(chan struct{})
+		go func() {
+			defer close(r.closed)
+			r.closeErr = r.server.Close()
+		}()
+	})
+	return r.closed
+}
+
+// waitFor waits until done is closed, or ctx ends. If both are so, done counts.
+func waitFor(ctx context.Context, done <-chan struct{}) error {
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+	}
+	select {
+	case <-done:
+		return nil
+	default:
+		return ctx.Err()
+	}
 }
 
 // durationOrDefault returns d, or fallback when d is not a usable duration.
