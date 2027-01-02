@@ -17,6 +17,8 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"log/slog"
 	"net"
 	"os"
@@ -26,6 +28,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/emptypb"
 )
 
 // awaitListener returns once address accepts a connection on network, and
@@ -65,6 +72,29 @@ func grpcTCPAddress(server *MultiProtocolServer) string {
 		return ""
 	}
 	return server.grpcListener.Addr().String()
+}
+
+// awaitServingTLS is awaitServing over TLS: the client trusts the certificate
+// of serverConfig and no other.
+func awaitServingTLS(t *testing.T, target string, serverConfig *tls.Config) {
+	t.Helper()
+
+	cert, err := x509.ParseCertificate(serverConfig.Certificates[0].Certificate[0])
+	require.NoError(t, err)
+	roots := x509.NewCertPool()
+	roots.AddCert(cert)
+
+	conn, err := grpc.NewClient(target, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{
+		RootCAs:    roots,
+		MinVersion: tls.VersionTLS13,
+	})))
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, conn.Close()) }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), startGRPCReturnLimit)
+	defer cancel()
+	err = conn.Invoke(ctx, "/none.Service/None", &emptypb.Empty{}, &emptypb.Empty{}, grpc.WaitForReady(true))
+	require.Equal(t, codes.Unimplemented, status.Code(err), "the server at %s did not answer: %v", target, err)
 }
 
 // TestGRPC_InvalidTCPAddress tests starting gRPC with an invalid TCP address.
@@ -190,9 +220,10 @@ func TestGRPC_ServerCreation(t *testing.T) {
 	server, err := NewMultiProtocolServer(config, mockAdmin, mockTenant, &mockAuthHandler{})
 	require.NoError(t, err)
 
-	// Start gRPC and wait until the listener accepts a connection
+	// Start gRPC and wait until it answers a call
 	result := runStartGRPC(server)
 	awaitListener(t, result, "tcp", func() string { return grpcTCPAddress(server) })
+	awaitServing(t, grpcTCPAddress(server))
 
 	server.mu.RLock()
 	grpcServer := server.grpcServer
@@ -227,9 +258,10 @@ func TestGRPC_UnixServerCreation(t *testing.T) {
 	server, err := NewMultiProtocolServer(config, mockAdmin, nil, &mockAuthHandler{})
 	require.NoError(t, err)
 
-	// Start gRPC and wait until the socket accepts a connection
+	// Start gRPC and wait until it answers a call on the socket
 	result := runStartGRPC(server)
 	awaitListener(t, result, "unix", func() string { return unixSocketPath })
+	awaitServing(t, "unix:"+unixSocketPath)
 
 	// Verify gRPC Unix server was created
 	server.mu.RLock()
@@ -262,9 +294,10 @@ func TestGRPC_TLSServerCreation(t *testing.T) {
 	server, err := NewMultiProtocolServer(config, mockAdmin, nil, &mockAuthHandler{})
 	require.NoError(t, err)
 
-	// Start gRPC and wait until the listener accepts a connection
+	// Start gRPC and wait until it answers a call
 	result := runStartGRPC(server)
 	awaitListener(t, result, "tcp", func() string { return grpcTCPAddress(server) })
+	awaitServingTLS(t, grpcTCPAddress(server), tlsConfig)
 
 	server.mu.RLock()
 	grpcServer := server.grpcServer
@@ -294,9 +327,10 @@ func TestGRPC_NilRoleMapping(t *testing.T) {
 	server, err := NewMultiProtocolServer(config, mockAdmin, nil, &mockAuthHandler{})
 	require.NoError(t, err)
 
-	// Start gRPC and wait until the listener accepts a connection
+	// Start gRPC and wait until it answers a call
 	result := runStartGRPC(server)
 	awaitListener(t, result, "tcp", func() string { return grpcTCPAddress(server) })
+	awaitServing(t, grpcTCPAddress(server))
 
 	server.mu.RLock()
 	grpcServer := server.grpcServer
