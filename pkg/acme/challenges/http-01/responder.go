@@ -147,9 +147,11 @@ type Responder struct {
 	stopped atomic.Bool
 
 	// closeOnce starts the one call of the server's Close, which every Close
-	// of the responder waits for. closed is closed when it has returned, and
-	// closeErr is its result.
+	// of the responder waits for. closing records that it was started: its
+	// result then counts for every later Close, also once a Shutdown has set
+	// stopped. closed is closed when it has returned, and closeErr is its result.
 	closeOnce sync.Once
+	closing   atomic.Bool
 	closed    chan struct{}
 	closeErr  error
 
@@ -252,7 +254,7 @@ func (r *Responder) Err() error {
 // If ctx carries no deadline the configured ShutdownTimeout is applied. Once
 // the responder has stopped, further calls to Shutdown or Close are no-ops
 // returning nil, so `defer responder.Close()` is correct after an explicit
-// Shutdown.
+// Shutdown. Only a Close that failed before keeps returning its error.
 //
 // A Shutdown that misses its deadline returns ResponderShutdownError and
 // leaves the responder running; Close then forces the teardown. A Close that
@@ -285,13 +287,14 @@ func (r *Responder) Shutdown(ctx context.Context) error {
 // ResponderShutdownError. The teardown goes on, and Close can be called again
 // to wait for it. There is only one teardown: every call gets its result.
 //
-// Once the responder has stopped, further calls to Close or Shutdown are
-// no-ops returning nil.
+// After a Shutdown or a Close that stopped the responder, further calls to Close
+// or Shutdown are no-ops returning nil. A Shutdown that succeeds after a Close
+// that failed does not change what Close returns.
 func (r *Responder) Close() error {
 	ctx, cancel := context.WithTimeout(context.Background(), r.shutdownTimeout)
 	defer cancel()
 
-	if !r.stopped.Load() {
+	if r.closing.Load() || !r.stopped.Load() {
 		if err := waitFor(ctx, r.closeServer()); err != nil {
 			return ResponderShutdownError{Addr: r.server.Addr, Err: err}
 		}
@@ -313,6 +316,7 @@ func (r *Responder) Close() error {
 // channel that is closed when that is done and closeErr is set. The server's
 // Close takes no context, so only a goroutine lets the caller stop waiting.
 func (r *Responder) closeServer() <-chan struct{} {
+	r.closing.Store(true)
 	r.closeOnce.Do(func() {
 		r.closed = make(chan struct{})
 		go func() {
