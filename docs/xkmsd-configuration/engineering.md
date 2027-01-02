@@ -360,19 +360,6 @@ with `errs.Wrapped{Msg: "failed to listen on <addr>"}`.
 
 Run: `make test-config`, `make test-server`, `go test ./cmd/xkmsd/ ./pkg/api/grpc/`.
 
-## HTTP/3 listener switch (planned)
-
-SPEC row `http3-listener-switch` (#2653), not built yet: today HTTP/3 always
-runs on the REST port (invariant 9). `rest.http3` will have the flag and
-environment forms that the configuration precedence gives every key, and the
-configuration reference will document it.
-
-Acceptance:
-
-- A started xkmsd with REST on and `rest.http3: false` owns no UDP socket on the
-  REST port and answers REST without `Alt-Svc`.
-- With `rest.http3: true` the QUIC client still reaches it.
-- The default configuration behaves as before.
 
 ## Configuration on go-qrdb's system (planned)
 

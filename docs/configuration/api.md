@@ -60,7 +60,7 @@ categories is also refused.
 | `barrier.strategy` | Unseals by itself at start-up |
 |---|---|
 | `passphrase` (default), `shamir` | no; an operator unseals after every start |
-| `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` | yes, while the hardware or provider releases the key |
+| `tpm2`, `pkcs11`, `awskms`, `gcpkms`, `azurekv`, `vault` | yes, while the hardware or provider releases the key. `awskms`, `gcpkms` and `azurekv` also need `backends.<strategy>.credential_source`: `instance` or `preseal`; without it the node does not start |
 | `none` | yes; nothing protects the root key |
 
 See [Sealing and Barrier](../sealing-and-barrier/user.md).
@@ -91,9 +91,10 @@ it is on by default and writes `<acme.data_dir>/audit.log`.
 | Key | Type | Unset | Limits and notes |
 |---|---|---|---|
 | `server.rest_port` | int | none | 1–65535 when `protocols.rest`; also the port of the sealed window |
+| `rest.http3` | bool | `true` | serve HTTP/3 on `server.rest_port`; `false` makes the port TCP only. Flag `--rest-http3` |
 | `server.grpc_port` | int | none | 1–65535 when `protocols.grpc` |
 | `server.mcp_port` | int | `9444` | 1–65535 when `protocols.mcp` |
-| `server.quic_port` | int | none | must be 1–65535 when `protocols.quic`, but nothing listens on it: HTTP/3 uses `server.rest_port` |
+| `server.quic_port` | int | none | must be 1–65535 when `protocols.quic`, but nothing listens on it: HTTP/3 uses `server.rest_port` and is set by `rest.http3` |
 | `server.noise_port` | int | none | port of the Noise bootstrap listener |
 | `server.trusted_proxies` | list | empty | IP addresses or CIDR prefixes |
 | `unix.socket_path` | string | `/var/run/xkms/xkms.sock` | gRPC over TLS |
@@ -114,6 +115,7 @@ Any of `unix`, `rest`, `grpc`, `quic` or `mcp` needs
 | `datastore.engine` | string | `pebble` | `memory`, `file`, `pebble` |
 | `datastore.mode` | string | `standalone` | `standalone`, `remote` |
 | `datastore.path` | string | none | required in `standalone` mode |
+| `datastore.max_open_homes` | int | 0: go-qrdb's default | tenant homes kept open at once; not negative, and only in `standalone` mode |
 | `datastore.remote.address` | string | none | required in `remote` mode |
 | `datastore.remote.transport` | string | none | `rest` or `grpc` in `remote` mode |
 
