@@ -249,6 +249,9 @@ func TestAdoptKey_SymmetricKeyHasAEADLimits(t *testing.T) {
 	ctx := context.Background()
 	fake := newAliasKMS(t)
 	describeAs(fake, awstypes.KeySpecSymmetricDefault, awstypes.KeyUsageTypeEncryptDecrypt)
+	fake.EncryptFunc = func(context.Context, *kms.EncryptInput, ...func(*kms.Options)) (*kms.EncryptOutput, error) {
+		return &kms.EncryptOutput{CiphertextBlob: []byte("sealed")}, nil
+	}
 	attrs := externalSymmetricAttrs("limited")
 	if _, err := newAliasReleaseBackend(t, fake).GenerateSymmetricKey(ctx, attrs); err != nil {
 		t.Fatalf("GenerateSymmetricKey: %v", err)
@@ -272,6 +275,20 @@ func TestAdoptKey_SymmetricKeyHasAEADLimits(t *testing.T) {
 			}
 			if got.BytesTrackingLimit != want.BytesTrackingLimit || got.BytesTracking != want.BytesTracking {
 				t.Fatalf("AEAD options after AdoptKey = %+v, want %+v", got, want)
+			}
+
+			encrypter, err := b.SymmetricEncrypter(ctx, attrs)
+			if err != nil {
+				t.Fatalf("SymmetricEncrypter: %v", err)
+			}
+			if _, err := encrypter.Encrypt(make([]byte, 64), nil); err != nil {
+				t.Fatalf("Encrypt: %v", err)
+			}
+			if count, err := b.tracker.GetBytesEncrypted(attrs.ID()); err != nil || count != 64 {
+				t.Fatalf("byte count after one write = %d, %v, want 64", count, err)
+			}
+			if _, err := encrypter.Encrypt([]byte{1}, nil); (err != nil) != (limits != nil) {
+				t.Fatalf("write past 64 bytes: %v, want it refused only by the key's own limit", err)
 			}
 		})
 	}
