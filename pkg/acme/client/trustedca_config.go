@@ -321,28 +321,35 @@ func (a *TCAACMEConfig) Validate() error {
 // the errors call the setting. No error repeats the URL, which may hold a
 // password.
 func validateExternalURL(name, raw string) error {
+	_, err := parseExternalURL(name, raw)
+	return err
+}
+
+// parseExternalURL returns raw parsed, with the checks and errors of
+// validateExternalURL.
+func parseExternalURL(name, raw string) (*url.URL, error) {
 	parsed, err := url.Parse(raw)
 	if err != nil {
-		return errors.MalformedError("%s is not a valid URL", name)
+		return nil, errors.MalformedError("%s is not a valid URL", name)
 	}
 	if !strings.EqualFold(parsed.Scheme, "https") {
-		return errors.MalformedError("%s must use https scheme, got %q", name, parsed.Scheme)
+		return nil, errors.MalformedError("%s must use https scheme, got %q", name, parsed.Scheme)
 	}
 	if parsed.Hostname() == "" {
-		return errors.MalformedError("%s must include a host", name)
+		return nil, errors.MalformedError("%s must include a host", name)
 	}
 	if parsed.User != nil {
-		return errors.MalformedError("%s must not include a user", name)
+		return nil, errors.MalformedError("%s must not include a user", name)
 	}
 	// url.Parse drops an empty fragment, so the separators are looked for in
 	// the URL as it was written.
 	if strings.Contains(raw, "#") {
-		return errors.MalformedError("%s must not include a fragment", name)
+		return nil, errors.MalformedError("%s must not include a fragment", name)
 	}
 	if strings.Contains(raw, "?") {
-		return errors.MalformedError("%s must not include a query", name)
+		return nil, errors.MalformedError("%s must not include a query", name)
 	}
-	return nil
+	return parsed, nil
 }
 
 // Validate validates the TLS configuration.

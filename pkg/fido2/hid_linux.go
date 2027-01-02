@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -37,8 +38,13 @@ const (
 
 // LinuxHIDDevice implements HIDDevice for Linux using raw HID access
 type LinuxHIDDevice struct {
-	path         string
-	file         *os.File
+	path string
+
+	// mu guards file, which Close takes away while a Read or Write may still
+	// run. It is never held across a call on the file: Close would wait for it.
+	mu   sync.Mutex
+	file *os.File
+
 	vendorID     uint16
 	productID    uint16
 	manufacturer string
@@ -152,14 +158,15 @@ const hidrawUnnumberedReportID byte = 0x00
 // in a single call. The returned count is the number of the caller's bytes
 // written, len(data) on success, and excludes the report ID.
 func (d *LinuxHIDDevice) Write(data []byte) (int, error) {
-	if d.file == nil {
-		return 0, &errs.Message{Msg: "device not open"}
+	file, err := d.openFile()
+	if err != nil {
+		return 0, err
 	}
 	report := make([]byte, len(data)+1)
 	report[0] = hidrawUnnumberedReportID
 	copy(report[1:], data)
 
-	n, err := d.file.Write(report)
+	n, err := file.Write(report)
 	if err != nil {
 		return 0, &errs.Wrapped{Msg: "failed to write HID report", Err: err}
 	}
@@ -171,20 +178,37 @@ func (d *LinuxHIDDevice) Write(data []byte) (int, error) {
 
 // Read reads data from the HID device
 func (d *LinuxHIDDevice) Read(data []byte) (int, error) {
-	if d.file == nil {
-		return 0, &errs.Message{Msg: "device not open"}
+	file, err := d.openFile()
+	if err != nil {
+		return 0, err
 	}
-	return d.file.Read(data)
+	return file.Read(data)
 }
 
-// Close closes the HID device
+// Close closes the HID device. A Read or Write that runs at the same time
+// fails or finishes as os.File decides, and a later one fails. A repeated Close
+// does nothing.
 func (d *LinuxHIDDevice) Close() error {
-	if d.file != nil {
-		err := d.file.Close()
-		d.file = nil
-		return err
+	d.mu.Lock()
+	file := d.file
+	d.file = nil
+	d.mu.Unlock()
+
+	if file == nil {
+		return nil
 	}
-	return nil
+	return file.Close()
+}
+
+// openFile returns the file of the device, or an error when the device was
+// never opened or has been closed.
+func (d *LinuxHIDDevice) openFile() (*os.File, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.file == nil {
+		return nil, &errs.Message{Msg: "device not open"}
+	}
+	return d.file, nil
 }
 
 // Path returns the device path
@@ -341,11 +365,12 @@ func checkModaliasFIDO(sysPath string) bool {
 
 // SetNonBlocking sets the device to non-blocking mode
 func (d *LinuxHIDDevice) SetNonBlocking(nonBlocking bool) error {
-	if d.file == nil {
-		return &errs.Message{Msg: "device not open"}
+	file, err := d.openFile()
+	if err != nil {
+		return err
 	}
 
-	fd := d.file.Fd()
+	fd := file.Fd()
 	flags, _, errno := syscall.Syscall(syscall.SYS_FCNTL, fd, syscall.F_GETFL, 0)
 	if errno != 0 {
 		return &errs.Wrapped{Msg: "failed to get file flags", Err: errno}
@@ -384,14 +409,15 @@ type hidrawDevInfo struct {
 
 // GetRawInfo gets the raw HID device info using ioctl
 func (d *LinuxHIDDevice) GetRawInfo() (bustype uint32, vendor, product int16, err error) {
-	if d.file == nil {
-		return 0, 0, 0, &errs.Message{Msg: "device not open"}
+	file, err := d.openFile()
+	if err != nil {
+		return 0, 0, 0, err
 	}
 
 	var info hidrawDevInfo
 	_, _, errno := syscall.Syscall(
 		syscall.SYS_IOCTL,
-		d.file.Fd(),
+		file.Fd(),
 		HIDIOCGRAWINFO,
 		uintptr(unsafe.Pointer(&info)),
 	)

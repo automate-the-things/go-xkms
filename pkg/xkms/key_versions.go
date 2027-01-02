@@ -952,7 +952,7 @@ func (s *XKMSService) rotateKeyAt(ctx context.Context, b Backend, backendName, k
 	// an expired claim over reserves a higher version, so no other rotation
 	// creates or records a key under it. Only a definite conflict removes
 	// the key; a store error may hide a write that went through.
-	createdAt := time.Now().UTC()
+	createdAt := s.processNow().UTC()
 	if notBefore.After(createdAt) {
 		createdAt = notBefore.UTC()
 	}

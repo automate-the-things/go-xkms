@@ -260,6 +260,10 @@ type AppraiseQuoteRequest struct {
 	// JSON keeps the difference: an absent list is omitted and an empty one
 	// is "", never dropped.
 	IMALog []byte `json:"ima_log,omitzero"`
+
+	// platformTPM requires the attestation key of a platform's own TPM: the
+	// key of a virtual TPM is then not accepted. AppraiseHost sets it.
+	platformTPM bool
 }
 
 // launchEvidence returns the host evidence of a request carrying a launch
@@ -437,9 +441,10 @@ type AttestationResult struct {
 const (
 	// LaunchCoverageUnproven is a launch log that proves no launch history:
 	// no launch register is configured, the quote is not verified, the log
-	// does not replay, it holds a launch outside the verified replay (on a
-	// register that is not replayed, or in another bank), or its first entry
-	// on a launch register is not an anchor at the reset value.
+	// does not replay, it names a register outside the verified replay (one
+	// that is not replayed, or in another bank), if only by an anchor, or
+	// its first entry on a launch register is not an anchor at the reset
+	// value.
 	// LaunchEntries and PolicyExceptions, when set, are launches the replay
 	// proves; others may be missing.
 	LaunchCoverageUnproven = "unproven"
@@ -1197,6 +1202,10 @@ func (a *Appraiser) Results() *Results {
 	return a.results
 }
 
+// ErrUnsupportedResultFormat reports a result whose format version is not
+// ResultFormatVersion: a stored one is not read and a new one is not stored.
+var ErrUnsupportedResultFormat = errors.New("attestation results: unsupported result format version")
+
 // appraiseQuote is AppraiseQuote, also returning the PCRs the baseline found
 // divergent, which a host appraiser reports in detail. host's launch
 // registers are extended at container launch, so the event-log replay leaves
@@ -1234,15 +1243,19 @@ func (a *Appraiser) appraiseQuote(ctx context.Context, tenant string, req *Appra
 	if err != nil {
 		return nil, nil, nil, nil, err
 	}
-	result.Checks = append(result.Checks, akCheck)
-	result.TrustAnchor = anchor
 	if akLeaf != nil && akCheck.Outcome == AppraisalPass {
 		rootClass, err := a.rootClass(ctx, tenant, akLeaf, req.EKCertificatePEM, now, withdrawn)
 		if err != nil {
 			return nil, nil, nil, nil, err
 		}
-		result.RootClass = rootClass
+		if req.platformTPM && rootClass == claims.RootVirtual {
+			akKey, akCheck, anchor = nil, virtualAKCheck(), ""
+		} else {
+			result.RootClass = rootClass
+		}
 	}
+	result.Checks = append(result.Checks, akCheck)
+	result.TrustAnchor = anchor
 
 	// Bound the caller's PCR set before it is copied or rendered into any
 	// diagnostic: a TPM bank holds at most maxQuotedPCRs registers.

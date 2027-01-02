@@ -30,6 +30,7 @@ import (
 	qrdbtransport "github.com/jeremyhahn/go-qrdb/sdk/go/transport"
 
 	"github.com/jeremyhahn/go-xkms/pkg/api/transport"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/pivcert"
 	xkmswebauthn "github.com/jeremyhahn/go-xkms/pkg/webauthn"
 )
@@ -333,7 +334,7 @@ func (s *XKMSService) FinishInviteRegistration(ctx context.Context, req *transpo
 		return nil, err
 	}
 	if _, err := s.inviteStore.Redeem(ctx, req.TenantID, req.Token); err != nil {
-		return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
+		return nil, &ErrUserOperation{Operation: "redeem invite", Err: afterActivation(err)}
 	}
 	return &transport.FinishInviteRegistrationResponse{UserID: userID}, nil
 }
@@ -412,9 +413,20 @@ func (s *XKMSService) ActivateInvitePIV(ctx context.Context, req *transport.Acti
 		}
 	}
 	if _, err := s.inviteStore.Redeem(ctx, req.TenantID, req.Token); err != nil {
-		return nil, &ErrUserOperation{Operation: "redeem invite", Err: err}
+		return nil, &ErrUserOperation{Operation: "redeem invite", Err: afterActivation(err)}
 	}
 	return &transport.ActivateInvitePIVResponse{UserID: userID}, nil
+}
+
+// afterActivation returns the error of an invitation that could not be marked
+// redeemed once its account is active. A not-leader error loses its type: the
+// leader would refuse a repeat, because the account is no longer pending. Its
+// text stays for the server's log.
+func afterActivation(err error) error {
+	if _, ok := AsNotLeader(err); !ok {
+		return err
+	}
+	return &errs.Wrapped{Msg: err.Error(), Err: ErrInviteActivated}
 }
 
 // activateInviteUser transitions userID from pending to active.

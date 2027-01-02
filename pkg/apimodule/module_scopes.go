@@ -219,6 +219,12 @@ func selfScopedPermissions() []qrdbsdk.Permission {
 		// declare this name; xkms owns it.
 		qrdbsdk.Permission(auth.ResourceACMEEndorsements + ":" + auth.ActionApprove),
 
+		// acme_endorsements:waive_evidence changes whether a tenant's
+		// endorse-01 accepts an answer without hardware evidence
+		// (go-xkms#2819): the caller's own tenant's setting, or any tenant's
+		// for a system-tenant identity, like the setting's route.
+		qrdbsdk.Permission(auth.ResourceACMEEndorsements + ":" + auth.ActionWaiveEvidence),
+
 		// acme_device_configurations:configure is the configure-devices
 		// permission (go-xkms#2615): defining or deleting a device
 		// configuration in the tenant the route reaches. The handler refuses a

@@ -223,7 +223,7 @@ gates; no gate names them (`TestVocabulary_KeepsTheExportsOutsideTheRow`).
 `initialize_shamir`, `unseal-share`, `enable_encryption`, `init`,
 `claim_cert`, `claim_share_begin`, `claim_share_complete`, `sign_csr`,
 `enroll_custodian`, `revoke_custodian`, `submit`, `strategy`, `challenge`,
-`restore`, `approve`, `configure`.
+`restore`, `approve`, `waive_evidence`, `configure`.
 
 There is no cross-tenant audit action: go-qrdb v0.28 removed
 `audit:read:cross`, and `TestAudit_NoCrossTenantRead`
@@ -286,7 +286,7 @@ named one by one.
 | `attestation_reference_values` | `create`, `delete`, `get`, `list` |
 | `attestation_verifier` | `verify` |
 | `passwords` | `administer_shared` |
-| `acme_endorsements` | `approve` |
+| `acme_endorsements` | `approve`, `waive_evidence` |
 | `acme_device_configurations` | `configure` |
 | `crypto_policy` | `get`, `update` |
 

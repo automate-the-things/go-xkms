@@ -520,9 +520,18 @@ func requireSelfScopedAdminOnly(t *testing.T, perm qrdbsdk.Permission) {
 // approve route gates on, is registered in go-qrdb's registry by the module,
 // self-scoped, of no governance duty, held by Admin (and Owner through
 // registration) and by no other role.
+//
+// acme_endorsements:waive_evidence (go-xkms#2819), which a change of a
+// tenant's waive_endorse_evidence setting needs, is registered the same way.
 func TestEndorsePermissionIsSelfScopedAndAdminOnly(t *testing.T) {
+	for _, perm := range []qrdbsdk.Permission{"acme_endorsements:approve", "acme_endorsements:waive_evidence"} {
+		t.Run(string(perm), func(t *testing.T) { requireSelfScopedAndAdminOnly(t, perm) })
+	}
+}
+
+func requireSelfScopedAndAdminOnly(t *testing.T, perm qrdbsdk.Permission) {
+	t.Helper()
 	RegisterRoleGrants()
-	perm := qrdbsdk.Permission("acme_endorsements:approve")
 
 	found := false
 	for _, p := range modulePermissions() {

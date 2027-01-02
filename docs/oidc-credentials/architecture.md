@@ -52,8 +52,8 @@ compare-and-swap its refresh needs (see "Ownership and storage" below).
 
 ## Ownership and storage
 
-A credential is **tenant-shared** (`scope.Tenant`, visible to every user of
-the tenant) or **personal** (`scope.User`, visible only to its owner — never
+A credential is the **tenant's** (`scope.Tenant`, visible to every user of
+the same tenant and to no other tenant) or **personal** (`scope.User`, visible only to its owner — never
 to a system-tenant caller). Records use the `pkg/scope` layout on the
 tenant's barrier:
 
