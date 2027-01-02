@@ -260,48 +260,23 @@ func TestSessionPool_OpensOnOPTEE(t *testing.T) {
 		mu      sync.Mutex
 		handles = map[p11.SessionHandle]bool{}
 		randoms = map[string]bool{}
-		wg      sync.WaitGroup
-		held    = make(chan struct{}, size)
-		letGo   = make(chan struct{})
-		errs    = make(chan error, size)
 	)
-	for range size {
-		wg.Go(func() {
-			errs <- pool.WithSession(func(session p11.SessionHandle) error {
-				held <- struct{}{}
-				<-letGo
-				random, err := pool.Ctx().GenerateRandom(session, 32)
-				if err != nil {
-					return fmt.Errorf("GenerateRandom on session %d: %w", session, err)
-				}
-				mu.Lock()
-				defer mu.Unlock()
-				handles[session] = true
-				randoms[string(random)] = true
-				return nil
-			})
-		})
-	}
-
-	deadline := time.After(time.Minute)
-	for n := range size {
-		select {
-		case <-held:
-		case err := <-errs:
-			close(letGo)
-			t.Fatalf("a session failed while %d were held: %v", n, err)
-		case <-deadline:
-			close(letGo)
-			t.Fatalf("%d of %d sessions could be held at once", n, size)
-		}
-	}
-	close(letGo)
-	wg.Wait()
-	close(errs)
-	for err := range errs {
+	use := func(session p11.SessionHandle) error {
+		random, err := pool.Ctx().GenerateRandom(session, 32)
 		if err != nil {
-			t.Error(err)
+			return fmt.Errorf("GenerateRandom on session %d: %w", session, err)
 		}
+		mu.Lock()
+		defer mu.Unlock()
+		handles[session] = true
+		randoms[string(random)] = true
+		return nil
+	}
+	// The workers end before the test does, because its cleanup closes the
+	// backend. A worker that hangs in the token ends the program at its
+	// -test.timeout, after the failure is reported.
+	if !holdAll(size, time.Minute, pool.WithSession, use, func(err error) { t.Error(err) }) {
+		return
 	}
 	if len(handles) != size {
 		t.Errorf("the pool gave %d different sessions, want %d", len(handles), size)
