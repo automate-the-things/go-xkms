@@ -316,11 +316,18 @@ func addToConfig(t *testing.T, config, lines string) {
 type slowLink struct {
 	addr string
 
-	// gate is read-locked to pass bytes and write-locked to hold them.
-	gate sync.RWMutex
-
-	// mu guards missing and reached.
+	// mu guards the fields below.
 	mu sync.Mutex
+
+	// turn tells of every change of held and writing.
+	turn *sync.Cond
+
+	// held is set while nothing may pass, writing is how many writes are
+	// under way, and waiting is how many chunks have met the held link and
+	// stay there until the release.
+	held    bool
+	writing int
+	waiting int
 
 	// missing is how many more bytes from the plugin the held link must meet
 	// before it closes reached, which is nil when nobody waits.
@@ -336,6 +343,7 @@ func newSlowLink(t *testing.T, target string) *slowLink {
 	}
 	t.Cleanup(func() { _ = l.Close() })
 	s := &slowLink{addr: fmt.Sprintf("localhost:%d", l.Addr().(*net.TCPAddr).Port)}
+	s.turn = sync.NewCond(&s.mu)
 	go func() {
 		for {
 			near, err := l.Accept()
@@ -371,9 +379,9 @@ func (s *slowLink) pass(dst, src net.Conn, read func(n int)) {
 		}
 	}()
 	for chunk := range chunks {
-		s.gate.RLock()
+		s.enter()
 		_, err := dst.Write(chunk)
-		s.gate.RUnlock()
+		s.leave()
 		if err != nil {
 			break
 		}
@@ -383,6 +391,28 @@ func (s *slowLink) pass(dst, src net.Conn, read func(n int)) {
 	// Let the reader end if it still has a chunk to hand over.
 	for range chunks {
 	}
+}
+
+// enter waits until the link is not held and starts a write. It lets go of mu
+// only inside Wait, so whoever reads waiting under mu sees a chunk that the
+// hold stops, never one on its way past it.
+func (s *slowLink) enter() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.waiting++
+	for s.held {
+		s.turn.Wait()
+	}
+	s.waiting--
+	s.writing++
+}
+
+// leave ends a write.
+func (s *slowLink) leave() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.writing--
+	s.turn.Broadcast()
 }
 
 // count notes n bytes from the plugin.
@@ -405,13 +435,25 @@ func (s *slowLink) count(n int) {
 // the end of the test calls it too.
 func (s *slowLink) hold(t *testing.T, size int) (reached <-chan struct{}, release func()) {
 	t.Helper()
-	s.gate.Lock()
-	release = sync.OnceFunc(s.gate.Unlock)
-	t.Cleanup(release)
+	release = sync.OnceFunc(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.held = false
+		s.turn.Broadcast()
+	})
 	met := make(chan struct{})
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	for s.held {
+		s.turn.Wait()
+	}
+	s.held = true
+	t.Cleanup(release)
+	// A write that began before the hold ends before hold returns.
+	for s.writing > 0 {
+		s.turn.Wait()
+	}
 	s.missing, s.reached = size, met
-	s.mu.Unlock()
 	return met, release
 }
 
@@ -742,8 +784,20 @@ func TestSlowLink_ReachedAtTheThreshold(t *testing.T) {
 		t.Fatalf("reached is still open after %d bytes", len(sent))
 	}
 
-	// The link has met every byte by now, so one that leaked from either write
-	// is at the target or on its way there.
+	// The link closes reached before it forwards the last bytes, so a silent
+	// target proves nothing until the hold has stopped the forwarding. Chunks
+	// pass in order: with one waiting, all behind it wait too, and any that
+	// leaked before it is written already.
+	waiting := func() int {
+		link.mu.Lock()
+		defer link.mu.Unlock()
+		return link.waiting
+	}
+	for deadline := time.Now().Add(wait); waiting() == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the held link did not stop the bytes it met")
+		}
+	}
 	got := make([]byte, len(sent))
 	if err := far.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
 		t.Fatalf("set the read deadline: %v", err)
