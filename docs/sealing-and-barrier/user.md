@@ -1,6 +1,6 @@
 # Sealing and Barrier — User Guide
 
-> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Feature: `sealing-and-barrier` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## What the barrier is
 
@@ -12,7 +12,7 @@ A freshly started server is sealed. That is normal.
 
 ## Choosing a strategy — the decision that lasts
 
-You pick it once, at `barrier init`, and it is your deployment's security
+You pick it once, at `xkmsd init`, and it is your deployment's security
 posture from then on:
 
 | Strategy | The root key is protected by | Unsealing needs |
@@ -35,7 +35,10 @@ barrier cannot reach its TPM, it does not quietly ask for a passphrase instead
 — it stays sealed. That is deliberate: the alternative is a machine that comes
 back up weaker than you think it is, with nothing to tell you.
 
-`none` means what it says. It is for development.
+`none` means what it says. It is for development. `xkmsd init` does not take
+it as a `--barrier-strategy` value; it is set as `barrier.strategy: none` in
+the configuration. A `barrier.strategy` in the configuration wins over the
+flag.
 
 ## Unsealing
 
@@ -51,15 +54,30 @@ token's PIN to this machine's TPM. Set `backends.pkcs11.library` and
 xkmsd seal-pkcs11-pin --config /etc/xkmsd/xkmsd.yaml < /run/secrets/token-pin
 ```
 
-From then on, every `xkmsd run` releases the PIN from the TPM, logs in to the
+From then on, every `xkmsd` start releases the PIN from the TPM, logs in to the
 token and unseals. The TPM releases the PIN only while the machine is in the
 measured state it was in when you sealed it. After a firmware or boot change,
 seal the PIN again. The PIN never appears in the config file or on a command
 line.
 
-With a cloud strategy, the server's own environment carries the provider
-credentials (`awskms`, `gcpkms`, `azurekv`); the server must be built with the
-strategy's build tag. `vault` takes its token from this machine's TPM in the
+With a cloud strategy (`awskms`, `gcpkms`, `azurekv`), say where the server
+gets its credential, in the provider's section:
+
+```yaml
+barrier:
+  strategy: awskms
+backends:
+  awskms:
+    region: us-east-1
+    credential_source: instance   # or preseal
+```
+
+`instance` is the identity your provider gives the machine; `preseal` is a
+credential sealed to this machine's TPM. The server does not start without one
+of the two, and it uses no key from the configuration or the environment for
+the seal. What `preseal` needs is in [`engineering.md`](engineering.md) §"Cloud
+seal credential". The server must be built with the strategy's build tag.
+`vault` takes its token from this machine's TPM in the
 same way as the PKCS#11 PIN. Set `backends.vault`, then run this once:
 
 ```
@@ -67,7 +85,21 @@ xkmsd seal-vault-token --config /etc/xkmsd/xkmsd.yaml < /run/secrets/vault-token
 ```
 
 A software strategy is unsealed through go-qrdb's own barrier surface;
-xkms does not re-expose it.
+xkms does not re-expose it. While the barrier is sealed at start, `xkmsd`
+serves only that surface, over TLS on `server.host` and the REST port, and
+completes its boot once an operator unseals. Two settings control this:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `barrier.sealed_window_timeout` | `15m` | how long `xkmsd` waits for the unseal before it exits; `0`, `none` or `disabled` waits without limit |
+| `barrier.sealed_window_allow_remote` | `false` | `xkmsd` refuses to open this listener on a `server.host` that is not loopback unless this is `true`; set it only on a trusted management network |
+
+If the boot fails after the unseal, `xkmsd` does not exit: a restart would seal
+the barrier again. It stays up on the same address and answers every request
+with `503` and a JSON body: `boot_failed` is `true`, `stage` names the step,
+and `sealed` says whether the barrier was sealed again. The cause is only in
+the `xkmsd` log. Fix it, then restart `xkmsd` and unseal once more. This
+listener follows `barrier.sealed_window_allow_remote` too.
 
 There is one barrier: the database node's. The strategy you choose seals
 that barrier, and every tenant's barrier sits beneath it. A server that uses a
@@ -80,8 +112,13 @@ Separate from the barrier — this uses the backend's own mechanism:
 ```
 xkmsctl can-seal --backend tpm2
 xkmsctl seal "secret payload" --backend tpm2 --tpm-policy platform
-xkmsctl unseal "$SEALED"
+xkmsctl unseal --backend tpm2 --key-id "$KEY_ID" \
+  --tpm-public "$TPM_PUBLIC" --tpm-private "$TPM_PRIVATE"
 ```
+
+The three values are the `key_id`, `tpm_public` and `tpm_private` the seal
+printed. A TPM unseal needs all of them. On any other backend, pass the
+`ciphertext` the seal printed as the argument instead.
 
 TPM sealing here is bound to what you name: `--tpm-policy platform` (or a
 named policy) makes the data unseal only on a machine in the same measured
@@ -99,9 +136,8 @@ Sealing belongs to your tenant. With `--key-id`, the key must be one of your
 tenant's keys; another tenant's key reads as "key not found". Without it, a
 software, PKCS#11 or cloud-KMS backend uses your tenant's own default sealing
 key, created the first time you seal, so another tenant cannot unseal your
-data even with the sealed blob in hand. A tenant account cannot seal on a TPM
-2.0 backend: TPM-sealed data unseals for anyone who holds it, so only
-platform accounts may use it.
+data even with the sealed blob in hand. On a TPM 2.0 backend each tenant's
+sealed objects sit under that tenant's own storage key in the TPM.
 
 ## Keeping go-enclave keys in a TPM, HSM or KMS
 
@@ -180,7 +216,8 @@ have the PIN any more: close the `Token` and call `Open` with the PIN again.
 | a `tpm2` barrier will not unseal after a firmware or boot change | the PCRs no longer match | this is the mechanism working; you need the recovery path |
 | a `pkcs11` node will not boot: "the TPM refused to release platform/pkcs11-pin" | the platform PCRs changed since the PIN was sealed | check the change was expected, then run `xkmsd seal-pkcs11-pin` again |
 | a `pkcs11` node will not boot: "no secret is sealed under platform/pkcs11-pin" | the PIN was never sealed on this machine | run `xkmsd seal-pkcs11-pin` |
-| a cloud-strategy barrier will not unseal | the provider is unreachable or credentials expired | fix the **server's** environment |
+| a cloud-strategy barrier will not unseal | the provider is unreachable or its credential was refused | check that the identity `credential_source` names may use the key |
+| a cloud-strategy node will not boot: "credential_source must be" | the provider's section does not say where the credential comes from | set `credential_source` to `instance` or `preseal` |
 | a cloud-strategy node will not boot: "is not compiled into this binary" | the server was built without that strategy's build tag | use a build that includes it |
 | a `vault` node will not boot: "releasing the vault node seal token" | the token was never sealed on this machine, or the platform PCRs changed since | run `xkmsd seal-vault-token` |
 | unseal fails with "could not unseal the root key" on a hardware or cloud strategy | the TPM, token or KMS key refused the root key: it is not the one the barrier was sealed under | point the server at the original TPM, token or key |

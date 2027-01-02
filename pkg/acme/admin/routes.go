@@ -58,8 +58,7 @@ func Routes() []Route {
 
 // grant is the authorization a route requires: perm, or for a tenant
 // lifecycle route (self set) self within the caller's own tenant and perm
-// beyond it. list marks the tenant enumeration route, which names no
-// tenant: a caller confined to its own tenant lists with self.
+// beyond it.
 type grant struct {
 	perm qrdbsdk.Permission
 	self qrdbsdk.Permission

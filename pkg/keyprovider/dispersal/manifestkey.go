@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/jeremyhahn/go-xkms/pkg/attestation/claims"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
 
@@ -311,21 +312,45 @@ type BackendManifestKey struct {
 
 func (*BackendManifestKey) sealed() {}
 
+// CustodyClaims are the custody claims of one backend key as a verification
+// established them: the key they are about, the value of each claim and the
+// class its proof earned. They are the result of a verification and not a
+// statement of the caller: the fields are unexported, so a caller outside
+// this package holds only the zero value, which names no key and which
+// [NewBackendManifestKey] refuses with [ErrCustodyUnproven]. Nothing in
+// go-xkms computes these claims yet, so every CustodyClaims a caller can hold
+// is refused. A backend's own report ([types.KeyCustodyReport]) carries no
+// class and is never one.
+type CustodyClaims struct {
+	// key is the public half of the key the claims are about.
+	key *ecdh.PublicKey
+
+	storageClass      types.StorageClass
+	storageClassClass claims.Class
+
+	exportability      types.KeyExportability
+	exportabilityClass claims.Class
+}
+
 // NewBackendManifestKey returns the manifest key attrs names in ka, whose
 // public half is pub. It refuses a key attrs marks exportable, a backend
-// that is not hardware-backed, and a key the backend itself does not record
-// as non-exportable: the backend must implement [types.KeyCustodyReporter]
-// and report the key object attrs resolves to (the one its ECDH and
-// deletion use) explicitly non-exportable and held in hardware the backend
-// has trusted evidence of (see [types.KeyCustodyNonExportable]). Object
-// attributes alone are not enough: CKA_EXTRACTABLE false, CKA_SENSITIVE
-// true, CKA_NEVER_EXTRACTABLE true and CKA_ALWAYS_SENSITIVE true on a
-// PKCS#11 object, or fixedTPM and sensitiveDataOrigin on a TPM object, say
-// the key never leaves the module, not that the module is hardware, and a
-// slot's CKF_HW flag is the module's own claim. Any other answer, missing
-// evidence and [types.KeyCustodySoftwareNonExportable] included, refuses the
-// key, so the private key has no copy outside a verified hardware backend. A backend that does not implement [types.KeyCustodyReporter] is
-// refused. Custody is checked here, once: the key holds no backend object
+// that is not hardware-backed, and a key that custody does not prove held in
+// hardware: custody must be about pub and claim it [types.KeyNonExportable]
+// and [types.StorageLocalHardware], both at class [claims.ClassMeasured].
+//
+// The backend's own statement can only refuse the key, never admit it. The
+// backend must implement [types.KeyCustodyReporter], and a report of the key
+// object attrs resolves to (the one its ECDH and deletion use) that is not
+// non-exportable, or that says software holds the key, refuses it whatever
+// the claims say. The object attributes behind a report (CKA_EXTRACTABLE
+// false, CKA_SENSITIVE true, CKA_NEVER_EXTRACTABLE true and
+// CKA_ALWAYS_SENSITIVE true on a PKCS#11 object, or fixedTPM and
+// sensitiveDataOrigin on a TPM object) say the key never leaves the module,
+// not that the module is hardware, and a slot's CKF_HW flag is the module's
+// own claim. Nothing in go-xkms computes measured custody claims yet, and a
+// caller cannot state them (see [CustodyClaims]), so every key is refused.
+//
+// Custody is checked here, once: the key holds no backend object
 // handle, and every later ECDH and deletion resolves the key object again by
 // the same identity. It proves
 // pub is the public half of the backend key: the backend's shared secret
@@ -339,7 +364,7 @@ func (*BackendManifestKey) sealed() {}
 // Every BackendManifestKey of one backend key (one public half) shares its
 // role and its shred state: once one is destroyed, through it or a Provider
 // over it, every Provider over any of them refuses.
-func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, attrs *types.KeyAttributes, pub *ecdh.PublicKey) (*BackendManifestKey, error) {
+func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, attrs *types.KeyAttributes, pub *ecdh.PublicKey, custody CustodyClaims) (*BackendManifestKey, error) {
 	if ka == nil || attrs == nil || pub == nil {
 		return nil, ErrNoManifestKey
 	}
@@ -355,6 +380,9 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 		return nil, err
 	}
 	if err := checkCustody(ctx, ka, k.callAttrs()); err != nil {
+		return nil, err
+	}
+	if err := custody.check(cn, pub); err != nil {
 		return nil, err
 	}
 	eph, err := pub.Curve().GenerateKey(rand.Reader)
@@ -378,35 +406,79 @@ func NewBackendManifestKey(ctx context.Context, ka types.KeyAgreementProvider, a
 	return k, nil
 }
 
-// checkCustody asks the backend, not the caller, whether the key attrs
-// names can leave it. The backend reports the custody of the one key object
+// checkCustody refuses the key attrs names when its backend's own report
+// speaks against it. The backend reports the custody of the one key object
 // attrs resolves to, by the same identity its ECDH and deletion use (for
 // PKCS#11 the CKA_ID of the PIV slot, the configured slot or the name and
-// algorithm), so the answer is about the key the manifest key computes
-// with and destroys. Only an explicit non-exportable answer is accepted: a
-// backend that reports no custody, or cannot tell (an attribute the token
-// does not disclose), gives no evidence and the key is refused, and a key
-// sealed in software (a software PKCS#11 token, whose Capabilities still
-// read hardware-backed) is refused as not hardware-backed.
+// algorithm), so the answer is about the key the manifest key computes with
+// and destroys. A backend that reports no custody, or cannot tell (an
+// attribute the token does not disclose, or a storage class outside the
+// vocabulary of [types.StorageClass]), and one that reports the key
+// exportable or held in software (a software PKCS#11 token, whose
+// Capabilities still read hardware-backed) refuse it. A report that passes
+// proves nothing: the key's claims decide (see [CustodyClaims]).
 func checkCustody(ctx context.Context, ka types.KeyAgreementProvider, attrs *types.KeyAttributes) error {
 	cn := attrs.CN
 	cr, ok := ka.(types.KeyCustodyReporter)
 	if !ok {
 		return fmt.Errorf("%w: key %q: backend %q reports no key custody", ErrCustodyUnknown, cn, ka.Type())
 	}
-	custody, err := cr.KeyCustody(ctx, attrs)
+	report, err := cr.KeyCustody(ctx, attrs)
 	if err != nil {
 		return fmt.Errorf("%w: key %q: %w", ErrCustodyUnknown, cn, err)
 	}
-	switch custody {
-	case types.KeyCustodyNonExportable:
-		return nil
-	case types.KeyCustodyExportable:
+	switch report.Exportability {
+	case types.KeyNonExportable:
+	case types.KeyExportable:
 		return fmt.Errorf("%w: backend reports key %q exportable", ErrManifestKeyExportable, cn)
-	case types.KeyCustodySoftwareNonExportable:
-		return fmt.Errorf("%w: backend %q holds key %q in software", ErrNotHardwareBacked, ka.Type(), cn)
+	default:
+		return fmt.Errorf("%w: backend reports key %q exportability %q", ErrCustodyUnknown, cn, report.Exportability)
 	}
-	return fmt.Errorf("%w: backend reports key %q custody %v", ErrCustodyUnknown, cn, custody)
+	switch report.StorageClass {
+	case types.StorageLocalHardware, types.StorageLocalFirmware, types.StorageConfidentialGuest,
+		types.StorageCloudKMS, types.StorageCloudHSM:
+		return nil
+	case types.StorageSoftware:
+		return fmt.Errorf("%w: backend %q holds key %q in software", ErrNotHardwareBacked, ka.Type(), cn)
+	default:
+		return fmt.Errorf("%w: backend reports key %q in storage class %q", ErrCustodyUnknown, cn, report.StorageClass)
+	}
+}
+
+// check refuses the key cn, whose public half is pub, unless the claims are
+// about it and prove it non-exportable and in local hardware. Claims that
+// leave either property open are refused with [ErrCustodyUnproven]; a
+// property error says the measurement itself rules the key out.
+func (c CustodyClaims) check(cn string, pub *ecdh.PublicKey) error {
+	if c.key == nil || !pub.Equal(c.key) {
+		return fmt.Errorf("%w: key %q: the custody claims are not about this key", ErrCustodyUnproven, cn)
+	}
+	if c.exportabilityClass != claims.ClassMeasured {
+		return fmt.Errorf("%w: key %q: exportability is of class %q", ErrCustodyUnproven, cn, c.exportabilityClass)
+	}
+	if c.storageClassClass != claims.ClassMeasured {
+		return fmt.Errorf("%w: key %q: storage class is of class %q", ErrCustodyUnproven, cn, c.storageClassClass)
+	}
+	// A value that is missing or determines nothing is no measurement: it is
+	// refused as unproven before a value that was measured is judged.
+	switch c.exportability {
+	case types.KeyNonExportable, types.KeyExportable:
+	default:
+		return fmt.Errorf("%w: key %q: exportability is %q", ErrCustodyUnproven, cn, c.exportability)
+	}
+	switch c.storageClass {
+	case types.StorageLocalHardware, types.StorageLocalFirmware, types.StorageConfidentialGuest,
+		types.StorageCloudKMS, types.StorageCloudHSM, types.StorageSoftware:
+	default:
+		return fmt.Errorf("%w: key %q: storage class is %q", ErrCustodyUnproven, cn, c.storageClass)
+	}
+	if c.exportability != types.KeyNonExportable {
+		return fmt.Errorf("%w: key %q is measured %q", ErrManifestKeyExportable, cn, c.exportability)
+	}
+	if c.storageClass != types.StorageLocalHardware {
+		return fmt.Errorf("%w: key %q is measured in storage class %q", ErrNotHardwareBacked, cn, c.storageClass)
+	}
+	return nil
 }
 
 // cloneAttrs copies a and the attribute structs it points to, so no

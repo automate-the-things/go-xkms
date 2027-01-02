@@ -16,10 +16,8 @@
 package integration
 
 import (
-	"bytes"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -33,15 +31,7 @@ func execCLI(t *testing.T, cfg *TestConfig, args ...string) (string, string, err
 		"--tls-ca", getEnv("KEYSTORE_TLS_CA", "/etc/xkms/certs/ca.crt")}
 	allArgs = append(allArgs, clientCertArgs()...)
 	allArgs = append(allArgs, args...)
-	cmd := exec.Command(cfg.CLIBinPath, allArgs...)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	err := cmd.Run()
-
-	return stdout.String(), stderr.String(), err
+	return runCLIBinary(t, cfg, allArgs...)
 }
 
 // TestCLIVersion tests the CLI version command
@@ -152,9 +142,7 @@ func TestCLIInvalidCommand(t *testing.T) {
 	requireCLI(t, cfg)
 
 	_, stderr, err := execCLI(t, cfg, "invalid-command")
-	if err == nil {
-		t.Fatal("Expected error for invalid command")
-	}
+	requireRefused(t, err, "Expected error for invalid command")
 
 	// Should have error message in stderr or stdout
 	if stderr == "" {
@@ -421,9 +409,8 @@ func TestCLIDeleteKey(t *testing.T) {
 	}
 
 	// The key is pending deletion, so a second delete is refused.
-	if _, _, err = execCLI(t, cfg, delArgs...); err == nil {
-		t.Fatal("A second delete of a key pending deletion must be refused")
-	}
+	_, _, err = execCLI(t, cfg, delArgs...)
+	requireRefused(t, err, "A second delete of a key pending deletion must be refused")
 }
 
 // TestCLIGetKey tests getting key details via CLI

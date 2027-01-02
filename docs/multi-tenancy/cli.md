@@ -1,20 +1,21 @@
 # Multi-Tenancy — CLI
 
-> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-12-23
+> **Status: NORMATIVE** · Feature: `multi-tenancy` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 Binary: `xkmsctl`, group `tenant` (`cmd/xkmsctl/tenant.go`). Global flags:
 [`../key-management/cli.md`](../key-management/cli.md).
 
 ## Who the CLI acts as
 
-Over the unix socket — `xkmsctl`'s default transport — the daemon identifies
-the CLI by its kernel credentials: subject `uid:<your uid>` in the `system`
-tenant (see [`api.md`](api.md#identity-on-the-unix-socket)). That identity
-administers the tenant registry and plans below, but it is confined to the
-system tenant for everything else: `xkmsctl` over the socket cannot sign a
-CSR for, revoke a certificate of, or read the SSH assets or TPM policies of
-another tenant. Act as that tenant's own identity instead (a tenant
-certificate over gRPC/TLS or REST).
+`xkmsctl` acts as the credential it presents, a client certificate or a login
+session, on every transport. The unix socket, its default transport, is no
+exception (see [`api.md`](api.md#identity-on-the-unix-socket)): the tenant is
+the one the credential names, and a call without a credential is refused.
+
+An identity in the `system` tenant administers the tenant registry and plans
+below, but it is confined to the system tenant for everything else: it cannot
+sign a CSR for, revoke a certificate of, or read the SSH assets or TPM policies
+of another tenant. Act as that tenant's own identity instead.
 
 ## `tenant create`
 
@@ -51,8 +52,9 @@ xkmsctl tenant list -o json
 xkmsctl tenant show --id acme -o json
 ```
 
-`tenant delete` is destructive. It does not release the tenant's key material as
-a side effect.
+`tenant delete` cannot be undone. It is refused while the tenant still has
+databases. It destroys the tenant's barrier and records and releases its CA
+data, so nothing sealed under that barrier can be read again.
 
 ## Per-tenant barriers
 
@@ -81,6 +83,9 @@ xkmsctl tenant update-entitlements --id acme \
     --isolation-modes prefix,barrier --allow-volume
 ```
 
+Each call sends the whole set: a flag you leave out is sent as `false` or
+empty and replaces the earlier value.
+
 ## `tenant update-quotas`
 
 How much the tenant may *have*. All `int64`; **`0` means the system default**,
@@ -101,6 +106,9 @@ not zero.
 xkmsctl tenant update-quotas --id acme --max-keys 10000 --max-certificates 500
 ```
 
+Each call sends every quota: one you leave out goes back to `0`, the system
+default.
+
 Entitlements and quotas are independent on purpose: a tenant entitled to `raft`
 but limited to one database is a coherent plan.
 
@@ -112,6 +120,6 @@ forbidden, so tenant existence is not enumerable.
 
 ## Parity coverage
 
-**Defect: no `tenant` verb has a `CommandDefinition` in
-`test/integration/api/commands/commands.go`**, despite the tenant operations
-having routes on REST, gRPC, QUIC and Unix.
+`TenantCommands()` (`test/integration/api/commands/commands.go:1209`) defines
+all six verbs for every server transport. The embedded transport is skipped
+(`ReasonEmbeddedNoTenant`).

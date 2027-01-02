@@ -198,6 +198,7 @@ const (
 
 	ckaClass       ulong = 0x000
 	ckaToken       ulong = 0x001
+	ckaPrivate     ulong = 0x002
 	ckaKeyType     ulong = 0x100
 	ckaID          ulong = 0x102
 	ckaSensitive   ulong = 0x103
