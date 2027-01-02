@@ -33,8 +33,8 @@ func init() {
 
 // buildGCPKMSNodeSealBackend builds the GCP Cloud KMS backend the gcpkms
 // node seal seals through.
-func buildGCPKMSNodeSealBackend(ctx context.Context, cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (types.KeyProvider, error) {
-	backendCfg, err := gcpKMSNodeSealConfig(cfg, metadata, logger)
+func buildGCPKMSNodeSealBackend(ctx context.Context, cfg *config.Config, metadata storage.Backend, _ *slog.Logger, read presealRead) (types.KeyProvider, error) {
+	backendCfg, err := gcpKMSNodeSealConfig(cfg, metadata, read)
 	if err != nil {
 		return nil, err
 	}
@@ -45,14 +45,14 @@ func buildGCPKMSNodeSealBackend(ctx context.Context, cfg *config.Config, metadat
 // configuration. The node seal authenticates with the credential of the source
 // backends.gcpkms.credential_source names and with no other: the section's
 // credentials_file is the ordinary backend's.
-func gcpKMSNodeSealConfig(cfg *config.Config, metadata storage.Backend, logger *slog.Logger) (*gcpkms.Config, error) {
+func gcpKMSNodeSealConfig(cfg *config.Config, metadata storage.Backend, read presealRead) (*gcpkms.Config, error) {
 	gcpCfg := cfg.Backends.GCPKMS
 	if gcpCfg == nil {
 		return nil, &NodeSealError{
 			Reason: "strategy gcpkms configured for the node seal but backends.gcpkms is not set",
 		}
 	}
-	source, err := cloudNodeSealSource(cfg, seal.StrategyGCPKMS, cloudidentity.ProviderGCP, gcpCfg.CredentialSource, logger)
+	source, err := cloudNodeSealSource(seal.StrategyGCPKMS, cloudidentity.ProviderGCP, gcpCfg.CredentialSource, read)
 	if err != nil {
 		return nil, err
 	}

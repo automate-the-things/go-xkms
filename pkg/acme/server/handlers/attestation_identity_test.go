@@ -50,12 +50,14 @@ func runAttestationChallenge(
 	t.Helper()
 
 	// These tests are about the identity comparison every attestation type
-	// shares; the EAB step in front of endorse-01 has its own tests
-	// (endorse_challenge_test.go), so it is waived here.
+	// shares; the EAB step and the hardware evidence in front of endorse-01
+	// have their own tests (endorse_challenge_test.go,
+	// endorse_evidence_test.go), so both are waived here.
 	service.endorseEABRequired = false
 
 	key := generateTestKey(t)
 	account := createTestAccount(t, service, key)
+	waiveEvidence(t, service, account)
 	order := createTestOrderWithIdentifiers(t, service, account, []entities.ACMEIdentifier{identifier})
 	authz := createTestAuthorizationWithChallenges(t, service, account, order, identifier, []string{challengeType})
 

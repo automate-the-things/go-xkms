@@ -425,12 +425,11 @@ func (tpm *TPM2) unsealBlobs(
 	backend store.KeyBackend,
 	tpmPublic, tpmPrivate []byte) ([]byte, error) {
 
-	attrs, end, err := lockShared(keyAttrs, tpm.lockForKey)
+	attrs, end, err := tpm.lockForSeal(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
-	defer end()
-	return runSealOperation(keyAttrs, attrs, func() ([]byte, error) {
+	return runSealOperation(keyAttrs, attrs, end, func() ([]byte, error) {
 		return tpm.unsealFromBlobs(ctx, attrs, backend, tpmPublic, tpmPrivate)
 	})
 }
@@ -458,32 +457,16 @@ func (tpm *TPM2) sealKey(
 
 	// Resolve first: an unreadable TPM-backed password reports
 	// ErrPlatformPasswordUnavailable, not a seal without protection.
-	attrs, end, err := lockShared(keyAttrs, tpm.lockForKey)
+	attrs, end, err := tpm.lockForSeal(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
-	defer end()
-	if err := requireSealProtection(attrs); err != nil {
-		return nil, err
-	}
-	// Decided under the lock that also publishes the secret: of two seals that
-	// share attributes without seal data, the second seals what the first
-	// generated.
-	generate := attrs.SealData == nil
-	response, err := runSealOperation(keyAttrs, attrs, func() (*tpm2.CreateResponse, error) {
+	return runSealOperation(keyAttrs, attrs, end, func() (*tpm2.CreateResponse, error) {
+		if err := requireSealProtection(attrs); err != nil {
+			return nil, err
+		}
 		return tpm.sealKeyInternal(ctx, attrs, backend, overwrite)
 	})
-	if err != nil {
-		// The caller never receives a secret that was not stored.
-		if generate && attrs.SealData != nil {
-			attrs.SealData.Clear()
-		}
-		return nil, err
-	}
-	if generate {
-		handBackSealData(keyAttrs, attrs)
-	}
-	return response, nil
 }
 
 // UnsealKey is the internal method that returns sealed data for a keyed hash.
@@ -493,33 +476,74 @@ func (tpm *TPM2) UnsealKey(
 	keyAttrs *types.KeyAttributes,
 	backend KeyBackend) ([]byte, error) {
 
-	attrs, end, err := lockShared(keyAttrs, tpm.lockForKey)
+	attrs, end, err := tpm.lockForSeal(keyAttrs)
 	if err != nil {
 		return nil, err
 	}
-	defer end()
-	return runSealOperation(keyAttrs, attrs, func() ([]byte, error) {
+	return runSealOperation(keyAttrs, attrs, end, func() ([]byte, error) {
 		return tpm.unsealKeyInternal(attrs, backend)
 	})
 }
 
-// runSealOperation runs a seal or unseal on attrs, the attributes lockShared
-// returned for keyAttrs. The end function of lockShared is deferred, so it
-// copies the outputs on attrs to keyAttrs also while a panic unwinds. An
-// operation that did not return has no outputs: attrs then gets the caller's
-// values back before the end function runs, and keyAttrs stays as it was.
+// lockForSeal is lockForKey for a seal or unseal, whose caller may share
+// keyAttrs with other operations. What keyAttrs holds as seal data and TPM
+// attributes is read once the lock is taken (see lockShared), and the returned
+// attributes are always a copy of the operation's own. The end function runs
+// publish after the parent is flushed and before the lock is freed: only there
+// may the operation write to keyAttrs. A panic in the flush skips publish.
+func (tpm *TPM2) lockForSeal(keyAttrs *types.KeyAttributes) (*types.KeyAttributes, func(publish func()), error) {
+	if keyAttrs == nil {
+		attrs, end, err := tpm.lockForKey(nil)
+		return attrs, func(func()) { end() }, err
+	}
+	var beforeUnlock func()
+	attrs, end, err := tpm.lockResolved(withoutOutputs(keyAttrs), resolveSealAuth, func() { beforeUnlock() })
+	if err != nil {
+		return keyAttrs, func(func()) {}, err
+	}
+	attrs.SealData = keyAttrs.SealData
+	attrs.TPMAttributes = keyAttrs.TPMAttributes
+	return attrs, func(publish func()) {
+		beforeUnlock = publish
+		end()
+	}, nil
+}
+
+// runSealOperation runs a seal or unseal on attrs, the attributes lockForSeal
+// returned for keyAttrs, and then end, the function lockForSeal returned with
+// them. end runs also while a panic unwinds. The TPM attributes are handed to
+// keyAttrs once the operation has returned, with or without an error, and its
+// parent is flushed. A panic in the operation or in the flush hands nothing
+// over, so keyAttrs never needs a rollback.
+//
+// A seal without SealData generates it, and hands it over only when it
+// succeeded: of two seals that share attributes without seal data, the second
+// seals what the first generated. Generated data that is not handed over is
+// wiped; until then only attrs refers to it. Data the caller supplied is never
+// wiped.
 func runSealOperation[T any](
 	keyAttrs, attrs *types.KeyAttributes,
+	end func(publish func()),
 	operation func() (T, error)) (T, error) {
 
-	returned := false
+	generates := attrs != nil && attrs.SealData == nil
+	handedOver := false
 	defer func() {
-		if !returned {
-			copySealOutputs(attrs, keyAttrs)
+		if generates && !handedOver && attrs.SealData != nil {
+			attrs.SealData.Clear()
 		}
 	}()
+	publish := func() {}
+	defer func() { end(publish) }()
 	result, err := operation()
-	returned = true
+	publish = func() {
+		copySealOutputs(keyAttrs, attrs)
+		// An unseal generates nothing and leaves the caller's seal data alone.
+		if generates && err == nil && attrs.SealData != nil {
+			handBackSealData(keyAttrs, attrs)
+			handedOver = true
+		}
+	}
 	return result, err
 }
 
@@ -645,10 +669,10 @@ func withoutOutputs(keyAttrs *types.KeyAttributes) *types.KeyAttributes {
 
 // copySealOutputs hands the TPM attributes an operation filled in on its
 // resolved copy back to the caller's attributes; the caller's passwords are
-// never touched. A seal or unseal hands them back once it has returned, with or
-// without an error, and never when a panic cut it short (see
-// runSealOperation). Seal data is not handed back here: only a seal assigns it
-// (see handBackSealData).
+// never touched. A seal or unseal hands them back once it has returned and its
+// parent is flushed, with or without an error, and never when a panic cut it
+// short (see runSealOperation). Seal data is not handed back here: only a seal
+// assigns it (see handBackSealData).
 func copySealOutputs(dst, src *types.KeyAttributes) {
 	if dst == nil || src == nil || dst == src {
 		return
