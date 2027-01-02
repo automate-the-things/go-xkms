@@ -10,9 +10,10 @@ CI job, a service. The server keeps the login fresh; whoever needs the token
 asks for it by name. Your personal logins on your own machine stay in
 xkey's local OIDC.
 
-## Shared or personal
+## The tenant's or personal
 
-- **Shared** (`--scope tenant`): every user of the tenant can use it. Use it
+- **The tenant's** (`--scope tenant`): every user of the same tenant can use it,
+  and no other tenant sees it. Use it
   for a team's or an automation's login.
 - **Personal** (`--scope user`, the default): only you can see or use it —
   not other users, and not system administrators.
@@ -72,6 +73,6 @@ served while it is valid.
 
 ## In the web console
 
-**OIDC Credentials** lists shared and personal credentials with their
+**OIDC Credentials** lists the tenant's and your personal credentials with their
 status, creates and deletes them, imports tokens or a pasted codex
 `auth.json`, runs a device login, and copies a current access token.

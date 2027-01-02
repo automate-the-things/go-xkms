@@ -28,7 +28,7 @@ func init() {
 		Backend: "vault",
 		Provider: func(t *testing.T) types.KeyProvider {
 			provider, err := newVaultKeyProvider(map[string]interface{}{
-				"address": newTransitP256(t, SignEncodingKeyID), "token": "test-token", "transit_path": "transit",
+				"address": newTransitP256(t, SignEncodingKeyID), "token": testSecret(t, "test-token"), "mount_path": "transit",
 			})
 			require.NoError(t, err)
 			return provider

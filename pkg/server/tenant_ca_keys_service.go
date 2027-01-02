@@ -14,7 +14,12 @@
 package server
 
 import (
+	"context"
+
 	"github.com/jeremyhahn/go-xkms/pkg/acme/kms/backendkms"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
+	tpmpolicy "github.com/jeremyhahn/go-xkms/pkg/tpm2/policy"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // TenantCAKeys returns the server's one tenant CA key service: tenant root and
@@ -25,7 +30,59 @@ import (
 // each use, so the service may be built before the backends are loaded.
 func (s *Server) TenantCAKeys() *backendkms.Service {
 	s.caKeyServiceOnce.Do(func() {
-		s.caKeyService = backendkms.New(s.tenantCAKeyBackend)
+		s.caKeyService = backendkms.New(func() (xkms.Backend, error) {
+			name, b, err := s.namedTenantCAKeyBackend()
+			if err != nil {
+				return nil, err
+			}
+			return namedKeyBackend{Backend: b, name: name, server: s}, nil
+		})
 	})
 	return s.caKeyService
+}
+
+// namedKeyBackend is a key backend with the name it is configured under, by
+// which the key service tells one backend from another of the same type.
+type namedKeyBackend struct {
+	xkms.Backend
+	name   string
+	server *Server
+}
+
+// NamedKeyBackend returns the backend and its name to the key service.
+func (b namedKeyBackend) NamedKeyBackend() (string, xkms.Backend) { return b.name, b.Backend }
+
+// TenantTPM returns the TPM that makes the keys of tenantID, for the key service
+// to ask what keys it makes: the tenant's virtual TPM where it has one, else the
+// one the backend uses. It makes no scope for a tenant that has none yet, whose
+// first key does. The returned function closes the TPM. Without a TPM policy
+// service it returns nil: tenants have no TPM of their own.
+func (b namedKeyBackend) TenantTPM(ctx context.Context, tenantID string) (pkgtpm2.TrustedPlatformModule, func() error, error) {
+	policies := b.server.TPMPolicyService()
+	if policies == nil {
+		return nil, nil, nil
+	}
+	mode, err := policies.Mode(ctx, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	switch mode {
+	case tpmpolicy.ModeNone:
+		return nil, nil, tpmpolicy.ErrTPMModeNone
+	case tpmpolicy.ModeVTPM:
+		// Only a scope that is there has this mode: it is opened, not made.
+	default:
+		host, ok := b.KeyProvider().(interface {
+			TPM() pkgtpm2.TrustedPlatformModule
+		})
+		if !ok || host.TPM() == nil {
+			return nil, nil, nil
+		}
+		return host.TPM(), func() error { return nil }, nil
+	}
+	scope, err := policies.ScopeTPM(ctx, tenantID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return scope.TPM, scope.Close, nil
 }

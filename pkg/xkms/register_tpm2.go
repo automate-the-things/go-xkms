@@ -24,9 +24,14 @@ package xkms
 
 import (
 	"log/slog"
+	"math"
+
+	qrdbsdk "github.com/jeremyhahn/go-qrdb/sdk/go"
 
 	tpm2backend "github.com/jeremyhahn/go-xkms/pkg/backend/tpm2"
+	"github.com/jeremyhahn/go-xkms/pkg/errs"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
+	pkgtpm2 "github.com/jeremyhahn/go-xkms/pkg/tpm2"
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2/store"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
 )
@@ -39,7 +44,7 @@ func init() {
 // newTPM2KeyProvider creates a TPM 2.0 backend KeyProvider from configuration.
 //
 // Supported configuration keys:
-//   - "device" (string): Path to TPM device (default: "/dev/tpmrm0")
+//   - "device_path" (string): Path to TPM device (default: "/dev/tpmrm0")
 //   - "key_storage" (storage.Backend): the datastore TPM key blobs are kept
 //     in as TPMBlob entities -- the caller's datastore handle (see
 //     AutoConfig.Datastore), already a key-prefixed view for this backend.
@@ -51,28 +56,84 @@ func init() {
 //   - "use_simulator" (bool): Use TPM simulator instead of hardware
 //   - "simulator_host" (string): Simulator hostname (default: "localhost")
 //   - "simulator_port" (int): Simulator port (default: 2321)
+//   - "srk_handle" (int): persistent handle of the Storage Root Key
+//     (default: 0x81000001)
+//   - "platform-pcrs" (list of int), "platform-pcr-bank" (string): the
+//     platform policy's PCR set and bank (default: 7 and 11, sha256)
+//   - "daos" (*qrdbsdk.DAOFactory): the DAO factory of the store.DatabaseName
+//     database. Key blobs are kept there instead of in "key_storage".
+//   - "tpm" (pkgtpm2.TrustedPlatformModule) and "tpm_key_backend"
+//     (store.KeyBackend): a TPM the host already opened and its key blob
+//     store, always both. The backend runs over them, opens no TPM or store
+//     of its own, and leaves the TPM open when it is closed.
+//   - "logger" (*slog.Logger): the backend's logger (default: slog.Default())
+//
+// The "vtpm" and "reference_signer" parts of the xkmsd block are the host's:
+// the factory does not read them. A value of another type fails with
+// ErrInvalidBackendConfigValue.
 func newTPM2KeyProvider(config map[string]interface{}) (types.KeyProvider, error) {
-	tpmConfig := &tpm2backend.Config{}
-
-	if device, ok := config["device"].(string); ok {
-		tpmConfig.Device = device
+	own, shared, err := tpm2FactoryConfig(config)
+	if err != nil {
+		return nil, err
 	}
-	if ks, ok := config["key_storage"].(storage.Backend); ok {
-		keys, err := store.NewBackendBlobStore(slog.Default(), ks)
-		if err != nil {
-			return nil, err
+	if shared != nil {
+		return keyProvider(tpm2backend.NewBackendWithTPM(shared))
+	}
+	return keyProvider(tpm2backend.NewBackend(own))
+}
+
+// tpm2FactoryConfig builds the TPM 2.0 backend's configuration from the
+// settings map newTPM2KeyProvider receives: the second one when the host hands
+// in its TPM, else the first.
+func tpm2FactoryConfig(config map[string]interface{}) (*tpm2backend.Config, *tpm2backend.ExternalTPMConfig, error) {
+	r := readSettings(config, BackendTPM2)
+	logger, _ := hostObject[*slog.Logger](r, "logger")
+	tpm, hasTPM := hostObject[pkgtpm2.TrustedPlatformModule](r, "tpm")
+	keyBackend, hasKeyBackend := hostObject[store.KeyBackend](r, "tpm_key_backend")
+	daos, hasDAOs := hostObject[*qrdbsdk.DAOFactory](r, "daos")
+	keyStorage, hasKeyStorage := hostObject[storage.Backend](r, "key_storage")
+	cfg := &tpm2backend.Config{
+		Device:        r.text("device_path"),
+		CN:            "xkms",
+		UseSimulator:  r.flag("use_simulator"),
+		SimulatorHost: r.text("simulator_host"),
+		SimulatorPort: r.count("simulator_port"),
+		SRKHandle:     uint32(r.integer("srk_handle", 0, math.MaxUint32)),
+		PlatformPCRSelection: pkgtpm2.PlatformPCRSelection{
+			PlatformPCRs:    r.pcrs("platform-pcrs"),
+			PlatformPCRBank: r.text("platform-pcr-bank"),
+		},
+		Logger: logger,
+	}
+	if r.err != nil {
+		return nil, nil, r.err
+	}
+	if cfg.Device == "" {
+		cfg.Device = "/dev/tpmrm0"
+	}
+
+	if hasTPM != hasKeyBackend {
+		return nil, nil, &errs.Detail{
+			Err:    ErrInvalidBackendConfigValue,
+			Detail: "tpm2: tpm and tpm_key_backend must be given together",
 		}
-		tpmConfig.Keys = keys
 	}
-	if useSim, ok := config["use_simulator"].(bool); ok {
-		tpmConfig.UseSimulator = useSim
-	}
-	if host, ok := config["simulator_host"].(string); ok {
-		tpmConfig.SimulatorHost = host
-	}
-	if port, ok := config["simulator_port"].(int); ok {
-		tpmConfig.SimulatorPort = port
+	if hasTPM {
+		return nil, &tpm2backend.ExternalTPMConfig{TPM: tpm, KeyBackend: keyBackend, Logger: logger}, nil
 	}
 
-	return keyProvider(tpm2backend.NewBackend(tpmConfig))
+	if logger == nil {
+		logger = slog.Default()
+	}
+	var err error
+	switch {
+	case hasDAOs:
+		cfg.Keys, err = store.NewBlobStore(logger, daos)
+	case hasKeyStorage:
+		cfg.Keys, err = store.NewBackendBlobStore(logger, keyStorage)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return cfg, nil, nil
 }
