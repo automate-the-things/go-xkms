@@ -101,7 +101,7 @@ func (l *lyingBackend) Capabilities() types.Capabilities {
 		caps.KeyAlgorithms.MLDSA = []types.QuantumAlgorithm{types.QuantumAlgorithmMLDSA44, types.QuantumAlgorithmMLDSA65}
 	case "mlkem-undeclared-but-works":
 		caps.KeyAlgorithms.MLKEM = []types.QuantumAlgorithm{types.QuantumAlgorithmMLKEM768}
-	case "ecdsa-undeclared-but-works":
+	case "ecdsa-undeclared-but-works", "undeclared-curve-agrees-only":
 		caps.KeyAlgorithms.ECDSACurves = []string{"P-256", "P-384"}
 	case "signing-denied-undeclared-curve-signs":
 		caps.Signing = false
@@ -165,6 +165,10 @@ func (l *lyingBackend) Signer(ctx context.Context, attrs *types.KeyAttributes) (
 		return nil, errors.New("some other failure")
 	case "curve-agrees-but-does-not-sign":
 		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve == elliptic.P384() {
+			return nil, errors.New("no signature on this curve")
+		}
+	case "undeclared-curve-agrees-only":
+		if attrs.ECCAttributes != nil && attrs.ECCAttributes.Curve == elliptic.P521() {
 			return nil, errors.New("no signature on this curve")
 		}
 	case "signing-denied-undeclared-curve-signs":
@@ -481,6 +485,10 @@ var sectionLies = map[string]sectionLie{
 	"curve-agrees-but-does-not-sign": {
 		run:  "/^KeyAlgorithms$/^ECDSACurves$",
 		want: []string{"KeyAlgorithms.ECDSACurves declares ECDSA-P-384 but its round trip fails: signer ECDSA-P-384"},
+	},
+	"undeclared-curve-agrees-only": {
+		run:  "/^KeyAlgorithms$/^ECDSACurves$",
+		want: []string{"ECDSA-P-521 generates and round-trips but KeyAlgorithms.ECDSACurves does not declare it"},
 	},
 	"signing-denied-undeclared-curve-signs": {
 		run:  "/^KeyAlgorithms$/^ECDSACurves$",
