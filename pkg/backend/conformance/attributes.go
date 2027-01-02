@@ -53,6 +53,9 @@ func (s *suite) hardwareBacked(t *testing.T) {
 	}
 	for _, sh := range shapes {
 		t.Run(sh.name, func(t *testing.T) {
+			if !s.runsHere(t, sh) {
+				return
+			}
 			attrs, key, _ := s.generateKey(t, sh, "hardware", backend.KEY_TYPE_SIGNING)
 			if releasesKey(key) {
 				t.Errorf("conformance: HardwareBacked is claimed but %s %s released the private key (%T)", sh.op("GenerateKey"), sh.name, key)
