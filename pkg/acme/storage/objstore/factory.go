@@ -26,28 +26,39 @@ import (
 // DAO factory: every ACME DAO is a go-qrdb GenericDAO that pkg/dao builds from
 // the factory's default database, so ACME never holds a KVStore of its own.
 type Factory struct {
-	daos *qrdbsdk.DAOFactory
+	daos        *qrdbsdk.DAOFactory
+	bindingKeys BindingKeySealer
+}
+
+// newFactory returns a Factory over daos with opts applied.
+func newFactory(daos *qrdbsdk.DAOFactory, opts []Option) Factory {
+	f := Factory{daos: daos}
+	for _, opt := range opts {
+		opt(&f)
+	}
+	return f
 }
 
 // NewFactory creates a Factory over daos, typically the server datastore's
 // DAOFactory (pkg/datastore), so ACME state persists in the one configured
 // datastore.
-func NewFactory(daos *qrdbsdk.DAOFactory) (storage.Factory, error) {
+func NewFactory(daos *qrdbsdk.DAOFactory, opts ...Option) (storage.Factory, error) {
 	if daos == nil {
 		return nil, errNilDAOFactory()
 	}
-	return &Factory{daos: daos}, nil
+	f := newFactory(daos, opts)
+	return &f, nil
 }
 
 // NewFactoryFromKVStore creates a Factory over a DAO factory serving kv as
 // its default database, for a caller that holds a bare go-qrdb KVStore (the
 // ACME client's local state, a kvadapter-wrapped storage.Backend) rather than
 // a datastore.
-func NewFactoryFromKVStore(kv qrdbsdk.KVStore) (storage.Factory, error) {
+func NewFactoryFromKVStore(kv qrdbsdk.KVStore, opts ...Option) (storage.Factory, error) {
 	if kv == nil {
 		return nil, errNilKVStore()
 	}
-	return NewFactory(daoFactoryOver(kv))
+	return NewFactory(daoFactoryOver(kv), opts...)
 }
 
 // daoFactoryOver returns a DAO factory whose default database is kv.
@@ -135,6 +146,5 @@ func (f *Factory) NonceDAO() (qrdbsdk.GenericDAO[*entities.ACMENonce], error) {
 
 // ExternalAccountBindingDAO returns a GenericDAO for external account bindings.
 func (f *Factory) ExternalAccountBindingDAO() (qrdbsdk.GenericDAO[*entities.ExternalAccountBinding], error) {
-	return dao.New(f.daos, "", acmeEABNamespace,
-		func() *entities.ExternalAccountBinding { return &entities.ExternalAccountBinding{} })
+	return newBindingDAO(f.daos, acmeEABNamespace, f.bindingKeys)
 }

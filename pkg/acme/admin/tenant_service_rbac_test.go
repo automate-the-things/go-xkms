@@ -34,7 +34,7 @@ func newNilQRDBTenantService(t *testing.T) *TenantAwareAdminService {
 	t.Helper()
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
-	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv)
+	factory, err := acmeobjstore.NewTenantAwareFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 	return mustTenantAwareAdminService(t, nil, factory, nil, slog.Default(), "1.0.0")
 }

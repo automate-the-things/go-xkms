@@ -1267,7 +1267,7 @@ func setupTestStorage(t *testing.T) storage.Factory {
 	kv, err := kvadapter.New(xkmsstorage.NewMemory())
 	require.NoError(t, err)
 
-	factory, err := objstore.NewFactoryFromKVStore(kv)
+	factory, err := objstore.NewFactoryFromKVStore(kv, withTestBindingKeys(t))
 	require.NoError(t, err)
 
 	return factory
