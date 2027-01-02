@@ -57,11 +57,11 @@ Use names: `key-release-wrap`, `evidence-binding-digest`,
 `unit-certificate-curve`, `certificate-issuer-signature`,
 `service-account-token`, `transparency-log-signature`, `luks2-cipher`,
 `luks2-key-size`, `luks2-kdf`, `luks2-integrity`, `stored-secret`,
-`key-service-wrap`, `seed-signature`, `device-policy-statement`,
-`reference-value`, `key-service-signature`, `dpop-proof`,
-`access-token-signature`, `id-token-signature`, `image-signature`,
-`provenance-signature`, `package-signature`, `ipsec-key-exchange`,
-`ipsec-authentication`.
+`key-service-wrap`, `channel-key-exchange`, `seed-signature`,
+`device-policy-statement`, `reference-value`, `key-service-signature`,
+`dpop-proof`, `access-token-signature`, `id-token-signature`,
+`image-signature`, `provenance-signature`, `package-signature`,
+`ipsec-key-exchange`, `ipsec-authentication`.
 
 `ipsec-key-exchange` takes the name of an elliptic curve, of an ML-KEM
 parameter set, or `P-384+ML-KEM-768`, the hybrid that runs both; any other name

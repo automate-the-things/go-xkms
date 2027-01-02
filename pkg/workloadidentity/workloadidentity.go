@@ -33,6 +33,11 @@ const (
 	// MaxLifetime is the longest lifetime a request may ask for; anything
 	// longer is refused.
 	MaxLifetime = 24 * time.Hour
+
+	// decisionLimit is how long one store may take for one answer, and how long
+	// the closing calls of a decision may take together: a grant rests on a
+	// moment no longer ago than this.
+	decisionLimit = 10 * time.Second
 )
 
 var (
@@ -69,8 +74,8 @@ var (
 	ErrResultNotFound = errors.New("workloadidentity: attestation result not found")
 
 	// ErrAppraisalUnavailable: the attestation result or the signed set
-	// could not be read (no store configured, or the store failed). The
-	// request is refused; nothing is issued.
+	// could not be read (no store configured, or the store failed or took too
+	// long). The request is refused; nothing is issued.
 	ErrAppraisalUnavailable = errors.New("workloadidentity: the attestation result or the signed set could not be read")
 )
 
@@ -136,7 +141,7 @@ type LogEntry struct {
 // answers only for the node's current result, the one of its newest evidence:
 // for an identifier that is not that one it returns ErrResultNotFound,
 // whether the identifier is unknown, another node's, or that of an earlier
-// result of this node, affirming or not.
+// result of this node, affirming or not. Result returns when ctx is done.
 type Results interface {
 	Result(ctx context.Context, node, id string) (Result, error)
 }
@@ -147,7 +152,7 @@ type Results interface {
 // environment (refvalue.Environment.Model). A set that is gone, that names
 // no service there, or that names another one, does not. The answer comes
 // from the signed set as it is at the time of the call, never from Proven
-// or Listed.
+// or Listed. Signed returns when ctx is done.
 type Releases interface {
 	Signed(ctx context.Context, entry LogEntry, service string) (bool, error)
 }
@@ -244,12 +249,27 @@ func Lifetime(requested time.Duration) (time.Duration, error) {
 // An unknown result, one of another node or tenant and one that is no longer
 // the node's current result get the same error, in type and in text.
 //
-// The result is read again once a signed set approved an entry of its log, and
-// that set is then asked about the entry again. The grant rests on these two
-// answers: a result that was replaced or lost its standing during the decision
-// grounds nothing, and neither does one whose log no longer holds the approved
-// entry or whose release was withdrawn meanwhile. Both answers held at the end
-// of the second read.
+// Once a signed set approved an entry of the result's log, four closing calls
+// follow: the result, that set about that entry, the result, the set. The two
+// stores share no revision, so no order of calls shows both as they are when
+// the grant is given. What a grant promises is one moment, between the set's
+// answer in the second closing call and the read of the result in the third, at
+// which the result was the caller's current one, affirming, with the approved
+// entry in its log, and the set listed that entry for the service. Each store
+// said so before that moment and again after it, and the two reads of the result
+// agree in all the grant rests on: identifier, standing, registers, entry and
+// times (evidence, appraisal, end of validity). Any difference is refused at once
+// and never asked about again. A change made and undone between two answers of its
+// store is not seen.
+//
+// So a release withdrawn while any read of the result is pending grounds nothing,
+// and neither does a result that is replaced or loses its standing before the
+// last read of it. A change after the last answer of its own store, for the result
+// while the set gives its last answer, comes after that moment and is not seen, as
+// one after the grant is not. The closing calls may take decisionLimit together, by
+// the process's own clock, so the moment is no longer ago than that when the grant
+// is given; past it, or when a store gives no answer in that time, the refusal is
+// ErrAppraisalUnavailable.
 //
 // The clock is read last, after both stores answered, and that one reading
 // judges every time of the result. Age comes last among the refusals: evidence
@@ -288,25 +308,39 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 
 	// The signed sets took their time: only the result as it is now counts.
 	// That read took its time too, so the set that approved the entry is asked
-	// once more.
-	res, err = g.currentResult(ctx, req)
+	// again, the result is read around that answer, and the set is asked around
+	// that read. The evidence is built before the next store call, which may reuse
+	// the memory of res.
+	closing, cancel := context.WithTimeout(ctx, decisionLimit)
+	defer cancel()
+	began := time.Now()
+	res, err = g.currentResult(closing, req)
 	if err != nil {
 		return Grant{}, err
 	}
-	valueErr := logValueAbsent(req)
+	ev, evidenceErr := evidenceOf(res)
+	last, valueErr := res, logValueAbsent(req)
 	if slices.ContainsFunc(res.LogEntries, entry.sameAs) {
-		var signed bool
-		signed, valueErr = g.signed(ctx, req, entry)
-		if valueErr == nil && !signed {
-			valueErr = releaseNotSigned(req)
+		last, valueErr, err = g.confirm(closing, req, entry)
+		if err != nil {
+			return Grant{}, err
 		}
 	}
-	ev, evidenceErr := evidenceOf(res)
+	if evidenceErr == nil {
+		evidenceErr = checkUnchanged(ev, res, last)
+	}
+	if valueErr == nil && evidenceErr == nil {
+		valueErr = g.checkSigned(closing, req, entry)
+	}
 
-	// Nothing that takes time follows this reading. The standing depends on it
-	// and is reported before the findings above, so those waited for it.
-	now := g.now()
+	// Nothing that takes time follows these readings. The standing depends on the
+	// clock and is reported before the findings above, so those waited for it. It
+	// must have held in both of the reads the grant rests on.
+	took, now := time.Since(began), g.now()
 	if err := checkStanding(res, now); err != nil {
+		return Grant{}, err
+	}
+	if err := checkStanding(last, now); err != nil {
 		return Grant{}, err
 	}
 	if valueErr != nil {
@@ -315,15 +349,55 @@ func (g *Gate) Decide(ctx context.Context, req Request) (Grant, error) {
 	if evidenceErr != nil {
 		return Grant{}, evidenceErr
 	}
-	if err := checkAge(res, lifetime, now); err != nil {
+	if took > decisionLimit {
+		return Grant{}, &errs.Detail{Err: ErrAppraisalUnavailable, Detail: "the last answers of the stores took longer than " + decisionLimit.String()}
+	}
+	if err := checkAge(last, lifetime, now); err != nil {
 		return Grant{}, err
 	}
 	return Grant{Lifetime: lifetime, Evidence: ev}, nil
 }
 
+// confirm asks the signed set that approved entry about it again and then reads
+// the result again. finding is the refusal of the log value, nil when the
+// set still lists it and the result read last still holds the entry; err is
+// that of a result that cannot be read or is no longer the caller's current one.
+// A set that could not be read is reported as that, also when the entry is gone:
+// an outage is no refusal of the log value.
+func (g *Gate) confirm(ctx context.Context, req Request, entry LogEntry) (last Result, finding, err error) {
+	signed, storeErr := g.signed(ctx, req, entry)
+	last, err = g.currentResult(ctx, req)
+	switch {
+	case err != nil:
+		return Result{}, nil, err
+	case storeErr != nil:
+		return last, storeErr, nil
+	case !slices.ContainsFunc(last.LogEntries, entry.sameAs):
+		return last, logValueAbsent(req), nil
+	case !signed:
+		return last, releaseNotSigned(req), nil
+	}
+	return last, nil, nil
+}
+
+// checkUnchanged refuses a last result that no longer says what the grant would
+// rest on: the evidence ev, which was built from the result res, and the standing
+// and times of res. The registers are compared with ev, for the store may have reused the
+// memory of res since.
+func checkUnchanged(ev *ca.AttestationEvidence, res, last Result) error {
+	if ev.VerdictID == last.ID && ev.PCRDigestAlgorithm == last.LogRegisters.Algorithm &&
+		bytes.Equal(ev.PCRDigest, last.LogRegisters.Digest) && ev.AttestedAt.Equal(last.AppraisedAt) &&
+		res.Affirming == last.Affirming && res.EvidenceAt.Equal(last.EvidenceAt) && res.ValidUntil.Equal(last.ValidUntil) {
+		return nil
+	}
+	return &errs.Detail{Err: ErrSVIDAttestationNotAffirming, Detail: "result " + last.ID + ": changed during the decision"}
+}
+
 // currentResult reads the result the request names and refuses one that is
 // not the caller's current one.
 func (g *Gate) currentResult(ctx context.Context, req Request) (Result, error) {
+	ctx, cancel := context.WithTimeout(ctx, decisionLimit)
+	defer cancel()
 	res, err := g.results.Result(ctx, req.Caller, req.ResultID)
 	if err != nil && !errors.Is(err, ErrResultNotFound) {
 		return Result{}, &errs.Joined{Lead: ErrAppraisalUnavailable, Detail: "result " + req.ResultID, Cause: err}
@@ -424,11 +498,23 @@ func (g *Gate) checkValue(ctx context.Context, req Request, log []LogEntry) (Log
 // signed asks the signed set entry names whether it lists the entry for the
 // requested service now.
 func (g *Gate) signed(ctx context.Context, req Request, entry LogEntry) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, decisionLimit)
+	defer cancel()
 	signed, err := g.releases.Signed(ctx, entry, req.Service)
 	if err != nil {
 		return false, &errs.Joined{Lead: ErrAppraisalUnavailable, Detail: "signed set for service " + req.Service, Cause: err}
 	}
 	return signed, nil
+}
+
+// checkSigned refuses entry when the signed set it names cannot be read or does
+// not list it for the requested service now.
+func (g *Gate) checkSigned(ctx context.Context, req Request, entry LogEntry) error {
+	signed, err := g.signed(ctx, req, entry)
+	if err == nil && !signed {
+		return releaseNotSigned(req)
+	}
+	return err
 }
 
 // releaseNotSigned is the refusal of a log value no signed set of the tenant
@@ -439,12 +525,13 @@ func releaseNotSigned(req Request) error {
 }
 
 // evidenceOf builds the tp-attestationEvidence value of res and checks it
-// encodes, so a grant always yields its extension.
+// encodes, so a grant always yields its extension. The value shares no memory
+// with res, whose digest may be a buffer its store writes the next result into.
 func evidenceOf(res Result) (*ca.AttestationEvidence, error) {
 	ev := &ca.AttestationEvidence{
 		VerdictID:          res.ID,
 		PCRDigestAlgorithm: res.LogRegisters.Algorithm,
-		PCRDigest:          res.LogRegisters.Digest,
+		PCRDigest:          bytes.Clone(res.LogRegisters.Digest),
 		AttestedAt:         res.AppraisedAt,
 	}
 	if _, err := ca.CreateAttestationEvidenceExtension(*ev); err != nil {

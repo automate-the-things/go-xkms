@@ -133,11 +133,13 @@ type scriptedHID struct {
 	script  func(k *scriptedHID, packet []byte)
 	mute    bool          // answer nothing, channel setup included
 	stallAt int32         // the write that blocks, counted from 1; 0 is none
+	reads   atomic.Int32  // calls of Read
 	release chan struct{} // closed to let that write finish
 
-	cancelErr error        // what a write of CTAPHID_CANCEL fails with
-	closeErr  error        // what Close returns
-	closes    atomic.Int32 // calls of Close
+	cancelErr error         // what a write of CTAPHID_CANCEL fails with
+	closeErr  error         // what Close returns
+	closes    atomic.Int32  // calls of Close
+	closing   chan struct{} // when non-nil, Close returns only once it is closed
 
 	// fileClose makes Close behave as os.File does on a hidraw node: later
 	// writes fail at once, a write already in the kernel runs to its end, and
@@ -215,6 +217,9 @@ func (k *scriptedHID) leaveKernel() {
 
 func (k *scriptedHID) Close() error {
 	k.closes.Add(1)
+	if k.closing != nil {
+		<-k.closing
+	}
 	if !k.fileClose {
 		return errors.Join(k.silentHID.Close(), k.closeErr)
 	}
@@ -236,6 +241,7 @@ func (k *scriptedHID) Close() error {
 }
 
 func (k *scriptedHID) Read(p []byte) (int, error) {
+	k.reads.Add(1)
 	k.maxReaders.Store(max(k.maxReaders.Load(), k.readers.Add(1)))
 	defer k.readers.Add(-1)
 	select {
@@ -348,6 +354,51 @@ func TestSendCBOR_TimeoutCoversTheWrites(t *testing.T) {
 				assert.Equal(t, tc.received, key.commands())
 				key.requireRefused(t, device)
 			})
+		})
+	}
+}
+
+// unclosedKey stays open for the next session, as a virtual key does: whatever
+// still reads from it takes that session's replies.
+type unclosedKey struct{ *scriptedHID }
+
+func (unclosedKey) Close() error { return nil }
+
+// TestSendCBOR_DeadlineBeforeTheLastPacket proves a command whose deadline ends
+// just as its last packet is due either goes out in full and is cancelled, or
+// leaves nobody reading, so that the next session gets its own replies. Writer
+// and caller wake at the same instant, so the rounds see either one first.
+func TestSendCBOR_DeadlineBeforeTheLastPacket(t *testing.T) {
+	request := map[int][]byte{1: make([]byte, 150)} // three packets, as above
+	cfg := fido2.DefaultConfig
+	cfg.Timeout = exchangeTimeout
+	for range 500 {
+		synctest.Test(t, func(t *testing.T) {
+			key := newScriptedHID(cancelAnswering)
+			key.stallAt = 3 // channel setup, the first packet, the one before the last
+			defer func() { require.NoError(t, key.Close()) }()
+			device, err := fido2.NewCTAPHIDDevice(unclosedKey{key}, &cfg)
+			require.NoError(t, err)
+			reads := key.reads.Load()
+			time.AfterFunc(exchangeTimeout, func() { close(key.release) })
+
+			start := time.Now()
+			_, err = device.SendCBOR(fido2.CmdMakeCredential, request)
+			require.ErrorIs(t, err, fido2.ErrOperationTimeout)
+			require.Equal(t, exchangeTimeout, time.Since(start))
+			require.NoError(t, device.Close())
+			synctest.Wait()
+
+			if commands := key.commands(); len(commands) == 2 {
+				require.Equal(t, reads, key.reads.Load(), "nothing answers a command that was not sent")
+			} else {
+				require.Equal(t, []byte{fido2.CTAPHID_CBOR, 0, 1, fido2.CTAPHID_CANCEL}, commands)
+			}
+			next, err := fido2.NewCTAPHIDDevice(unclosedKey{key}, &cfg)
+			require.NoError(t, err, "the next session must get its own reply")
+			info, err := next.SendCBOR(fido2.CmdGetInfo, nil)
+			require.NoError(t, err)
+			require.Equal(t, []byte{0xA0}, info)
 		})
 	}
 }

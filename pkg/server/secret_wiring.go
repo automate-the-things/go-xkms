@@ -77,7 +77,7 @@ func (s *Server) buildSecretRegistry() *qrdbsecret.ResolverRegistry {
 // configuration either (go-xkms#653 removed BarrierConfig.Passphrase): it
 // auto-unseals through its injected strategy, or blocks Server.New at
 // initializeQRDBStorage behind the sealed-window listener for an operator
-// to unseal via `xkmsctl barrier unseal`/`unseal-shares`/the equivalent
+// to unseal via `qrdb barrier unseal`/`quorum`/the equivalent
 // API call (mirroring go-qrdb's own cmd/qrdbd initSealSubsystem ->
 // awaitUnseal sequence, driven entirely through go-qrdb/sdk/go).
 func (s *Server) resolveConfigSecrets() error {
