@@ -228,7 +228,8 @@ type ResolvedNodeSeal struct {
 	Close    func() error
 }
 
-func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger, readSecret ...func(ctx context.Context, name string) ([]byte, error)) (ResolvedNodeSeal, error)
+func ResolveNodeSeal(cfg *config.Config, logger *slog.Logger) (ResolvedNodeSeal, error)
+func ResolveNodeSealWithReader(cfg *config.Config, logger *slog.Logger, reader cloudidentity.CredentialReader) (ResolvedNodeSeal, error)
 func NodeSealOptions(res ResolvedNodeSeal) ([]qrdbnode.NodeOption, []qrdbserver.ServerOption, error)
 const CloudNodeSealSubdir = "node-seal"
 ```
@@ -599,6 +600,15 @@ No `xkmsd` verb stores these. A program does, through `OpenPreseal` and `Put`
 (`sdk/go/preseal.go`), on the machine that will boot and while `xkmsd` is
 stopped.
 
+A running server reads `preseal` through one reader (`pkg/server/held_tpm.go`),
+which it hands to the node seal with `embeddednode.ResolveNodeSealWithReader`.
+The reader keeps the configuration of the boot, so another `datastore.path`
+takes effect at the next start and not on a reload. It shares the TPM connection
+of the `tpm2` backend but takes the key records from the pre-barrier key
+directory, so it works while the barrier is sealed. On a shutdown or a failed
+start the TPM closes after the node; a read after that is refused and does not
+open the TPM again.
+
 Limits of `instance`:
 
 - A Google token has the access scopes the VM was created with; they must
@@ -618,8 +628,9 @@ a second time. A server therefore reads over the connection it already holds,
 whether the node seal, the platform secret store or the `tpm2` key backend
 opened it, and opens the TPM for one read only while it holds none
 (`heldTPM`, `pkg/server/held_tpm.go`). It passes that reader to
-`ResolveNodeSeal` as `readSecret`. A caller that passes none gets a reader that
-opens the TPM for each read, which fails while its process has the TPM open.
+`ResolveNodeSealWithReader`, as does any caller that holds a TPM connection.
+`ResolveNodeSeal` opens the TPM for each read, which fails while its process has
+the TPM open.
 
 **PKCS#11 node seal and the pre-barrier store (go-xkms#677).** With
 `barrier.strategy: pkcs11`, `embeddednode.ResolveNodeSeal`

@@ -41,7 +41,11 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/seal"
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/sdk/go/secure"
 )
+
+// ResolveNodeSeal keeps the function type its callers assign it to.
+var _ func(*config.Config, *slog.Logger) (ResolvedNodeSeal, error) = ResolveNodeSeal
 
 // cloudSealStores maps every cloud strategy to the key store its seal key
 // lives in.
@@ -336,6 +340,58 @@ func TestResolveCloudNodeSeal_BackendErrorFailsClosed(t *testing.T) {
 	require.ErrorAs(t, err, &nodeErr)
 	require.ErrorIs(t, err, cause)
 	require.False(t, res.Enabled)
+}
+
+// credentialReader is a cloudidentity.CredentialReader over a map.
+type credentialReader map[string]string
+
+func (r credentialReader) RetrieveCredentialBuffer(_ context.Context, name string) (*secure.Buffer, error) {
+	return secure.NewBufferFromBytes([]byte(r[name]))
+}
+
+// TestResolveNodeSealWithReader_ReadsThroughTheReader proves a cloud seal
+// reads its credential through the caller's reader and opens no TPM of its
+// own, and that a missing reader is refused.
+func TestResolveNodeSealWithReader_ReadsThroughTheReader(t *testing.T) {
+	const name = "platform/awskms-credential"
+	withPresealed(t, map[string]string{name: "own open"})
+	stop := errors.New("credential read")
+	var got string
+	withCloudNodeSeal(t, seal.StrategyAWSKMS, func(ctx context.Context, _ *config.Config, _ storage.Backend, _ *slog.Logger, read presealRead) (types.KeyProvider, error) {
+		secret, err := read(ctx, name)
+		if err != nil {
+			return nil, err
+		}
+		defer secret.Destroy()
+		if err := secret.WithBytes(func(document []byte) error {
+			got = string(document)
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		return nil, stop
+	})
+	cfg := cloudNodeSealConfig(t, seal.StrategyAWSKMS)
+	cfg.Datastore.Mode = "standalone"
+
+	_, err := ResolveNodeSealWithReader(cfg, testLogger(), credentialReader{name: "caller's reader"})
+	require.ErrorIs(t, err, stop)
+	require.Equal(t, "caller's reader", got)
+
+	_, err = ResolveNodeSeal(cfg, testLogger())
+	require.ErrorIs(t, err, stop)
+	require.Equal(t, "own open", got)
+
+	got = ""
+	var nodeErr *NodeSealError
+	_, err = ResolveNodeSealWithReader(cfg, testLogger(), nil)
+	require.ErrorAs(t, err, &nodeErr)
+	require.Empty(t, got)
+
+	nodeErr = nil
+	_, err = ResolveNodeSealWithReader(cfg, testLogger(), (*credentialReader)(nil))
+	require.ErrorAs(t, err, &nodeErr)
+	require.Empty(t, got)
 }
 
 // withCloudNodeSeal registers backend as id's node seal for one test.

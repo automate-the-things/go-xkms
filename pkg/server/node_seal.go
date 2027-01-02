@@ -44,7 +44,7 @@ func (s *Server) allowNodeLocalPlaintextKeys() bool {
 
 // resolveNodeSeal resolves the seal of the qrdb node's barrier -- the one
 // barrier, encrypting the data-plane KV -- through
-// embeddednode.ResolveNodeSeal. It runs BEFORE the qrdb node is constructed so
+// embeddednode.ResolveNodeSealWithReader. It runs BEFORE the qrdb node is constructed so
 // its result can be injected as node options (embeddednode.NodeSealOptions)
 // and so a single TPM open is shared with the tpm2 backend.
 //
@@ -65,7 +65,7 @@ func (s *Server) allowNodeLocalPlaintextKeys() bool {
 // timeout/shutdown ends the wait. A remote datastore's barrier belongs to the remote qrdb
 // server; this process builds none.
 func (s *Server) resolveNodeSeal() error {
-	res, err := embeddednode.ResolveNodeSeal(s.config, s.logger, s.readPresealed)
+	res, err := embeddednode.ResolveNodeSealWithReader(s.config, s.logger, s.presealReader())
 	if err != nil {
 		return err
 	}

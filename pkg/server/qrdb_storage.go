@@ -159,7 +159,8 @@ func (s *Server) systemServiceContext() func(context.Context) (context.Context, 
 
 // closeQRDBStorage tears down the in-process qrdb node when xkms hosts it
 // (embedded mode), then retracts and closes the shared storage backend and
-// the datastore if they were created. It is safe to call when no datastore is
+// the datastore if they were created. It releases the node seal last, also
+// when no node was built or one of these closes failed. It is safe to call when no datastore is
 // in use, and more than once. The datastore closes the client it dialed
 // (remote mode); the embedded node's client is borrowed, so the node itself
 // is the lifecycle owner and closes it in stopQRDBNode. A caller that reaches
@@ -175,6 +176,7 @@ func (s *Server) closeQRDBStorage() error {
 	if ds := s.datastore.Swap(nil); ds != nil {
 		errs = append(errs, ds.Close())
 	}
+	s.releaseNodeSeal()
 	return errors.Join(errs...)
 }
 

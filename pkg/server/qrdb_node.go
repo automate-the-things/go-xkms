@@ -490,7 +490,8 @@ func (s *Server) waitForClusterLeader() error {
 }
 
 // stopQRDBNode closes the hosted qrdb node and clears the references. It is
-// idempotent; a nil node is silently skipped.
+// idempotent; a nil node is silently skipped. Its caller then releases the
+// node seal (releaseNodeSeal).
 func (s *Server) stopQRDBNode() error {
 	s.stopRaftClusterAdvertiser()
 	node := s.qrdbNode
@@ -512,18 +513,26 @@ func (s *Server) stopQRDBNode() error {
 			return &QRDBNodeError{Stage: "close audit sink", Err: err}
 		}
 	}
-	// Release the single autodetect TPM open LAST, after the node (whose barrier
-	// seal strategy used it) and the tpm2 backend (which shared the connection)
-	// are both closed. externalTPM kept those from closing it early.
-	if s.nodeSealClose != nil {
-		closeFn := s.nodeSealClose
-		s.nodeSealClose = nil
-		s.heldTPM.release(s.nodeSealTPM)
-		if err := closeFn(); err != nil {
-			s.logger.Warn("node barrier: failed to close the shared TPM open", "error", err)
-		}
-	}
 	return nil
+}
+
+// releaseNodeSeal releases what resolveNodeSeal opened, whether or not a node
+// was built on it. It runs after the node, whose barrier seal strategy used
+// the single autodetect TPM open, and after the tpm2 backend, which shared the
+// connection: externalTPM kept those from closing it early. The release is
+// claimed under the lock, so it runs once however many callers tear the server
+// down.
+func (s *Server) releaseNodeSeal() {
+	s.mu.Lock()
+	closeFn := s.nodeSealClose
+	s.nodeSealClose = nil
+	s.mu.Unlock()
+	if closeFn == nil {
+		return
+	}
+	if err := s.heldTPM.close(s.nodeSealTPM, closeFn); err != nil {
+		s.logger.Warn("node barrier: failed to close the shared TPM open", "error", err)
+	}
 }
 
 // stopRaftClusterAdvertiser stops the cluster TLS advertiser the first node of

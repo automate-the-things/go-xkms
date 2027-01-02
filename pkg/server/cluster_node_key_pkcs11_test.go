@@ -174,6 +174,32 @@ func TestOpenPreNodePKCS11Backend_SealedStrategyRefusedBeforeOpen(t *testing.T) 
 	requireNoBackendPINRecord(t, s)
 }
 
+// TestNew_RefusedPreNodePINReleasesTheNodeSeal proves a start refused at the
+// open of the PKCS#11 token releases the node seal resolved before it.
+func TestNew_RefusedPreNodePINReleasesTheNodeSeal(t *testing.T) {
+	xkms.Reset()
+	t.Cleanup(xkms.Reset)
+	cfg := qrdbBarrierConfig(t)
+	cfg.Barrier = config.BarrierConfig{Enabled: true, Strategy: "none"}
+	cfg.Backends.PKCS11 = &config.PKCS11Config{Enabled: true, Library: "/nonexistent/libsofthsm2.so", Token: "token"}
+	cfg.BackendPIN.Strategy = string(pinselect.BackendPINSealed)
+	cfg.Cluster = preNodeServer(t, "", "").config.Cluster
+	cfg.Cluster.Peers = "1=" + cfg.Cluster.RaftAddress
+	var released *int
+	srv, err := newServerWithCleanup(t, cfg, func(s *Server) {
+		s.backendPINProbe = func() (bool, bool) {
+			if released == nil {
+				released = countNodeSealRelease(s)
+			}
+			return false, true
+		}
+	})
+	require.ErrorIs(t, err, ErrBackendPINNodeKeyBeforeUnseal)
+	require.Nil(t, srv)
+	require.NotNil(t, released, "the start must reach the backend PIN policy")
+	require.Equal(t, 1, *released)
+}
+
 // auto with a TPM 2.0 present selects tpm2 (docs/SPEC.md:78); the PIN is not
 // TPM-stored, so the pre-node open is refused with a store mismatch.
 func TestOpenPreNodePKCS11Backend_AutoTPMWithoutTPMStoreRefusedBeforeOpen(t *testing.T) {
