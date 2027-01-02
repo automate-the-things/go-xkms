@@ -15,8 +15,19 @@ package appraisal_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/asn1"
+	"encoding/hex"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"testing"
+	"time"
 
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal"
 	"github.com/jeremyhahn/go-xkms/pkg/attestation/appraisal/appraisaltest"
@@ -200,5 +211,175 @@ func TestAttestationSubject(t *testing.T) {
 	}
 	if got := appraisal.AttestationSubject(der); got != "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81" {
 		t.Fatalf("subject = %s", got)
+	}
+}
+
+// overtakenStore runs overtake once, between Record's read of the latest
+// result and its swap: another appraisal stores its result there first.
+type overtakenStore struct {
+	*appraisaltest.MemoryStore
+	overtake func()
+	swaps    int
+}
+
+func (s *overtakenStore) CompareAndSwap(ctx context.Context, key string, expected, next []byte) (bool, error) {
+	s.swaps++
+	if s.swaps == 1 {
+		s.overtake()
+	}
+	return s.MemoryStore.CompareAndSwap(ctx, key, expected, next)
+}
+
+// TestResults_LostSwapKeepsNewer: a newer failure stored during the swap of
+// an older success stays the latest: the lost swap is not tried again over it.
+func TestResults_LostSwapKeepsNewer(t *testing.T) {
+	ctx := context.Background()
+	memory := appraisaltest.NewMemoryStore()
+	record := func(store appraisal.ResultStore, r appraisal.AttestationResult, clock uint64) {
+		t.Helper()
+		r.FormatVersion = appraisal.ResultFormatVersion
+		if err := newResults(t, store).Record(ctx, "acme", akPEM, &r, appraisal.QuoteClock{Clock: clock}); err != nil {
+			t.Fatalf("Record at clock %d: %v", clock, err)
+		}
+	}
+	record(memory, appraisal.AttestationResult{Verified: true}, 100)
+	store := &overtakenStore{MemoryStore: memory, overtake: func() {
+		record(memory, appraisal.AttestationResult{CryptographicFailure: true}, 300)
+	}}
+	record(store, appraisal.AttestationResult{Verified: true}, 200)
+
+	if store.swaps != 1 {
+		t.Fatalf("%d swaps, want the one that was lost", store.swaps)
+	}
+	rec, found, err := newResults(t, memory).Latest(ctx, "acme", akPEM)
+	if err != nil || !found {
+		t.Fatalf("Latest: found=%v err=%v", found, err)
+	}
+	if rec.Result.Verified || !rec.Result.CryptographicFailure || rec.QuoteClock.Clock != 300 {
+		t.Fatalf("the older success replaced the newer failure: clock=%+v %+v", rec.QuoteClock, rec.Result)
+	}
+}
+
+// subjectLeaf returns a self-signed certificate holding extensions.
+func subjectLeaf(t *testing.T, extensions ...pkix.Extension) *x509.Certificate {
+	t.Helper()
+	// local-keygen-ok: stands in for a TPM-resident attestation key, made per test.
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:    big.NewInt(1),
+		Subject:         pkix.Name{CommonName: "attestation key"},
+		NotBefore:       time.Now().Add(-time.Hour),
+		NotAfter:        time.Now().Add(time.Hour),
+		ExtraExtensions: extensions,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return cert
+}
+
+// TestAttestationSubject_DERFirst: PEM text inside a DER certificate does not
+// name the subject, and in a PEM file the leaf does, not the block before it.
+func TestAttestationSubject_DERFirst(t *testing.T) {
+	subjectOf := func(cert *x509.Certificate) string {
+		sum := sha256.Sum256(cert.Raw)
+		return hex.EncodeToString(sum[:])
+	}
+	inner := subjectLeaf(t)
+	innerPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: inner.Raw})
+
+	outer := subjectLeaf(t, pkix.Extension{
+		Id:    asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 99999, 1},
+		Value: append([]byte("\n"), innerPEM...),
+	})
+	if block, _ := pem.Decode(outer.Raw); block == nil || block.Type != "CERTIFICATE" {
+		t.Fatal("the DER certificate holds no PEM certificate a decoder finds: the case proves nothing")
+	}
+	if got := appraisal.AttestationSubject(outer.Raw); got != subjectOf(outer) {
+		t.Errorf("DER holding PEM text: subject = %s, want the DER certificate's %s", got, subjectOf(outer))
+	}
+
+	publicKey := pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: inner.RawSubjectPublicKeyInfo})
+	if got := appraisal.AttestationSubject(append(publicKey, innerPEM...)); got != subjectOf(inner) {
+		t.Errorf("PEM with a public key first: subject = %s, want the leaf's %s", got, subjectOf(inner))
+	}
+}
+
+// TestResults_GetLayerRefusesAmbiguous: a kept token answers for a layer
+// only when its ID names the record it is kept in.
+func TestResults_GetLayerRefusesAmbiguous(t *testing.T) {
+	ctx := context.Background()
+	const id = "0102030405060708090a0b0c0d0e0f10"
+	for _, tc := range []struct {
+		name  string
+		token string
+		found bool
+	}{
+		{"token of this record", signedLayerToken(appraisal.LayerResultID(id, "boot"), "boot"), true},
+		{"token of another record", signedLayerToken(appraisal.LayerResultID("b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2", "boot"), "boot"), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			results := newResults(t, appraisaltest.NewMemoryStore())
+			kept := currentResult(id)
+			kept.Results = []string{tc.token}
+			if err := results.Keep(ctx, formatTenant, kept); err != nil {
+				t.Fatalf("Keep: %v", err)
+			}
+			got, found, err := results.GetLayer(ctx, formatTenant, id, "boot")
+			if err != nil || found != tc.found || (got != nil) != tc.found {
+				t.Fatalf("GetLayer = %+v, %v, %v; want found=%v", got, found, err, tc.found)
+			}
+		})
+	}
+}
+
+// TestResults_UndecodableRecord: a stored record that does not decode is an
+// error to Latest, is left out by List and is replaced by Record.
+func TestResults_UndecodableRecord(t *testing.T) {
+	ctx := context.Background()
+	for name, stored := range map[string]string{
+		"not JSON":            "not a record",
+		"result of no object": `{"subject":"ab","result":"verified"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := appraisaltest.NewMemoryStore()
+			results := newResults(t, store)
+			other := []byte("another attestation key")
+			record := func(ak []byte) {
+				t.Helper()
+				if err := results.Record(ctx, "acme", ak, &appraisal.AttestationResult{FormatVersion: appraisal.ResultFormatVersion, Verified: true}, appraisal.QuoteClock{Clock: 1}); err != nil {
+					t.Fatalf("Record: %v", err)
+				}
+			}
+			record(other)
+			if err := store.Put(ctx, "acme/result/"+appraisal.AttestationSubject(akPEM), []byte(stored)); err != nil {
+				t.Fatal(err)
+			}
+
+			if rec, found, err := results.Latest(ctx, "acme", akPEM); err == nil || found || rec != nil {
+				t.Fatalf("Latest = %+v, %v, %v; want an error and no record", rec, found, err)
+			}
+			list, err := results.List(ctx, "acme")
+			if err != nil || len(list) != 1 || list[0].Subject != appraisal.AttestationSubject(other) {
+				t.Fatalf("List = %+v, %v; want the other key's record alone", list, err)
+			}
+
+			record(akPEM)
+			rec, found, err := results.Latest(ctx, "acme", akPEM)
+			if err != nil || !found || !rec.Result.Verified || rec.Subject != appraisal.AttestationSubject(akPEM) {
+				t.Fatalf("Latest after Record = %+v, %v, %v; want the new result", rec, found, err)
+			}
+			if list, err := results.List(ctx, "acme"); err != nil || len(list) != 2 {
+				t.Fatalf("List after Record = %+v, %v; want both records", list, err)
+			}
+		})
 	}
 }
