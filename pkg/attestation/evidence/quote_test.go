@@ -185,6 +185,53 @@ func TestVerifyQuote_ECDSA(t *testing.T) {
 	}
 }
 
+// The length of the PCR digest names the hash the signature is checked with:
+// a quote whose digest is SHA-384 or SHA-512 is refused when it was signed
+// over SHA-256.
+func TestVerifyQuote_HashByDigestLength(t *testing.T) {
+	ec := mustECDSA(t, elliptic.P521())
+	rk := mustRSA(t)
+	signRSA := func(t *testing.T, h crypto.Hash, data []byte) []byte {
+		t.Helper()
+		sig, err := rsa.SignPKCS1v15(rand.Reader, rk, h, digestOf(h, data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig
+	}
+	signEC := func(t *testing.T, h crypto.Hash, data []byte) []byte {
+		t.Helper()
+		return signECDSA(t, ec, h, data)
+	}
+	for name, tc := range map[string]struct {
+		key  crypto.PublicKey
+		sign func(*testing.T, crypto.Hash, []byte) []byte
+		bank tpm2.TPMAlgID
+		hash crypto.Hash
+	}{
+		"P521/SHA512": {&ec.PublicKey, signEC, tpm2.TPMAlgSHA512, crypto.SHA512},
+		"RSA/SHA384":  {&rk.PublicKey, signRSA, tpm2.TPMAlgSHA384, crypto.SHA384},
+		"RSA/SHA512":  {&rk.PublicKey, signRSA, tpm2.TPMAlgSHA512, crypto.SHA512},
+	} {
+		t.Run(name, func(t *testing.T) {
+			nonce := []byte("nonce-123")
+			pcrs := pcrValues(tc.hash.Size(), 0, 7)
+			attest := buildAttest(t, quoteSpec{bank: tc.bank, hash: tc.hash, pcrs: pcrs, extra: nonce})
+			in := QuoteInput{Attest: attest, Signature: tc.sign(t, tc.hash, attest), Key: tc.key, QualifyingData: nonce, PCRs: pcrs}
+			q, err := VerifyQuote(in)
+			if err != nil {
+				t.Fatalf("VerifyQuote: %v", err)
+			}
+			if q.Hash != tc.hash {
+				t.Fatalf("quote hash = %v, want %v", q.Hash, tc.hash)
+			}
+			in.Signature = tc.sign(t, crypto.SHA256, attest)
+			_, err = VerifyQuote(in)
+			wantClass(t, err, ClassForged, CheckSignature, "does not verify")
+		})
+	}
+}
+
 func TestVerifySignature_RawECDSAAndRSA(t *testing.T) {
 	pcrs := pcrValues(32, 0)
 	attest := buildAttest(t, quoteSpec{pcrs: pcrs, extra: []byte("n")})

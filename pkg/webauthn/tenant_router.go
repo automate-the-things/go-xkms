@@ -166,13 +166,6 @@ func (r *TenantRouter) ForRequest(ctx context.Context, host, tenantID string) (*
 	return r.For(ctx, tenantID)
 }
 
-// cachedTenants returns how many non-system tenant services are cached.
-func (r *TenantRouter) cachedTenants() int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return len(r.tenants)
-}
-
 // decoyFor returns the decoy relying party for the unknown tenant tenantID.
 // Its ceremony sessions live in the shared decoy store under a scope keyed
 // by tenantID, so a session begun for one tenant is never found under

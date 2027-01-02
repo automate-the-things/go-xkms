@@ -26,10 +26,32 @@ func (s *Server) initVaultBackend() error {
 		return nil
 	}
 
+	cfg, err := s.vaultBackendConfig()
+	if err != nil {
+		return err
+	}
+
+	vaultBackend, err := vault.NewBackend(cfg)
+	if err != nil {
+		return &ErrBackendCreate{Backend: "Vault", Err: err}
+	}
+
+	s.keyProviders["vault"] = vaultBackend
+	s.logger.Info("Vault backend initialized", "backend", "vault", "address", s.config.Backends.Vault.Address)
+	return nil
+}
+
+// vaultBackendConfig builds the Vault backend's configuration from
+// backends.vault and the server's shared storage.
+func (s *Server) vaultBackendConfig() (*vault.Config, error) {
 	// Create storage for Vault metadata
 	storage, err := s.createStorage("vault")
 	if err != nil {
-		return &ErrStorageCreate{Resource: "Vault storage", Err: err}
+		return nil, &ErrStorageCreate{Resource: "Vault storage", Err: err}
+	}
+	certStorage, err := s.createStorage("vault-certs")
+	if err != nil {
+		return nil, &ErrStorageCreate{Resource: "Vault certificate storage", Err: err}
 	}
 
 	transitPath := s.config.Backends.Vault.MountPath
@@ -42,21 +64,15 @@ func (s *Server) initVaultBackend() error {
 	// assignment.
 	token, err := types.SecretValueBytes(s.ctx, s.config.Backends.Vault.Token)
 	if err != nil {
-		return &ErrBackendCreate{Backend: "Vault", Err: err}
+		return nil, &ErrBackendCreate{Backend: "Vault", Err: err}
 	}
 
-	vaultBackend, err := vault.NewBackend(&vault.Config{
+	return &vault.Config{
 		Address:     s.config.Backends.Vault.Address,
 		Token:       string(token),
 		TransitPath: transitPath,
 		Namespace:   s.config.Backends.Vault.Namespace,
 		KeyStorage:  storage,
-	})
-	if err != nil {
-		return &ErrBackendCreate{Backend: "Vault", Err: err}
-	}
-
-	s.keyProviders["vault"] = vaultBackend
-	s.logger.Info("Vault backend initialized", "backend", "vault", "address", s.config.Backends.Vault.Address)
-	return nil
+		CertStorage: certStorage,
+	}, nil
 }

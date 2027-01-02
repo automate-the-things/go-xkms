@@ -904,6 +904,10 @@ func (s *tpm2Signer) Public() crypto.PublicKey {
 // Sign signs digest with the private key using the TPM. The key's TPM scope
 // is opened for this call only, so a signer held across calls never pins a
 // tenant's storage key in the TPM.
+//
+// Only the key Public returns signs. When another key has taken its name or
+// its handle since this signer was made, Sign returns an error
+// matching ErrKeyNotFound.
 func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts) (_ []byte, err error) {
 	s.backend.mu.RLock()
 	defer s.backend.mu.RUnlock()
@@ -923,10 +927,33 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 	}
 	defer func() { err = errors.Join(err, scope.close()) }()
 
+	// A key at a handle signs without its blobs, so the object at
+	// the handle is checked, and its Name goes with the signing command: the
+	// TPM then refuses an object that another process puts there after the
+	// check.
+	handle, err := signingHandle(s.attrs)
+	if err != nil {
+		return nil, err
+	}
+	bound := scope.bind(s.attrs)
+	if handle != 0 {
+		held, name, err := s.backend.signingObject(s.attrs, handle)
+		if err != nil {
+			return nil, err
+		}
+		if err := s.requireSameKey(held); err != nil {
+			return nil, err
+		}
+		named, object := *bound, *bound.TPMAttributes
+		object.Name = name
+		named.TPMAttributes = &object
+		bound = &named
+	}
+
 	// Create TPM signer opts
 	signerOpts := &store.SignerOpts{
-		KeyAttributes: scope.bind(s.attrs),
-		Backend:       scope.keys,
+		KeyAttributes: bound,
+		Backend:       &signerKeys{KeyBackend: scope.keys, signer: s},
 	}
 	// A caller asking for RSA-PSS per operation does so with rsa.PSSOptions;
 	// pass it on so the TPM signs with the PSS scheme it asked for.
@@ -957,10 +984,58 @@ func (s *tpm2Signer) Sign(rand io.Reader, digest []byte, opts crypto.SignerOpts)
 
 			return nil, errors.Join(ErrUnsupportedOperation, err)
 		}
+		// The TPM does not say that it refused the Name, so the handle is
+		// read again.
+		if handle != 0 {
+			if held, _, readErr := s.backend.signingObject(s.attrs, handle); readErr != nil {
+				err = errors.Join(err, readErr)
+			} else {
+				err = errors.Join(err, s.requireSameKey(held))
+			}
+		}
 		return nil, &errs.Wrapped{Msg: "TPM sign failed", Err: err}
 	}
 
 	return signature, nil
+}
+
+// requireSameKey returns an error matching ErrKeyNotFound unless held is the
+// public key this signer shows.
+func (s *tpm2Signer) requireSameKey(held crypto.PublicKey) error {
+	shown, ok := s.publicKey.(interface{ Equal(crypto.PublicKey) bool })
+	if !ok || !shown.Equal(held) {
+		return &errs.Detail{Err: ErrKeyNotFound, Detail: s.attrs.CN + " was replaced after this signer was taken"}
+	}
+	return nil
+}
+
+// signerKeys is the key store a signer has the TPM load its key from. It hands
+// out no public blob but that of the signer's own key. The TPM loads a private
+// blob only together with the public blob it belongs to, so the key that signs
+// is the one that was checked.
+//
+// The TPM calls Get while it holds its operation lock, so Get sends it no
+// command: one that takes the lock would wait for the signature it is part of.
+type signerKeys struct {
+	store.KeyBackend
+	signer *tpm2Signer
+}
+
+// Get returns the blob, or an error matching ErrKeyNotFound when it is the
+// public blob of another key.
+func (k *signerKeys) Get(attrs *types.KeyAttributes, ext types.FSExtension) ([]byte, error) {
+	blob, err := k.KeyBackend.Get(attrs, ext)
+	if err != nil || ext != store.FSEXT_PUBLIC_BLOB || attrs.CN != k.signer.attrs.CN {
+		return blob, err
+	}
+	held, err := pkgtpm2.ExtractPublicKeyFromTPMPublic(blob)
+	if err != nil {
+		return nil, &errs.Wrapped{Msg: "failed to parse public key", Err: err}
+	}
+	if err := k.signer.requireSameKey(held); err != nil {
+		return nil, err
+	}
+	return blob, nil
 }
 
 // tpm2Decrypter implements crypto.Decrypter using the TPM

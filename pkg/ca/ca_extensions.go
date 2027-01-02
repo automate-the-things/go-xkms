@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"sort"
 	"sync"
 	"time"
 
@@ -43,6 +44,7 @@ import (
 	"github.com/jeremyhahn/go-xkms/pkg/storage"
 
 	"github.com/jeremyhahn/go-xkms/pkg/types"
+	"github.com/jeremyhahn/go-xkms/pkg/xkms"
 )
 
 // =============================================================================
@@ -168,6 +170,10 @@ func (ca *CA) Exists(ctx context.Context, cn string, algo x509.PublicKeyAlgorith
 // Certificate retrieves a certificate using KeyAttributes. It first checks
 // the cached CA certificates, then the keystore, and finally the certStore.
 //
+// ErrCertificateNotFound means that every store answered and none holds the
+// certificate. A store that could not be read does not hide a certificate the
+// other one holds; without one its error is returned, wrapped.
+//
 // Thread-safe: Yes
 func (ca *CA) Certificate(ctx context.Context, attrs *types.KeyAttributes) (*x509.Certificate, error) {
 	if attrs == nil {
@@ -186,17 +192,38 @@ func (ca *CA) Certificate(ctx context.Context, attrs *types.KeyAttributes) (*x50
 		return intermediateCert, nil
 	}
 
+	var failed error
 	if ca.keyStore != nil {
-		if cert, err := ca.keyStore.GetCert(ctx, attrs.CN); err == nil && cert != nil {
+		cert, err := ca.keyStore.GetCert(ctx, attrs.CN)
+		if err == nil && cert != nil {
 			return cert, nil
+		}
+		if err != nil && !certificateAbsent(err) {
+			failed = &errs.Wrapped{Msg: "ca: read certificate from the keystore", Err: err}
 		}
 	}
 	if ca.certStore != nil {
-		if cert, err := ca.certStore.GetCertificate(attrs.CN); err == nil && cert != nil {
+		cert, err := ca.certStore.GetCertificate(attrs.CN)
+		if err == nil && cert != nil {
 			return cert, nil
 		}
+		if err != nil && !certificateAbsent(err) {
+			failed = errors.Join(failed, &errs.Wrapped{Msg: "ca: read certificate from the certificate store", Err: err})
+		}
+	}
+	if failed != nil {
+		return nil, failed
 	}
 	return nil, &errs.Detail{Err: ErrCertificateNotFound, Detail: attrs.CN}
+}
+
+// certificateAbsent reports whether err is how the keystore or the certStore
+// says that it holds no certificate under a name, rather than that it could
+// not look.
+func certificateAbsent(err error) bool {
+	return errors.Is(err, storage.ErrNotFound) ||
+		errors.Is(err, xkms.ErrCertNotFound) ||
+		errors.Is(err, certstore.ErrCertNotFound)
 }
 
 // CertificatePEM returns the certificate identified by cn in PEM form.
@@ -750,15 +777,38 @@ func (ca *CA) RevokeCert(ctx context.Context, cert *x509.Certificate, opts Revok
 	// The certificate stored under the common name is deleted only while it
 	// is the revoked one, byte for byte: a replacement issued under the same
 	// name since, or another issuer's certificate that happens to share the
-	// serial, stays.
+	// serial, stays. The delete itself compares and deletes in one store step, so
+	// a certificate stored under the name by any other path between the
+	// read and the delete stays too.
 	if stored != nil && bytes.Equal(stored.Raw, cert.Raw) {
-		if err := ca.certStore.DeleteCertificate(name); err != nil {
-			cleanupErrs = append(cleanupErrs, &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err})
+		if err := ca.deleteStoredCertificate(cert); err != nil {
+			cleanupErrs = append(cleanupErrs, err)
 		}
 	}
 
 	if len(cleanupErrs) > 0 {
 		return errors.Join(cleanupErrs...)
+	}
+	return nil
+}
+
+// deleteStoredCertificate removes cert from the certificate store, which
+// keeps one certificate per CertificateKey (the common name, or the SPKI
+// thumbprint of a certificate with none), only when the certificate stored
+// under that key is cert itself, compared and deleted in one store step
+// (DeleteCertificateIfStored). A certificate the store never held (a
+// Kubernetes certificate, whose name is scoped to its cluster) leaves the
+// store as it is, and so does another certificate stored under the key,
+// before or during the revocation: revoking one certificate never deletes
+// another.
+func (ca *CA) deleteStoredCertificate(cert *x509.Certificate) error {
+	deleted, err := ca.certStore.DeleteCertificateIfStored(cert)
+	if err != nil {
+		return &errs.Wrapped{Msg: "ca: certstore delete certificate failed", Err: err}
+	}
+	if !deleted {
+		slog.Info("ca: revoke delete-keys: the certificate store does not hold this certificate under its key; leaving the store as it is",
+			"serial", cert.SerialNumber.Text(10), "key", certstore.CertificateKey(cert))
 	}
 	return nil
 }
@@ -808,6 +858,49 @@ func (ca *CA) storeCertificateLocked(ctx context.Context, cert *x509.Certificate
 	}
 	defer unlock()
 	return ca.certStore.StoreCertificate(cert)
+}
+
+// storeAKCertificateLocked is storeCertificateLocked for an AK certificate of
+// tenantID. The common name the certificate is stored under does not name the
+// tenant, so a certificate of another tenant stored under it is kept and
+// cert is refused with ErrCertificateAlreadyExists. A certificate of the same
+// tenant is replaced.
+func (ca *CA) storeAKCertificateLocked(ctx context.Context, cert *x509.Certificate, tenantID string) error {
+	name := certstore.CertificateKey(cert)
+	ctx, unlock, err := ca.issuanceGuard().lock(ctx, nameLockKey(name))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	stored, err := ca.storedCertificate(name)
+	if err != nil {
+		return err
+	}
+	if stored != nil {
+		owner, err := ca.storedCertificateOwner(ctx, stored)
+		if err != nil {
+			return err
+		}
+		if owner != tenantID {
+			// The owner is not named: the caller is another tenant.
+			return &errs.Detail{Err: ErrCertificateAlreadyExists, Detail: "the name of the ak certificate is in use"}
+		}
+	}
+	return ca.certStore.StoreCertificate(cert)
+}
+
+// storedCertificateOwner returns the tenant of a stored certificate: the one
+// recorded at its issuance or, for a certificate without a record (one signed
+// with a caller's signer), the first organizational unit of its subject.
+func (ca *CA) storedCertificateOwner(ctx context.Context, cert *x509.Certificate) (string, error) {
+	rec, err := ca.certTenantRecord(ctx, cert.SerialNumber)
+	if err != nil {
+		return "", err
+	}
+	if rec != nil {
+		return rec.TenantID, nil
+	}
+	return firstOrEmpty(cert.Subject.OrganizationalUnit), nil
 }
 
 // storedCertificate returns the certificate the certificate store holds
@@ -1306,6 +1399,61 @@ func (ca *CA) completeRevocationLog(ctx context.Context, serial *big.Int) (compl
 	return true, nil
 }
 
+// FlushPendingRevocations appends the revoked entry of every stored revocation
+// whose entry is not in the log yet, oldest first, so a revocation recorded
+// just before a stop or while the log was down is logged without waiting for
+// a second Revoke. Any error means entries may be left: call it again. It
+// goes on past a record it cannot complete, one another completer holds
+// (ErrRevocationLogPending) included, and stops at the first entry the log
+// refuses, because the log would refuse the rest too.
+func (ca *CA) FlushPendingRevocations(ctx context.Context) error {
+	if ca.transparencyLog == nil || ca.revocationStore == nil {
+		return nil
+	}
+	blobs, err := ca.listRevocationBlobs(ctx)
+	if err != nil {
+		return &errs.Joined{Lead: ErrStorageError, Detail: "list revocations", Cause: err}
+	}
+	var failed []error
+	var pending []*RevocationInfo
+	for key, data := range blobs {
+		info, err := decodeRevocationRecord(key, data)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		rec, err := decodeRevocation(info.SerialNumber, data)
+		if err != nil {
+			failed = append(failed, err)
+			continue
+		}
+		if rec.LogPending {
+			pending = append(pending, info)
+		}
+	}
+	sort.Slice(pending, func(i, j int) bool {
+		a, b := pending[i], pending[j]
+		if !a.RevocationTime.Equal(b.RevocationTime) {
+			return a.RevocationTime.Before(b.RevocationTime)
+		}
+		return a.SerialNumber.Cmp(b.SerialNumber) < 0
+	})
+	for _, info := range pending {
+		if err := ctx.Err(); err != nil {
+			failed = append(failed, err)
+			break
+		}
+		if _, err := ca.completeRevocationLog(ctx, info.SerialNumber); err != nil {
+			failed = append(failed, err)
+			var refused *tlog.AppendError
+			if errors.As(err, &refused) {
+				break
+			}
+		}
+	}
+	return errors.Join(failed...)
+}
+
 // revocationLogSettled reports completed when the stored record's log append is
 // durably done, else ErrRevocationLogPending so the caller retries.
 func (ca *CA) revocationLogSettled(ctx context.Context, serial *big.Int) (bool, error) {
@@ -1575,6 +1723,40 @@ func (ca *CA) lookupRevocation(ctx context.Context, serial *big.Int) (*Revocatio
 		return nil, err
 	}
 	return ca.cacheRevocation(info), nil
+}
+
+// RevokedAt reports whether cert is revoked, and since when: the time Revoke
+// recorded, whichever instance in the cluster recorded it. It lets a
+// verifier of signatures, such as pkg/image's, tell a signature made before
+// the revocation from a later one.
+//
+// It knows the revocations of the certificates this CA issued, by serial. A
+// certificate of another CA is not in its store and reads as not revoked, so
+// a caller asks it only about certificates that chain to this CA.
+//
+// It fails closed: the bool is false with a nil error only when the store
+// definitively has no record for the certificate. Returns:
+//   - ErrNotInitialized if the CA has not been initialized
+//   - ErrInvalidCertificate if cert is nil or has no serial number
+//   - ErrStorageError if the revocation store cannot be read
+//   - ErrRevocationRecordCorrupt if the certificate's record cannot be decoded
+//
+// Thread-safe: Yes
+func (ca *CA) RevokedAt(ctx context.Context, cert *x509.Certificate) (time.Time, bool, error) {
+	if err := ca.resumeAwaiting(ctx, false); err != nil {
+		return time.Time{}, false, err
+	}
+	if cert == nil || cert.SerialNumber == nil {
+		return time.Time{}, false, ErrInvalidCertificate
+	}
+	info, err := ca.lookupRevocation(ctx, cert.SerialNumber)
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	if info == nil {
+		return time.Time{}, false, nil
+	}
+	return info.RevocationTime, true, nil
 }
 
 // loadPersistedRevocations reads every revocation record from the
@@ -1870,19 +2052,30 @@ func (ca *CA) deleteCertTenant(ctx context.Context, serial *big.Int) error {
 //
 // Thread-safe: Yes
 func (ca *CA) CertificateTenant(ctx context.Context, serial *big.Int) (string, error) {
+	rec, err := ca.certTenantRecord(ctx, serial)
+	if err != nil || rec == nil {
+		return "", err
+	}
+	return rec.TenantID, nil
+}
+
+// certTenantRecord returns the issuing-tenant record of serial, or nil when
+// there is none. Unlike CertificateTenant it tells a missing record from one
+// of the system/platform scope.
+func (ca *CA) certTenantRecord(ctx context.Context, serial *big.Int) (*persistedCertTenant, error) {
 	if serial == nil {
-		return "", ErrInvalidCertificate
+		return nil, ErrInvalidCertificate
 	}
 	data, err := ca.revocationStore.Get(ctx, certTenantStorageKey(serial))
 	if err != nil {
 		if errors.Is(err, storage.ErrNotFound) {
-			return "", nil
+			return nil, nil
 		}
-		return "", &errs.Wrapped{Msg: "ca: get cert tenant", Err: err}
+		return nil, &errs.Wrapped{Msg: "ca: get cert tenant", Err: err}
 	}
-	var rec persistedCertTenant
-	if err := json.Unmarshal(data, &rec); err != nil {
-		return "", &errs.Wrapped{Msg: "ca: unmarshal cert tenant", Err: err}
+	rec := new(persistedCertTenant)
+	if err := json.Unmarshal(data, rec); err != nil {
+		return nil, &errs.Wrapped{Msg: "ca: unmarshal cert tenant", Err: err}
 	}
-	return rec.TenantID, nil
+	return rec, nil
 }

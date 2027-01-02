@@ -15,9 +15,11 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/jeremyhahn/go-xkms/pkg/tpm2"
@@ -461,6 +463,37 @@ func TestLoad_AzureKVAllowLocalVaultURL(t *testing.T) {
 	})
 }
 
+// TestLoad_CloudSealCredentialSource pins backends.<awskms|gcpkms|azurekv>.
+// credential_source: empty when the file does not name it, so that a seal can
+// refuse it, and taken from the file or, over the file, from the environment.
+func TestLoad_CloudSealCredentialSource(t *testing.T) {
+	const section = "  awskms:\n    region: \"us-east-1\"\n%[1]s  gcpkms:\n    project_id: \"p\"\n%[1]s  azurekv:\n    vault_url: \"https://myvault.vault.azure.net/\"\n%[1]s"
+	load := func(t *testing.T, line, want string) {
+		t.Helper()
+		cfg, err := Load(writeConfigBody(t, "", fmt.Sprintf(section, line)))
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		b := cfg.Backends
+		if b.AWSKMS == nil || b.GCPKMS == nil || b.AzureKV == nil {
+			t.Fatalf("Backends = %+v, want all three sections", b)
+		}
+		for name, got := range map[string]string{
+			"awskms": b.AWSKMS.CredentialSource, "gcpkms": b.GCPKMS.CredentialSource, "azurekv": b.AzureKV.CredentialSource,
+		} {
+			if got != want {
+				t.Errorf("backends.%s.credential_source = %q, want %q", name, got, want)
+			}
+		}
+	}
+	load(t, "", "")
+	load(t, "    credential_source: \"preseal\"\n", "preseal")
+	for _, name := range []string{"AWSKMS", "GCPKMS", "AZUREKV"} {
+		t.Setenv("XKMS_BACKENDS_"+name+"_CREDENTIAL_SOURCE", "instance")
+	}
+	load(t, "    credential_source: \"preseal\"\n", "instance")
+}
+
 // TestLoad_ACMEEnrollmentAllowLoopbackIdentifier pins the defaults-layer
 // value of acme.enrollment.allow_loopback_identifier: a file that never
 // mentions the key resolves to false, one that sets it true resolves to
@@ -887,6 +920,14 @@ barrier:
 	}
 	if removed.Replacement == "" {
 		t.Fatal("RemovedFieldError.Replacement is empty, want it to name what to use instead")
+	}
+	for _, want := range []string{"/v1/barrier/unseal", "qrdb barrier unseal", "qrdb barrier quorum"} {
+		if !strings.Contains(removed.Replacement, want) {
+			t.Errorf("RemovedFieldError.Replacement = %q, want it to name %q", removed.Replacement, want)
+		}
+	}
+	if strings.Contains(removed.Replacement, "xkmsctl") {
+		t.Errorf("RemovedFieldError.Replacement = %q names xkmsctl, which has no barrier command", removed.Replacement)
 	}
 }
 

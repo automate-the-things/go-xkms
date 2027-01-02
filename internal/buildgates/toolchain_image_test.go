@@ -1,6 +1,7 @@
 package buildgates
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -460,6 +461,16 @@ func (p *pushParser) call(name string, args []any) any {
 			return p.fail(fmt.Errorf("fromJSON takes 1 argument"))
 		}
 		return args[0]
+	case "format":
+		// v1.95.0: preflight's runs-on puts CI_LIGHT_RUNNER into its label list.
+		if len(args) < 1 {
+			return p.fail(fmt.Errorf("format takes at least 1 argument"))
+		}
+		s := pushString(args[0])
+		for i, a := range args[1:] {
+			s = strings.ReplaceAll(s, fmt.Sprintf("{%d}", i), pushString(a))
+		}
+		return s
 	case "contains", "startsWith", "endsWith":
 		if len(args) != 2 {
 			return p.fail(fmt.Errorf("%s takes 2 arguments", name))
@@ -467,6 +478,13 @@ func (p *pushParser) call(name string, args []any) any {
 		s, ok := args[0].(string)
 		if !ok {
 			return false // null (an absent array) contains nothing
+		}
+		// The text of a fromJSON array is searched by whole element, as GitHub
+		// does: an unset variable is not in it.
+		var list []string
+		if name == "contains" && strings.HasPrefix(s, "[") && json.Unmarshal([]byte(s), &list) == nil {
+			want := pushString(args[1])
+			return slices.ContainsFunc(list, func(e string) bool { return strings.EqualFold(e, want) })
 		}
 		s, sub := strings.ToLower(s), strings.ToLower(pushString(args[1]))
 		switch name {
@@ -572,6 +590,11 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		"github.server_url": "https://github.com",
 		"github.repository": "owner/repo",
 		"github.workflow":   "CI",
+		// v1.87.0: the diff step reads the push's two commits. This is a push
+		// without a readable previous commit, so every job runs.
+		"github.event.before": strings.Repeat("0", 40),
+		"github.sha":          strings.Repeat("1", 40),
+		"github.token":        "token",
 	}
 	with := func(kv ...any) map[string]any {
 		m := maps.Clone(base)
@@ -630,11 +653,11 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 		}
 	}
 
-	// v1.76: preflight on ubuntu-latest on every event; its diff step keeps
-	// integration_paths true off a pull request.
+	// v1.95.0: preflight on ubuntu-latest for a push to main, whatever the
+	// variables hold (TestCIPreflightPlacement); its diff step keeps integration_paths true off a pull request.
 	pre := cw.Jobs["preflight"]
-	if pre.RunsOn.Value != "ubuntu-latest" {
-		problems = append(problems, "ci.yml: preflight runs-on is not ubuntu-latest")
+	if pre.RunsOn.Value != preflightRunsOn {
+		problems = append(problems, "ci.yml: preflight runs-on is not the v1.95.0 placement")
 	}
 	outputs := map[string]string{}
 	found := false
@@ -687,8 +710,12 @@ func pushEventProblems(ci, ti, script []byte, dir string) []string {
 	if outputs["integration_paths"] != "true" {
 		problems = append(problems, "ci.yml: preflight integration_paths is "+outputs["integration_paths"]+" on a push to main, want true")
 	}
+	if outputs["docs_push"] != "false" {
+		problems = append(problems, "ci.yml: preflight docs_push is "+outputs["docs_push"]+" on a push without a readable previous commit, want false")
+	}
 	needs := with(
 		"needs.preflight.result", "success",
+		"needs.preflight.outputs.docs_push", outputs["docs_push"],
 		"needs.preflight.outputs.verdict", "run",
 		"needs.preflight.outputs.hold", "",
 		"needs.preflight.outputs.docs_only", outputs["docs_only"],
@@ -819,8 +846,8 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 	script := read("../../scripts/ci-image-cache.sh")
 	cases := []struct{ name, file, old, new, want string }{
 		{"tcache gated on pull_request", "ci",
-			"        id: tcache\n        env:\n          GHCR_TOKEN: ",
-			"        id: tcache\n        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}\n        env:\n          GHCR_TOKEN: ",
+			"        if: ${{ needs.preflight.outputs.docs_push != 'true' }}   # v1.87.0\n        id: tcache\n",
+			"        if: ${{ env.CI_PUBLISH == 'true' && github.event_name == 'pull_request' }}\n        id: tcache\n",
 			"step tcache if:"},
 		{"tcache keyed on head_ref", "ci",
 			"          GHCR_TOKEN: ${{ github.server_url",
@@ -829,7 +856,7 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 		{"toolchain-image job gated on pull_request", "ti",
 			"github.event_name == 'push' ||", "github.event_name == 'pull_request' ||",
 			"toolchain-image.yml job"},
-		{"toolchain-image not on push", "ti", "  push:\n    branches: [main]\n", "",
+		{"toolchain-image not on push", "ti", "  push:\n    branches: [main]\n", "  pull_request:\n    branches: [main]\n",
 			"toolchain-image.yml: on: push does not cover main"},
 		{"script keyed on GITHUB_HEAD_REF", "script", "  pull)\n", "  pull)\n    : \"${GITHUB_HEAD_REF:?}\"\n",
 			"ci-image-cache.sh reads the pull-request-only GITHUB_HEAD_REF"},
@@ -853,9 +880,9 @@ func TestPushEventMainV177CanFail(t *testing.T) {
 			"&& github.event_name == 'pull_request' && !(vars.CI_MERGE_QUEUE == 'true'",
 			"CI Gate job"},
 		{"preflight placed by the pull request", "ci",
-			"    runs-on: ubuntu-latest   # v1.76\n",
+			"    runs-on: " + preflightRunsOn + "   # a light job\n",
 			"    runs-on: ${{ github.event_name == 'pull_request' && 'ubuntu-latest' || 'self-hosted' }}\n",
-			"preflight runs-on is not ubuntu-latest"},
+			"preflight runs-on is not the v1.95.0 placement"},
 	}
 	if got := pushEventProblems([]byte(ci), []byte(ti), []byte(script), t.TempDir()); len(got) != 0 {
 		t.Fatalf("unmutated workflows: %s", strings.Join(got, "; "))

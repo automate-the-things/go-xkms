@@ -44,7 +44,7 @@
 -->
 <script lang="ts">
   import type { Snippet } from 'svelte';
-  import type { AuthMeResponse, WebAuthnBeginLoginRequest } from '@go-xkms/sdk';
+  import type { AuthMeResponse, CapabilitiesResponse, WebAuthnBeginLoginRequest } from '@go-xkms/sdk';
   import type { AuthClientHost } from '../config.ts';
   import {
     isNetworkFailure,
@@ -118,7 +118,7 @@
   // Capability keys map to methods: webauthn_enabled -> passkey,
   // piv_login_enabled -> certificate. A key the server omits is treated as
   // enabled, so an older daemon that reports neither still offers both.
-  const CAPABILITY_FOR: Record<AuthMethod, string> = {
+  const CAPABILITY_FOR: Record<AuthMethod, 'webauthn_enabled' | 'piv_login_enabled'> = {
     passkey: 'webauthn_enabled',
     certificate: 'piv_login_enabled',
   };
@@ -136,7 +136,7 @@
 
       // A capabilities probe that fails must not lock the operator out, so an
       // error here leaves the provider's list untouched.
-      let caps: Record<string, boolean> | null = null;
+      let caps: Partial<CapabilitiesResponse> | null = null;
       try {
         caps = (await client.capabilities?.get()) ?? null;
       } catch {

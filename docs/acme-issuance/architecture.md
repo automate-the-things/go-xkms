@@ -1,6 +1,6 @@
 # ACME Issuance — Architecture
 
-> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-10-13
+> **Status: NORMATIVE** · Feature: `acme-issuance` · Repo: `go-xkms` · Last verified: 2026-12-27
 
 ## The problem
 
@@ -53,8 +53,8 @@ server (`pkg/acme/server/handlers`) is what drives both phases rather than
 that one-shot verifier. It does so through the attesting-verifier interface
 (`common.AttestingVerifier`), which every attestation challenge type
 (`enroll-01`, `endorse-01`, `device-attest-01`) must implement and which sits
-beside the unchanged `ChallengeVerifierFunc` that serves `http-01`, `dns-01`
-and `tls-alpn-01`: the verifier returns the attested identity and the evidence
+beside the unchanged `ChallengeVerifierFunc` that serves `http-01` and
+`dns-01`: the verifier returns the attested identity and the evidence
 to bind, and `ChallengeHandler` is what compares the identity against the order
 and persists the evidence (see
 [engineering.md](engineering.md#device-attest-01-key-binding)
@@ -62,12 +62,13 @@ for the exact contract). For the `tpm` format the evidence is the WebAuthn
 Level 2 §8.3 TPM2_Certify of `pubArea` by the AIK in `x5c[0]`; the binding
 requires the CSR's key to be `pubArea`'s key, and the identity is the AIK
 certificate's RFC 4043 `permanentIdentifier` otherName. For `dice` the alias
-certificate is self-signed and vouches for nothing on its own, so the challenge
-first anchors it in the device's provisioning record, which an injected device
-registry (`DeviceResolver`) returns by UEID: either the leaf carries the
-provisioned DeviceID key and is signed by it, or a provisioned DeviceID
-certificate endorses it and anchors in `dice_roots`. No registry, no record, or
-a record that does not vouch for the key is `unauthorized`; the server never
+certificate is signed by the device's DeviceID key, which is the key it carries
+or the key that certified it, and vouches for nothing on its own, so the
+challenge first anchors it in the device's provisioning record, which an
+injected device registry (`DeviceResolver`) returns by UEID: either the
+provisioned DeviceID key signed the leaf, which carries that key or an ECDSA
+P-256 alias key it certified, or a provisioned DeviceID certificate endorses the
+leaf and anchors in `dice_roots`. No registry, no record, or a record that does not vouch for the key is `unauthorized`; the server never
 falls back to a root pool alone. The binding then requires the CSR's key to be
 the key the record vouched for (the persisted attested SPKI), finalization
 re-queries the registry so a device withdrawn in between is refused, and the
@@ -80,9 +81,10 @@ phases go through the one binding gate, `attestation.VerifyInvariants`, that
 the TCG-CSR and SignCSR carriers use. See
 [engineering.md](engineering.md#device-attest-01-key-binding). For the `dice`
 format the CSR is the device's possession request — a fixed template the
-device signs over `SHA-256(keyAuthorization)` — and finalize checks it with
-`VerifyPossessionCSR` before `BindCSRKey`
-(`pkg/acme/server/handlers/device_attest.go:228-235`).
+device signs over `SHA-256(keyAuthorization)`. Finalize runs `BindCSRKey`
+first, then reads the device registry once and checks the request with
+`VerifyPossessionCSR` (`bindDeviceAttestationKey`,
+`pkg/acme/server/handlers/device_attest.go:217`).
 
 The evidence being verifiable says nothing about which device produced it,
 since attestation evidence is not secret: without the identity check, a
@@ -103,7 +105,7 @@ Rejected alternatives:
 - **Boulder or step-ca as the ACME server.** Rejected because neither can issue
   from a key that lives in our keystore, and neither has a place to put
   `enroll-01`. The comparison is retained as
-  `docs/acme/boulder-comparison-enhancements.md` in the legacy tree and remains
+  `docs/acme/boulder-comparison-enhancements.md` and remains
   the reference for what a hardened public CA does that this one does not.
 - **A bespoke enrollment protocol instead of ACME.** Rejected: then every client
   needs custom code. ACME means `certbot`, `lego`, `caddy` and everything else
@@ -122,13 +124,15 @@ Rejected alternatives:
 | Server handlers | `pkg/acme/server/handlers` |
 | Nonce service | `pkg/acme/nonce` |
 | Challenge implementations | `pkg/acme/challenges/{http-01,dns-01,device-attest-01,enroll-01,endorse-01}` |
-| Issuance | `pkg/acme/server/handlers.OrderFinalizeHandler` calls `s.ca` (`pkg/ca`) directly; `pkg/acme/issuance` is not on this path — see Data flow below |
-| Storage | `pkg/acme/storage` — `objstore.NewFactory` over the server datastore's go-qrdb DAO factory (`pkg/datastore` `DAOFactory`) |
+| Issuance | `pkg/acme/server/handlers.OrderFinalizeHandler` issues standard, `device-attest-01` and `x509-svid` orders through `pkg/acme/issuance` (`Issuer.Issue`), which has the CA (`pkg/ca`) sign; `endorse-01` and `enroll-01` orders call the CA directly (`IssueEKCertificate`, `SignTCGCSRIDevID`) — see Data flow below |
+| Storage | `pkg/acme/storage` — `objstore.NewTenantAwareFactory` over the server datastore's go-qrdb DAO factory (`pkg/datastore` `DAOFactory`) |
 | Identifier policy, CAA | `pkg/acme/policy`, `pkg/acme/server/caa.go` — both wired, see Trust boundaries |
 | Rate limits, request body cap | `pkg/acme/server/rate_limiter.go`'s `NewClientRateLimiterMiddleware` — wired into both xkmsd (`cmd/xkmsd/acme.go`) and the standalone `TrustedCA` (`pkg/acme/client/trustedca.go`), keyed per client IP; the tenant and per-category limiters (`tenant_rate_limiter.go`) keyed on verified accounts; `pkg/acme/server/request_body.go`'s `RequestBodyMiddleware` reads every body once, capped at 256 KiB, ahead of all of them; see Trust boundaries |
 | Circuit breakers, degradation cache | `pkg/acme/server/circuitbreaker` (breakers, `Manager`, the bounded per-target groups in `target.go`, the HTTP middleware, and the `WrapChallengeVerifier`/`WrapChallengeVerifierPerTarget`/`WrapLogSubmitter`/`WrapKMSService` decorators), `pkg/acme/server/resilience.go`'s `WrapChallengeVerifiers` (the shared challenge-verifier wrapping helper), `pkg/acme/server/degradation` (the cache `GET /acme/directory` and `GET /acme/ca-bundle` fall back to) — wired into both xkmsd and the standalone `TrustedCA`; see Trust boundaries |
 | Certificate Transparency | `pkg/acme/ct` |
 | Admin plane | `pkg/acme/admin` |
+| Device configurations an operator defines ahead of `enroll-01`, found by EK and MAC together | `pkg/acme/deviceconfig` |
+| Endorsement request a device shows as a QR code, and the record of its approval | `pkg/acme/endorsement` |
 | Multi-transport adapters | `pkg/acme/api/{rest,grpc,quic,mcp}` + `pkg/acme/api/adapter.go` |
 | Client library | `pkg/acme/client`, `sdk/go/acme` |
 | Client binary | `cmd/acme-client` (`trusted-acme-client`) |
@@ -144,22 +148,28 @@ client → GET  /acme/directory              (URLs for everything else)
        → HEAD /acme/new-nonce              (a nonce; every POST needs one)
        → POST /acme/new-account            (JWS-signed; account key established)
        → POST /acme/new-order              (identifiers requested)
-       → GET  /acme/authz/{id}             (challenges offered)
+       → POST /acme/authz/{id}             (challenges offered)
        → POST /acme/challenge/{id}         (client says "ready")
          ← server validates out of band (HTTP fetch / DNS lookup)
        → POST /acme/order/{id}/finalize    (CSR submitted)
-         → OrderFinalizeHandler → s.ca.SignCSR (pkg/ca) → keystore signer
-       → GET  /acme/cert/{id}              (certificate chain, PEM)
+         → OrderFinalizeHandler → issuance.Issuer.Issue: key check, reserved
+           serial, linted precertificate, linted final certificate
+           → pkg/ca → keystore signer
+       → POST /acme/cert/{id}              (certificate chain, PEM)
 ```
 
 `enroll-01`, the hardware path:
 
 ```
-joining node → POST /acme/new-order with a TCG-CSR-IDEVID identifier
+joining node → POST /acme/new-order with a permanent-identifier (its own address)
+  → node: builds a TCG-CSR-IDEVID over the key authorization, serves it over HTTP
+  → node: POST /acme/challenge/{id} (says "ready")
+  → server → node: GET /.well-known/acme-challenge/{token} → TCG-CSR-IDEVID
   → server: CATCGEnrollment.VerifyTCG_CSR_IDevIDBytes → (blob, secret, plain)
-  → server issues a TPM2_MakeCredential challenge carrying the blob
+  → server → node: POST /.well-known/acme-activation/{token} (blob, encrypted secret)
   → node: TPM2_ActivateCredential — only the TPM holding the EK can recover the secret
-  → node returns the secret; server finalizes and issues
+  → node returns the secret in the response; server compares it, challenge is valid
+  → node: POST /acme/order/{id}/finalize → certificate
 ```
 
 The node's certificate is therefore evidence that the private key is inside a
@@ -196,15 +206,21 @@ through ACME against an existing node's directory.
   EK certificate does not chain to a trusted manufacturer root, activation
   cannot succeed.
 - **Identifier policy and CAA are enforcement, not advice, and both are live.**
-  `NewOrderHandler` runs every identifier through `pkg/acme/policy` before an
+  `NewOrderHandler` runs every `dns`, `ip` and `permanent-identifier`
+  identifier through `pkg/acme/policy` before an
   authorization is created (`checkIdentifierPolicy`,
   `pkg/acme/server/handlers/identifier_policy.go:56`, called from
-  `new_order.go:108`; go-xkms#770). `pkg/acme/server/caa.go` checks CAA
+  `new_order.go:181`; go-xkms#770). An `x509-svid` order has no challenges:
+  its SPIFFE identifier must name a service in the account's own tenant, that
+  tenant must sign with its own CA (`authorizeSVIDOrder`,
+  `order_svid.go:117`), and the order starts `ready`. `pkg/acme/server/caa.go` checks CAA
   (RFC 8659, plus RFC 8657's `accounturi`/`validationmethods` parameters)
   before issuing, wired through `Params.CAAValidator` and
-  constructed from the required `acme.caa_identities` config in both xkmsd
-  (`cmd/xkmsd/acme.go:245`, `order_finalize.go:523,539`) and the standalone
-  `TrustedCA` (`pkg/acme/client/trustedca.go`); go-xkms#788. An ACME server
+  constructed from the required issuer identities in both xkmsd
+  (`acme.caa_identities`; `cmd/xkmsd/acme.go:349`,
+  `order_finalize.go:996,1031`) and the standalone `TrustedCA`
+  (`TCAACMEConfig.CAIdentifiers`; `pkg/acme/client/trustedca.go`);
+  go-xkms#788. An ACME server
   cannot start enabled without naming the issuer identity a CAA record must
   list, and a DNS failure that leaves the CAA RRset undetermined denies
   issuance rather than proceeding regardless. Order finalize supplies the
@@ -229,9 +245,10 @@ through ACME against an existing node's directory.
   bounded by a TTL and an entry cap. Ahead of it, `RequestBodyMiddleware`
   reads each request body once, capped at 256 KiB, so no limiter or
   handler ever reads the connection while holding shared state
-  (go-xkms#1171). The per-tenant overall quota and the RFC 8555
-  Section 6.6 per-category limits (`tenant_rate_limiter.go`,
-  `rate_limiter.go`) are wired into both compositions, keyed exclusively on
+  (go-xkms#1171). The per-tenant overall quota (`tenant_rate_limiter.go`)
+  exists in both compositions; the RFC 8555 Section 6.6 per-category limits
+  are mounted by xkmsd (`buildACMERouterLimiters`, `cmd/xkmsd/acme.go:958`).
+  The tenant quota is keyed exclusively on
   a tenant `handlers.RestService.TenantAuthMiddleware` resolves from a fully
   verified JWS `kid` — never from a client-asserted header, host, or path —
   see [`engineering.md`](engineering.md) §Rate limiting and §Tenant
@@ -240,7 +257,7 @@ through ACME against an existing node's directory.
   creation, and now run on both ACME server compositions.**
   `pkg/acme/server/circuitbreaker` guards five dependencies: three named,
   single breakers (CT log submission via `circuitbreaker.WrapLogSubmitter`,
-  available wherever a CT submitter is constructed — see "What this feature
+  built by `NewRestService` when a CT log is enabled — see "What this feature
   deliberately does not do"; the tenant KMS signer, `Params.KMSService`,
   wrapped automatically by `NewRestService` when both it and
   `Params.Breakers` are set; and the CA/keystore-backed certificate storage
@@ -280,7 +297,8 @@ through ACME against an existing node's directory.
   while the storage breaker is open they serve their last computed response
   from a `pkg/acme/server/degradation` cache (falling back to a *stale*
   cache entry only past its TTL; a still-fresh one is served as a normal,
-  non-degraded response). `GET /acme/health` reports every named breaker's
+  non-degraded response). `GET /acme/health` on xkmsd, and `GET /health` on
+  the standalone `TrustedCA`, reports every named breaker's
   state and counters, a bounded summary of each per-target group, and
   whether the directory/CA-bundle endpoints are currently degraded.
   The ACME protocol state itself — accounts, orders, authorizations,
@@ -295,8 +313,11 @@ through ACME against an existing node's directory.
 
 - **It does not run a public web PKI.** OCSP stapling, CRL distribution-point
   automation and cross-signing automation are on the roadmap, not in the tree.
+  The CA writes the CRL distribution points and OCSP URLs its configuration
+  names into the certificates (`pkg/ca/ca.go:584`), and `pkg/acme/client` has
+  a cross-signing request (`cross_sign.go`) that no command calls.
   CT is off unless a log is enabled under `acme.ct`; with one enabled,
-  `OrderFinalizeHandler` issues through `pkg/acme/issuance`, which submits the
+  `pkg/acme/issuance` submits the
   precertificate to every enabled log behind `circuitbreaker.WrapLogSubmitter`,
   verifies every SCT and embeds them in the final certificate (see
   engineering.md, "Certificate Transparency").
@@ -304,9 +325,5 @@ through ACME against an existing node's directory.
   front of it.
 - **It does not define identity.** Accounts are ACME accounts. Platform users,
   RBAC and tenancy are go-qrdb's.
-- **`cactl` is not part of this repo, and no longer part of anything.** It was
-  the CLI of a separate standalone CA project, which was decommissioned in
-  August 2026 when its CA work was folded into go-xkms as `TrustedCA` plus this
-  ACME implementation. The integration compose file still points
-  `CACTL_BINARY` at a checkout of that retired project. See this feature
-  folder's `cli.md`.
+- **There is no `cactl` binary.** The CLIs are in this feature folder's
+  `cli.md`.
