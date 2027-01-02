@@ -16,6 +16,7 @@
 package handlers
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -353,6 +354,32 @@ func TestTenantMiddleware_SettingAfterConstruction(t *testing.T) {
 			assert.False(t, reached, "a refused request must not reach the handler")
 		})
 	}
+}
+
+// TestTenantMiddleware_LoggerAndExtractorAfterConstruction verifies that a
+// logger and a tenant extractor set on the configuration after the handler was
+// built, and before its first request, replace those it was built with.
+func TestTenantMiddleware_LoggerAndExtractorAfterConstruction(t *testing.T) {
+	recorder := func(out *bytes.Buffer) *slog.Logger {
+		return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	}
+	var before, after bytes.Buffer
+	config := &TenantMiddlewareConfig{
+		Logger:          recorder(&before),
+		TenantExtractor: func(*http.Request) string { return "early-tenant" },
+	}
+	var tenant string
+	handler := NewTenantMiddleware(config).Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		tenant = TenantFromContext(r.Context())
+	}))
+
+	config.Logger = recorder(&after)
+	config.TenantExtractor = func(*http.Request) string { return "late-tenant" }
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/acme/directory", nil))
+
+	assert.Equal(t, "late-tenant", tenant)
+	assert.Contains(t, after.String(), `msg="tenant context set" tenant_id=late-tenant`)
+	assert.Empty(t, before.String(), "the replaced logger must receive nothing")
 }
 
 func TestPathTenantExtractor(t *testing.T) {
